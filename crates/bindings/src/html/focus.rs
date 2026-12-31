@@ -97,7 +97,7 @@ pub fn tab_index(cx: &mut Cx) -> JsResult {
         "a" => true,
         _ if element.namespace != Namespace::Html => false,
         "area" | "input" | "button" | "select" | "textarea" | "iframe" | "frame" | "object" => true,
-        "embed" | "audio" | "video" | "summary" => is_control(&document, node),
+        "summary" => is_details_summary(&document, node),
         _ => false,
     });
     let default = if is_listed { 0 } else { -1 };

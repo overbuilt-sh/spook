@@ -136,10 +136,6 @@ pub fn show_modal(cx: &mut Cx, node: NodeId, source: Option<NodeId>) -> Result<(
     mutation::set_attr(cx, node, "open", "");
     set_modal(cx, node, true);
     opened(cx, node);
-    // Nothing around it can keep the focus, even if nothing in it takes that.
-    if !contains_focus(cx, node) {
-        focus::fix(cx);
-    }
     Ok(())
 }
 

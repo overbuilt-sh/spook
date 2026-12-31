@@ -2911,9 +2911,9 @@ fn documents_and_old_elements_have_their_obsolete_members() {
 #[test]
 fn the_default_tab_index_goes_by_the_kind_of_element() {
     let mut page = page("");
-    let index = "['object', 'frame', 'iframe', 'input', 'a', 'embed', 'div'].map(name =>
-        document.createElement(name).tabIndex)";
-    assert_eq!(page.eval(index), "0,0,0,0,0,-1,-1");
+    let index = "['object', 'frame', 'iframe', 'input', 'a', 'embed', 'div', 'video'].map(name => {
+        const e = document.createElement(name); e.controls = true; return e.tabIndex })";
+    assert_eq!(page.eval(index), "0,0,0,0,0,-1,-1,-1");
     let editable = "(() => { const e = document.createElement('div'); e.contentEditable = 'true';
         const before = e.tabIndex; e.tabIndex = 0; return [before, e.tabIndex] })()";
     assert_eq!(page.eval(editable), "-1,0");
