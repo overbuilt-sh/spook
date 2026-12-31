@@ -324,3 +324,21 @@ fn pages_only_scroll_to_fixed_boxes_where_those_move_along() {
     let script = "scroll(0, 0); t.style.left = 'anchor(left)'; ".to_owned() + script;
     assert_eq!(page.evaluate(&script).unwrap(), "110 110");
 }
+
+#[test]
+fn boxes_next_to_an_anchor_are_cut_into_columns_like_it() {
+    let css = "#c { columns: 2; column-fill: auto; gap: 0; width: 100px; height: 100px }
+        #c > div { position: relative } #a { height: 80px }
+        #t { position-area: right center; height: 100% }";
+    let body = "<div id=c><div><div style='height: 60px'></div><div id=a></div><div id=t></div></div></div>";
+    let mut page = open(css, body);
+    let mut places = |script: &str| {
+        let all = "[...t.getClientRects()].map(r => [r.x, r.y, r.width, r.height]).join(' ')";
+        page.evaluate(&format!("{script}; {all}")).unwrap()
+    };
+    assert_eq!(places(""), "40,60,10,40 90,0,10,40");
+    assert_eq!(places("a.style.cssText = 'position: relative; top: 10px'"), "40,70,10,30 90,0,10,50");
+    // One that is not in the columns' own boxes is next to all of the anchor.
+    let outer = "a.style = ''; c.firstChild.style.position = 'static'";
+    assert_eq!(places(outer), "90,0,10,100");
+}

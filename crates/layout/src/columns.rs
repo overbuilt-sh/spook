@@ -720,9 +720,8 @@ impl Layout<'_> {
         let placed = self.placed.get();
         // What gets its place here can be cut like the rest.
         let (was_cutting, left) = (self.cutting.replace(true), self.fills.get());
-        let around = Surroundings::unknown(style.writing);
         let settling = self.settling.replace(Settling::Late);
-        self.settle_strip(&mut strip, around);
+        self.settle_columns(&mut strip, style.writing);
         self.settling.set(settling);
         self.cutting.set(was_cutting);
         self.fills.set(left);

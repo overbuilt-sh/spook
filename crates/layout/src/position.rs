@@ -180,6 +180,12 @@ impl<'a> Surroundings<'a> {
         around
     }
 
+    /// The same for a strip that is cut into columns later. Boxes in it can be
+    /// next to others in it.
+    pub fn strip(area: Rect, writing: WritingMode) -> Self {
+        Self { page: Some(area), ..Self::unknown(writing) }
+    }
+
     /// For content that is yet to be cut into pages, the first of which is
     /// `page`. Fixed boxes stay placeholders, as they are on all pages.
     pub fn first_page(page: Rect, flow: Flow) -> Self {

@@ -158,6 +158,11 @@ pub struct Anchors {
     is_awaited: Cell<bool>,
     /// Whether nothing may wait any longer.
     is_last: Cell<bool>,
+    /// Whether only those in a strip of columns are known. Boxes that ask for
+    /// others get their place later.
+    is_strip: Cell<bool>,
+    /// Whether the last box asked for one that is not known.
+    is_missing: Cell<bool>,
     found: RefCell<Vec<Anchor>>,
     /// When each box that waits comes in the document.
     waiting: RefCell<Vec<(NodeId, Order)>>,
@@ -294,6 +299,11 @@ impl Anchors {
             if style.position.leaves_flow() {
                 trail.absolute.push((depth, (trail.layer, count)));
                 trail.scrollers.retain(|(own, ..)| *own < depth);
+            }
+            // Boxes in columns only get to their relative place at the end.
+            let later = fragment.breaking.as_ref().map(|breaking| breaking.moved);
+            if let Some([x, y]) = later.filter(|by| *by != [0.0; 2] && !frame.writing.is_vertical()) {
+                trail.transforms.push((depth, [1.0, 0.0, 0.0, 1.0, x, y]));
             }
             if let Some([a, b, c, d, e, f]) = fragment.transform().filter(|_| !frame.writing.is_vertical()) {
                 let corner = frame.to_page(rect);
@@ -476,6 +486,36 @@ impl Layout<'_> {
         if let Some(scrolls) = self.scrolls {
             scrolls.remembered.replace(self.anchors.remembered.take());
         }
+    }
+
+    /// Gives boxes in a strip of columns their place next to others in it, so
+    /// that breaks cut them in the same way.
+    /// <https://drafts.csswg.org/css-anchor-position-1/#fragmentation>
+    pub fn settle_columns(&self, strip: &mut Fragment, writing: WritingMode) {
+        let page = Rect { x: 0.0, y: 0.0, ..strip.rect };
+        let (around, own) = (Surroundings::strip(page, writing), &self.anchors);
+        // The strip can be in a box that gets its own place just now.
+        let flags = [&own.is_ready, &own.is_awaited, &own.is_last, &own.is_strip, &own.is_missing];
+        let outer = (flags.map(|flag| flag.replace(false)), own.found.take(), own.waiting.take());
+        own.is_strip.set(true);
+        for round in 0..=MAX_ROUNDS {
+            own.is_awaited.set(false);
+            own.is_last.set(round == MAX_ROUNDS);
+            self.settle_strip(strip, around);
+            if !own.is_awaited.get() {
+                break;
+            }
+            own.found.borrow_mut().clear();
+            own.waiting.borrow_mut().clear();
+            for child in &strip.children {
+                own.collect(self, child, ([0.0; 2], Frame { page, writing }), &mut Trail::default());
+            }
+            own.is_ready.set(true);
+        }
+        let (values, found, waiting) = outer;
+        flags.into_iter().zip(values).for_each(|(flag, value)| flag.set(value));
+        own.found.replace(found);
+        own.waiting.replace(waiting);
     }
 
     /// How far a box has gone with its default anchor since that was laid out.
@@ -665,6 +705,7 @@ impl Layout<'_> {
             scopes: self.scopes(node.node),
             tree: tree_of(self.document, node.node, anchor_style.depths.functions),
         };
+        let is_named = matches!(default, Specifier::Name(..) | Specifier::Element(Some(_)));
         asking.default = match default {
             Specifier::Name(name, tree) => self.anchors.named(self.document, &name, tree, &asking),
             Specifier::Element(Some(node)) => {
@@ -674,7 +715,11 @@ impl Layout<'_> {
             }
             _ => None,
         };
+        self.anchors.is_missing.set(is_named && asking.default.is_none());
         let (fragment, room) = self.next_to(node, upright, &asking, (containing, frame), (place, align));
+        if self.anchors.is_strip.get() && self.anchors.is_missing.get() {
+            return None;
+        }
         if has_names(&fragment) {
             // Those after this one may be placed next to it.
             self.anchors.is_ready.set(false);
@@ -765,7 +810,12 @@ impl Layout<'_> {
         let is_lost = Cell::new(asking.style.area.is_some() && default.is_none());
         style.resolve_anchors(|of, function| {
             let (found, mut anchor) = match &function.name {
-                Some(name) => self.anchors.named(self.document, name, asking.tree, asking)?,
+                Some(name) => {
+                    let found = self.anchors.named(self.document, name, asking.tree, asking);
+                    let is_missing = &self.anchors.is_missing;
+                    is_missing.set(is_missing.get() || found.is_none());
+                    found?
+                }
                 None => {
                     is_lost.set(is_lost.get() || default.is_none());
                     default?
