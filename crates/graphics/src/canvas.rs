@@ -74,13 +74,17 @@ pub fn shifted(t: Transform, [x, y]: [f32; 2], undo: bool) -> Transform {
     if undo { t.post_translate(-x, -y) } else { t.post_translate(x, y) }
 }
 
+/// Outlines that what follows shows through. Where they share a pixel, they
+/// cover as much of it as if they were drawn one after another.
+type Shape = (Vec<Path>, FillRule);
+
 struct Clip {
     /// Nothing outside shows.
     bounds: Bounds,
     /// Everything inside shows, so drawing there needs no mask.
     clear: Bounds,
     /// Set if this clip is not a rectangle of whole pixels.
-    shape: Option<(Path, FillRule)>,
+    shape: Option<Shape>,
     /// Made when first needed, for a layer with this area. Others that follow
     /// each other in the same clip need masks of their own.
     mask: Option<([i32; 4], Rc<Mask>)>,
@@ -92,7 +96,7 @@ struct KnownMask {
     /// The area it is for, as `[left, top, width, height]`.
     area: [i32; 4],
     bounds: Bounds,
-    shapes: Vec<(Path, FillRule)>,
+    shapes: Vec<Shape>,
     mask: Rc<Mask>,
 }
 
@@ -294,7 +298,7 @@ impl<'a> Canvas<'a> {
                 bounds = [0.0; 4];
             }
         }
-        self.add_clip(bounds, clear, shape.map(|shape| (shape, FillRule::Winding)));
+        self.add_clip(bounds, clear, shape.map(|shape| (vec![shape], FillRule::Winding)));
     }
 
     /// Shows nothing.
@@ -304,11 +308,22 @@ impl<'a> Canvas<'a> {
 
     /// Shows only what is inside a path of device pixels.
     pub fn push_clip_path(&mut self, path: Path, rule: FillRule) {
-        let b = path.bounds();
-        self.add_clip([b.left(), b.top(), b.right(), b.bottom()], [0.0; 4], Some((path, rule)));
+        self.push_clip_paths(vec![path], rule);
     }
 
-    fn add_clip(&mut self, mut bounds: Bounds, clear: Bounds, shape: Option<(Path, FillRule)>) {
+    /// Shows only what is inside any of these paths.
+    pub fn push_clip_paths(&mut self, paths: Vec<Path>, rule: FillRule) {
+        let bounds = |path: &Path| {
+            let b = path.bounds();
+            [b.left(), b.top(), b.right(), b.bottom()]
+        };
+        match paths.iter().map(bounds).reduce(union) {
+            Some(bounds) => self.add_clip(bounds, [0.0; 4], Some((paths, rule))),
+            None => self.push_clip_all(),
+        }
+    }
+
+    fn add_clip(&mut self, mut bounds: Bounds, clear: Bounds, shape: Option<Shape>) {
         if shape.is_some() {
             // The shape itself says how much of the pixels at its edges shows.
             let [left, top, right, bottom] = bounds;
@@ -788,7 +803,7 @@ impl<'a> Canvas<'a> {
         &self,
         [left, top, width, height]: [i32; 4],
         bounds: Bounds,
-        shapes: &[(Path, FillRule)],
+        shapes: &[Shape],
     ) -> Option<Mask> {
         let mut mask = Mask::new(width as u32, height as u32)?;
         // Only what the clips leave takes any work.
@@ -801,11 +816,18 @@ impl<'a> Canvas<'a> {
         let mut part = Mask::new((across[1] - across[0]) as u32, (down[1] - down[0]) as u32)?;
         part.data_mut().fill(255);
         let shift = Transform::from_translate(-(left + across[0]) as f32, -(top + down[0]) as f32);
-        for (shape, rule) in shapes {
-            let [_, _, right, bottom] = self.whole();
-            match trim::trimmed(shape, right as u32, bottom as u32) {
-                Some(shape) => part.intersect_path(&shape, *rule, true, shift),
-                None => return Some(mask),
+        let [_, _, right, bottom] = self.whole();
+        for (paths, rule) in shapes {
+            let mut shape = Mask::new(part.width(), part.height())?;
+            for path in paths {
+                if let Some(path) = trim::trimmed(path, right as u32, bottom as u32) {
+                    shape.fill_path(&path, *rule, true, shift);
+                }
+            }
+            for (cover, own) in part.data_mut().iter_mut().zip(shape.data()) {
+                // The same as dividing by 255 and rounding.
+                let both = u16::from(*cover) * u16::from(*own) + 128;
+                *cover = ((both + (both >> 8)) >> 8) as u8;
             }
         }
         let [start, end] = across.map(|at| at as usize);
@@ -1038,6 +1060,31 @@ mod tests {
             let far = clip.data().iter().zip(shape.data()).filter(|(a, b)| a.abs_diff(**b) > 1);
             assert_eq!(far.count(), 0, "{path:?}");
         }
+    }
+
+    #[test]
+    fn paths_of_a_clip_that_share_pixels_look_like_drawn_ones() {
+        let rect = |left, right| PathBuilder::from_rect(Rect::from_ltrb(left, 2.0, right, 8.0).unwrap());
+        // Both cover half of the pixels at 5.
+        let paths = vec![rect(1.0, 5.5), rect(5.5, 9.0)];
+        let draw = |is_clip: bool| {
+            let mut target = Pixmap::new(10, 10).unwrap();
+            target.fill(tiny_skia::Color::WHITE);
+            let mut canvas = Canvas::new(target.as_mut(), 1.0, [0.0; 2], Arc::default());
+            let paint = canvas.paint(Color::BLACK, true);
+            if is_clip {
+                canvas.push_clip_paths(paths.clone(), FillRule::Winding);
+                canvas.fill_rect([0.0, 0.0, 10.0, 10.0], &paint);
+            } else {
+                for path in &paths {
+                    canvas.fill_path(path, &paint, FillRule::Winding, Transform::identity());
+                }
+            }
+            target
+        };
+        let (clip, drawn) = (draw(true), draw(false));
+        assert_eq!(clip.data(), drawn.data());
+        assert!((60..=68).contains(&clip.pixel(5, 5).unwrap().red()));
     }
 
     #[test]

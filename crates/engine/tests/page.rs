@@ -878,7 +878,9 @@ fn backgrounds_can_be_cut_to_the_border() {
         };
         let is = |text: &str| page(&format!("color:{text};border:{border};border-color:green"));
         assert_same(&clipped("border-area", "black"), &is("black"));
-        assert_same(&clipped("text border-area", "transparent"), &is("green"));
+        // Letters in a light color are thicker on macOS, but not those that cut.
+        let dark = |page: String| page.replace("green", "darkgreen");
+        assert_same(&dark(clipped("text border-area", "transparent")), &dark(is("green")));
     }
     let mut page =
         styled("color:transparent;border:10px solid #0000;background:border-area linear-gradient(red,red)");
