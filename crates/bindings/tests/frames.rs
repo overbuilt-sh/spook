@@ -1335,6 +1335,38 @@ fn windows_have_what_is_in_them_by_name() {
 }
 
 #[test]
+fn windows_have_elements_by_name_exactly_while_those_are_there() {
+    let mut page = Page::new("<div id=place></div><p id=old></p>", &[]);
+    let script = "const p = document.querySelector('p'), log = [];
+        // The same place in the code asks every time.
+        const look = () => { try { return found === p } catch (error) { return error.name } };
+        const step = change => { change(); log.push(look()) };
+        step(() => {});
+        step(() => p.id = 'found');
+        step(() => place.moveBefore(p, null));
+        step(() => p.remove());
+        step(() => place.append(p));
+        step(() => p.id = 'other');
+        step(() => p.setAttribute('id', 'found'));
+        // Many of them, of which most are gone again, change nothing.
+        step(() => {
+            for (let i = 0; i < 3000; i++) {
+                const other = document.createElement('b');
+                other.id = i % 2 ? 'found' : 'b' + i;
+                place.append(other);
+                other.remove();
+            }
+        });
+        step(() => document.body.innerHTML = '');
+        step(() => document.body.append(p));
+        console.log(log.join())";
+    assert_eq!(
+        page.run(script),
+        "ReferenceError,true,true,ReferenceError,true,ReferenceError,true,true,ReferenceError,true"
+    );
+}
+
+#[test]
 fn windows_stop_going_elsewhere() {
     let markup = "<script>const add = () => { const f = document.createElement('iframe'); f.src = 'child.html';
             document.body.append(f); return f.contentWindow }; onload = () => {
