@@ -142,7 +142,8 @@ pub fn has_behavior(cx: &Cx, node: NodeId) -> bool {
     match element.name.as_str() {
         "a" => element.link().is_some(),
         "area" => element.is_html("area") && element.attr("href").is_some(),
-        "button" | "input" | "label" => element.namespace == spook_dom::Namespace::Html,
+        "input" => element.is_html("input") && element.input_type() != "hidden",
+        "button" | "label" => element.namespace == spook_dom::Namespace::Html,
         "summary" => focus::is_details_summary(&document, node),
         "audio" | "video" => element.attr("controls").is_some(),
         _ => false,

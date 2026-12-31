@@ -2161,8 +2161,9 @@ fn label_pointer_press_tracks_the_live_control_and_stops_on_tab() {
             assert_eq!(run(&mut page, state), "true,true,0.4,1", "{label}");
             run(&mut page, "l.htmlFor='other'");
             assert_eq!(run(&mut page, state), "true,false,1,0.4");
+            // A disabled one shows the press, too, but does nothing.
             run(&mut page, "l.htmlFor='q'; q.disabled=true");
-            assert_eq!(run(&mut page, state), "true,false,1,1");
+            assert_eq!(run(&mut page, state), "true,true,0.4,1");
             run(&mut page, "q.disabled=false");
             assert_eq!(run(&mut page, state), "true,true,0.4,1");
             keys(&mut page, "Tab");

@@ -1789,6 +1789,8 @@ pub const LABEL: Interface = html(
 );
 
 const LABELS: Member = Get("labels", forms::labels);
+const AUTOCOMPLETE: Member =
+    Attr("autocomplete", forms::autocomplete, |cx| super::reflect::set(cx, "autocomplete", Str));
 const FORM_OWNER: Member = Get("form", forms::form);
 const DISABLED: Member = Reflect("disabled", "disabled", Bool);
 const NAME: Member = Reflect("name", "name", Str);
@@ -1799,7 +1801,7 @@ pub const INPUT: Interface = html(
         Reflect("accept", "accept", Str),
         ALIGN,
         Reflect("alt", "alt", Str),
-        Reflect("autocomplete", "autocomplete", Str),
+        AUTOCOMPLETE,
         Reflect("defaultChecked", "checked", Bool),
         Attr(
             "checked",
@@ -1883,7 +1885,7 @@ pub const INPUT: Interface = html(
 pub const TEXT_AREA: Interface = html(
     "HTMLTextAreaElement",
     &[
-        Reflect("autocomplete", "autocomplete", Str),
+        AUTOCOMPLETE,
         Reflect("cols", "cols", Positive(20)),
         Reflect("dirName", "dirname", Str),
         DISABLED,
@@ -1927,7 +1929,7 @@ pub const BUTTON: Interface = html(
 pub const SELECT: Interface = html(
     "HTMLSelectElement",
     &[
-        Reflect("autocomplete", "autocomplete", Str),
+        AUTOCOMPLETE,
         DISABLED,
         FORM_OWNER,
         Reflect("multiple", "multiple", Bool),
@@ -2116,8 +2118,21 @@ macro_rules! gauge {
     };
 }
 
-pub const PROGRESS: Interface = html("HTMLProgressElement", gauge!("value", "max"))
-    .mixins(&[&[Get("position", |cx| Ok(gauge(cx, "position")?.into()))]]);
+pub const PROGRESS: Interface = html("HTMLProgressElement", gauge!("value")).mixins(&[&[
+    Attr("max", |cx| Ok(gauge(cx, "max")?.into()), set_progress_max),
+    Get("position", |cx| Ok(gauge(cx, "position")?.into())),
+]]);
+
+/// Only takes positive numbers.
+fn set_progress_max(cx: &mut Cx) -> JsResult {
+    let (node, max) = (cx.this_node()?, cx.double(0)?);
+    if max > 0.0 {
+        let text = cx.text(max.into())?;
+        mutation::set_attr(cx, node, "max", &text);
+    }
+    Ok(Value::Undefined)
+}
+
 pub const METER: Interface =
     html("HTMLMeterElement", gauge!("value", "min", "max", "low", "high", "optimum"));
 

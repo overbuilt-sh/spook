@@ -28,13 +28,25 @@ pub fn labeled(document: &Document, label: NodeId) -> Option<NodeId> {
     }
 }
 
-/// A press on a label or its text also presses the associated control.
+/// Whether a control can be required: <https://html.spec.whatwg.org/multipage/input.html#do-not-apply>
+pub fn can_be_required(element: &Element) -> bool {
+    match element.name.as_str() {
+        "input" => !matches!(
+            element.input_type(),
+            "hidden" | "range" | "color" | "submit" | "image" | "reset" | "button"
+        ),
+        name => matches!(name, "select" | "textarea"),
+    }
+}
+
+/// A press on a label or its text also presses the associated control, even
+/// if that is disabled.
 /// An interactive child such as a link has its own activation behavior.
 pub fn pressed_control(document: &Document, target: NodeId) -> Option<NodeId> {
     for id in document.flat_ancestors(target) {
         let Some(element) = document.element(id) else { continue };
         if element.is_html("label") {
-            return labeled(document, id).filter(|&n| !document.is_disabled(n));
+            return labeled(document, id);
         }
         if is_labelable(element) || element.is_html("summary") {
             return Some(id);

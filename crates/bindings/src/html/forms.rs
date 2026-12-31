@@ -129,6 +129,125 @@ pub(super) fn labels_for(cx: &mut Cx, node: NodeId) -> JsResult {
     })
 }
 
+/// What `autocomplete` says a control is for, or nothing if it makes no sense:
+/// <https://html.spec.whatwg.org/multipage/form-control-infrastructure.html#autofill-processing-model>
+pub fn autocomplete(cx: &mut Cx) -> JsResult {
+    let node = cx.this_node()?;
+    let words = {
+        let document = cx.world.document.borrow();
+        let is_hidden =
+            document.element(node).is_some_and(|e| e.is_html("input") && e.input_type() == "hidden");
+        let value = document.element(node).and_then(|element| element.attr("autocomplete"));
+        value.and_then(|value| autofill_words(&value.to_ascii_lowercase(), is_hidden))
+    };
+    cx.new_string(&words.unwrap_or_default())
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Autofill {
+    Switch,
+    Normal,
+    Contact,
+    Credential,
+}
+
+impl Autofill {
+    fn of(word: &str) -> Option<Self> {
+        Some(match word {
+            "on" | "off" => Self::Switch,
+            "name"
+            | "honorific-prefix"
+            | "given-name"
+            | "additional-name"
+            | "family-name"
+            | "honorific-suffix"
+            | "nickname"
+            | "organization-title"
+            | "username"
+            | "new-password"
+            | "current-password"
+            | "one-time-code"
+            | "organization"
+            | "street-address"
+            | "address-line1"
+            | "address-line2"
+            | "address-line3"
+            | "address-level4"
+            | "address-level3"
+            | "address-level2"
+            | "address-level1"
+            | "country"
+            | "country-name"
+            | "postal-code"
+            | "cc-name"
+            | "cc-given-name"
+            | "cc-additional-name"
+            | "cc-family-name"
+            | "cc-number"
+            | "cc-exp"
+            | "cc-exp-month"
+            | "cc-exp-year"
+            | "cc-csc"
+            | "cc-type"
+            | "transaction-currency"
+            | "transaction-amount"
+            | "language"
+            | "bday"
+            | "bday-day"
+            | "bday-month"
+            | "bday-year"
+            | "sex"
+            | "url"
+            | "photo" => Self::Normal,
+            "tel" | "tel-country-code" | "tel-national" | "tel-area-code" | "tel-local"
+            | "tel-local-prefix" | "tel-local-suffix" | "tel-extension" | "email" | "impp" => Self::Contact,
+            "webauthn" => Self::Credential,
+            _ => return None,
+        })
+    }
+
+    fn most_words(self) -> usize {
+        match self {
+            Self::Switch => 1,
+            Self::Normal => 3,
+            Self::Contact => 4,
+            Self::Credential => 5,
+        }
+    }
+}
+
+fn autofill_words(value: &str, is_hidden: bool) -> Option<String> {
+    let words: Vec<&str> = value.split_ascii_whitespace().collect();
+    let (&last, mut before) = words.split_last()?;
+    let mut kind = Autofill::of(last)?;
+    if words.len() > kind.most_words() || kind == Autofill::Switch && is_hidden {
+        return None;
+    }
+    if kind == Autofill::Credential
+        && let Some((field, rest)) = before.split_last()
+    {
+        kind = Autofill::of(field).filter(|k| matches!(k, Autofill::Normal | Autofill::Contact))?;
+        if before.len() > kind.most_words() {
+            return None;
+        }
+        before = rest;
+    }
+    if kind == Autofill::Contact
+        && let Some((&("home" | "work" | "mobile" | "fax" | "pager"), rest)) = before.split_last()
+    {
+        before = rest;
+    }
+    if let Some((&("shipping" | "billing"), rest)) = before.split_last() {
+        before = rest;
+    }
+    let is_known = match before {
+        [] => true,
+        [section] => section.starts_with("section-"),
+        _ => false,
+    };
+    is_known.then(|| words.join(" "))
+}
+
 // Submitting.
 
 /// `button.type`
@@ -2007,7 +2126,8 @@ fn native_flaws(document: &Document, node: NodeId) -> Vec<Flaw> {
             !document.is_disabled(node) && !(element.is_text_control() && element.attr("readonly").is_some());
         let is_missing = match kind {
             "checkbox" => is_required && !element.is_checked(),
-            "radio" if element.is_checked() => false,
+            // Those without a name are in no group that could miss one.
+            "radio" if element.is_checked() || element.attr("name").is_none_or(str::is_empty) => false,
             "radio" => {
                 let group = radio_group(document, node);
                 let mut others = group.iter().filter_map(|id| document.element(*id));
