@@ -39,6 +39,7 @@ use crate::values::svg::{SvgColor, SvgProperty, SvgStyle, SvgValue};
 use crate::values::text::{TabSize, TextIndent};
 use crate::values::timeline;
 use crate::values::transform::{OffsetPosition, Origins, Transform, TransformStyle};
+use crate::values::typed::{Measure, Needs};
 use crate::values::writing::Orientation;
 use crate::values::{
     AspectRatio, BorderStyle, Clear, ClipMargin, Color, Declaration, Display, FlexStyle, Float, FontFamily,
@@ -1243,6 +1244,30 @@ impl ComputedStyle {
         };
         let own = custom::compute(&ground, facts, overlay);
         (style.custom, style.copies_parent) = (own.custom, own.copies_parent);
+        // The style that units are relative to in the height of lines, and in
+        // most other properties. It is only for functions that have them.
+        let stages: [OnceCell<Box<Self>>; 2] = Default::default();
+        let compute: custom::Compute = &|property, sides, syntax, value| {
+            let is_line = property == Longhand::LineHeight;
+            let make = || {
+                let is_wanted = |d: &&&Declaration| match d.property {
+                    Longhand::Custom => true,
+                    Longhand::LineHeight => !is_line,
+                    property => custom::is_in_stage(property),
+                };
+                let some: Vec<_> = ground.declarations.iter().filter(is_wanted).copied().collect();
+                Box::new((ground.style)(&some))
+            };
+            let needs = Needs::of(value);
+            let is_relative =
+                needs.font || needs.line || ground.is_root && (needs.root_font || needs.root_line);
+            let style = match is_relative && !custom::is_in_stage(property) {
+                true => stages[usize::from(is_line)].get_or_init(make),
+                false => ground.parent,
+            };
+            syntax.compute(value, &Measure { length: &|length| (ground.length)(style, length), sides })
+        };
+        let compute = Some(compute);
         // Colors depend on this. What the page says stays, whichever value wins.
         let page = given.iter().find_map(|d| match &d.value {
             Value::ColorScheme(scheme) if root.is_none() && scheme.is_of_page() => Some(scheme.clone()),
@@ -1254,7 +1279,7 @@ impl ComputedStyle {
             match &substitutions
                 .resolve(
                     winner,
-                    &custom::Known { custom: &style.custom, parent: Some(outer), facts },
+                    &custom::Known { custom: &style.custom, parent: Some(outer), facts, compute },
                     Sides::default(),
                 )
                 .value
@@ -1271,7 +1296,7 @@ impl ComputedStyle {
         if let Some(winner) = declarations.iter().rev().find(|d| d.property == Longhand::Zoom) {
             let resolved = substitutions.resolve(
                 winner,
-                &custom::Known { custom: &style.custom, parent: Some(outer), facts },
+                &custom::Known { custom: &style.custom, parent: Some(outer), facts, compute },
                 Sides::default(),
             );
             let signed;
@@ -1340,7 +1365,7 @@ impl ComputedStyle {
         let substituted: Vec<_>;
         if declarations.iter().any(|d| matches!(d.value, Value::Unparsed(_))) {
             let custom = style.custom.clone();
-            let known = custom::Known { custom: &custom, parent: Some(outer), facts };
+            let known = custom::Known { custom: &custom, parent: Some(outer), facts, compute };
             let is_invalid =
                 |d: &Declaration| matches!(d.value, Value::Unparsed(_)) && own.invalid.contains(&d.property);
             let settle = |style: &mut Self, property: Longhand, sides: Sides| {

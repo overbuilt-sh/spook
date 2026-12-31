@@ -1,5 +1,6 @@
 mod condition;
 pub(crate) mod container;
+pub(crate) mod function;
 mod import;
 mod media;
 mod parser;
@@ -10,8 +11,8 @@ pub use container::{Container, ContainerQueries};
 pub use import::{Import, imports};
 pub use media::MediaQueryList;
 pub(crate) use parser::{
-    CounterStyleRule, FontFaceRule, FontFeatureValuesRule, FontPaletteRule, KeyframesRule, PageDeclarations,
-    PageRule, PositionTryRule, PropertyRule, resolve_addresses,
+    CounterStyleRule, FontFaceRule, FontFeatureValuesRule, FontPaletteRule, FunctionRule, KeyframesRule,
+    PageDeclarations, PageRule, PositionTryRule, PropertyRule, resolve_addresses,
 };
 pub use parser::{
     Stylesheet, parse_counter_styles, parse_declarations, parse_font_face, parse_stylesheet,

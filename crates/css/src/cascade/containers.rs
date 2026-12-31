@@ -234,8 +234,8 @@ impl Found<'_> {
             place: if typed { Some(&place) } else { None },
             ..Facts::default()
         };
-        let mut known = Known { custom: &self.style.custom, parent: None, facts };
-        Some(substitute(property, value, &mut known)?.0)
+        let known = Known { custom: &self.style.custom, parent: None, facts, compute: None };
+        Some(substitute(property, value, &mut known.working())?.0)
     }
 }
 

@@ -283,7 +283,7 @@ impl Syntax {
 }
 
 impl Component {
-    fn parse(cursor: &mut Cursor) -> Option<Self> {
+    pub fn parse(cursor: &mut Cursor) -> Option<Self> {
         let kind = match cursor.next()? {
             Token::Delim('<') => {
                 let Token::Ident(name) = cursor.next()? else { return None };

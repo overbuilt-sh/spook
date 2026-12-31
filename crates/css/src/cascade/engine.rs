@@ -1,8 +1,10 @@
 mod blocks;
+mod calls;
 mod view_transition;
 pub use view_transition::{ViewBox, ViewGroup};
 
 use self::blocks::{Block, Forms, News, Shadow};
+use self::calls::OwnCalls;
 use super::custom::{CustomProperties, Substitutions};
 use super::hints::hints;
 use super::{ComputedStyle, FontUnits, StyleInput, StyleMap, Styles};
@@ -24,8 +26,8 @@ use crate::selectors::{
     matches_states,
 };
 use crate::syntax::{
-    ContainerQueries, CounterStyleRule, FontFaceRule, FontFeatureValuesRule, FontPaletteRule, KeyframesRule,
-    MediaQueryList, PageRule, PositionTryRule, PropertyRule, Stylesheet, parse_declarations,
+    ContainerQueries, CounterStyleRule, FontFaceRule, FontFeatureValuesRule, FontPaletteRule, FunctionRule,
+    KeyframesRule, MediaQueryList, PageRule, PositionTryRule, PropertyRule, Stylesheet, parse_declarations,
     parse_stylesheet,
 };
 use crate::values::anchor::{AnchorPart, Depths};
@@ -229,6 +231,7 @@ pub struct StyleEngine {
     /// With the shadow root whose style sheet has them, if any.
     keyframes: Vec<(Option<NodeId>, KeyframesRule)>,
     position_tries: Vec<(Option<NodeId>, PositionTryRule)>,
+    functions: Vec<(Option<NodeId>, FunctionRule)>,
     /// How many rules no longer apply.
     dead: usize,
     /// Tells it from other engines.
@@ -431,6 +434,7 @@ impl StyleEngine {
             pages: Vec::new(),
             keyframes: Vec::new(),
             position_tries: Vec::new(),
+            functions: Vec::new(),
             dead: 0,
             id: COUNT.fetch_add(1, Ordering::Relaxed),
             version: 0,
@@ -992,14 +996,17 @@ impl StyleEngine {
                 }
                 hasher.finish()
             };
+            let mut declarations = cascade(matched);
+            let lookup = Lookup { context, styles, node: id, own };
+            let calls = OwnCalls { engine: self, lookup, matched, asks: &asks };
             let facts = OwnFacts {
                 attribute: Some(&attribute),
                 place: Some(&place),
                 viewport: None,
                 chance: Some(&chance),
                 asks_parent: Some(&asks_parent),
+                calls: Some(&calls),
             };
-            let mut declarations = cascade(matched);
             if is_in_svg {
                 declarations.retain(|d| d.property != Longhand::Zoom);
             }
@@ -1007,7 +1014,7 @@ impl StyleEngine {
             let keys = Cell::new(&matched[..]);
             let units_of = || {
                 asks.set(true);
-                Lookup { context, styles, node: id, own }.units()
+                lookup.units()
             };
             let style = |declarations: &[&Declaration], overlay: Option<&Overlay>| {
                 let cascaded =
@@ -1422,12 +1429,9 @@ impl StyleEngine {
             return ([None; 2], [false; 2], HighlightDecoration::default());
         }
         let root = Some(root.unwrap_or(style));
-        let cascaded = Cascaded {
-            declarations: &declarations,
-            keys: &matched,
-            containers: None,
-            facts: OwnFacts::default(),
-        };
+        let calls = OwnCalls { engine: self, lookup, matched: &matched, asks: &Cell::new(false) };
+        let facts = OwnFacts { calls: Some(&calls), ..OwnFacts::default() };
+        let cascaded = Cascaded { declarations: &declarations, keys: &matched, containers: None, facts };
         let own = ComputedStyle::compute(cascaded, style, root, viewport, substitutions, units, None);
         let ink = if has_fill {
             use crate::svg::{SvgColor, SvgValue};
