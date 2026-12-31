@@ -75,7 +75,7 @@ pub fn opacity(picture: &FlowPicture, pictures: Pictures, fonts: &Fonts) -> Opti
     if let image::Image::Url(address) = image.shown()
         && let Some(bitmap) = shared(Picture::Address(address))?.still()
     {
-        return Some(sampled(&bitmap.pixels(), picture).into());
+        return Some(sampled(&bitmap.pixels(), bitmap.natural_size(), picture).into());
     }
     let whole = LengthPercentage::Percent(100.0);
     let style = BackgroundStyle {
@@ -100,15 +100,19 @@ pub fn opacity(picture: &FlowPicture, pictures: Pictures, fonts: &Fonts) -> Opti
 
 /// The same for one with pixels. Its edges do not get blurred if it is drawn
 /// larger, as text would stay away from that.
-fn sampled((across, down, pixels): &(u32, u32, Vec<u8>), picture: &FlowPicture) -> Opacity {
+fn sampled(
+    (across, down, pixels): &(u32, u32, Vec<u8>),
+    natural: [f32; 2],
+    picture: &FlowPicture,
+) -> Opacity {
     let FlowPicture { size, place, fills, .. } = picture;
     let [width, height] = size.map(|side| side.ceil().max(1.0) as usize);
-    let natural = [*across as f32, *down as f32];
+    let sides = [*across as f32, *down as f32];
     let shown = if *fills { [place.width, place.height] } else { natural };
     // Which pixel of the picture is at a place, on one axis.
     let source = |at: usize, axis: usize, start: f32| {
         let share = (at as f32 + 0.5 - start) / shown[axis];
-        (0.0..1.0).contains(&share).then_some((share * natural[axis]) as usize)
+        (0.0..1.0).contains(&share).then_some((share * sides[axis]) as usize)
     };
     let columns: Vec<Option<usize>> = (0..width).map(|x| source(x, 0, place.x)).collect();
     let mut alphas = Vec::with_capacity(width * height);

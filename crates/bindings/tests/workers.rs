@@ -91,6 +91,29 @@ fn errors_reach_the_page() {
 }
 
 #[test]
+fn errors_come_after_messages_and_to_the_window_of_the_worker() {
+    let busy = "for (const end = performance.now() + 200; performance.now() < end;);";
+    let worker = "inside(() => { postMessage('first'); throw new Error('bad') })";
+    // Both are there once the page has time for them.
+    let source = format!(
+        "const w = {worker}; w.onmessage = e => console.log(e.data);
+         w.onerror = e => {{ console.log(e.message); e.preventDefault() }}; {busy}"
+    );
+    assert_eq!(run(&source), "first\nUncaught Error: bad");
+    let source = "onerror = () => { console.log('outside'); return true };
+         const f = document.body.appendChild(document.createElement('iframe')), own = f.contentWindow;
+         own.onerror = message => { console.log('frame', message); return true };
+         new own.Worker(URL.createObjectURL(new Blob([\"throw new Error('bad')\"])))";
+    assert_eq!(run(source), "frame Uncaught Error: bad");
+    // Nobody hears of one that was terminated.
+    let source = format!(
+        "const w = {worker}; w.onerror = () => console.log('late');
+         w.onmessage = e => {{ console.log(e.data); w.terminate() }}; {busy}"
+    );
+    assert_eq!(run(&source), "first");
+}
+
+#[test]
 fn busy_workers_can_be_ended() {
     let source = "const w = inside(() => { postMessage('up'); for (;;); });
         w.onmessage = e => { console.log(e.data); w.terminate(); w.postMessage(1); console.log('over') }";
@@ -206,6 +229,22 @@ fn broadcasts_reach_all_threads() {
     assert_eq!(lines.remove(0), "InvalidStateError");
     assert_eq!(lines[0], "other hello https://example.org");
     assert!(lines.contains(&"own back hello"), "{log}");
+}
+
+#[test]
+fn nobody_hears_broadcasts_of_those_who_are_gone() {
+    let source = "const channel = new BroadcastChannel('c'), f = document.createElement('iframe');
+        channel.onmessage = e => console.log(e.data);
+        document.body.append(f);
+        const Inner = f.contentWindow.BroadcastChannel, before = new Inner('c');
+        before.postMessage('there');
+        f.remove();
+        const after = new Inner('c');
+        before.postMessage('removed'); after.postMessage('removed');
+        inside(() => { const c = new BroadcastChannel('c'); c.postMessage('works'); close();
+            c.postMessage('closing'); new BroadcastChannel('c').postMessage('closing'); postMessage(0) })
+            .onmessage = () => setTimeout(() => console.log('end'), 50)";
+    assert_eq!(run(source), "there\nworks\nend");
 }
 
 #[test]

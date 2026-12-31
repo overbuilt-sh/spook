@@ -113,6 +113,7 @@ pub fn to_request(cx: &Cx, state: &RequestState) -> Request {
     let document = cx.window().document.get();
     let client = cx.world.info(document).client();
     let mut request = Request::get(state.url.clone(), client);
+    request.blob.clone_from(&state.blob);
     request.method.clone_from(&state.method);
     request.headers = headers::list(cx, state.headers);
     request.mode = state.mode;

@@ -171,6 +171,46 @@ fn uploads_wait_for_the_whole_stream() {
     assert_eq!(bodies.last().unwrap().as_deref(), Some(&b"ABC"[..]));
 }
 
+#[test]
+fn streams_move_elsewhere() {
+    let worker = "onmessage = async ({ data: { from, to, both } }) => {
+        const w = both.writable.getWriter(), r = both.readable.getReader();
+        w.write(1); w.close();
+        const first = (await r.read()).value;
+        await from.pipeThrough(new TransformStream({ transform(v, c) { c.enqueue(v + first) } })).pipeTo(to);
+    }";
+    let mut page = Page::new("<!doctype html><body>", &[("w.js", worker)]);
+    // All three kinds at once, and to a worker.
+    let log = page.run(
+        "const from = new ReadableStream({ start(c) { c.enqueue('a'); c.enqueue('b'); c.close() } });
+         const to = new WritableStream({ write(v) { console.log(v) }, close() { console.log('end') } });
+         const both = new TransformStream({ transform(v, c) { c.enqueue(v * 5) } });
+         new Worker('w.js').postMessage({ from, to, both }, [from, to, both]);
+         console.log([from.locked, to.locked, both.readable.locked, both.writable.locked].join())",
+    );
+    assert_eq!(log, "true,true,true,true\na5\nb5\nend");
+    let move_ = "const move = (...all) => structuredClone(all, { transfer: all });";
+    let run = |page: &mut Page, source: &str| page.run(&format!("(async () => {{ {move_} {source} }})()"));
+    // The other side only asks for what is read, and says when that is over.
+    let source = "let n = 0;
+        const [s] = move(new ReadableStream({ pull(c) { c.enqueue(n++) }, cancel(r) { console.log(r, n) } }));
+        const r = s.getReader(); console.log((await r.read()).value); await r.cancel('enough')";
+    assert!(run(&mut page, source).starts_with("0\nenough "));
+    let source = "const [s] = move(new ReadableStream({ start(c) { c.error(new RangeError('bad')) } }));
+        await s.getReader().read().catch(e => console.log(String(e)))";
+    assert_eq!(run(&mut page, source), "RangeError: bad");
+    // Neither goes on after a chunk that cannot be copied.
+    let source = "const [s] = move(new WritableStream({ abort(e) { console.log('abort', e.name) } }));
+        const w = s.getWriter(); await w.write(() => {}).catch(e => console.log('write', e.name))";
+    assert_eq!(run(&mut page, source), "write DataCloneError\nabort DataCloneError");
+    // What is locked stays, also if it is only since another part moved.
+    let source = "const t = new TransformStream(), l = new TransformStream(), r = l.readable.getReader();
+        for (const f of [() => move(t, t.readable), () => move(l), () => structuredClone(new ReadableStream())])
+            try { f(); console.log('moved') } catch (e) { console.log(e.name) }
+        console.log(l.writable.locked)";
+    assert_eq!(run(&mut page, source), "DataCloneError\nDataCloneError\nDataCloneError\nfalse");
+}
+
 /// Nothing that a page does may break more than the page.
 #[test]
 fn hostile_pages_do_no_harm() {

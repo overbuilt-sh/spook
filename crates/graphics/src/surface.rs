@@ -6,6 +6,8 @@ use crate::rasterizer::path;
 use crate::shadow::{blurred, soften};
 use crate::trim::{stroked, trimmed};
 use crate::{LineCap, LineJoin};
+use image::ExtendedColorType;
+use image::codecs::jpeg::JpegEncoder;
 use spook_css::Color;
 use spook_css::color_space::Space;
 use spook_text::OutlineCommand;
@@ -610,6 +612,22 @@ impl Surface {
         if let Some(tag) = gamut::png_tag(self.space) {
             file.splice(HEADER..HEADER, tag);
         }
+        Some(file)
+    }
+
+    /// A JPEG file, with a quality from 0 to 1. What is transparent gets darker,
+    /// as if it was on black.
+    pub fn to_jpeg(&self, quality: f64) -> Option<Vec<u8>> {
+        // Without a profile, others take the colors for sRGB.
+        let pixels = self.picture()?.in_space(Space::Srgb).pixels;
+        // The colors have their alpha in them already.
+        let colors: Vec<u8> =
+            pixels.data().as_chunks::<4>().0.iter().flat_map(|p| [p[0], p[1], p[2]]).collect();
+        let mut file = Vec::new();
+        let quality = (quality * 100.0).round().clamp(1.0, 100.0) as u8;
+        JpegEncoder::new_with_quality(&mut file, quality)
+            .encode(&colors, pixels.width(), pixels.height(), ExtendedColorType::Rgb8)
+            .ok()?;
         Some(file)
     }
 }

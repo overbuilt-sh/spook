@@ -9,8 +9,8 @@ use crate::post::Post;
 use crate::streams::readable;
 use crate::webidl::Member::{Async, Get, Method};
 use crate::webidl::{Cx, Interface, State, interface};
-use spook_js::JsResult;
-use spook_net::MimeType;
+use spook_js::{JsResult, ObjectId};
+use spook_net::{KeptBlob, MimeType};
 use std::collections::HashMap;
 use std::ops::Range;
 use std::sync::{Arc, Mutex, PoisonError, Weak};
@@ -36,27 +36,52 @@ pub fn clean_type(kind: &str) -> String {
     if kind.bytes().all(|b| (0x20..=0x7E).contains(&b)) { kind.to_ascii_lowercase() } else { String::new() }
 }
 
-/// What `new Blob(parts, options)` is made of.
-fn from_parts(cx: &mut Cx, options: usize) -> JsResult<Blob> {
-    let mut bytes = Vec::new();
-    let options = cx.dict(options)?;
-    let native = cx.member_string(options, "endings")?.is_some_and(|e| e == "native");
-    let kind = cx.member_string(options, "type")?.unwrap_or_default();
-    if cx.has(0) {
-        let parts = cx.arg(0);
-        if !parts.is_object() {
-            return cx.type_error("The parts are not a list");
+/// Something that a blob is made of.
+enum Part {
+    Blob(Arc<[u8]>),
+    Bytes(Vec<u8>),
+    Text(String),
+}
+
+/// The first argument of `new Blob(parts, options)`. Each part is read before
+/// the list is asked for the next one.
+fn parts(cx: &mut Cx) -> JsResult<Vec<Part>> {
+    if !cx.has(0) {
+        return Ok(Vec::new());
+    }
+    let (list, world) = (cx.arg(0), cx.world.clone());
+    if !list.is_object() {
+        return cx.type_error("The parts are not a list");
+    }
+    cx.vm.convert_sequence(list, |vm, part| {
+        let mut cx = Cx::new(vm, &world);
+        if let Some(blob) = cx.state_of::<Blob>(part) {
+            return Ok(Part::Blob(blob.bytes.clone()));
         }
-        for part in cx.vm.values_of(parts)? {
-            if let Some(blob) = cx.state_of::<Blob>(part) {
-                bytes.extend(blob.bytes.iter());
-            } else if let Some(buffer) = cx.vm.buffer_source_bytes(part) {
-                bytes.extend(buffer);
-            } else {
-                let text = cx.text(part)?;
-                let text = if native { text.replace("\r\n", "\n").replace('\r', "\n") } else { text };
-                bytes.extend(text.into_bytes());
+        Ok(match cx.vm.buffer_source_bytes(part) {
+            Some(bytes) => Part::Bytes(bytes),
+            None => Part::Text(cx.text(part)?),
+        })
+    })
+}
+
+/// Puts the parts together in the way that the options say.
+fn joined(cx: &mut Cx, parts: Vec<Part>, options: Option<ObjectId>) -> JsResult<Blob> {
+    let native = match cx.member_string(options, "endings")?.as_deref() {
+        None | Some("transparent") => false,
+        Some("native") => true,
+        Some(_) => return cx.type_error("The endings are neither 'transparent' nor 'native'"),
+    };
+    let kind = cx.member_string(options, "type")?.unwrap_or_default();
+    let mut bytes = Vec::new();
+    for part in parts {
+        match part {
+            Part::Blob(part) => bytes.extend_from_slice(&part),
+            Part::Bytes(part) => bytes.extend(part),
+            Part::Text(text) if native => {
+                bytes.extend(text.replace("\r\n", "\n").replace('\r', "\n").into_bytes());
             }
+            Part::Text(text) => bytes.extend(text.into_bytes()),
         }
     }
     Ok(Blob { bytes: bytes.into(), kind: clean_type(&kind), ..Blob::default() })
@@ -65,7 +90,9 @@ fn from_parts(cx: &mut Cx, options: usize) -> JsResult<Blob> {
 pub const BLOB: Interface = interface("Blob")
     .everywhere()
     .constructor(0, |cx| {
-        let blob = from_parts(cx, 1)?;
+        let parts = parts(cx)?;
+        let options = cx.dict(1)?;
+        let blob = joined(cx, parts, options)?;
         cx.construct(blob)
     })
     .members(&[
@@ -81,7 +108,8 @@ pub const BLOB: Interface = interface("Blob")
             for (index, end) in ends.iter_mut().enumerate() {
                 if cx.has(index) {
                     let given = cx.vm.to_number(cx.arg(index))?;
-                    let given = if given.is_nan() { 0.0 } else { given.trunc() };
+                    // Half of a byte goes to the even one next to it.
+                    let given = if given.is_nan() { 0.0 } else { given.round_ties_even() };
                     *end = if given < 0.0 { (length + given).max(0.0) } else { given.min(length) };
                 }
             }
@@ -121,8 +149,10 @@ pub const FILE: Interface = interface("File")
     .everywhere()
     .extends("Blob")
     .constructor(2, |cx| {
-        let (blob, name) = (from_parts(cx, 2)?, cx.string(1)?);
+        let (parts, name) = (parts(cx)?, cx.string(1)?);
         let options = cx.dict(2)?;
+        // What it has of every blob comes first.
+        let blob = joined(cx, parts, options)?;
         let modified = match cx.member(options, "lastModified")? {
             Some(time) => cx.vm.to_number(time)?.trunc(),
             None => modified_now(),
@@ -202,6 +232,19 @@ impl Blobs {
         self.known().get(address.as_str()).map(|entry| entry.policies.clone())
     }
 
+    /// What is at an address now, for a request that may only be sent once the
+    /// address is taken back.
+    pub fn keep(&self, address: &url::Url, owner: &Owner) -> Option<KeptBlob> {
+        if address.scheme() != "blob" {
+            return None;
+        }
+        let mut address = address.clone();
+        address.set_fragment(None);
+        let known = self.known();
+        let entry = known.get(address.as_str()).filter(|entry| entry.owner == *owner)?;
+        Some(KeptBlob { bytes: entry.blob.bytes.clone(), kind: entry.blob.kind.clone() })
+    }
+
     /// Only those who made an address may take it back.
     pub fn remove(&self, address: &str, owner: &Owner) {
         let mut known = self.known();
@@ -214,9 +257,13 @@ impl Blobs {
         let mut address = request.url.clone();
         address.set_fragment(None);
         let known = self.known();
-        let blob = known.get(address.as_str()).filter(|_| request.method == "GET");
-        let Entry { blob, .. } = blob.ok_or_else(|| "there is no such blob".to_owned())?;
-        let (size, wanted) = (blob.bytes.len(), headers::get(&request.headers, "range"));
+        let found = match &request.blob {
+            Some(KeptBlob { bytes, kind }) => Some((bytes, kind)),
+            None => known.get(address.as_str()).map(|entry| (&entry.blob.bytes, &entry.blob.kind)),
+        };
+        let found = found.filter(|_| request.method == "GET");
+        let (bytes, kind) = found.ok_or_else(|| "there is no such blob".to_owned())?;
+        let (size, wanted) = (bytes.len(), headers::get(&request.headers, "range"));
         if request.destination == Destination::Track && size > spook_html::webvtt::MAX_FILE_BYTES {
             return Err("the text track is too large".to_owned());
         }
@@ -225,8 +272,8 @@ impl Blobs {
             None => 0..size,
         };
         let mut headers = vec![("Content-Length".to_owned(), range.len().to_string())];
-        let is_known = MimeType::parse(&blob.kind).is_some();
-        let kind = if is_known { blob.kind.clone() } else { String::new() };
+        let is_known = MimeType::parse(kind).is_some();
+        let kind = if is_known { kind.clone() } else { String::new() };
         headers.push(("Content-Type".to_owned(), kind));
         let (mut status, mut status_text) = (200, "OK");
         if wanted.is_some() {
@@ -236,9 +283,9 @@ impl Blobs {
         }
         // A request for a byte range should not keep the entire blob alive.
         let (body, shared) = if request.destination == Destination::Track && wanted.is_none() {
-            (Vec::new(), Some(blob.bytes.clone()))
+            (Vec::new(), Some(bytes.clone()))
         } else {
-            (blob.bytes[range].to_vec(), None)
+            (bytes[range].to_vec(), None)
         };
         let response = Response {
             before: Vec::new(),

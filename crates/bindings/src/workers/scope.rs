@@ -1,11 +1,12 @@
 //! The inside of a worker: its thread, and what its scripts see as `self`.
 
 use super::host::Host;
-use super::{Plan, read};
+use super::{Plan, Worker, read};
 use crate::dom::events;
 use crate::embedder::{Credentials, Destination, Policies, Request};
 use crate::html::error::{self, Report};
 use crate::html::messaging::{self, End, Port};
+use crate::html::permission_status::Permits;
 use crate::html::trusted_types::{self, Kind};
 use crate::html::{navigator, policy, timers};
 use crate::post::{Commons, Post, Rest};
@@ -38,6 +39,10 @@ pub struct Inside {
     /// Who started it, and what that allows itself.
     pub creator: Url,
     pub creator_policies: Arc<Policies>,
+    /// What the user lets who started it do.
+    pub permits: Cell<Permits>,
+    /// Whether it is of no origin that the user could have said anything about.
+    is_opaque: bool,
     /// The port to who started it, unless it is shared.
     port: Option<Rc<Port>>,
     /// Whether its module was asked for.
@@ -58,6 +63,10 @@ impl Inside {
             return Destination::ServiceWorker;
         }
         super::destination(self.is_shared)
+    }
+
+    pub fn set_permits(&self, permits: Permits) {
+        self.permits.set(if self.is_opaque { Permits::NONE } else { permits });
     }
 }
 
@@ -161,6 +170,7 @@ fn open(vm: &mut Vm, world: &Rc<World>, plan: Plan, is_module: bool) {
         is_secure,
         is_isolated,
         is_keyed,
+        permits,
         end,
         parent,
         credentials,
@@ -170,6 +180,7 @@ fn open(vm: &mut Vm, world: &Rc<World>, plan: Plan, is_module: bool) {
     let (creator, creator_policies, policies) = (plan.creator, plan.creator_policies, plan.policies);
     vm.task(|vm| {
         let mut cx = Cx::new(vm, world);
+        let is_opaque = !origin.is_tuple();
         let standing = window::Standing { origin, is_secure, is_isolated, is_keyed, reserved: plan.reserved };
         let window = window::open_for_worker(&mut cx, name, url, client, policies, standing);
         if world.is_worklet() {
@@ -187,6 +198,8 @@ fn open(vm: &mut Vm, world: &Rc<World>, plan: Plan, is_module: bool) {
             address,
             creator,
             creator_policies,
+            permits: Cell::new(if is_opaque { Permits::NONE } else { permits }),
+            is_opaque,
             port,
             has_asked: Cell::new(false),
             is_ready: Cell::new(false),
@@ -286,11 +299,13 @@ pub fn connect(cx: &mut Cx, end: End) {
 pub fn report_outside(world: &World, report: Report) {
     let Some(inside) = world.inside().filter(|inside| !inside.is_shared) else { return };
     let post = world.post.clone();
-    inside.parent.send(move |world, vm| {
-        world.task(vm, |cx| {
-            let Some(window) = cx.world.worker_window(&post) else { return };
-            for object in cx.world.worker_objects(&post) {
-                cx.in_realm(window.realm, |cx| error::report_from_worker(cx, object, &report));
+    inside.parent.send(move |world, _| {
+        let Some((window, object)) = world.worker_place(&post) else { return };
+        // After the messages that the worker sent before.
+        world.queue_for(Some(&window), vec![object.into()], move |cx, values| {
+            // Nothing comes from a worker that was terminated since.
+            if cx.state_of::<Worker>(values[0]).is_some_and(|worker| worker.port.is_open()) {
+                error::report_from_worker(cx, object, &report);
             }
         });
     });

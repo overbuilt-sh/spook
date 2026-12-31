@@ -592,7 +592,10 @@ fn pages_can_stop_what_they_load_but_not_what_the_user_asked_for() {
         html(path, "")
     });
     let mut page = at(site.join("/start").unwrap());
-    let go = "navigation.navigate('/slow').committed.catch(e => log.push(e.name)); 0";
+    // The promises never settle, as the standard says for other documents.
+    page.evaluate("navigation.onnavigateerror = e => log.push(e.error.name); 0").unwrap();
+    let go = "Object.values(navigation.navigate('/slow')).forEach(p =>
+        p.then(() => log.push('there'), () => log.push('rejected'))); 0";
     page.evaluate(&format!("{go}; window.stop()")).unwrap();
     page.run_until(Duration::from_millis(400), &mut |_| false);
     assert_eq!(page.evaluate("log.join() + document.title").unwrap(), "AbortError/start");

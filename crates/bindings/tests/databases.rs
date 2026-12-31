@@ -90,6 +90,24 @@ fn versions_change_while_nobody_else_is_there() {
 }
 
 #[test]
+fn requests_wait_for_each_other_in_turn() {
+    let output = log("const said = [], first = await open(1);
+        const wait = (token, request) => new Promise(resolve => {
+            request.onblocked = () => said.push(token + ' blocked');
+            request.onsuccess = () => { said.push(token + ' done'); resolve();
+                const db = request.result; if (!db) return;
+                db.onversionchange = () => { said.push(token + ' asked'); setTimeout(() => db.close(), 0) } } });
+        const all = [wait('open', indexedDB.open('db', 2)), wait('delete', indexedDB.deleteDatabase('db')),
+            wait('again', indexedDB.open('db', 3)), wait('last', indexedDB.deleteDatabase('db'))];
+        first.close(); await Promise.all(all); show(said)");
+    assert_eq!(
+        output,
+        "[\"open done\",\"open asked\",\"delete blocked\",\"delete done\",\"again done\",\"again asked\",\
+         \"last blocked\",\"last done\"]"
+    );
+}
+
+#[test]
 fn transactions_end_when_nothing_follows() {
     let output = log("const db = await fruits(), tx = db.transaction('fruits', 'readwrite');
         const store = tx.objectStore('fruits'); store.clear(); show(await over(tx));

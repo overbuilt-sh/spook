@@ -168,6 +168,14 @@ impl Decoder {
     }
 }
 
+/// The first character and its length, if it is one.
+pub fn first(encoding: Encoding, bytes: &[u8]) -> Option<(usize, char)> {
+    match Decoder::new(encoding, false).step(bytes, true) {
+        Char(length, c) => Some((length, c)),
+        _ => None,
+    }
+}
+
 /// The pointer for two bytes.
 fn number(lead: u8, first: usize, row: usize, trail: u8, offset: usize) -> usize {
     (usize::from(lead) - first) * row + usize::from(trail) - offset

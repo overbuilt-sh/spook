@@ -4,7 +4,7 @@
 use super::strategy::{Queue, Strategy, chunk_size};
 use super::writer::{self, Writer};
 use super::{
-    callback, data, invoke, new_promise, object_argument, promise_of, range_error, react, reject,
+    callback, crossing, data, invoke, new_promise, object_argument, promise_of, range_error, react, reject,
     rejected_type, resolve, resolved, transform,
 };
 use crate::dom::abort;
@@ -104,6 +104,8 @@ pub enum Sink {
     Transform(Value),
     /// A `WebSocketStream`.
     Socket(Value),
+    /// Where it goes to another window or worker.
+    Crossing(Value),
     /// A file of the site.
     File(Rc<Writing>),
 }
@@ -115,7 +117,7 @@ impl Sink {
             Self::Script { object, write, close, abort } => {
                 [object, write, close, abort].into_iter().for_each(|v| tracer.value(*v));
             }
-            Self::Transform(value) | Self::Socket(value) => tracer.value(*value),
+            Self::Transform(value) | Self::Socket(value) | Self::Crossing(value) => tracer.value(*value),
         }
     }
 
@@ -124,6 +126,7 @@ impl Sink {
             Self::None => resolved(cx, Value::Undefined),
             Self::Script { object, write, .. } => invoke(cx, *write, *object, &[chunk, controller]),
             Self::Transform(stream) => transform::write(cx, *stream, chunk),
+            Self::Crossing(crossing) => crossing::write(cx, *crossing, chunk),
             Self::File(file) => file.write(cx, chunk),
             Self::Socket(socket) => {
                 let result = websocket_stream::write(cx, *socket, chunk);
@@ -137,6 +140,7 @@ impl Sink {
             Self::None => resolved(cx, Value::Undefined),
             Self::Script { object, close, .. } => invoke(cx, *close, *object, &[]),
             Self::Transform(stream) => transform::close(cx, *stream),
+            Self::Crossing(crossing) => crossing::close(cx, *crossing),
             Self::File(file) => file.close(cx),
             Self::Socket(socket) => websocket_stream::finish(cx, *socket),
         }
@@ -147,6 +151,7 @@ impl Sink {
             Self::None => resolved(cx, Value::Undefined),
             Self::Script { object, abort, .. } => invoke(cx, *abort, *object, &[reason]),
             Self::Transform(stream) => transform::abort(cx, *stream, reason),
+            Self::Crossing(crossing) => crossing::give_up(cx, *crossing, reason),
             Self::File(file) => file.abort(cx),
             Self::Socket(socket) => websocket_stream::abandon(cx, *socket, reason),
         }

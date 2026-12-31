@@ -13,6 +13,7 @@ pub use scope::{Inside, report_outside};
 use crate::dom::events;
 use crate::embedder::{Credentials, Destination, Loader, Mode, Policies, Request, Response};
 use crate::html::messaging::{self, End, Port, pipe};
+use crate::html::permission_status::{self, Permits};
 use crate::html::policy;
 use crate::html::trusted_types;
 use crate::post::{Commons, Post, Rest};
@@ -60,6 +61,8 @@ struct Plan {
     is_secure: bool,
     is_isolated: bool,
     is_keyed: bool,
+    /// What the user lets who starts it do.
+    permits: Permits,
     place: Place,
     stores: Arc<Stores>,
     services: Arc<ServiceWorkers>,
@@ -234,6 +237,7 @@ fn start(cx: &mut Cx, options: Options, object: ObjectId, end: Option<End>, post
         is_secure: window.is_secure,
         is_isolated: !is_shared && url.scheme() != "data" && window::is_isolated(cx),
         is_keyed: !is_shared && window::is_keyed(cx),
+        permits: Permits::of(cx),
         place: window.view.place(),
         stores: window.view.stores(),
         services: window.view.service_workers(),
@@ -355,6 +359,7 @@ pub fn launch_worklet(
         // Worklets cannot share memory yet.
         is_isolated: false,
         is_keyed: window.is_keyed,
+        permits: Permits::NONE,
         place: window.view.place(),
         stores: window.view.stores(),
         services: window.view.service_workers(),
@@ -411,6 +416,7 @@ pub fn launch_service(
         is_secure: true,
         is_isolated: false,
         is_keyed: false,
+        permits: Permits::NONE,
         place: setting.place,
         stores: setting.home.stores,
         services: service.all(),
@@ -443,6 +449,25 @@ pub fn launch_service(
     }
 }
 
+/// Tells the workers of this thread what the user lets their windows do now.
+pub fn permits_changed(cx: &mut Cx) {
+    let running: Vec<(Arc<Post>, Rc<Window>)> = {
+        let workers = cx.world.workers.borrow();
+        // Worklets have no object, and cannot ask.
+        let workers = workers.iter().filter(|worker| !worker.objects.is_empty());
+        workers.filter_map(|w| Some((w.post.clone(), w.windows.iter().find_map(Weak::upgrade)?))).collect()
+    };
+    for (post, window) in running {
+        let permits = cx.in_realm(window.realm, |cx| Permits::of(cx));
+        post.send(move |world, vm| {
+            if let Some(inside) = world.inside() {
+                inside.set_permits(permits);
+                permission_status::tell(vm, world);
+            }
+        });
+    }
+}
+
 /// A worker's script could not be loaded.
 fn fail(cx: &mut Cx, post: &Arc<Post>) {
     for object in cx.world.end_worker(post) {
@@ -458,10 +483,11 @@ impl World {
         workers.iter().find(|w| Arc::ptr_eq(&w.post, post)).map_or_else(Vec::new, |w| w.objects.clone())
     }
 
-    /// The window that started a worker, which others may have a part in too.
-    fn worker_window(&self, post: &Arc<Post>) -> Option<Rc<Window>> {
+    /// The `Worker` object of a worker that is not shared, and its window.
+    fn worker_place(&self, post: &Arc<Post>) -> Option<(Rc<Window>, ObjectId)> {
         let workers = self.workers.borrow();
-        workers.iter().find(|w| Arc::ptr_eq(&w.post, post))?.windows.iter().find_map(Weak::upgrade)
+        let own = workers.iter().find(|w| Arc::ptr_eq(&w.post, post))?;
+        Some((own.windows.first()?.upgrade()?, *own.objects.first()?))
     }
 
     /// Stops a worker, unless it is over already, and returns its objects.

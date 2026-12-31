@@ -32,6 +32,7 @@ pub const EVERYWHERE: &[Member] = &[
     super::storage_manager::STORAGE,
     crate::service_workers::NAVIGATOR,
     super::locks::LOCKS,
+    Get("permissions", super::permission_status::permissions),
     Method("taintEnabled", 0, |_| Ok(Value::FALSE)),
 ];
 
@@ -46,7 +47,6 @@ pub const NAVIGATOR: Interface = interface("Navigator")
         Get("pdfViewerEnabled", |_| Ok(Value::FALSE)),
         super::clipboard::OF_NAVIGATOR,
         super::geolocation::OF_NAVIGATOR,
-        Get("permissions", super::permission_status::permissions),
         Get("userActivation", super::user_activation::user_activation),
         Method("javaEnabled", 0, |_| Ok(Value::FALSE)),
         Member::Secure(&Method("getGamepads", 0, super::gamepad::get)),

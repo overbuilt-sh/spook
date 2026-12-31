@@ -3,7 +3,7 @@
 use super::bitmap::{self, Bitmap};
 use super::context::{self, Context};
 use super::{
-    Backing, Inherited, backing_of, is_kind, kept, make_context, png_blob, refuse_placeholder, size,
+    Backing, Format, Inherited, backing_of, file_blob, is_kind, kept, make_context, refuse_placeholder, size,
 };
 use crate::webidl::Member::{Async, Attr, Handler, Method};
 use crate::webidl::{Cx, Interface, State, interface};
@@ -131,16 +131,18 @@ fn transfer_to_bitmap(cx: &mut Cx) -> JsResult {
     bitmap::object(cx, Bitmap { picture, is_clean: backing.is_clean() })
 }
 
-/// Only PNG, which is what other types fall back to.
 fn to_blob(cx: &mut Cx) -> JsResult {
     let options = cx.dict(0)?;
-    cx.member_string(options, "type")?;
+    let quality = match cx.member(options, "quality")? {
+        Some(quality) => Some(cx.vm.to_number(quality)?),
+        None => None,
+    };
+    let format = Format::new(&cx.member_string(options, "type")?.unwrap_or_default(), quality);
     let backing = in_use(cx)?;
-    let png = backing.png(cx)?;
-    let Some(png) = png else {
+    let Some(file) = backing.file(cx, format)? else {
         return cx.throw("IndexSizeError", "The canvas is empty");
     };
-    let blob = png_blob(cx, png)?;
+    let blob = file_blob(cx, file, format)?;
     let promise = cx.vm.new_host_promise();
     cx.queue(vec![promise.into(), blob], |cx, values| {
         if let Value::Object(promise) = values[0] {

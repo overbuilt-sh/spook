@@ -1,7 +1,7 @@
 //! What readable streams get their chunks from:
 //! <https://streams.spec.whatwg.org/#underlying-source-api>
 
-use super::{bytes, invoke, iterable, promise_of, resolved, tee, transform};
+use super::{bytes, crossing, invoke, iterable, promise_of, resolved, tee, transform};
 use crate::fetch::arriving::Arriving;
 use crate::html::websocket_stream;
 use crate::webidl::Cx;
@@ -27,6 +27,8 @@ pub enum Source {
     Bytes(Arc<[u8]>, Rc<Cell<usize>>),
     /// A `WebSocketStream`.
     Socket(Value),
+    /// What comes from another window or worker.
+    Crossing(Value),
     /// The body of an answer.
     Arriving(Rc<Arriving>),
 }
@@ -38,7 +40,9 @@ impl Source {
             Self::Script { object, pull, cancel } => {
                 [object, pull, cancel].into_iter().for_each(|v| tracer.value(*v));
             }
-            Self::Tee(value, _) | Self::Transform(value) | Self::Socket(value) => tracer.value(*value),
+            Self::Tee(value, _) | Self::Transform(value) | Self::Socket(value) | Self::Crossing(value) => {
+                tracer.value(*value);
+            }
             Self::Iterator(iterator, next) => {
                 tracer.value(*iterator);
                 tracer.value(*next);
@@ -56,6 +60,7 @@ impl Source {
             Self::Tee(tee, branch) => tee::pull(cx, *tee, *branch),
             Self::Iterator(iterator, next) => iterable::pull(cx, controller, *iterator, *next),
             Self::Transform(stream) => transform::pull(cx, *stream),
+            Self::Crossing(crossing) => crossing::pull(cx, *crossing),
             Self::Socket(socket) => {
                 let result = websocket_stream::pull(cx, *socket);
                 promise_of(cx, result)
@@ -83,6 +88,7 @@ impl Source {
             Self::Tee(tee, branch) => tee::cancel(cx, *tee, *branch, reason),
             Self::Iterator(iterator, _) => iterable::cancel(cx, *iterator, reason),
             Self::Transform(stream) => transform::cancel(cx, *stream, reason),
+            Self::Crossing(crossing) => crossing::give_up(cx, *crossing, reason),
             Self::Socket(socket) => websocket_stream::abandon(cx, *socket, reason),
         }
     }

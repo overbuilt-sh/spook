@@ -14,8 +14,8 @@ use crate::webidl::{Cx, Interface, State, interface};
 use crate::window::Window;
 use spook_encoding::{Decoder, Encoding};
 use spook_js::{JsResult, Tracer, Value};
-use spook_net::MimeType;
 use spook_net::policies::Feature;
+use spook_net::{KeptBlob, MimeType};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
@@ -26,6 +26,8 @@ struct Xhr {
     state: Cell<u8>,
     method: RefCell<String>,
     url: RefCell<Option<Url>>,
+    /// What was there when it was opened, if it is the address of a blob.
+    blob: RefCell<Option<KeptBlob>>,
     headers: RefCell<headers::List>,
     response: RefCell<Option<Response>>,
     kind: RefCell<String>,
@@ -307,6 +309,7 @@ fn open(cx: &mut Cx) -> JsResult {
     let upper = method.to_ascii_uppercase();
     let is_known = matches!(upper.as_str(), "DELETE" | "GET" | "HEAD" | "OPTIONS" | "POST" | "PUT");
     *xhr.method.borrow_mut() = if is_known { upper } else { method };
+    *xhr.blob.borrow_mut() = cx.world.commons.shared.blobs.keep(&url, &cx.window().owner());
     *xhr.url.borrow_mut() = Some(url);
     xhr.headers.borrow_mut().clear();
     xhr.response.take();
@@ -337,6 +340,7 @@ fn send(cx: &mut Cx) -> JsResult {
     let document = cx.window().document.get();
     let client = cx.world.info(document).client();
     let mut request = Request::get(url, client);
+    request.blob.clone_from(&xhr.blob.borrow());
     request.method.clone_from(&xhr.method.borrow());
     request.headers.clone_from(&xhr.headers.borrow());
     request.mode = Mode::Cors;

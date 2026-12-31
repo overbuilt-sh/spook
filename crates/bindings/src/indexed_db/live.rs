@@ -258,7 +258,8 @@ fn react(cx: &mut Cx, id: u64, notice: Notice) {
             {
                 factory::fire_version_change(cx, database, "versionchange", old, new);
             }
-            drop(told);
+            // The page may close it in its next task.
+            told.tell();
         }
         Notice::Closed => {
             let (Some(database), Some(connection)) = (database, connection) else { return };
