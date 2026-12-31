@@ -71,6 +71,34 @@ fn objects_can_hold_documents() {
 }
 
 #[test]
+fn embeds_can_hold_documents() {
+    let mut page = Page::new(
+        "<script>const log = e => console.log(e.type, e.target.id);
+            document.addEventListener('load', log, true); document.addEventListener('error', log, true)</script>
+         <embed id=a name=one src=child.html>
+         <embed id=b src=child><embed id=c src=missing>
+         <object data=child.html id=d><embed id=hidden src=child.html></object>
+         <object type=text/html data=missing id=e><embed id=instead src=child.html></object>
+         <video><embed id=film src=child.html></video>
+         <embed id=f src='javascript:console.log(1)'><embed id=g>",
+        &[("child.html", "<title>Child</title>"), ("child", "<title>Other</title>")],
+    );
+    let mut log: Vec<_> = page.log().lines().map(str::to_owned).collect();
+    log.sort();
+    assert_eq!(log, ["error e", "load a", "load b", "load c", "load d", "load instead"]);
+    assert_eq!(
+        page.eval("[a, b, hidden, instead, film, f, g].map(e => e.getSVGDocument()?.title ?? 'none').join()"),
+        "Child,Other,none,Child,none,none,none"
+    );
+    assert_eq!(page.eval("one === frames[0] && one.frameElement === a && frames.length"), "5");
+    // It is still the same window after it went elsewhere.
+    assert_eq!(page.run("w = one; a.name = 'two'; a.src = 'child'"), "load a");
+    assert_eq!(page.eval("[w === two, w.document.title, w.name].join()"), "true,Other,two");
+    page.run("a.removeAttribute('src')");
+    assert_eq!(page.eval("[w.closed, frames.length].join()"), "true,4");
+}
+
+#[test]
 fn nobody_can_replace_what_a_window_and_its_location_are() {
     let mut page = Page::new("<iframe id=a></iframe>", &[]);
     let log = page.run(

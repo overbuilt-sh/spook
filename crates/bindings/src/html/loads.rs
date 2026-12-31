@@ -233,6 +233,10 @@ pub fn image_source(cx: &Cx, node: NodeId) -> Option<PictureSource> {
         return source_of(cx, node, &choice);
     }
     let address = mutation::attr(cx, node, "src").filter(|s| !s.trim().is_empty())?;
+    let is_document = |element: &Element| element.embedded_document().is_some();
+    if cx.world.document.borrow().element(node).is_some_and(is_document) {
+        return None;
+    }
     let url = cx.world.resolve(node, &address)?;
     Some(PictureSource::of(cx.world.document.borrow().element(node)?, url))
 }
@@ -976,6 +980,10 @@ pub fn progress(cx: &mut Cx) {
             && (active_image_window(cx, node).is_none_or(|owner| !Rc::ptr_eq(&owner, &window))
                 || superseded(cx, node, &previous))
         {
+            continue;
+        }
+        // An `<embed>` does not tell that it has nothing to show.
+        if !ok && super::html_name(cx, node) == "embed" {
             continue;
         }
         events::fire_at(cx, node, if ok { "load" } else { "error" }, false, false);

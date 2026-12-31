@@ -985,6 +985,7 @@ pub const EMBED: Interface = html(
         Reflect("height", "height", Str),
         Reflect("align", "align", Str),
         Reflect("name", "name", Str),
+        Method("getSVGDocument", 0, navigable::content_document),
     ],
 );
 

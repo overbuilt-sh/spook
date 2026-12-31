@@ -209,7 +209,7 @@ fn connected(cx: &mut Cx, node: NodeId) {
         "link" => loads::link_changed(cx, node),
         "style" => loads::style_changed(cx, node),
         "img" => loads::image_connected(cx, node),
-        "iframe" | "frame" | "object" => navigable::connected(cx, node),
+        "iframe" | "frame" | "object" | "embed" => navigable::connected(cx, node),
         "body" | "frameset" => handlers::body_connected(cx, node),
         "dialog" => overlays::dialog::connected(cx, node),
         "details" => elements::details_connected(cx, node),
@@ -262,7 +262,7 @@ pub fn disconnected(cx: &mut Cx, node: NodeId) {
     sheet_instruction(cx, node);
     match shared_name(cx, node).as_str() {
         "link" | "style" => cx.view_of(node).sheets_changed(),
-        "iframe" | "frame" | "object" => navigable::disconnected(cx, node),
+        "iframe" | "frame" | "object" | "embed" => navigable::disconnected(cx, node),
         "dialog" => overlays::dialog::removed(cx, node),
         "audio" | "video" => media::disconnected(cx, node),
         _ => {}
@@ -451,8 +451,8 @@ fn special_changed(cx: &mut Cx, node: NodeId, name: &str, old: Option<&str>, new
         }
         ("img" | "iframe", "loading") => loads::hurry(cx, node),
         ("iframe", "src" | "srcdoc") | ("frame", "src") => navigable::source_changed(cx, node, name),
-        ("object", "data" | "type") => navigable::object_changed(cx, node),
-        ("iframe" | "frame", "name") => {
+        ("object", "data" | "type") | ("embed", "src" | "type") => navigable::object_changed(cx, node),
+        ("iframe" | "frame" | "object" | "embed", "name") => {
             if let Some(navigable) = cx.world.navigable_in(node) {
                 new.unwrap_or("").clone_into(&mut navigable.name.borrow_mut());
             }

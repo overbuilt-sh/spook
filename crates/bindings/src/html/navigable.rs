@@ -273,7 +273,7 @@ impl World {
 }
 
 pub fn is_container(name: &str) -> bool {
-    matches!(name, "iframe" | "frame" | "object")
+    matches!(name, "iframe" | "frame" | "object" | "embed")
 }
 
 /// Finds elements that the parser added, which have no windows yet.
@@ -301,7 +301,8 @@ pub fn connected(cx: &mut Cx, node: NodeId) {
         return;
     }
     let is_object = is_object(cx, node);
-    if is_object && !may_hold_document(cx, node) {
+    let holds_document = !is_object || is_document(cx, node);
+    if is_object && !(is_used(cx, node) && (holds_document || is_embed(cx, node))) {
         return;
     }
     if is_object && !has_box(cx, node) {
@@ -310,6 +311,9 @@ pub fn connected(cx: &mut Cx, node: NodeId) {
             hidden.push(node);
         }
         return;
+    }
+    if !holds_document {
+        return loads::image_connected(cx, node);
     }
     let name = mutation::attr(cx, node, "name").unwrap_or_default();
     let navigable = Navigable::new(cx.vm, Some(node), Some(parent.navigable.clone()), None, name);
@@ -324,22 +328,31 @@ pub fn connected(cx: &mut Cx, node: NodeId) {
     load_attributes(cx, &navigable, node, true);
 }
 
+/// Whether this is an `<object>` or `<embed>`, which show documents or others.
 fn is_object(cx: &Cx, node: NodeId) -> bool {
-    cx.world.document.borrow().element(node).is_some_and(|element| element.is_html("object"))
+    matches!(super::html_name(cx, node).as_str(), "object" | "embed")
 }
 
-/// Whether an `<object>` is to show a document. What is inside of another only
-/// matters if that one shows nothing itself.
-fn may_hold_document(cx: &Cx, node: NodeId) -> bool {
+fn is_embed(cx: &Cx, node: NodeId) -> bool {
+    super::html_name(cx, node) == "embed"
+}
+
+/// Whether an `<object>` or `<embed>` is to show a document.
+fn is_document(cx: &Cx, node: NodeId) -> bool {
+    cx.world.document.borrow().element(node).is_some_and(|element| element.embedded_document().is_some())
+}
+
+/// Whether an `<object>` or `<embed>` is to show anything. What is inside of an
+/// `<object>` only matters if that one shows nothing itself.
+fn is_used(cx: &Cx, node: NodeId) -> bool {
     let tree = cx.world.document.borrow();
-    let is_used =
+    let hides =
         |element: &Element| element.holds_document() || element.is_html("audio") || element.is_html("video");
     let mut around = std::iter::successors(tree.parent(node), |around| tree.parent(*around));
-    tree.element(node).is_some_and(|element| element.object_document().is_some())
-        && !around.any(|around| tree.element(around).is_some_and(is_used))
+    !around.any(|around| tree.element(around).is_some_and(hides))
 }
 
-/// Whether an `<object>` is in nothing that is not displayed. Until then, it
+/// Whether an `<object>` or `<embed>` is in nothing that is not displayed. Until then, it
 /// asks for nothing:
 /// <https://html.spec.whatwg.org/multipage/iframe-embed-object.html#the-object-element>
 fn has_box(cx: &Cx, node: NodeId) -> bool {
@@ -360,7 +373,8 @@ pub fn look_at_objects(cx: &mut Cx) {
 
 fn objects_inside(cx: &Cx, node: NodeId) -> Vec<NodeId> {
     let tree = cx.world.document.borrow();
-    let is_object = |node: &NodeId| tree.element(*node).is_some_and(|e| e.is_html("object"));
+    let is_object =
+        |node: &NodeId| tree.element(*node).is_some_and(|e| e.is_html("object") || e.is_html("embed"));
     tree.descendants(node).filter(is_object).collect()
 }
 
@@ -374,8 +388,16 @@ fn set_holds_document(cx: &Cx, node: NodeId, holds: bool) {
     }
 }
 
-/// What an `<object>` shows changed. That is a new window every time.
+/// What an `<object>` or `<embed>` shows changed. That is a new window every
+/// time for the first. The other goes elsewhere if it had one.
 pub fn object_changed(cx: &mut Cx, node: NodeId) {
+    if is_embed(cx, node) {
+        if let Some(navigable) = cx.world.navigable_in(node).filter(|_| is_document(cx, node)) {
+            return load_attributes(cx, &navigable, node, false);
+        }
+        // It may have waited for a picture.
+        loads::leaving_document(cx, node);
+    }
     disconnected(cx, node);
     connected(cx, node);
 }
@@ -384,6 +406,10 @@ pub fn object_changed(cx: &mut Cx, node: NodeId) {
 /// element is. Other objects may have waited in there.
 fn fall_back(cx: &mut Cx, navigable: &Rc<Navigable>, node: NodeId) {
     close(cx, navigable);
+    // This has nothing else to show, and tells nobody.
+    if is_embed(cx, node) {
+        return;
+    }
     for inner in objects_inside(cx, node) {
         connected(cx, inner);
     }
@@ -396,7 +422,8 @@ fn fall_back(cx: &mut Cx, navigable: &Rc<Navigable>, node: NodeId) {
 
 /// The `<object>` that still waits for the document it asked for.
 fn waiting_object(cx: &Cx, navigable: &Navigable) -> Option<NodeId> {
-    navigable.container.filter(|node| navigable.is_initial.get() && is_object(cx, *node))
+    let is_waiting = |node: &NodeId| navigable.is_initial.get() && super::html_name(cx, *node) == "object";
+    navigable.container.filter(is_waiting)
 }
 
 /// Shows an empty document that belongs to whoever asked for it.
@@ -487,7 +514,9 @@ fn load_attributes(cx: &mut Cx, navigable: &Rc<Navigable>, node: NodeId, is_new:
     let Some(parent) = cx.world.window_for(node) else { return };
     let is_object = is_object(cx, node);
     let source = match is_object {
-        true => cx.world.document.borrow().element(node).and_then(|e| e.object_document().map(str::to_owned)),
+        true => {
+            cx.world.document.borrow().element(node).and_then(|e| e.embedded_document().map(str::to_owned))
+        }
         false => mutation::attr(cx, node, "src").filter(|src| !src.trim().is_empty()),
     };
     let url = source.and_then(|src| cx.world.resolve(node, &src));
@@ -1161,6 +1190,7 @@ pub fn send(cx: &mut Cx, navigable: &Rc<Navigable>, mut request: Request, trip: 
         None => Destination::Document,
         Some("frame") => Destination::Frame,
         Some("object") => Destination::Object,
+        Some("embed") => Destination::Embed,
         Some(_) => Destination::Iframe,
     };
     if navigable.is_top() && Rc::ptr_eq(navigable, &cx.world.main()) {
@@ -1369,6 +1399,7 @@ fn is_wanted(cx: &Cx, navigable: &Navigable, policies: &Policies, url: &Url) -> 
     let destination = match navigable.container.map(|node| super::html_name(cx, node)).as_deref() {
         Some("frame") => Destination::Frame,
         Some("object") => Destination::Object,
+        Some("embed") => Destination::Embed,
         _ => Destination::Iframe,
     };
     around.is_none_or(|around| {

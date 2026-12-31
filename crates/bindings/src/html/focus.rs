@@ -60,7 +60,7 @@ fn is_control(document: &Document, node: NodeId) -> bool {
         "input" => element.input_type() != "hidden",
         "button" | "select" | "textarea" | "iframe" => true,
         "audio" | "video" => element.attr("controls").is_some(),
-        "object" => element.holds_document(),
+        "object" | "embed" => element.holds_document(),
         "summary" => is_details_summary(document, node),
         _ => element.attr("contenteditable").is_some_and(|v| !v.eq_ignore_ascii_case("false")),
     }

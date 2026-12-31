@@ -370,6 +370,42 @@ fn objects_show_documents_or_what_is_inside() {
 }
 
 #[test]
+fn embeds_show_documents_or_pictures_and_tell_when_those_are_there() {
+    let svg = |size: u32| {
+        format!(
+            "data:image/svg+xml,<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{size}\" height=\"{size}\"/>"
+        )
+    };
+    let mut page = Page::new(400.0, 400.0);
+    page.load_html(
+        &format!(
+            "<!doctype html><script>const log = []</script>
+             <style>body {{ margin: 0 }} embed {{ display: block }}</style>
+             <embed id=a src='data:text/html,<body style=background:red>' onload=\"log.push('a')\">
+             <embed id=b src='{}' onload=\"log.push('b')\">
+             <embed id=d style='display:none' src='data:text/html,no' onload=\"log.push('d')\">
+             <embed id=e src='data:image/png,no' onload=\"log.push('e')\" onerror=\"log.push('error')\">",
+            svg(60)
+        ),
+        None,
+    );
+    page.wait();
+    let state = "[log.sort(), a, b].map(e => e.id ? e.offsetWidth + 'x' + e.offsetHeight : e).join()";
+    assert_eq!(page.evaluate(state).as_deref(), Ok("a,b,300x150,60x60"));
+    let mut pixels = vec![0; 400 * 400 * 4];
+    assert!(page.render(&mut pixels, 400, 400, 1.0));
+    let color = |x: usize, y: usize| &pixels[(y * 400 + x) * 4..][..3];
+    assert_eq!(color(290, 140), [255, 0, 0]);
+    assert_eq!(color(310, 140), [255, 255, 255]);
+    // One can take the place of the other.
+    let change = format!("log.length = 0; b.src = 'about:blank'; a.src = '{}'; 0", svg(80));
+    page.evaluate(&change).unwrap();
+    page.wait();
+    page.wait();
+    assert_eq!(page.evaluate(state).as_deref(), Ok("a,b,80x80,300x150"));
+}
+
+#[test]
 fn objects_without_a_box_ask_for_nothing_until_they_have_one() {
     let mut page = Page::new(400.0, 300.0);
     page.load_html(
