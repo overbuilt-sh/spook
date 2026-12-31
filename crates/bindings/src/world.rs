@@ -135,6 +135,8 @@ pub struct World {
     /// Selects with a microtask that updates their `<selectedcontent>`, unless
     /// something else does so before.
     pub(crate) stale_selects: RefCell<HashSet<NodeId>>,
+    /// Objects that ask for their documents once they have a box.
+    pub(crate) hidden_objects: RefCell<Vec<NodeId>>,
     pub(crate) form_past_names: RefCell<FastMap<NodeId, indexmap::IndexMap<String, NodeId>>>,
     /// Weak references: a live list holds its form, never the reverse.
     pub(crate) form_lists: RefCell<HashMap<(NodeId, bool, String), ObjectId>>,
@@ -362,6 +364,7 @@ impl World {
             windows: RefCell::default(),
             documents: RefCell::default(),
             stale_selects: RefCell::default(),
+            hidden_objects: RefCell::default(),
             form_past_names: RefCell::default(),
             form_lists: RefCell::default(),
             wrappers: RefCell::default(),
@@ -950,6 +953,7 @@ impl World {
         *doomed = unused;
         self.form_past_names.borrow_mut().retain(|form, _| document.contains(*form));
         self.stale_selects.borrow_mut().retain(|select| document.contains(*select));
+        self.hidden_objects.borrow_mut().retain(|object| document.contains(*object));
         self.reactions.forget(&document);
         self.overlays.sweep(&document);
         self.linked.sweep(&document);
@@ -1340,6 +1344,9 @@ impl World {
         }
         if self.players.has_lazy() {
             self.task(vm, crate::html::media::look);
+        }
+        if !self.hidden_objects.borrow().is_empty() {
+            self.task(vm, crate::html::navigable::look_at_objects);
         }
         if self.players.may_have_to_pause(self) {
             self.task(vm, crate::html::media::pause_hidden);
