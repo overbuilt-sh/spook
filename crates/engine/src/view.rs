@@ -5937,6 +5937,29 @@ mod tests {
         assert_eq!(network.count(), 0);
     }
 
+    #[test]
+    fn style_sheets_take_the_fonts_that_links_with_a_nonce_ask_for() {
+        use super::Url;
+        use spook_net::policies::Destination;
+        use spook_net::{Credentials, Mode, Request};
+
+        let mut page = Page::new(100.0, 100.0);
+        page.load_html("some text", Url::parse("https://example.org/").ok());
+        let network = page.view().network.clone();
+        let is_known = |destination: Destination| {
+            let wanted = Request {
+                mode: Mode::Cors,
+                credentials: Credentials::SameOrigin,
+                destination,
+                ..Request::get(Url::parse("data:,some").unwrap(), None)
+            };
+            network.start_early(Request { nonce: "abc".into(), ..wanted.clone() });
+            network.has_early(&wanted)
+        };
+        assert!(is_known(Destination::Font));
+        assert!(!is_known(Destination::Style));
+    }
+
     /// How often that is to draw this many frames in each other, and to draw
     /// them again when the outermost has another size.
     fn asked(frames: usize) -> [u64; 2] {
