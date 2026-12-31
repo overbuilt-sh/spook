@@ -415,6 +415,33 @@ fn forced_colors_keep_system_keywords_distinct_from_equal_rgb_and_preserve_backg
 }
 
 #[test]
+fn drawings_with_only_a_ratio_fill_their_room_but_ask_for_none() {
+    let size = |css: &str, svg: &str| {
+        let mut page = Page::new(400.0, 300.0);
+        page.load_html(
+            &format!(
+                "<!doctype html><style>body{{margin:0;line-height:0}} div{{{css}}} b{{width:60px}}</style>
+                 <div>{svg}<b></b></div>"
+            ),
+            None,
+        );
+        let script = "(() => { const r = document.querySelector('svg').getBoundingClientRect();
+                       return [r.width, r.height].join() })()";
+        page.evaluate(script).unwrap()
+    };
+    let bare = "<svg viewBox='0 0 4 1'></svg>";
+    assert_eq!(size("width:max-content", bare), "0,0");
+    assert_eq!(size("float:left", bare), "0,0");
+    assert_eq!(size("width:200px", bare), "200,50");
+    assert_eq!(size("width:200px;display:flex;flex-direction:column;align-items:flex-start", bare), "200,50");
+    // It gives way to what is beside it.
+    assert_eq!(size("width:200px;display:flex;align-items:flex-start} b{flex:none", bare), "140,35");
+    // Any size makes the other one, and without a ratio there are both.
+    assert_eq!(size("width:max-content", "<svg height=40 viewBox='0 0 4 1'></svg>"), "160,40");
+    assert_eq!(size("width:max-content", "<svg></svg>"), "300,150");
+}
+
+#[test]
 fn forced_colors_adjust_grid_rules_at_paint_and_respect_inherited_opt_out() {
     let mut page = Page::new(200.0, 100.0);
     page.load_html(

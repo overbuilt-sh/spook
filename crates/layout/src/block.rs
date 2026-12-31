@@ -1684,6 +1684,15 @@ impl Layout<'_> {
 
     /// <https://drafts.csswg.org/css-sizing/#fit-content-size>
     pub fn fit_content(&self, node: &BoxNode, available: f32) -> f32 {
+        let style = &node.style;
+        if let Some(natural) = &node.replaced
+            && natural.width.is_none()
+            && natural.height.is_none()
+            && style.width == Size::Auto
+        {
+            self.relied.set(self.relied.get() || asks_for_height(style));
+            return natural.used_width(style, (None, self.basis.get()), &inset(style, 0.0), Some(available));
+        }
         let widest = self.intrinsic(node, Intrinsic::Max);
         if widest <= available { widest } else { self.intrinsic(node, Intrinsic::Min).max(available) }
     }
