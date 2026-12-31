@@ -191,6 +191,9 @@ pub enum FirstLook {
     Over,
 }
 
+/// What was being read, and where in the window that was.
+type ReadPlace = (Origin, [f32; 2]);
+
 pub struct View {
     pub document: Rc<RefCell<Document>>,
     /// The document node, as others share the tree.
@@ -259,7 +262,7 @@ pub struct View {
     stayed: RefCell<Vec<Stayed>>,
     /// The lines that were read when the window got another size, and where that
     /// left what scrolls them.
-    read: RefCell<HashMap<Option<NodeId>, (Origin, [f32; 2])>>,
+    read: RefCell<HashMap<Option<NodeId>, ReadPlace>>,
     snap_events: RefCell<crate::snaps::Events>,
     /// Scrollbars that show, if any ever do.
     pub shows_bars: Cell<bool>,
