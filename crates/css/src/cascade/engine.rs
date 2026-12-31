@@ -8,7 +8,7 @@ use super::hints::hints;
 use super::{ComputedStyle, FontUnits, StyleInput, StyleMap, Styles};
 
 use super::CounterStyles;
-use super::computed::{CueClasses, CueStyle, Parts};
+use super::computed::{CueClasses, CueStyle, FirstLines, LineRules, Parts};
 use super::containers::{Containers, Lookup};
 use super::effects::{Effect, Effects, Keyframe, Overlay};
 use super::functions::Facts as OwnFacts;
@@ -33,7 +33,9 @@ use crate::values::background::LayerPart;
 use crate::values::font::{FontFace, FontFeatureValues, FontPalette};
 use crate::values::position_try::Try;
 use crate::values::registered::Registration;
-use crate::values::{Color, Declaration, Gauge, Language, LengthPercentage, Longhand, UserSelect, Value};
+use crate::values::{
+    Color, Declaration, Display, Float, Gauge, Language, LengthPercentage, Longhand, UserSelect, Value,
+};
 use spook_dom::{Document, Element, Mode, Namespace, NodeId};
 use spook_encoding::Encoding;
 use std::cell::{Cell, RefCell};
@@ -939,6 +941,9 @@ impl StyleEngine {
                 if part == PseudoElement::ScrollMarkerGroup {
                     style.contain_marker_group();
                 }
+                if part == PseudoElement::FirstLine {
+                    (style.display, style.is_item) = (Display::Inline, false);
+                }
                 return;
             }
             super::mathml::settle(style, element);
@@ -1196,6 +1201,9 @@ impl StyleEngine {
                         matched.extend(defaults.iter().map(|d| (ua, d)));
                     }
                 }
+                if *part == PseudoElement::FirstLine {
+                    matched.retain(|(_, d)| is_for_first_line(d.property));
+                }
                 // Without content there is no box, whatever else is set.
                 let boxless = context.instead.is_none()
                     && matches!(part, PseudoElement::Before | PseudoElement::After)
@@ -1204,6 +1212,13 @@ impl StyleEngine {
                     return None;
                 }
                 let effects = effects.map_or(&[][..], |effects| effects.of(*part));
+                let on_line;
+                let effects = if *part == PseudoElement::FirstLine && !effects.is_empty() {
+                    on_line = effects_on_first_line(effects);
+                    &on_line[..]
+                } else {
+                    effects
+                };
                 let mut marker_parent;
                 let parent = if matches!(
                     part,
@@ -1275,6 +1290,110 @@ impl StyleEngine {
             style.parts = <[_; PARTS.len()]>::try_from(styles)
                 .ok()
                 .and_then(|s| Parts::of(s, cue_sized, cue_family, cue_line_height));
+        }
+        let outer = around.first_lines();
+        if (outer.is_some() || !parts[FIRST_LINE].is_empty()) && !is_in_svg {
+            let normal = style.clone();
+            let root = Some(root.unwrap_or(&normal));
+            let other = Some(PseudoElement::Other);
+            let own = normal.parts.as_ref().and_then(|parts| parts.first_line.clone());
+            let is_in_flow = |style: &ComputedStyle| {
+                !style.is_item && !style.position.leaves_flow() && style.float == Float::None
+            };
+            let is_block =
+                |display| matches!(display, Display::Block | Display::FlowRoot | Display::ListItem);
+            // The first of these is the element's own if that is given.
+            let on_block = |block: &ComputedStyle, rules: &[LineRules], own: Option<&Rc<ComputedStyle>>| {
+                let line = |last: usize| {
+                    if let (0, Some(own)) = (last, own) {
+                        return own.clone();
+                    }
+                    // The line of the outermost block is around all others.
+                    let mut line = block.clone();
+                    for index in (0..=last).rev() {
+                        let mut matched: Vec<_> = rules[index].iter().map(|(key, d)| (*key, d)).collect();
+                        let effects = effects.filter(|_| index == 0 && own.is_some());
+                        let effects = effects.map_or(&[][..], |effects| effects.of(PseudoElement::FirstLine));
+                        let effects = effects_on_first_line(effects);
+                        let (mut next, _) =
+                            compute(&mut matched, Some(&normal), &line, root, &effects, other);
+                        settle(&mut next, Some(PseudoElement::FirstLine));
+                        if index < last {
+                            next.parts =
+                                Some(Parts { first_line: Some(line.into()), ..Parts::default() }.into());
+                        }
+                        line = next;
+                    }
+                    Rc::new(line)
+                };
+                (0..rules.len()).map(line).collect::<Vec<_>>()
+            };
+            let lines = if matches!(style.display, Display::Inline | Display::Contents) {
+                outer.map(|outer| {
+                    let again = |line: &Rc<ComputedStyle>| {
+                        let (mut own, _) =
+                            compute(&mut matched, None, line, Some(&normal), own_effects, other);
+                        settle(&mut own, None);
+                        inherit_past_line(&mut own, &matched, &normal);
+                        Rc::new(own)
+                    };
+                    FirstLines {
+                        rules: outer.rules.clone(),
+                        styles: outer.styles.iter().map(again).collect(),
+                    }
+                })
+            } else {
+                let holds_lines = is_block(style.display)
+                    || matches!(style.display, Display::InlineBlock | Display::Cell | Display::Caption);
+                let mut rules: Vec<LineRules> = Vec::new();
+                if own.is_some() && holds_lines {
+                    rules.push(parts[FIRST_LINE].iter().map(|(key, d)| (*key, (*d).clone())).collect());
+                }
+                if is_block(style.display) && is_in_flow(&style) {
+                    rules.extend(outer.iter().flat_map(|outer| outer.rules.iter().cloned()));
+                }
+                rules.truncate(MAX_FIRST_LINES);
+                let styles = on_block(&normal, &rules, own.as_ref());
+                (!rules.is_empty()).then_some(FirstLines { rules, styles })
+            };
+            if let Some(lines) = lines {
+                // What is in pseudo-elements can be on the line as well.
+                for (index, part) in PARTS.iter().enumerate() {
+                    let Some(usual) = normal.parts.as_ref().and_then(|parts| parts.get(*part)) else {
+                        continue;
+                    };
+                    let is_text = matches!(part, PseudoElement::Marker | PseudoElement::FirstLetter);
+                    let is_content = matches!(part, PseudoElement::Before | PseudoElement::After);
+                    let inside = if is_text || is_content && usual.display == Display::Inline {
+                        let effects = effects.map_or(&[][..], |effects| effects.of(*part));
+                        let again = |line: &Rc<ComputedStyle>| {
+                            let matched = &mut parts[index];
+                            let (mut own, _) = compute(matched, Some(&normal), line, root, effects, other);
+                            settle(&mut own, Some(*part));
+                            inherit_past_line(&mut own, matched, usual);
+                            Rc::new(own)
+                        };
+                        lines.styles.iter().map(again).collect()
+                    } else if is_content && is_block(usual.display) && is_in_flow(usual) {
+                        on_block(usual, &lines.rules, None)
+                    } else {
+                        continue;
+                    };
+                    let inside = FirstLines { rules: lines.rules.clone(), styles: inside };
+                    let inside = Parts { lines: Some(inside.into()), ..Parts::default() };
+                    let mut usual = ComputedStyle::clone(usual);
+                    usual.parts = Some(inside.into());
+                    let parts = Rc::make_mut(style.parts.get_or_insert_default());
+                    let place = match part {
+                        PseudoElement::Before => &mut parts.before,
+                        PseudoElement::After => &mut parts.after,
+                        PseudoElement::Marker => &mut parts.marker,
+                        _ => &mut parts.first_letter,
+                    };
+                    *place = Some(usual.into());
+                }
+                Rc::make_mut(style.parts.get_or_insert_default()).lines = Some(lines.into());
+            }
         }
         let has_layers = !self.cue_layers.is_empty() && element.is_html("video");
         if !classes.is_empty() || !rules.is_empty() || has_layers {
@@ -1504,11 +1623,12 @@ fn exported<'a>(host: Option<&'a Element>, names: &[&str]) -> Vec<&'a str> {
     mappings.filter_map(name).collect()
 }
 
-pub const PARTS: [PseudoElement; 12] = [
+pub const PARTS: [PseudoElement; 13] = [
     PseudoElement::Before,
     PseudoElement::After,
     PseudoElement::Marker,
     PseudoElement::FirstLetter,
+    PseudoElement::FirstLine,
     PseudoElement::Placeholder,
     PseudoElement::Backdrop,
     PseudoElement::DetailsContent,
@@ -1518,6 +1638,97 @@ pub const PARTS: [PseudoElement; 12] = [
     PseudoElement::CurrentColumnMarker,
     PseudoElement::Cue,
 ];
+
+/// Where that is in [`PARTS`].
+const FIRST_LINE: usize = 4;
+
+/// The most first lines that one line is taken for at once, from the inside out.
+const MAX_FIRST_LINES: usize = 4;
+
+/// Whether a property applies to `::first-line`:
+/// <https://drafts.csswg.org/css-pseudo-4/#first-line-styling>
+fn is_for_first_line(property: Longhand) -> bool {
+    use crate::values::motion::MotionPart;
+    match property {
+        Longhand::Motion(part) => !matches!(
+            part,
+            MotionPart::TransitionProperty
+                | MotionPart::TransitionDuration
+                | MotionPart::TransitionEasing
+                | MotionPart::TransitionDelay
+                | MotionPart::TransitionBehavior
+        ),
+        Longhand::Color
+        | Longhand::BackgroundColor
+        | Longhand::Background(_)
+        | Longhand::FontSize
+        | Longhand::FontWeight
+        | Longhand::FontStyle
+        | Longhand::FontFamily
+        | Longhand::FontStretch
+        | Longhand::FontFeatures(_)
+        | Longhand::FontVariations
+        | Longhand::FontPalette
+        | Longhand::FontLanguage
+        | Longhand::FontSynthesis(_)
+        | Longhand::FontOpticalSizing
+        | Longhand::FontSmoothing
+        | Longhand::LineHeight
+        | Longhand::DecorationLine
+        | Longhand::DecorationStyle
+        | Longhand::DecorationColor
+        | Longhand::DecorationThickness
+        | Longhand::UnderlineOffset
+        | Longhand::UnderlinePosition
+        | Longhand::SkipInk
+        | Longhand::EmphasisStyle
+        | Longhand::EmphasisColor
+        | Longhand::EmphasisPosition
+        | Longhand::BaselineSource
+        | Longhand::AlignmentBaseline
+        | Longhand::BaselineShift
+        | Longhand::LetterSpacing
+        | Longhand::WordSpacing
+        | Longhand::TextTransform
+        | Longhand::TextJustify
+        | Longhand::TextShadow
+        | Longhand::Opacity
+        | Longhand::Custom => true,
+        _ => false,
+    }
+}
+
+/// The same for what animations change.
+fn effects_on_first_line(effects: &[Effect]) -> Vec<Effect> {
+    let mut effects = effects.to_vec();
+    effects.retain_mut(|effect| match effect {
+        Effect::Keyframes { frames, .. } => {
+            let own = frames.iter().map(|frame| {
+                let kept = frame.declarations.iter().filter(|d| is_for_first_line(d.property));
+                Keyframe { declarations: kept.cloned().collect(), ..frame.clone() }
+            });
+            *frames = own.collect();
+            true
+        }
+        Effect::Transition { property, .. } => is_for_first_line(*property),
+    });
+    effects
+}
+
+/// What does not apply to `::first-line` is inherited from the element around,
+/// where that is asked for: <https://drafts.csswg.org/css-pseudo-4/#first-line-inheritance>
+fn inherit_past_line(line: &mut ComputedStyle, matched: &[(Key, &Declaration)], style: &ComputedStyle) {
+    for (at, (_, declaration)) in matched.iter().enumerate() {
+        let property = declaration.property;
+        if matches!(declaration.value, Value::Inherit)
+            && !is_for_first_line(property)
+            && !matches!(property, Longhand::Display | Longhand::Position | Longhand::Float)
+            && !matched[at + 1..].iter().any(|(_, later)| later.property == property)
+        {
+            line.copy(property, style);
+        }
+    }
+}
 
 const CUE_DEFAULTS: [Declaration; 6] = [
     Declaration {
@@ -1574,6 +1785,7 @@ impl Parts {
             after,
             marker,
             first_letter,
+            first_line,
             placeholder,
             backdrop,
             details_content,
@@ -1588,6 +1800,8 @@ impl Parts {
             after,
             marker,
             first_letter,
+            first_line,
+            lines: None,
             placeholder,
             backdrop,
             details_content,
@@ -1612,6 +1826,7 @@ impl Parts {
             PseudoElement::After => self.after.as_ref(),
             PseudoElement::Marker => self.marker.as_ref(),
             PseudoElement::FirstLetter => self.first_letter.as_ref(),
+            PseudoElement::FirstLine => self.first_line.as_ref(),
             PseudoElement::Placeholder => self.placeholder.as_ref(),
             PseudoElement::Backdrop => self.backdrop.as_ref(),
             PseudoElement::DetailsContent => self.details_content.as_ref(),

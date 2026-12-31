@@ -39,6 +39,7 @@ const CSS: &str = "
     .c { @scope (& > .a:hover) to (:nth-child(3)) { p { min-width: 6px } min-height: 1px } }
     @scope (.d:has(.a)) { .c { min-height: 2px } } @scope (.d) { .c { min-height: 3px } }
     x-a::part(p) { color: teal } .a x-a::part(p):hover { color: navy }
+    .a::first-line { font-size: 2em } p.c::first-line { color: var(--b); letter-spacing: 1em }
 ";
 const SHADOW: &str = "
     :host { color: purple } :host(.a) .b { width: 10px } :host-context(.c) p { width: 11px } .a { height: 12px }

@@ -249,6 +249,7 @@ fn parse_compound(cursor: &mut Cursor, place: Place, highlight: &mut Option<Rc<s
                                 | PseudoElement::After
                                 | PseudoElement::Marker
                                 | PseudoElement::FirstLetter
+                                | PseudoElement::FirstLine
                                 | PseudoElement::Other
                         );
                         if !nests || compound.nested.replace(element).is_some() {
@@ -438,7 +439,7 @@ fn parse_pseudo_element(
             "before" => PseudoElement::Before,
             "after" => PseudoElement::After,
             "first-letter" => PseudoElement::FirstLetter,
-            "first-line" => PseudoElement::Other,
+            "first-line" => PseudoElement::FirstLine,
             "marker" if double => PseudoElement::Marker,
             "column" if double => {
                 if !ahead.eat(&Token::Colon)

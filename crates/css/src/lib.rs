@@ -3,7 +3,7 @@
 //! References: <https://drafts.csswg.org/css-syntax/>,
 //! <https://drafts.csswg.org/selectors/>, <https://drafts.csswg.org/css-cascade/>
 //!
-//! Known gaps: containers, scopes and `::first-line`. Declarations and rules that
+//! Known gaps: containers and scopes. Declarations and rules that
 //! use them are dropped, as the specs require for anything unsupported.
 
 mod cascade;
@@ -18,8 +18,9 @@ mod values;
 
 pub use cascade::{
     AnchorUse, Changes, ComputedStyle, CounterStyles, CueClasses, CueStyle, Edges, Effect, Effects,
-    FontRequest, FontUnits, HighlightPaint, Keyframe, Mixed, Moving, Needs, Outline, Owned, PARTS, PageStyle,
-    Parts, StyleEngine, StyleInput, StyleMap, Styles, TableStyle, ViewBox, ViewGroup, Viewport, tree_at,
+    FirstLines, FontRequest, FontUnits, HighlightPaint, Keyframe, Mixed, Moving, Needs, Outline, Owned,
+    PARTS, PageStyle, Parts, StyleEngine, StyleInput, StyleMap, Styles, TableStyle, ViewBox, ViewGroup,
+    Viewport, tree_at,
 };
 pub use corners::{Radii, fit_corners, is_in_corners};
 pub use cssom::{

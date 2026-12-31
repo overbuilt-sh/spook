@@ -2,6 +2,7 @@ use super::PARTS;
 use super::Viewport;
 use super::custom::{self, CustomProperties, Substitutions};
 use super::effects::Overlay;
+use super::engine::Key;
 use super::functions::Facts;
 use super::rollback::{self, Cascaded, Whole};
 use crate::corners::Radii;
@@ -422,6 +423,32 @@ impl CueClasses {
     }
 }
 
+/// The rules of a `::first-line`, and how strong each declaration is.
+pub(super) type LineRules = Rc<[(Key, Declaration)]>;
+
+/// How an element looks on the first line of a block that it is in, or that it
+/// is itself. Whether it has a part in that line is up to layout, as the first
+/// line of a block can also be that of blocks around it:
+/// <https://drafts.csswg.org/css-pseudo-4/#first-line-pseudo>
+#[derive(Clone, Debug, PartialEq)]
+pub struct FirstLines {
+    /// The rules of each block that this may have the first line of, from the
+    /// inside out.
+    pub(super) rules: Vec<LineRules>,
+    /// The style for the first line of the innermost block, that for one which
+    /// is also the first of the next one, and so on. Those of blocks are for the
+    /// part of the line that goes around all in it, and have the one around that
+    /// as a `first_line` of their own.
+    pub(super) styles: Vec<Rc<ComputedStyle>>,
+}
+
+impl FirstLines {
+    /// The style for the first line of this many blocks in each other.
+    pub fn of(&self, blocks: usize) -> Option<&Rc<ComputedStyle>> {
+        self.styles.get(blocks.min(self.styles.len()).checked_sub(1)?)
+    }
+}
+
 /// The styles of pseudo-elements that some rule mentions.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Parts {
@@ -429,6 +456,9 @@ pub struct Parts {
     pub after: Option<Rc<ComputedStyle>>,
     pub marker: Option<Rc<ComputedStyle>>,
     pub first_letter: Option<Rc<ComputedStyle>>,
+    pub first_line: Option<Rc<ComputedStyle>>,
+    /// How the element looks on the first lines of the blocks that it is in.
+    pub lines: Option<Rc<FirstLines>>,
     pub placeholder: Option<Rc<ComputedStyle>>,
     /// Only of something that is on top of the page.
     pub backdrop: Option<Rc<ComputedStyle>>,
@@ -981,6 +1011,21 @@ impl ComputedStyle {
             (Some(one), Some(other)) => Rc::ptr_eq(&one, &other) || one.takes_same_room(&other),
             (one, other) => one.is_none() && other.is_none(),
         };
+        let is_same_line = match (self.first_lines(), other.first_lines()) {
+            (None, None) => true,
+            (Some(one), Some(other)) => {
+                one.styles.len() == other.styles.len()
+                    && one
+                        .styles
+                        .iter()
+                        .zip(&other.styles)
+                        .all(|(one, other)| Rc::ptr_eq(one, other) || one.takes_same_room(other))
+            }
+            _ => false,
+        };
+        if !is_same_line {
+            return false;
+        }
         // Text may flow around a gradient with that color.
         if self.color != other.color && self.shape.as_ref().is_some_and(|flow| flow.picture.is_some()) {
             return false;
@@ -1037,6 +1082,8 @@ impl ComputedStyle {
         if cue_font(self) != cue_font(other)
             || classes(self) != classes(other)
             || self.marker_columns() != other.marker_columns()
+            // What is on a first line has another style than what is known here.
+            || self.first_lines() != other.first_lines()
         {
             return None;
         }
@@ -1046,7 +1093,11 @@ impl ComputedStyle {
             match (part(self, name), part(other, name)) {
                 (None, None) => {}
                 (Some(old), Some(new)) if Rc::ptr_eq(&old, &new) || old == new => {}
-                (Some(old), Some(new)) if old.parts == new.parts && old.is_only_turned(&new) => {
+                (Some(old), Some(new))
+                    if name != PseudoElement::FirstLine
+                        && old.parts == new.parts
+                        && old.is_only_turned(&new) =>
+                {
                     turned.push(Some(name));
                 }
                 _ => return None,
@@ -1122,11 +1173,17 @@ impl ComputedStyle {
         self.blockifies == other.blockifies
             && self.opens_space() == other.opens_space()
             && legacy(self) == legacy(other)
+            && self.first_lines() == other.first_lines()
             && Self::inheriting(self) == Self::inheriting(other)
             && match (self.details_content(), other.details_content()) {
                 (Some(own), Some(other)) => Rc::ptr_eq(own, other) || own.passes_on_same(other),
                 (own, other) => own.is_none() && other.is_none(),
             }
+    }
+
+    /// How this looks on the first lines of blocks, if that is different.
+    pub fn first_lines(&self) -> Option<&FirstLines> {
+        self.parts.as_ref()?.lines.as_deref()
     }
 
     /// The style of what is around all in a `<details>` but its summary.
