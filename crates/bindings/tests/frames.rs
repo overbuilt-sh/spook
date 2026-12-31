@@ -1237,6 +1237,48 @@ fn others_find_what_is_in_a_window() {
 }
 
 #[test]
+fn windows_have_what_is_in_them_by_name() {
+    let markup = "<iframe name=one></iframe><iframe name=constructor></iframe><iframe name=addEventListener></iframe>
+        <p id=7></p><p name=a></p><form name=a></form><img name=a><a name=a></a><b id=a></b><p id=toString></p>";
+    let mut page = Page::new(markup, &[]);
+    page.run(
+        "const names = Object.getPrototypeOf(Window.prototype), all = document.querySelectorAll('iframe');
+         const make = (space, tag, attribute, name, of = null) => {
+             const node = document.createElementNS(space, tag); node.setAttributeNS(of, attribute, name);
+             document.body.append(node); return node };
+         const html = 'http://www.w3.org/1999/xhtml', svg = 'http://www.w3.org/2000/svg';",
+    );
+    for (source, expected) in [
+        ("[one === frames[0], names.hasOwnProperty('one')]", "true,true"),
+        // These are what every window has.
+        ("[constructor === Window, names.hasOwnProperty('constructor')]", "true,false"),
+        (
+            "[typeof addEventListener, names.hasOwnProperty('addEventListener'), typeof toString]",
+            "function,false,function",
+        ),
+        // Numbers are names too where there is no frame.
+        ("[window[1] === frames[1], window[7].id, window[8]]", "true,7,"),
+        ("[a instanceof HTMLCollection, Array.from(a, node => node.localName)]", "true,form,img,b"),
+        (
+            "[make(svg, 'img', 'id', 'c') === window.c, make(svg, 'img', 'name', 'd') === window.d]",
+            "true,false",
+        ),
+        (
+            "(make(html, 'p', 'id', 'e', 'urn:x'), make(html, 'img', 'x:name', 'f', 'urn:x'), ['e' in window, 'f' in window])",
+            "false,false",
+        ),
+    ] {
+        assert_eq!(page.eval(source), expected, "{source}");
+    }
+    // Pages of another origin cannot take a name by calling themselves that.
+    page.run(
+        "all[0].srcdoc = `<script>name = 'own'<\\/script>`; all[2].sandbox = 'allow-scripts';
+         all[2].srcdoc = `<script>name = 'other'<\\/script>`",
+    );
+    assert_eq!(page.eval("[own === frames[0], typeof one, typeof other]"), "true,undefined,undefined");
+}
+
+#[test]
 fn windows_stop_going_elsewhere() {
     let markup = "<script>const add = () => { const f = document.createElement('iframe'); f.src = 'child.html';
             document.body.append(f); return f.contentWindow }; onload = () => {

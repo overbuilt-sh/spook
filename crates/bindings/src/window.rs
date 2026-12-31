@@ -31,7 +31,7 @@ use crate::service_workers::{self, Reserved, Services};
 use crate::webidl::Member::{self, Attr, Get, Method, Secure, Unforgeable};
 use crate::webidl::{self, Cx, Interface, Platform, interface, world_of};
 use crate::world::{MAX_STOPS, World};
-use spook_dom::{Namespace, NodeId};
+use spook_dom::{Document, Namespace, NodeId};
 use spook_encoding::Encoding;
 use spook_js::{Flags, HostClass, HostData, JsResult, ObjectId, PropertyKey, Tracer, Value, Vm};
 use spook_net::policies::isolation::Opener;
@@ -931,6 +931,22 @@ pub fn objects(vm: &mut Vm, world: &Rc<World>) -> bool {
     any
 }
 
+/// Whether a window has an element as a property of this name. Attributes in a
+/// namespace do not count.
+fn is_named(document: &Document, node: NodeId, name: &str) -> bool {
+    document.element(node).is_some_and(|element| {
+        let has = |key: &str| {
+            let mut all = element.attributes.iter();
+            all.any(|attribute| {
+                attribute.namespace.is_none() && attribute.name == key && attribute.value == name
+            })
+        };
+        let can_have_name = element.namespace == Namespace::Html
+            && matches!(element.name.as_str(), "embed" | "form" | "img" | "object");
+        has("id") || (can_have_name && has("name"))
+    })
+}
+
 /// `window.name` for elements:
 /// <https://html.spec.whatwg.org/multipage/nav-history-apis.html#named-access-on-the-window-object>
 struct Named(u32);
@@ -940,42 +956,50 @@ impl HostClass for Named {
         let Some(world) = world_of(vm).filter(|_| !vm.is_symbol(key)) else { return Ok(None) };
         // Scripts of other windows ask too.
         let Some(window) = world.window_in(self.0) else { return Ok(None) };
-        if let PropertyKey::Index(index) = key {
-            let child = world.children(&window.navigable).get(index as usize).cloned();
-            let value = child.map(|child| child.value(&Cx::new(vm, &world)));
-            return Ok(value.map(|value| (value, Flags::HIDDEN)));
-        }
-        let name = vm.key_name(key).to_string();
-        if let Some(child) = navigable::child(&Cx::new(vm, &world), &window.navigable, &name) {
+        if let PropertyKey::Index(index) = key
+            && let Some(child) = world.children(&window.navigable).get(index as usize).cloned()
+        {
             return Ok(Some((child.value(&Cx::new(vm, &world)), Flags::HIDDEN)));
         }
+        let name = vm.key_name(key).to_string();
+        let child = navigable::child(&Cx::new(vm, &world), &window.navigable, &name);
         let root = window.document.get();
-        let found: Vec<NodeId> = {
+        let (child, found) = {
             let Ok(document) = world.document.try_borrow() else { return Ok(None) };
-            // Pages often ask for what is not there, so this has to be fast.
-            let is_named = |n: &NodeId| {
-                document.element(*n).is_some_and(|e| {
-                    let has_name = matches!(e.name.as_str(), "embed" | "form" | "img" | "object")
-                        && e.namespace == Namespace::Html;
-                    e.attr("id") == Some(&name) || (has_name && e.attr("name") == Some(&name))
-                })
+            // The page inside may have chosen the name. If it is of another
+            // origin, it must not decide what scripts out here find.
+            let is_safe = |child: &Rc<Navigable>| {
+                child.window().is_some_and(|inner| inner.origin == window.origin)
+                    || child.container.and_then(|node| document.element(node)?.attr("name"))
+                        == Some(name.as_str())
             };
-            document.elements_named(root, &name).into_iter().filter(is_named).collect()
+            let child = child.filter(is_safe);
+            // Pages often ask for what is not there, so this has to be fast.
+            let found: Vec<NodeId> = match &child {
+                Some(_) => Vec::new(),
+                None => {
+                    let named = document.elements_named(root, &name);
+                    named.into_iter().filter(|node| is_named(&document, *node, &name)).collect()
+                }
+            };
+            (child, found)
         };
-        if name.is_empty() || found.is_empty() {
+        if name.is_empty() || (child.is_none() && found.is_empty()) {
             return Ok(None);
         }
+        // What all windows have comes first, whatever has its name.
         if let Some(parent) = vm.prototype(object)
             && vm.has_property(parent, key)?
         {
             return Ok(None);
         }
+        if let Some(child) = child {
+            return Ok(Some((child.value(&Cx::new(vm, &world)), Flags::HIDDEN)));
+        }
         let value = Cx::new(vm, &world).in_realm(self.0, |cx| match found[..] {
             [one] => cx.wrap(one),
-            _ => crate::dom::collection::live(cx, "HTMLCollection", root, false, move |document, n| {
-                document
-                    .element(n)
-                    .is_some_and(|e| e.attr("id") == Some(&name) || e.attr("name") == Some(&name))
+            _ => crate::dom::collection::live(cx, "HTMLCollection", root, false, move |document, node| {
+                is_named(document, node, &name)
             }),
         })?;
         Ok(Some((value, Flags::HIDDEN)))
