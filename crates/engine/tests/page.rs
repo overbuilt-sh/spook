@@ -1810,6 +1810,24 @@ fn font_with(mut tables: Vec<(&str, Vec<u8>)>) -> String {
 }
 
 #[test]
+fn fonts_cut_into_many_parts_are_all_known() {
+    // As services do with fonts for Chinese and Japanese.
+    let part = |n: u32| {
+        format!("@font-face{{font-family:square;src:url(data:,{n});unicode-range:u+{:x}}}", 0x4e00 + n)
+    };
+    let html = format!(
+        "<style>{}@font-face{{font-family:square;src:url(data:font/woff,{});unicode-range:u+61}}\
+         body{{margin:0;font:40px/1 square}}</style>aa",
+        (0..300).map(part).collect::<String>(),
+        square_font()
+    );
+    let mut page = Page::new(200.0, 100.0);
+    page.load_html(&html, None);
+    page.wait();
+    assert_eq!([2, 78, 82].map(|x| pixel(&mut page, x, 3)[0] == 0), [true, true, false]);
+}
+
+#[test]
 fn loads_web_fonts() {
     let mut page = Page::new(200.0, 100.0);
     let mut drawn = |rule: &str, css: &str| {

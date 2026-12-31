@@ -15,6 +15,9 @@ use std::time::Instant;
 
 /// Fonts loaded per page. More are left out.
 const MAX_FONTS: usize = 128;
+/// Rules for fonts per page. Services have one for every hundred letters of
+/// Chinese or Japanese in each weight, and text needs few of them.
+const MAX_RULES: usize = 2048;
 
 pub struct WebFonts {
     fonts: Rc<Fonts>,
@@ -26,6 +29,10 @@ pub struct WebFonts {
     added: Vec<Rc<FontFace>>,
     /// All that scripts made.
     given: HashMap<*const FontFace, Rc<FontFace>>,
+    /// Which of the faces a rule has, by the rule that it keeps.
+    of_rule: HashMap<*const FontFace, usize>,
+    /// How many were asked for.
+    loads: usize,
     palettes: Vec<Rc<FontPalette>>,
     feature_values: Vec<Rc<FontFeatureValues>>,
     pending: usize,
@@ -69,6 +76,8 @@ impl WebFonts {
             current: Vec::new(),
             added: Vec::new(),
             given: HashMap::new(),
+            of_rule: HashMap::new(),
+            loads: 0,
             palettes: Vec::new(),
             feature_values: Vec::new(),
             pending: 0,
@@ -145,8 +154,7 @@ impl WebFonts {
     }
 
     fn face(&mut self, rule: &Rc<FontFace>) -> Option<Rc<WebFace>> {
-        let is_it = |face: &&Rc<WebFace>| Rc::ptr_eq(&face.rule, rule);
-        let known = self.faces.iter().find(is_it).or_else(|| {
+        let known = self.of_rule.get(&Rc::as_ptr(rule)).map(|index| &self.faces[*index]).or_else(|| {
             // The same description means the same, unless a script made it.
             let mut own = self.faces.iter().filter(|face| !self.given.contains_key(&Rc::as_ptr(&face.rule)));
             own.find(|face| face.rule == *rule).filter(|_| !self.given.contains_key(&Rc::as_ptr(rule)))
@@ -154,16 +162,17 @@ impl WebFonts {
         if let Some(face) = known {
             return Some(face.clone());
         }
-        if self.faces.len() >= MAX_FONTS {
+        if self.faces.len() >= MAX_RULES {
             return None;
         }
         let face = self.fonts.web_face(rule.clone());
+        self.of_rule.insert(Rc::as_ptr(rule), self.faces.len());
         self.faces.push(face.clone());
         Some(face)
     }
 
     fn give(&mut self, rule: &Rc<FontFace>) {
-        if self.faces.len() < MAX_FONTS && self.given.len() < MAX_FONTS {
+        if self.faces.len() < MAX_RULES && self.given.len() < MAX_RULES {
             self.given.insert(Rc::as_ptr(rule), rule.clone());
         }
     }
@@ -241,6 +250,14 @@ impl WebFonts {
         self.keep_shown();
         for (index, face) in self.faces.iter().enumerate().filter(|(_, face)| face.start()) {
             self.pending += 1;
+            self.loads += 1;
+            if self.loads > MAX_FONTS {
+                // Text must not wait for it.
+                if self.sender.send((index, None)).is_ok() {
+                    self.signal.wake();
+                }
+                continue;
+            }
             let sources = face.rule.sources.clone();
             let (network, signal, sender) = (self.network.clone(), self.signal.clone(), self.sender.clone());
             self.workers.run(move || {
