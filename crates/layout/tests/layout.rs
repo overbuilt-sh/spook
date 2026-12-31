@@ -3903,6 +3903,16 @@ fn notes_go_where_what_holds_them_says() {
 }
 
 #[test]
+fn empty_containers_of_notes_are_a_level() {
+    let y = |empty: &str| boxes("", &format!("<p><ruby>ab{empty}<rt id=r>x</rt></ruby>"), "r")[0][1];
+    assert_eq!(y(""), 0.0);
+    assert_eq!(y("<rtc></rtc>"), 20.0);
+    assert_eq!(y("<rtc> <i style=position:absolute>a</i></rtc>"), 20.0);
+    // They alone change nothing.
+    assert_eq!(boxes("", "<p id=t><ruby>ab<rtc></rtc></ruby>", "t")[0][3], 20.0);
+}
+
+#[test]
 fn ruby_align_distributes_the_space_that_is_left() {
     let x = |css: &str, note: &str| {
         let html = format!("<p><ruby>\u{3042}\u{3042}\u{3042}\u{3042}<rt>{note}</rt></ruby>");

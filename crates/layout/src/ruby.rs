@@ -198,8 +198,7 @@ impl Builder<'_> {
     fn finish(&mut self) {
         self.is_full = false;
         let (bases, levels) = (std::mem::take(&mut self.bases), std::mem::take(&mut self.levels));
-        let levels: Vec<_> = levels.into_iter().filter(|level| !level.texts.is_empty()).collect();
-        if levels.is_empty() {
+        if levels.iter().all(|level| level.texts.is_empty()) {
             for base in bases {
                 self.plain(base);
             }
@@ -210,7 +209,9 @@ impl Builder<'_> {
         let count = separate.chain([count, 1]).max().unwrap_or(1);
         let mut notes: Vec<Vec<Note>> = (0..count).map(|_| Vec::new()).collect();
         let mut wide = Vec::new();
-        for (index, level) in levels.into_iter().enumerate() {
+        // Those that are empty still have a side, so that the next is on the other.
+        let levels = levels.into_iter().enumerate();
+        for (index, level) in levels.filter(|(_, level)| !level.texts.is_empty()) {
             let is_under = level.position.is_under(index);
             if !level.spans {
                 for (notes, part) in notes.iter_mut().zip(level.texts) {
