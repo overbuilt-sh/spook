@@ -818,7 +818,10 @@ impl<'a> Planner<'a> {
                 pages.names.insert(index, name.clone());
             }
         }
-        if is_blank { self.next(y) } else { y }
+        let y = if is_blank { self.next(y) } else { y };
+        // That page is there even if nothing on it has a height.
+        self.bottom = self.bottom.max(y + 4.0 * SLACK);
+        y
     }
 
     /// Where the column starts and ends that has what starts at `y`, which can

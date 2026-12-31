@@ -4573,6 +4573,16 @@ fn forced_breaks_end_what_stays_together() {
 }
 
 #[test]
+fn what_has_no_height_after_a_forced_break_makes_a_page() {
+    let body = "<p style=height:20px;break-after:page></p><div id=t></div>";
+    for css in ["p{margin:0}", "p{margin:0} body{margin:8px}"] {
+        let tops: Vec<Vec<f32>> =
+            paged(css, body, "t").iter().map(|page| page.iter().map(|rect| rect[1]).collect()).collect();
+        assert_eq!(tops, [vec![], vec![0.0]], "{css}");
+    }
+}
+
+#[test]
 fn nothing_makes_no_pages() {
     let css = "body{margin:0} i{display:block;height:50px;margin-bottom:200px}";
     assert_eq!(paged(css, "<i></i><div id=t></div>", "t").len(), 1);
