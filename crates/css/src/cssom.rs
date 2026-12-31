@@ -2356,6 +2356,13 @@ impl ComputedStyle {
         (if is_off { "none" } else { "auto" }).to_owned()
     }
 
+    /// The computed width of a border, which it has even if it does not show.
+    pub fn typed_border_width(&self, name: &str) -> Option<String> {
+        let side = name.strip_prefix("border-")?.strip_suffix("-width")?;
+        let side = SIDES.iter().position(|own| *own == side)?;
+        Some(px(*self.told_border_width.get(side as u8)))
+    }
+
     /// Properties that are parsed or known but have no effect, so far.
     fn initial_text(&self, name: &str) -> Option<String> {
         Some(

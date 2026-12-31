@@ -188,6 +188,7 @@ impl ComputedStyle {
         all(&mut style.inset, size);
         all(&mut style.padding, change);
         all(&mut style.border_width, |width| *width *= by);
+        all(&mut style.told_border_width, |width| *width *= by);
         style.border_radius.iter_mut().flatten().for_each(change);
         [&mut style.width, &mut style.min_width, &mut style.max_width].into_iter().for_each(size);
         [&mut style.height, &mut style.min_height, &mut style.max_height].into_iter().for_each(size);

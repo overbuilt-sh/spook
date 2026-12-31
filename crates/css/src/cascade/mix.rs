@@ -233,13 +233,13 @@ impl ComputedStyle {
                     Some(positive(how.length(a, b)))
                 })
             }
-            L::BorderWidth(side) => put(
-                self.border_width.side(side),
-                a.border_width.get(side),
-                b.border_width.get(side),
-                how,
-                at_least_0,
-            ),
+            L::BorderWidth(side) => {
+                let ends = [a, b].map(|style| style.told_border_width.get(side));
+                let mut width = 0.0;
+                let mixed = put(&mut width, ends[0], ends[1], how, at_least_0);
+                self.set_border_width(side, width);
+                mixed
+            }
             L::BorderRadius(corner) => {
                 let at = usize::from(corner);
                 put(&mut self.border_radius[at], &a.border_radius[at], &b.border_radius[at], how, |a, b| {

@@ -308,6 +308,8 @@ pub struct ComputedStyle {
     pub padding: Edges<LengthPercentage>,
     /// Zero wherever the border style is `none`.
     pub border_width: Edges<f32>,
+    /// The same with those that do not show, for children and animations.
+    pub(crate) told_border_width: Edges<f32>,
     pub border_style: Edges<BorderStyle>,
     pub border_color: Edges<Color>,
     /// Horizontal and vertical, clockwise from the top left corner.
@@ -713,6 +715,7 @@ impl Default for ComputedStyle {
             margin: Edges::all(Size::Fixed(LengthPercentage::ZERO)),
             padding: Edges::all(LengthPercentage::ZERO),
             border_width: Edges::all(0.0),
+            told_border_width: Edges::all(MEDIUM_BORDER),
             border_style: Edges::all(BorderStyle::None),
             border_color: Edges::all(Color::BLACK),
             border_radius: [const { [LengthPercentage::ZERO; 2] }; 4],
@@ -1657,6 +1660,7 @@ impl ComputedStyle {
         style.border_color = Edges::all(style.color);
         style.borders_follow = Edges::all(true);
         style.border_width = Edges::all(MEDIUM_BORDER * style.scale);
+        style.told_border_width = style.border_width;
         for declaration in declarations {
             let property = declaration.property;
             let is_done = matches!(
@@ -2241,7 +2245,6 @@ impl ComputedStyle {
                 let mut initial = Self {
                     color: canvas(self.dark)[1],
                     border_color: Edges::all(self.color),
-                    border_width: Edges::all(MEDIUM_BORDER),
                     ..Self::default()
                 };
                 if self.scale != 1.0 {
@@ -2602,7 +2605,7 @@ impl ComputedStyle {
             (Longhand::Inset(side), _) => *self.inset.side(side) = size(),
             (Longhand::Padding(side), _) => *self.padding.side(side) = length().into_size(),
             (Longhand::BorderWidth(side), _) => {
-                *self.border_width.side(side) = length().resolve(0.0).max(0.0);
+                self.set_border_width(side, length().resolve(0.0).max(0.0));
             }
             (Longhand::BorderStyle(side), Value::BorderStyle(style)) => {
                 *self.border_style.side(side) = *style;
@@ -3274,6 +3277,12 @@ impl ComputedStyle {
         }
     }
 
+    /// Sets the width of a border before it is known whether that shows.
+    pub(super) fn set_border_width(&mut self, side: u8, width: f32) {
+        *self.told_border_width.side(side) = width;
+        *self.border_width.side(side) = width;
+    }
+
     /// Takes the value of a property from another style.
     pub fn copy(&mut self, property: Longhand, from: &Self) {
         match property {
@@ -3438,7 +3447,7 @@ impl ComputedStyle {
             Longhand::Scroll(part) => Rc::make_mut(&mut self.scroll).copy(part, &from.scroll),
             Longhand::Padding(side) => *self.padding.side(side) = from.padding.get(side).clone(),
             Longhand::BorderWidth(side) => {
-                *self.border_width.side(side) = *from.border_width.get(side);
+                self.set_border_width(side, *from.told_border_width.get(side));
             }
             Longhand::BorderStyle(side) => {
                 *self.border_style.side(side) = *from.border_style.get(side);

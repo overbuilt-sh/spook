@@ -5176,6 +5176,9 @@ impl Embedder for View {
         {
             return Some(text);
         }
+        if let Some(text) = style.typed_border_width(property) {
+            return Some(text);
+        }
         if property == "transform-origin" {
             let document = self.document.borrow();
             let shape =

@@ -231,3 +231,26 @@ fn computed_maps_keep_numbers_and_values_with_several_parts() {
         [...own, map.get('line-height'), plain('border-top-left-radius'), plain('border-image-slice')].join()";
     assert_eq!(page.evaluate(script).unwrap(), "1.5,number,15px,20px,true,true");
 }
+
+#[test]
+fn borders_that_do_not_show_keep_their_width() {
+    let mut page = Page::new(400.0, 200.0);
+    page.load_html(
+        "<!doctype html><style>
+            #p { border: 5px none } #c { border-top-style: solid; border-top-width: inherit }
+            #t { border: 30px none; transition: border-width 3s linear }
+            #t.on { border: 0 solid }
+         </style><div id=p><div id=c></div></div><div id=t></div>",
+        None,
+    );
+    page.wait();
+    let script = "const width = e => getComputedStyle(e).borderTopWidth + '/' +
+            e.computedStyleMap().get('border-top-width');
+        [p, c, t, document.body].map(width).join()";
+    assert_eq!(page.evaluate(script).unwrap(), "0px/5px,5px/5px,0px/30px,0px/3px");
+    let script = "t.className = 'on'; width(t);
+        const all = t.getAnimations();
+        all.forEach(one => { one.pause(); one.currentTime = 1000 });
+        all.length + ' ' + width(t)";
+    assert_eq!(page.evaluate(script).unwrap(), "4 20px/20px");
+}
