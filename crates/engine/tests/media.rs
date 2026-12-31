@@ -2280,7 +2280,13 @@ fn live_cue_styles_repaint_inside_the_same_caption_box() {
     let plain = paint(&mut page, "");
     assert!(!plain.is_empty());
     let ink = paint(&mut page, "ink");
-    assert!(ink.iter().map(|p| p.0).eq(plain.iter().map(|p| p.0)));
+    // Letters stay in place. macOS makes brighter ones a little thicker, which can
+    // add or drop pixels that they hardly touch, but none that they clearly cover.
+    let covers = |all: &[(usize, [u8; 3])], part: &[(usize, [u8; 3])]| {
+        let mut clear = part.iter().filter(|(_, rgb)| rgb.iter().any(|&v| v > 60)).peekable();
+        clear.peek().is_some() && clear.all(|(at, _)| all.binary_search_by_key(at, |p| p.0).is_ok())
+    };
+    assert!(covers(&ink, &plain) && covers(&plain, &ink));
     assert!(ink.iter().all(|&(_, [r, g, b])| r < 10 && g > 20 && b < 10));
     let faded = paint(&mut page, "faded");
     assert!(faded.iter().any(|&(_, [r, g, b])| r < 10 && (120..=136).contains(&g) && b < 10));
