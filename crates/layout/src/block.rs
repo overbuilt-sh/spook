@@ -627,7 +627,7 @@ impl Layout<'_> {
             }
             _ => self.table_contents(node, &space, width, height),
         };
-        self.finish(node, &space, sizes, entered, &mut contents, flow)
+        self.finish_block(node, &space, sizes, entered, &mut contents, flow)
     }
 
     /// Finds the size of a box, as far as that is known without its content.
@@ -864,7 +864,7 @@ impl Layout<'_> {
 
     /// Makes the fragment of a box whose content is laid out.
     #[inline(never)]
-    fn finish(
+    fn finish_block(
         &self,
         node: &BoxNode,
         space: &Space,

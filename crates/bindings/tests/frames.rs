@@ -1352,6 +1352,27 @@ fn frames_go_away_with_all_they_have() {
     assert!(left <= 2, "{left} windows are left");
 }
 
+/// Everything a script may do is slower next to the trees of closed frames, and
+/// a window that nothing has any more needs no second look.
+#[test]
+fn the_trees_of_closed_frames_go_at_once() {
+    let child = format!(
+        "<div id=list>{}</div><script>window.loose = [document.createElement('div')];
+         loose[0].innerHTML = list.innerHTML; x = 1</script>",
+        "<p>text</p>".repeat(200)
+    );
+    let mut page = Page::new(LOG, &[("child.html", &child)]);
+    let source = "let n = 0; const next = f => { n += f.contentWindow.x; f.remove();
+            if (n < 50) frame({ src: 'child.html' }, next); else setTimeout(() => console.log(n), 30) };
+        frame({ src: 'child.html' }, next)";
+    assert_eq!(page.run(source), "50");
+    page.vm.collect_garbage();
+    let windows = page.world.windows.borrow().iter().flatten().count();
+    // A frame has more than 800, and an empty document that it starts with.
+    let nodes = page.world.document.borrow().len();
+    assert!(windows <= 2 && nodes < 2500, "{windows} windows, {nodes} nodes");
+}
+
 #[test]
 fn frames_go_away_with_what_they_observe() {
     let kinds = [

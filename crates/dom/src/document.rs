@@ -85,6 +85,7 @@ impl Candidates {
 #[derive(Debug)]
 pub struct Document {
     slots: Vec<Slot>,
+    /// The places that no node is in, the next one to use last.
     free: Vec<u32>,
     root: NodeId,
     /// The document that new nodes belong to.
@@ -433,6 +434,15 @@ impl Document {
         let slots = self.slots.iter().enumerate().skip(mark).filter(|(_, slot)| slot.node.is_some());
         let id = |index: usize, generation| NodeId { index: index as u32, generation };
         (slots.map(|(index, slot)| id(index, slot.generation)).collect(), self.slots.len())
+    }
+
+    /// Has new nodes take the first places that are free, one after the other.
+    /// Trees leave theirs in any order, and tables that are as long as the last
+    /// place in use would soon all be as long as this one. For after many nodes
+    /// went.
+    pub fn sort_places(&mut self) {
+        // This is fast for what is in order already, or nearly.
+        self.free.sort_by(|a, b| b.cmp(a));
     }
 
     pub fn is_empty(&self) -> bool {
@@ -1180,10 +1190,16 @@ impl Document {
             let is_own = |root: &NodeId| self.host(*root).is_none_or(|host| host == id);
             doomed.extend(self.attached(id).filter(|root| is_own(root) && !is_needed(*root)));
         }
+        for id in &doomed {
+            if matches!(self.data(*id), Some(NodeData::Document(_))) {
+                self.forget_changes(*id);
+            }
+        }
         doomed.iter().for_each(|id| self.note_gone(*id));
         if self.has_radios {
             self.forget_radios(&doomed);
         }
+        self.forget_parser_links(&doomed);
         for id in doomed {
             // What was attached may be gone already, and its place taken.
             if !self.contains(id) {
@@ -1194,6 +1210,7 @@ impl Document {
             }
             if matches!(self.data(id), Some(NodeData::Document(_))) {
                 self.definitions.remove(&id);
+                self.targets.remove(&id);
                 self.languages.remove(&id);
                 self.scattered_schemes.remove(&id);
                 if self.template_documents.remove(&id) == Some(id) {
@@ -1217,6 +1234,13 @@ impl Document {
         let mut titles = std::mem::take(&mut self.titles);
         titles.retain(|title| self.contains(*title));
         self.titles = titles;
+        // Each address in a document is relative to one of these, if there are any.
+        let mut bases = std::mem::take(&mut self.bases);
+        bases.retain(|base| self.contains(*base));
+        self.bases = bases;
+        let mut anchors = std::mem::take(&mut self.anchors);
+        anchors.retain(|(own, _)| self.contains(*own));
+        self.anchors = anchors;
         let mut slots = std::mem::take(&mut self.manual_slots);
         slots.retain(|(slot, _)| self.contains(*slot));
         self.manual_slots = slots;

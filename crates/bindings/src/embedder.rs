@@ -8,7 +8,7 @@ use crate::html::geolocation::{NoPlace, Seeker};
 use crate::html::notifications::Notice;
 use crate::html::permission_status::{Permission, Permit, TellPermit};
 use crate::html::storage::{SessionAreas, StorageArea};
-use crate::html::tabs::Tab;
+use crate::html::tabs::{Tab, TabFrame};
 use crate::post::Post;
 use crate::service_workers::ServiceWorkers;
 pub use crate::svg::Side;
@@ -302,8 +302,8 @@ pub enum Dialog {
 #[derive(Clone, Debug)]
 pub struct NewTab {
     pub tab: Arc<Tab>,
-    /// Whether the two pages know of each other.
-    pub has_opener: bool,
+    /// The window that opened it, if the two may know of each other.
+    pub opener: Option<TabFrame>,
     pub is_in_front: bool,
     /// Whether the user did something that may have asked for this. Without, it
     /// should not open on its own, and the page is told that it did not.
@@ -669,8 +669,8 @@ pub trait Embedder {
         None
     }
 
-    /// The tab whose page opened this one, and all that this one opened.
-    fn known_tabs(&self) -> (Option<Arc<Tab>>, Vec<Arc<Tab>>) {
+    /// The window that opened this page, and all tabs that this one opened.
+    fn known_tabs(&self) -> (Option<TabFrame>, Vec<Arc<Tab>>) {
         (None, Vec::new())
     }
 
@@ -1501,6 +1501,10 @@ pub trait Embedder {
 
     /// Says what the controls of a `<video>` or `<audio>` show, if it has any.
     fn show_controls(&self, _node: NodeId, _look: Option<crate::media_controls::Look>) {}
+
+    /// The window that this is for was closed. Scripts may still have it, but
+    /// nobody sees it again.
+    fn closed(&self) {}
 
     /// Whether nobody can see the page.
     fn is_hidden(&self) -> bool {

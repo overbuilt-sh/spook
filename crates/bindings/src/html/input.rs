@@ -85,19 +85,35 @@ pub struct Key {
     pub modifiers: Modifiers,
 }
 
+/// What the events of the pointer, or those of the mouse, have told about where
+/// it is. Listeners for the first can change what is there for the others.
+#[derive(Clone, Copy, Default)]
+struct Told {
+    over: Option<NodeId>,
+    /// What is around an element that was removed under the mouse. The mouse
+    /// has entered this already, but no event told it to be over it.
+    entered: Option<NodeId>,
+    /// Whether it really is over that, and not only because what was removed had
+    /// captured it.
+    is_over_entered: bool,
+    /// What was removed then, which may be put back.
+    removed: Option<NodeId>,
+}
+
+/// Where [`Input::told`] has either of them, and the events that tell it.
+const POINTER: usize = 0;
+const COMPATIBILITY: usize = 1;
+const BOUNDARY_EVENTS: [[&str; 4]; 2] = [
+    ["pointerout", "pointerleave", "pointerover", "pointerenter"],
+    ["mouseout", "mouseleave", "mouseover", "mouseenter"],
+];
+
 /// What is going on between events, and algorithms that must not nest.
 #[derive(Default)]
 pub struct Input {
     pub(super) pointer: Cell<super::pointer_lock::Pointer>,
     buttons: Cell<u16>,
-    /// What is around an element that was removed under the mouse. The mouse
-    /// has entered this already, but no event told it to be over it.
-    entered: Cell<Option<NodeId>>,
-    /// Whether it really is over that, and not only because what was removed had
-    /// captured it.
-    is_over_entered: Cell<bool>,
-    /// What was removed then, which may be put back.
-    removed: Cell<Option<NodeId>>,
+    told: [Cell<Told>; 2],
     pub capture: Capture,
     /// Whether the page wants no mouse events until the mouse is released, as
     /// it handles those of the pointer.
@@ -404,14 +420,19 @@ fn hears_clicks(cx: &Cx, node: NodeId) -> bool {
 pub fn removing(cx: &Cx, node: NodeId) {
     let input = &cx.world.input;
     let document = cx.world.document.borrow();
-    let hovered = document.interaction().hovered;
-    let Some(inside) = hovered.or(input.entered.get()) else { return };
-    if document.is_shadow_including_ancestor(node, inside) {
-        let was_over = hovered.is_some() || input.is_over_entered.get();
-        input.is_over_entered.set(was_over && !input.capture.is_on());
-        let around = document.flat_parent(node).or_else(|| document.parent(node));
-        input.entered.set(around.filter(|around| document.element(*around).is_some()));
-        input.removed.set(Some(node));
+    for told in &input.told {
+        let now = told.get();
+        let Some(inside) = now.over.or(now.entered) else { continue };
+        if document.is_shadow_including_ancestor(node, inside) {
+            let was_over = now.over.is_some() || now.is_over_entered;
+            let around = document.flat_parent(node).or_else(|| document.parent(node));
+            told.set(Told {
+                over: None,
+                entered: around.filter(|around| document.element(*around).is_some()),
+                is_over_entered: was_over && !input.capture.is_on(),
+                removed: Some(node),
+            });
+        }
     }
 }
 
@@ -419,26 +440,51 @@ pub fn removing(cx: &Cx, node: NodeId) {
 /// around it if a listener removed it, but nothing that has come instead.
 fn still(cx: &Cx, target: NodeId) -> Option<NodeId> {
     let document = cx.world.document.borrow();
-    let known = [Some(target), cx.world.input.entered.get()];
+    let known = [Some(target), cx.world.input.told[POINTER].get().entered];
     known.into_iter().flatten().find(|node| document.is_connected(*node))
+}
+
+/// What a mouse event is for after a pointer event for the same. The mouse
+/// enters that first if it is not what it was over.
+fn mouse_target(cx: &mut Cx, mouse: Mouse, target: NodeId) -> Option<NodeId> {
+    let target = still(cx, target)?;
+    // It is not over what has locked it.
+    if cx.world.input.pointer.get().target().is_none() {
+        cross(cx, COMPATIBILITY, mouse, Some(target));
+    }
+    still(cx, target)
 }
 
 /// Finds what is under the mouse now, and tells what it left and entered.
 pub(super) fn hover(cx: &mut Cx, mouse: Mouse, new: Option<NodeId>) {
+    cross(cx, POINTER, mouse, new);
+    let new = new.and_then(|new| still(cx, new));
+    cross(cx, COMPATIBILITY, mouse, new);
+}
+
+/// Tells what the mouse left and entered with one kind of events:
+/// <https://w3c.github.io/uievents/#events-mouseevent-event-order>
+fn cross(cx: &mut Cx, which: usize, mouse: Mouse, new: Option<NodeId>) {
+    let world = cx.world.clone();
+    let [.., mouse_told] = &world.input.told;
     let now = cx.world.document.borrow().interaction();
-    let old = now.hovered;
-    if old == new && cx.world.input.entered.get().is_none() {
+    if which == POINTER && now.hovered != new {
+        cx.world.document.borrow_mut().set_interaction(Interaction { hovered: new, ..now });
+    }
+    let told = world.input.told[which].get();
+    let old = told.over;
+    if old == new && told.entered.is_none() {
         return;
     }
-    let around = if old.is_none() { cx.world.input.entered.take() } else { None };
+    world.input.told[which].set(Told { over: new, ..Told::default() });
+    let others = mouse_told.get().over;
+    let around = told.entered;
     let inside = old.or(around);
     // What was put back under the mouse is entered again, without a word to what
     // is around it.
-    let removed = cx.world.input.removed.take();
     let is_back = new
-        .zip(removed)
+        .zip(told.removed)
         .is_some_and(|(new, removed)| cx.world.document.borrow().is_shadow_including_ancestor(removed, new));
-    cx.world.document.borrow_mut().set_interaction(Interaction { hovered: new, ..now });
     let chain = |cx: &Cx, node: Option<NodeId>| -> Vec<NodeId> {
         let document = cx.world.document.borrow();
         let all = node.into_iter().flat_map(|n| document.flat_ancestors(n));
@@ -452,35 +498,36 @@ pub(super) fn hover(cx: &mut Cx, mouse: Mouse, new: Option<NodeId>) {
     };
     // It has been over what was around a removed element since then, which only
     // shows now: <https://w3c.github.io/uievents/#events-mouseevent-event-order>
-    let around =
-        around.filter(|around| new != Some(*around) && !is_back && cx.world.input.is_over_entered.get());
+    let around = around.filter(|around| new != Some(*around) && !is_back && told.is_over_entered);
     let old = old.or(around);
-    for kinds in [
-        ["pointerout", "pointerleave", "pointerover", "pointerenter"],
-        ["mouseout", "mouseleave", "mouseover", "mouseenter"],
-    ] {
-        if let Some(around) = around.filter(|around| is_there(cx, *around)) {
-            let fields = related(cx, None);
-            send(cx, around, kinds[2], mouse, &fields);
+    let [out, leave, over, enter] = BOUNDARY_EVENTS[which];
+    if let Some(around) = around.filter(|around| is_there(cx, *around)) {
+        let fields = related(cx, None);
+        send(cx, around, over, mouse, &fields);
+    }
+    let fields = related(cx, new);
+    if let Some(old) = old.filter(|old| is_there(cx, *old)) {
+        send(cx, old, out, mouse, &fields);
+    }
+    for node in left.iter().filter(|n| !entered.contains(n)) {
+        if is_there(cx, *node) {
+            send(cx, *node, leave, mouse, &fields);
         }
-        let fields = related(cx, new);
-        if let Some(old) = old.filter(|old| is_there(cx, *old)) {
-            send(cx, old, kinds[0], mouse, &fields);
+    }
+    let fields = related(cx, old);
+    if let Some(new) = new.filter(|new| is_there(cx, *new)) {
+        send(cx, new, over, mouse, &fields);
+    }
+    for node in entered.iter().rev().filter(|n| !left.contains(n)) {
+        if is_there(cx, *node) {
+            send(cx, *node, enter, mouse, &fields);
         }
-        for node in left.iter().filter(|n| !entered.contains(n)) {
-            if is_there(cx, *node) {
-                send(cx, *node, kinds[1], mouse, &fields);
-            }
-        }
-        let fields = related(cx, old);
-        if let Some(new) = new.filter(|new| is_there(cx, *new)) {
-            send(cx, new, kinds[2], mouse, &fields);
-        }
-        for node in entered.iter().rev().filter(|n| !left.contains(n)) {
-            if is_there(cx, *node) {
-                send(cx, *node, kinds[3], mouse, &fields);
-            }
-        }
+    }
+    // The mouse was on its way out of what a listener removed just now, and
+    // never over what is around that.
+    let left = mouse_told.get();
+    if which == POINTER && others.is_some() && left.over.is_none() {
+        mouse_told.set(Told { is_over_entered: false, ..left });
     }
 }
 
@@ -532,7 +579,7 @@ pub fn mouse_moved(vm: &mut Vm, world: &Rc<World>, mouse: Mouse) -> bool {
             let is_there = cx.world.document.borrow().is_connected(target);
             let mut goes_on = !is_there || send(cx, target, "pointermove", mouse, &[]);
             if !cx.world.input.is_handled.get()
-                && let Some(target) = still(cx, target)
+                && let Some(target) = mouse_target(cx, mouse, target)
             {
                 goes_on &= send(cx, target, "mousemove", mouse, &[]);
             }
@@ -693,9 +740,11 @@ pub fn mouse_pressed(vm: &mut Vm, world: &Rc<World>, mouse: Mouse, offset: Optio
         input.selecting.set(None);
         let pressed = target;
         let Some(target) = still(cx, target) else { return true };
+        // Canceling `pointerdown` keeps the mouse events away.
+        let entered = if input.is_handled.get() { Some(target) } else { mouse_target(cx, mouse, target) };
+        let Some(target) = entered else { return true };
         // The place in the text of a field that is gone means nothing.
         let offset = offset.filter(|_| pressed == target);
-        // Canceling `pointerdown` also keeps the mouse events away.
         let goes_on = !input.is_handled.get()
             && hears_clicks(cx, target)
             && send(cx, target, "mousedown", mouse, &[button[0], button[1], ("detail", count.into())])
@@ -1221,7 +1270,7 @@ pub fn mouse_released(vm: &mut Vm, world: &Rc<World>, mouse: Mouse) -> bool {
                 capture::end(cx, mouse);
             }
             if !input.is_handled.get()
-                && let Some(target) = still(cx, target)
+                && let Some(target) = mouse_target(cx, mouse, target)
                 && hears_clicks(cx, target)
                 && send(cx, target, "mouseup", mouse, &button)
                 && !is_blocked(cx, target)

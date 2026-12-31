@@ -531,7 +531,7 @@ pub fn post_to_window(cx: &mut Cx) -> JsResult {
     }
     let source = cx.world.window_of(cx.vm.caller_realm());
     let navigable = super::cross_origin::navigable_of(cx, cx.this);
-    if let Some(tab) = navigable.as_ref().and_then(|n| n.tab.clone()) {
+    if let Some(spot) = navigable.as_ref().and_then(|n| n.tab.clone()) {
         let origin = match target.as_str() {
             "*" => None,
             "/" => Some(source.origin.clone()),
@@ -541,7 +541,7 @@ pub fn post_to_window(cx: &mut Cx) -> JsResult {
             },
         };
         let message = pack(cx, cx.arg(0), &moved)?;
-        super::tabs::post(cx, &tab, &source, message, origin);
+        super::tabs::post(cx, &spot, &source, message, origin);
         return Ok(Value::Undefined);
     }
     let window = navigable.and_then(|n| n.window());

@@ -663,6 +663,7 @@ impl World {
         self.locks.close(Some(window));
         let ended: Vec<Running> = self.workers.borrow_mut().extract_if(.., |w| !w.leave(window)).collect();
         drop(ended);
+        window.view.closed();
     }
 
     /// Functions of its scripts still work if anyone has them.
@@ -1027,9 +1028,10 @@ impl World {
             window.animations.collected(is_live);
         }
         self.audio.collected(is_live);
-        for window in self.windows.borrow_mut().iter_mut() {
-            if window.as_ref().is_some_and(|w| w.is_closed.get() && !is_live(w.global)) {
-                *window = None;
+        let mut left = Vec::new();
+        for place in self.windows.borrow_mut().iter_mut() {
+            if let Some(window) = place.take_if(|w| w.is_closed.get() && !is_live(w.global)) {
+                left.push(window.document.get());
             }
         }
         self.ports.borrow_mut().retain(|_, port| port.is_live(is_live));
@@ -1043,16 +1045,21 @@ impl World {
         let Ok(mut document) = self.document.try_borrow_mut() else { return };
         let visited = self.visited.borrow();
         // An algorithm may have made nodes that nothing refers to yet, so trees
-        // go only once they were not needed twice.
+        // go only once they were not needed twice. None runs in a window that is
+        // gone, whose documents are large.
         let main = document.root();
         let unused: HashSet<NodeId> =
             document.loose_roots().filter(|root| *root != main && !visited.contains(root)).collect();
         let mut doomed = self.doomed.borrow_mut();
-        for root in unused.iter().filter(|root| doomed.contains(root)) {
+        let is_left = |root: &NodeId| !left.is_empty() && left.contains(&document.owner(*root));
+        let gone: Vec<NodeId> =
+            unused.iter().copied().filter(|root| doomed.contains(root) || is_left(root)).collect();
+        for root in &gone {
             // Scripts may have the content of a template, but not the template.
             document.remove_except(*root, |root| visited.contains(&root));
             self.documents.borrow_mut().remove(root);
         }
+        document.sort_places();
         *doomed = unused;
         self.form_past_names.borrow_mut().retain(|form, _| document.contains(*form));
         self.stale_selects.borrow_mut().retain(|select| document.contains(*select));
