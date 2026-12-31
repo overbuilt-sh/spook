@@ -331,6 +331,46 @@ mod tests {
     }
 
     #[test]
+    fn letters_wait_only_for_the_font_that_is_for_them() {
+        // As from services that cut fonts into one for each script.
+        let css = "@font-face { font-family: other; src: url(data:,); unicode-range: u+0-ff }
+                   @font-face { font-family: other; src: url(data:,); unicode-range: u+100-17f }";
+        let engine = StyleEngine::new([parse_stylesheet(css).into()]);
+        let viewport = Viewport::screen(100.0, 100.0);
+        let families = [FontFamily::Named("other".into()), FontFamily::SansSerif].into();
+        let request = FontRequest { families, ..ComputedStyle::default().font() };
+        // The places of the letters that show.
+        let shown = |fonts: &Fonts, faces: &[_], text: &str| {
+            fonts.use_web_faces(faces, &[]);
+            let shaped = fonts.shape(&request, text);
+            let all = shaped.runs.iter().flat_map(|run| &run.glyphs).count();
+            assert_eq!(all, text.chars().count(), "{text}");
+            let shown = shaped.shown();
+            let glyphs = shown.runs.iter().flat_map(|run| &run.glyphs);
+            glyphs.map(|glyph| glyph.start as usize).collect::<Vec<_>>()
+        };
+        // The first one takes too long, and that for other letters starts.
+        let fonts = Fonts::new();
+        let faces: Vec<_> = engine.font_faces(viewport).map(|rule| fonts.web_face(rule.clone())).collect();
+        assert!(shown(&fonts, &faces, "ab").is_empty());
+        assert!(faces[1].is_unused());
+        let late = faces[0].due().unwrap();
+        assert!(faces[0].turn(late));
+        assert_eq!(shown(&fonts, &faces, "ab"), [0, 1]);
+        assert_eq!(shown(&fonts, &faces, "a\u{142}b"), [0, 3]);
+        assert_eq!(shown(&fonts, &faces, "a \u{142} b"), [0, 1, 5]);
+        assert!(shown(&fonts, &faces, " \u{142}").is_empty());
+        assert!(faces[1].is_loading());
+        faces[1].finish(None);
+        assert_eq!(shown(&fonts, &faces, "a\u{142}b"), [0, 1, 3]);
+        // The same if it is there.
+        let fonts = Fonts::new();
+        let faces: Vec<_> = engine.font_faces(viewport).map(|rule| fonts.web_face(rule.clone())).collect();
+        faces[0].finish(usual(&fonts));
+        assert_eq!(shown(&fonts, &faces, "a\u{142}b"), [0, 3]);
+    }
+
+    #[test]
     fn nothing_is_left_of_the_fonts_of_pages_that_are_gone() {
         let fonts = Fonts::new();
         let css = "@font-face { font-family: other; src: url(data:,) }";
