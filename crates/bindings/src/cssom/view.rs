@@ -364,10 +364,15 @@ pub const ELEMENT_GEOMETRY: &[Member] = &[
 /// <https://drafts.csswg.org/cssom-view/#dom-htmlelement-offsetparent>
 fn offset_parent(cx: &Cx, node: NodeId) -> Option<NodeId> {
     let is = |n: NodeId, names: &[&str]| names.contains(&crate::html::html_name(cx, n).as_str());
-    if boxes(cx, node).is_empty() || is(node, &["html", "body"]) {
+    let is_root = {
+        let document = cx.world.document.borrow();
+        crate::dom::document::root_element(&document, document.owner(node)) == Some(node)
+    };
+    if boxes(cx, node).is_empty() || is_root || is(node, &["body"]) {
         return None;
     }
-    // Only the window is around what is on top of the page.
+    // Only the window is around what is on top of the page, but what is fixed
+    // can be in a box with a transform and the like.
     let is_on_top = cx.world.document.borrow().top_layer().contains(&node);
     let is_fixed = is_on_top || style(cx, node, "position") == "fixed";
     let is_static = style(cx, node, "position") == "static";
@@ -388,7 +393,7 @@ fn offset_parent(cx: &Cx, node: NodeId) -> Option<NodeId> {
     let own_zoom = zoom(node);
     ancestors.into_iter().filter(|n| is_visible_from_here(*n)).find(|n| {
         if is_fixed {
-            return is_foreign(*n);
+            return is_foreign(*n) || !is_on_top && cx.view_of(*n).holds_fixed(*n);
         }
         style(cx, *n, "position") != "static"
             || cx.view_of(*n).holds_absolute(*n)

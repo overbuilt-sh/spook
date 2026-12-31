@@ -4416,6 +4416,10 @@ impl Embedder for View {
         self.style_of(node).is_some_and(|style| style.contains_absolute())
     }
 
+    fn holds_fixed(&self, node: NodeId) -> bool {
+        self.style_of(node).is_some_and(|style| style.contains_fixed())
+    }
+
     fn animations(&self) -> Option<&RefCell<Animations>> {
         Some(&self.motion.animations)
     }

@@ -900,6 +900,11 @@ pub trait Embedder {
         false
     }
 
+    /// The same for boxes with `position: fixed`.
+    fn holds_fixed(&self, _node: NodeId) -> bool {
+        false
+    }
+
     /// How much larger than its own pixels say an element is, which is what
     /// scripts count in. All else here is in pixels of the page.
     fn zoom(&self, _node: NodeId) -> f64 {
