@@ -1608,8 +1608,10 @@ fn nobody_scrolls_to_what_a_block_leaves_of_the_inline_element_around_it() {
         None,
     );
     page.wait();
+    // What scrolls goes on to where its content ends without the shift, as in
+    // css-overflow/scrollable-overflow-padding.html of WPT.
     let script = "a.scrollTop = 50; [a.scrollHeight, a.scrollTop, b.scrollHeight > 100].join()";
-    assert_eq!(page.evaluate(script).as_deref(), Ok("10,0,true"));
+    assert_eq!(page.evaluate(script).as_deref(), Ok("100,50,true"));
 }
 
 #[test]
