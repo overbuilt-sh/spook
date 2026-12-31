@@ -1018,6 +1018,14 @@ impl Styles {
         self.containers.resize(sizes.into_iter().collect(), fallbacks)
     }
 
+    /// Those of a document that is a picture. It has no window that something
+    /// could be far away from.
+    pub fn of_picture() -> Self {
+        let mut new = Self::default();
+        new.nearness.shows_all = true;
+        new
+    }
+
     /// The elements with `content-visibility: auto`.
     pub fn autos(&self) -> Vec<NodeId> {
         self.nearness.autos()

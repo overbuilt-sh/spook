@@ -417,7 +417,7 @@ impl Vector {
             if all.len() >= max {
                 all.remove(0);
             }
-            let mut styles = Styles::default();
+            let mut styles = Styles::of_picture();
             self.update(&self.document.borrow(), size, &mut styles);
             all.push(Styled { size, styles, instances: Instances::default() });
             all.len() - 1
