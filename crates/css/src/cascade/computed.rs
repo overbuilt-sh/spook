@@ -2238,6 +2238,10 @@ impl ComputedStyle {
             Value::ContentSize => Size::Content,
             Value::FitContent => Size::FitContent,
             Value::FitContentLimit(limit) => Size::FitContentLimit(context.length(limit, font_size)),
+            Value::AutoAtLeast(lengths) => {
+                let lengths = lengths.iter().map(|length| context.length(length, font_size).resolve(0.0));
+                Size::AutoAtLeast(lengths.fold(0.0, f32::max))
+            }
             Value::Stretch => Size::Stretch,
             _ => Size::Auto,
         };

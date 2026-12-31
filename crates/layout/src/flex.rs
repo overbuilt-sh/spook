@@ -744,7 +744,7 @@ impl Layout<'_> {
             }
         });
         let overflow = if row { style.overflow_x } else { style.overflow_y };
-        if *min_size == Size::Auto && !overflow.scrolls() && !container.style.is_old_box() {
+        if min_size.is_automatic() && !overflow.scrolls() && !container.style.is_old_box() {
             // <https://drafts.csswg.org/css-flexbox/#min-size-auto>
             let mut least = content(Intrinsic::Min);
             if let Some(proportion) = proportion {
@@ -870,7 +870,7 @@ impl Layout<'_> {
         // The basis is a limit in whichever direction the item cannot flex.
         let own = if flex.grow == 0.0 { own.min(basis) } else { own };
         let own = if flex.shrink == 0.0 { own.max(basis) } else { own };
-        if node.style.min_width != Size::Auto || node.style.overflow_x.scrolls() || container.is_old_box() {
+        if !node.style.min_width.is_automatic() || node.style.overflow_x.scrolls() || container.is_old_box() {
             return own;
         }
         // <https://drafts.csswg.org/css-flexbox/#min-size-auto>

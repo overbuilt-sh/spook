@@ -725,7 +725,8 @@ impl Layout<'_> {
                 }
                 let inset = inset(style, columns.length(&grid.items[index].place[1]));
                 let vertical = inset.top + inset.bottom;
-                if let Some(min) = content_size(&style.min_height, Some(0.0), vertical, style) {
+                let least = Some(&style.min_height).filter(|least| !least.is_automatic());
+                if let Some(min) = least.and_then(|least| content_size(least, Some(0.0), vertical, style)) {
                     return min + vertical + around;
                 }
                 let scrolls = style.overflow_y.scrolls() && node.replaced.is_none();
@@ -1071,7 +1072,7 @@ impl Layout<'_> {
                     {
                         return self.outer_intrinsic(node, Intrinsic::Min);
                     }
-                    if !auto(&style.width) || style.min_width != Size::Auto {
+                    if !auto(&style.width) || !style.min_width.is_automatic() {
                         let set = !auto(&style.width);
                         return self.outer_width(node, Intrinsic::Min, |inset| match set {
                             true => content_size(&style.width, None, inset, style)

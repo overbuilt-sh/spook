@@ -2230,10 +2230,12 @@ fn establishes_context(node: &BoxNode) -> bool {
 /// Resolves a size property to a content-box size. `None` if it is `auto`, or a
 /// percentage of something unknown.
 pub fn content_size(size: &Size, basis: Option<f32>, inset: f32, style: &ComputedStyle) -> Option<f32> {
-    let Size::Fixed(length) = size else { return None };
-    let size = match (length, basis) {
-        (length, None) if length.has_percentage() => return None,
-        _ => length.resolve(basis.unwrap_or(0.0)),
+    let size = match (size, basis) {
+        // As much as the content counts for nothing where it is not asked for.
+        (Size::AutoAtLeast(least), _) => *least,
+        (Size::Fixed(length), None) if length.has_percentage() => return None,
+        (Size::Fixed(length), _) => length.resolve(basis.unwrap_or(0.0)),
+        _ => return None,
     };
     Some(if style.border_box { (size - inset).max(0.0) } else { size.max(0.0) })
 }

@@ -2563,6 +2563,26 @@ fn tables_do_not_shrink_below_their_content() {
 }
 
 #[test]
+fn least_sizes_can_follow_the_content_and_still_have_a_limit() {
+    let size = |css: &str, text: &str| {
+        let css = format!(
+            "div{{width:30px;height:10px}} p{{min-width:calc-size(auto,max(size,24px));\
+             min-height:calc-size(auto,max(size,24px))}}{css}"
+        );
+        let found = boxes(&css, &format!("<div><p id=t>{text}</p><p>bbbbbb</p></div>"), "t")[0];
+        [found[2], found[3]]
+    };
+    for display in ["flex", "inline-flex"] {
+        assert_eq!(size(&format!("div{{display:{display}}}"), "aaaa"), [40.0, 24.0]);
+        assert_eq!(size(&format!("div{{display:{display}}}"), "a"), [24.0, 24.0]);
+        let column = format!("div{{display:{display};flex-direction:column}}");
+        assert_eq!(size(&column, "a<br>a<br>a"), [30.0, 60.0]);
+    }
+    // Anywhere else there is only the limit.
+    assert_eq!(size("p{width:0}", "aaaa"), [24.0, 24.0]);
+}
+
+#[test]
 fn natural_widths_of_flex_containers_count_automatic_minimums() {
     let width = |css: &str| {
         let html = "<div id=f><div id=a>aaaa</div><div id=b>b</div></div>";
