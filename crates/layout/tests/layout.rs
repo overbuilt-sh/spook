@@ -2823,6 +2823,44 @@ fn counters_nest() {
 }
 
 #[test]
+fn elements_without_a_box_share_counters_with_those_around_them() {
+    let said = |css: &str, html: &str| {
+        let shared = "p{counter-increment:c} p::before{content:counters(c,'.')} b{display:contents}";
+        let css = format!("{shared} {css}");
+        let doc = spook_html::parse(html);
+        let said = with(&doc, &css, &|input| spoken(&doc, doc.root(), input.styles, input.counter_styles));
+        let of = |id: &str| said[&(doc.element_by_id(doc.root(), id).unwrap(), Part::Before)].clone();
+        // What layout shows is as long as what is said.
+        let shown: usize = lengths(&css, html).iter().sum();
+        assert_eq!(shown, said.values().map(String::len).sum::<usize>(), "{html}");
+        ["x", "y", "z"].map(of)
+    };
+    // Nobody made the counter before the first one.
+    let html = "<div><b><p id=x></p></b><b><b><p id=y></p></b></b><b><p id=z></p></b></div>";
+    assert_eq!(said("", html), ["1", "2", "3"]);
+    // One that starts again does so for all that follows.
+    let html =
+        "<div><p id=x></p><b><i style='counter-reset:c 6'></i></b><p id=y></p><b><p id=z></p></b></div>";
+    assert_eq!(said("div{counter-reset:c 3}", html), ["4", "4.7", "4.8"]);
+    // They change nothing by themselves.
+    let html = "<div><p id=x></p><b class=n></b><p id=y></p><b class=n><p id=z></p></b></div>";
+    let css = ".n{counter-reset:c 50;counter-increment:c 5;counter-set:c 70}";
+    assert_eq!(said(css, html), ["1", "2", "3"]);
+    // A reversed counter knows of those next to an element around it.
+    let html = "<div><b><i style='counter-reset:reversed(c)'></i><p id=x></p></b><p id=y></p><b><p id=z></p></b></div>";
+    assert_eq!(said("p{counter-increment:c -1}", html), ["3", "2", "1"]);
+    // Lists number their items anyway.
+    let marker = |html: &str| {
+        let doc = spook_html::parse(html);
+        let said = with(&doc, "ol{display:contents}", &|input| {
+            spoken(&doc, doc.root(), input.styles, input.counter_styles)
+        });
+        said[&(doc.element_by_id(doc.root(), "x").unwrap(), Part::Marker)].clone()
+    };
+    assert_eq!(marker("<ol><li><li></ol><ol><li><li id=x></ol>"), "2. ");
+}
+
+#[test]
 fn first_letters() {
     assert_eq!(lengths("p::first-letter{color:red}", "<p> “A” b"), [3, 1, 1]);
     assert_eq!(lengths("div::first-letter{color:red}", "<div><p><b>abc</b></p>def"), [1, 2, 3]);

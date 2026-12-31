@@ -42,8 +42,8 @@ pub struct Made {
     pub has_vertical: bool,
     /// Whether an `<svg>` in it has boxes.
     pub has_foreign: bool,
-    /// How many elements it is in.
-    pub depth: usize,
+    /// How many elements with a box and without one it is in.
+    pub depth: [usize; 2],
     /// Values of counters from outside.
     pub reads: Reads,
 }

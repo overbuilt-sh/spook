@@ -887,7 +887,13 @@ impl Builder<'_> {
             }
         }
         let first = items.len();
-        let around = self.counters.descend(style.containment(false).style);
+        let is_passed = style.display == Display::Contents;
+        let around = if is_passed {
+            self.counters.pass();
+            None
+        } else {
+            self.counters.descend(style.containment(false).style)
+        };
         match source {
             Source::Element(id) | Source::Details(id) => {
                 let is_content = matches!(source, Source::Details(_));
@@ -952,7 +958,11 @@ impl Builder<'_> {
             }
             Source::Generated(id) => self.generated(id, style, items),
         }
-        self.counters.ascend(around);
+        if is_passed {
+            self.counters.leave();
+        } else {
+            self.counters.ascend(around);
+        }
         if style.display == Display::Inline {
             let inside = items.split_off(first);
             items.extend(table::wrap_parts(document, inside, style, true));
@@ -987,7 +997,7 @@ impl Builder<'_> {
         open: &mut OpenBoxes,
         items: &mut Vec<Item>,
     ) {
-        if self.counters.depth() > MAX_DEPTH {
+        if self.counters.is_too_deep() {
             return;
         }
         let own = scroller.parts.as_ref().and_then(|p| p.scroll_marker_group.clone());
@@ -1107,7 +1117,7 @@ impl Builder<'_> {
         let id = source.node();
         let element = self.document.element(id).filter(|_| matches!(source, Source::Element(_)));
         let generates = !matches!(source, Source::Generated(_)) || style.generated.content.is_some();
-        if style.display == Display::None || !generates || self.counters.depth() > MAX_DEPTH {
+        if style.display == Display::None || !generates || self.counters.is_too_deep() {
             return;
         }
         if element.is_some()

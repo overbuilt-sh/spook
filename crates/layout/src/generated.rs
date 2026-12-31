@@ -75,6 +75,8 @@ pub struct Counters<'a> {
     /// The depth and name of each counter, in the order they were made.
     made: Vec<(usize, Rc<str>)>,
     depth: usize,
+    /// How many elements without a box are around, which `depth` leaves out.
+    passed: usize,
     /// How many quotes are open.
     quotes: usize,
     /// The depth from which on counters may change. Those further out are
@@ -102,7 +104,8 @@ enum Walk {
 impl<'a> Counters<'a> {
     pub fn new(document: &'a Document, styles: &'a StyleMap) -> Self {
         let (values, made) = (HashMap::new(), Vec::new());
-        Self { document, styles, values, made, depth: 0, quotes: 0, scope: 0, visits: 0, watches: Vec::new() }
+        let watches = Vec::new();
+        Self { document, styles, values, made, depth: 0, passed: 0, quotes: 0, scope: 0, visits: 0, watches }
     }
 
     /// Those of a box in the margin of a page.
@@ -199,6 +202,17 @@ impl<'a> Counters<'a> {
         self.depth -= 1;
     }
 
+    /// Goes on to the children of an element without a box. In all browsers,
+    /// those share their counters with what is around it.
+    pub fn pass(&mut self) {
+        self.passed += 1;
+    }
+
+    /// Goes back from those.
+    pub fn leave(&mut self) {
+        self.passed -= 1;
+    }
+
     fn reset(&mut self, name: &Rc<str>, value: i32, reversed: bool) {
         let counter = Counter { depth: self.depth, value, reversed };
         let nested = self.values.entry(name.clone()).or_default();
@@ -236,9 +250,13 @@ impl<'a> Counters<'a> {
     }
 
     /// What an element does to counters, or a pseudo-element if there is no
-    /// `node`. Lists number their items by themselves.
+    /// `node`. Without a box that is nothing, but lists still number their items:
+    /// <https://drafts.csswg.org/css-lists/#counters-without-boxes>
     fn changes(&self, node: Option<NodeId>, style: &ComputedStyle) -> Changes {
         let GeneratedStyle { reset, increment, set, .. } = &*style.generated;
+        let has_box = style.display != Display::Contents;
+        let reset = reset.as_ref().filter(|_| has_box);
+        let [increment, set] = [increment, set].map(|list| list.as_ref().filter(|_| has_box));
         let element = node.and_then(|node| self.document.element(node));
         let name = element.map_or("", |element| element.name.as_str());
         let is_list = matches!(name, "ol" | "ul" | "menu");
@@ -267,9 +285,14 @@ impl<'a> Counters<'a> {
         changes
     }
 
-    /// How many elements are around the next one.
-    pub fn depth(&self) -> usize {
-        self.depth
+    /// How many elements with a box and without one are around the next one.
+    pub fn depth(&self) -> [usize; 2] {
+        [self.depth, self.passed]
+    }
+
+    /// Whether so many elements are around the next one that it is left out.
+    pub fn is_too_deep(&self) -> bool {
+        self.depth + self.passed > MAX_DEPTH
     }
 
     /// Applies what an element or a pseudo-element does to counters.
@@ -304,12 +327,19 @@ impl<'a> Counters<'a> {
         if matches!(walk, Walk::On) {
             walk = self.add_inside(&mut total, node, style);
         }
-        let document = self.document;
-        let around = document.flat_parent(node).into_iter();
-        let siblings = around.flat_map(|parent| document.flat_children(parent));
-        let mut after = siblings.skip_while(|sibling| *sibling != node).skip(1);
-        while let (Walk::On, Some(sibling)) = (&walk, after.next()) {
-            walk = self.add_all(&mut total, sibling);
+        let (document, styles) = (self.document, self.styles);
+        let mut from = node;
+        while let Some(parent) = document.flat_parent(from) {
+            let mut after = document.flat_children(parent).skip_while(|sibling| *sibling != from).skip(1);
+            while let (Walk::On, Some(sibling)) = (&walk, after.next()) {
+                walk = self.add_all(&mut total, sibling);
+            }
+            // What follows a parent without a box is next to this as well.
+            let is_passed = styles.get(&parent).is_some_and(|style| style.display == Display::Contents);
+            if !is_passed || !matches!(walk, Walk::On) {
+                break;
+            }
+            from = parent;
         }
         total.sum.saturating_add(total.step)
     }
@@ -369,6 +399,7 @@ impl<'a> Counters<'a> {
             }
             match self.add_all(total, child) {
                 Walk::On => {}
+                Walk::Leave if style.display == Display::Contents => return Walk::Leave,
                 Walk::Leave => return Walk::On,
                 Walk::Stop => return Walk::Stop,
             }
@@ -487,7 +518,7 @@ impl Speaker<'_> {
     fn element(&mut self, node: NodeId) {
         let styles = self.counters.styles;
         let Some(style) = styles.get(&node) else { return };
-        if style.display == Display::None || self.counters.depth > MAX_DEPTH {
+        if style.display == Display::None || self.counters.is_too_deep() {
             return;
         }
         self.counters.enter(Some(node), style);
@@ -495,7 +526,13 @@ impl Speaker<'_> {
         if style.display == Display::ListItem {
             self.marker(node, style);
         }
-        let around = self.counters.descend(style.containment(false).style);
+        let is_passed = style.display == Display::Contents;
+        let around = if is_passed {
+            self.counters.pass();
+            None
+        } else {
+            self.counters.descend(style.containment(false).style)
+        };
         if let Some(before) = parts.and_then(|parts| parts.before.as_deref()) {
             self.part(node, Part::Before, before);
         }
@@ -515,7 +552,11 @@ impl Speaker<'_> {
         if let Some(after) = parts.and_then(|parts| parts.after.as_deref()) {
             self.part(node, Part::After, after);
         }
-        self.counters.ascend(around);
+        if is_passed {
+            self.counters.leave();
+        } else {
+            self.counters.ascend(around);
+        }
     }
 
     fn marker(&mut self, node: NodeId, item: &ComputedStyle) {
