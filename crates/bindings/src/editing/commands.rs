@@ -133,14 +133,6 @@ pub fn host_around(cx: &mut Cx, document: NodeId) -> Option<NodeId> {
     })
 }
 
-/// Whether anything in a document can be edited.
-fn has_editor(tree: &Document, document: NodeId) -> bool {
-    tree.is_design(document)
-        || tree
-            .descendants(document)
-            .any(|node| tree.element(node).is_some_and(|element| element.attr("contenteditable").is_some()))
-}
-
 pub fn supported(name: &str) -> bool {
     Command::find(name).is_some()
 }
@@ -206,7 +198,6 @@ fn is_enabled(cx: &mut Cx, document: NodeId, command: Command) -> bool {
     match command {
         Command::Copy => clipboard::can_write(cx),
         Command::Cut if !clipboard::can_write(cx) => false,
-        Command::WithCss | Command::WithoutCss => has_editor(&cx.world.document.borrow(), document),
         Command::Undo | Command::Redo => {
             let forward = command == Command::Redo;
             if let Some(node) = focused_control(cx, document) {
