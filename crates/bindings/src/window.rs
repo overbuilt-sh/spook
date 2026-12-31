@@ -587,7 +587,8 @@ pub fn create(cx: &mut Cx, slot: Slot, origin: Origin) -> Rc<Window> {
     window.take_shape(navigable.shape.get());
     window.timeline.began(name, origin.load);
     *navigable.window.borrow_mut() = Rc::downgrade(&window);
-    session::enter(cx, &window, origin.coming);
+    let was_blank = old.as_ref().is_some_and(|(_, is_initial)| *is_initial);
+    session::enter(cx, &window, origin.coming, was_blank);
     if kept.is_some() {
         navigation::taken_over(cx, &window);
     }

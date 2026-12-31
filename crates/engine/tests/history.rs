@@ -569,6 +569,21 @@ fn documents_that_ask_for_no_referrer_later_hide_their_address_from_those_after_
 }
 
 #[test]
+fn frames_that_were_empty_so_far_come_from_nowhere() {
+    let mut page = load("/top");
+    page.evaluate(
+        "const frame = document.createElement('iframe'); document.body.append(frame);
+         log.push(frame.contentWindow.navigation.activation);
+         frame.contentWindow.navigation.navigate('/a'); 0",
+    )
+    .unwrap();
+    expect(&mut page, "frame.contentDocument.title", "/a");
+    let state = "(({activation, currentEntry}) => [...log, activation.from, activation.navigationType,
+        activation.entry === currentEntry])(frame.contentWindow.navigation).join()";
+    assert_eq!(page.evaluate(state).unwrap(), ",,replace,true");
+}
+
+#[test]
 fn intercepted_fragments_fire_neither_popstate_nor_hashchange() {
     let mut page = load("/start");
     let script = "history.replaceState({n:1}, '');

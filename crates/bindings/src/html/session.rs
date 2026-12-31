@@ -246,8 +246,9 @@ pub(super) fn discard_frame(cx: &Cx, frame: &Rc<Navigable>) {
     }
 }
 
-/// Gives a new document its entry.
-pub fn enter(cx: &mut Cx, window: &Rc<Window>, coming: Coming) {
+/// Gives a new document its entry. Nobody was at the one before if that only
+/// belonged to the empty document that windows start with.
+pub fn enter(cx: &mut Cx, window: &Rc<Window>, coming: Coming, was_blank: bool) {
     let (navigable, Coming { kind, own, past }) = (&window.navigable, coming);
     let from = match past {
         Some(Past { entries, at, step, from }) => {
@@ -261,7 +262,7 @@ pub fn enter(cx: &mut Cx, window: &Rc<Window>, coming: Coming) {
             from
         }
         None => {
-            let from = navigable.entries.current();
+            let from = navigable.entries.current().filter(|_| !was_blank);
             let info = cx.world.info(window.document.get());
             let entry = Entry {
                 origin: window.origin.clone(),
