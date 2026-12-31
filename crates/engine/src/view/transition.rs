@@ -780,6 +780,7 @@ impl View {
                 paper: None,
                 loaded,
                 old: None,
+                touched: None,
             };
             paint::paint(document, source, viewport, &find, &self.fonts, scene)
         });
