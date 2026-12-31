@@ -146,6 +146,7 @@ pub fn is_visible(cx: &Cx, node: NodeId) -> bool {
         })
         && cx.view_of(node).computed_value(node, None, "visibility").is_some_and(|v| v == "visible")
         && !cx.view_of(node).is_skipped(node)
+        && !cx.view_of(node).hides(node)
 }
 
 /// The element that gets the focus if this one is asked to: itself, or one in

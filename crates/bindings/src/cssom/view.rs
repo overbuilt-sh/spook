@@ -363,7 +363,8 @@ pub const ELEMENT_GEOMETRY: &[Member] = &[
             && around.iter().all(|n| style(cx, *n, "display") != "none")
             && !(checks_opacity && around.iter().any(|n| style(cx, *n, "opacity") == "0"))
             && !cx.view_of(node).is_skipped(node)
-            && !(checks_visibility && style(cx, node, "visibility") != "visible");
+            && !(checks_visibility
+                && (style(cx, node, "visibility") != "visible" || cx.view_of(node).hides(node)));
         Ok(is_visible.into())
     }),
     Method("scrollIntoView", 0, scroll_into_view),

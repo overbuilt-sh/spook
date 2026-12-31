@@ -25,6 +25,8 @@ pub struct Glide {
     pub to: [f32; 2],
     /// The element that it brings into view, if that is what it is for.
     pub seeks: Option<NodeId>,
+    /// Along which axes nothing of that was seen when this started.
+    pub was_hidden: [bool; 2],
     from: [f32; 2],
     speed: [f32; 2],
     start: Instant,
@@ -32,7 +34,7 @@ pub struct Glide {
 
 impl Glide {
     pub fn new(node: Option<NodeId>, from: [f32; 2], to: [f32; 2], now: Instant) -> Self {
-        Self { node, to, seeks: None, from, speed: [0.0; 2], start: now }
+        Self { node, to, seeks: None, was_hidden: [false; 2], from, speed: [0.0; 2], start: now }
     }
 
     /// Goes elsewhere from where it is.

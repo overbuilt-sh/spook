@@ -585,6 +585,9 @@ impl Texts {
         mut around: Around,
         leads: &dyn Fn(&Fragment) -> bool,
     ) {
+        if movers.hides(fragment) {
+            return;
+        }
         let link = around.enter(movers, fragment);
         let first = self.runs.len();
         if let FragmentContent::Text { text, shaped, rtl, origin, .. } = &fragment.content {

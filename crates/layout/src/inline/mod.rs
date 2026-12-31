@@ -448,6 +448,9 @@ impl Layout<'_> {
                             }
                             false => Contact::None,
                         };
+                        if contact == Contact::Merged {
+                            self.shares_glyphs.set(true);
+                        }
                         // A glyph has one color.
                         let looks_same = !apart
                             && own.color == style.color

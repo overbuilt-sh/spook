@@ -1,3 +1,4 @@
+use spook_css::svg::SvgProperty;
 use spook_css::*;
 use spook_dom::{Document, NodeId};
 use std::rc::Rc;
@@ -275,6 +276,49 @@ fn computed_colors_keep_their_space() {
     let style = style_of(&format!("#t {{ color: {color} }}"), "<p id=t>");
     assert_eq!(style.value_text("color").as_deref(), Some("color(srgb 1.6 0.8 1.4)"));
     assert_eq!(Color::from_css("lab(none 50 50)"), Color::from_css("lab(0 50 50)"));
+}
+
+#[test]
+fn colors_in_newer_spaces_mix_in_oklab() {
+    let between = |ends: [&str; 2], how: mix::How| {
+        let [from, to] = ends.map(|value| {
+            let shadow = format!("box-shadow: 1px 1px {value}; fill: {value}; border-color: {value}");
+            style_of(&format!("#t {{ color: {value}; background-color: {value}; {shadow} }}"), "<p id=t>")
+        });
+        let mut texts = [
+            (Longhand::Color, "color"),
+            (Longhand::BackgroundColor, "background-color"),
+            (Longhand::BorderColor(0), "border-top-color"),
+            (Longhand::Svg(SvgProperty::Fill), "fill"),
+            (Longhand::BoxShadow, "box-shadow"),
+        ]
+        .map(|(property, name)| {
+            let mut style = (*from).clone();
+            assert_eq!(style.mix(property, &from, &to, how), Mixed::Smooth, "{name}: {ends:?}");
+            style.value_text(name).unwrap().replace(" 1px 1px 0px 0px", "")
+        });
+        texts.sort();
+        assert_eq!(texts[0], texts[4], "{ends:?}");
+        texts[0].clone()
+    };
+    use mix::How::{Add, Between};
+    // The old ways to write colors still mix in sRGB.
+    assert_eq!(between(["black", "rgb(255 255 255)"], Between(0.3)), "rgb(77, 77, 77)");
+    for ends in [["black", "color(srgb 1 1 1)"], ["color(srgb 0 0 0)", "white"]] {
+        for (at, right) in [(-0.3, "0"), (0.0, "0"), (0.3, "0.3"), (1.0, "1"), (1.5, "1")] {
+            assert_eq!(between(ends, Between(at)), format!("oklab({right} 0 0)"), "{ends:?} at {at}");
+        }
+    }
+    assert_eq!(between(["oklab(none 0.1 0)", "oklab(none 0.3 0)"], Between(0.5)), "oklab(none 0.2 0)");
+    let sum = between(["color(srgb 0 0 0 / 0.5)", "rgb(255 255 255 / 25%)"], Add);
+    assert!(sum.starts_with("oklab(0.33") && sum.ends_with("0 0 / 0.75098)"), "{sum}");
+    // Shadows and paints can be made of the color of the text.
+    let style = style_of(
+        "#t { color: red; box-shadow: 0 0 color-mix(in srgb, currentcolor, #0f0); fill: lab(50 20 30) }",
+        "<p id=t>",
+    );
+    assert_eq!(style.value_text("box-shadow").as_deref(), Some("color(srgb 0.5 0.5 0) 0px 0px 0px 0px"));
+    assert_eq!(style.value_text("fill").as_deref(), Some("lab(50 20 30)"));
 }
 
 #[test]
@@ -1530,7 +1574,6 @@ fn old_attributes_have_a_style() {
 
 #[test]
 fn svg_attributes_are_weaker_than_any_rule() {
-    use spook_css::svg::SvgProperty;
     let page = "<svg><g fill=red stroke-width=3><circle id=t r=5 cx='10%' stroke-width=4></g></svg>";
     let style = style_of("", page);
     assert_eq!(style.svg.color(SvgProperty::Fill, Color::BLACK), Color { r: 255, ..Color::BLACK });

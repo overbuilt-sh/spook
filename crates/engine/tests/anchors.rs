@@ -108,6 +108,33 @@ fn boxes_do_not_show_without_their_anchor() {
 }
 
 #[test]
+fn boxes_that_do_not_show_are_hidden_for_scripts() {
+    let mut page = open(
+        "#s { width: 100px; height: 60px; overflow: auto } #a { margin-top: 30px }
+        #s i { display: block; height: 500px }
+        #t { position: absolute; position-area: bottom; width: 40px } #b { visibility: visible }",
+        "<div id=s><div id=a></div><i></i></div><div id=t><button id=b>Go</button></div>",
+    );
+    let look = "b.focus(); [t.checkVisibility(), t.checkVisibility({ visibilityProperty: true }),
+        b.checkVisibility({ checkVisibilityCSS: true }), document.activeElement == b, t.innerText].join()";
+    let has_button = |page: &mut Page| {
+        page.forget_accessible();
+        page.read_accessible().iter().flat_map(|update| &update.nodes).any(|node| node.name == "Go")
+    };
+    assert_eq!(page.evaluate(look).unwrap(), "true,true,true,true,Go");
+    assert!(has_button(&mut page));
+    // The anchor is out of what scrolls it now.
+    page.evaluate("b.blur(); s.scrollTop = 200; ''").unwrap();
+    page.wait();
+    assert_eq!(page.evaluate(look).unwrap(), "true,false,false,false,");
+    assert!(!has_button(&mut page));
+    page.evaluate("s.scrollTop = 0; ''").unwrap();
+    page.wait();
+    assert_eq!(page.evaluate(look).unwrap(), "true,true,true,true,Go");
+    assert!(has_button(&mut page));
+}
+
+#[test]
 fn names_have_scopes() {
     let mut page = open(
         "li { anchor-scope: --i; height: 30px; display: block } i { anchor-name: --i; display: block }

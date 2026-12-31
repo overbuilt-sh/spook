@@ -1,9 +1,11 @@
 //! Backgrounds and shadows: <https://drafts.csswg.org/css-backgrounds/>, and
 //! masks: <https://drafts.fxtf.org/css-masking/#masks>
 
+use super::color::parse_any;
+use super::color_space::AnyColor;
 use super::filter::{BlendMode, blend_mode};
 use super::image::{Image, background_position, image, offset, position};
-use super::property::{Longhand, Value, color, exact_color, keyword, length, non_negative_length};
+use super::property::{Longhand, Value, exact_color, keyword, length, non_negative_length};
 use super::{Color, Length, LengthPercentage};
 use crate::syntax::{Cursor, Token};
 use std::rc::Rc;
@@ -663,6 +665,8 @@ pub fn mask(cursor: Cursor) -> Parsed {
 #[derive(Clone, Debug, PartialEq)]
 pub struct ShadowValue {
     pub color: Option<Color>,
+    /// What the color is made of, if that says more than the color.
+    pub made: Option<Rc<[Token]>>,
     /// Right, down, blur and spread.
     pub lengths: [Length; 4],
     pub inset: bool,
@@ -673,6 +677,8 @@ pub struct ShadowValue {
 pub struct Shadow {
     /// `None` is the color of the text.
     pub color: Option<Color>,
+    /// The same as scripts see it, if it is in a color space of its own.
+    pub exact: Option<AnyColor>,
     pub offset: [f32; 2],
     pub blur: f32,
     pub spread: f32,
@@ -690,7 +696,7 @@ pub fn shadows(mut cursor: Cursor, text: bool) -> Option<Rc<[ShadowValue]>> {
         part.trim();
         while !part.is_empty() {
             if shade.is_none()
-                && let Some(value) = color(&mut part)
+                && let Some(value) = exact_color(&mut part)
             {
                 shade = Some(value);
             } else if !inset && !text && keyword(&mut part, &[("inset", ())]).is_some() {
@@ -719,8 +725,14 @@ pub fn shadows(mut cursor: Cursor, text: bool) -> Option<Rc<[ShadowValue]>> {
             return None;
         }
         lengths.resize(4, Length::Px(0.0));
-        let color = if let Some(Value::Color(color)) = shade { Some(color) } else { None };
-        shadows.push(ShadowValue { color, lengths: lengths.try_into().ok()?, inset });
+        let (color, made) = match shade {
+            Some(Value::Color(color)) => (Some(color), None),
+            Some(Value::MixedColor(tokens)) => {
+                (parse_any(&mut Cursor::new(&tokens), None, 0).map(AnyColor::to_srgb), Some(tokens))
+            }
+            _ => (None, None),
+        };
+        shadows.push(ShadowValue { color, made, lengths: lengths.try_into().ok()?, inset });
     }
     Some(shadows.into())
 }

@@ -918,10 +918,10 @@ impl ComputedStyle {
     pub fn svg_paint(&self, paint: &SvgColor) -> Option<Color> {
         match paint {
             SvgColor::Current => Some(self.text_paint()),
-            SvgColor::Color(color) | SvgColor::Derived(color)
+            SvgColor::Color(_) | SvgColor::Derived(_) | SvgColor::Exact(_)
                 if self.forced_colors && self.forced_color_adjust == "auto" =>
             {
-                Some(Color { a: color.a, ..canvas(self.dark)[1] })
+                Some(Color { a: paint.resolve(self.color)?.a, ..canvas(self.dark)[1] })
             }
             _ => paint.resolve(self.color),
         }
@@ -2361,8 +2361,13 @@ impl ComputedStyle {
                 let shadow = |shadow: &ShadowValue| {
                     let [x, y, blur, spread] =
                         shadow.lengths.each_ref().map(|l| context.length(l, font_size).resolve(0.0));
+                    let made = shadow
+                        .made
+                        .as_ref()
+                        .and_then(|tokens| parse_any(&mut Cursor::new(tokens), Some(self.color), 0));
                     Shadow {
-                        color: shadow.color,
+                        color: made.map(AnyColor::to_srgb).or(shadow.color),
+                        exact: made.filter(|color| color.is_modern()),
                         offset: [x, y],
                         blur: blur.max(0.0),
                         spread,
@@ -2677,8 +2682,7 @@ impl ComputedStyle {
                 *grid_edge(self.grid_mut(), edge) = line.clone();
             }
             (Longhand::Svg(property), Value::Svg(value)) => {
-                let color = |tokens: &[Token]| mixed(tokens, self.color);
-                let value = value.compute(property, color, |l| context.length(l, font_size));
+                let value = value.compute(property, self.color, |l| context.length(l, font_size));
                 self.svg.set(property, Some(value));
             }
             (Longhand::Scroll(ScrollPart::BarColor), Value::Scroll(ScrollValue::BarColor(colors))) => {
@@ -2887,6 +2891,44 @@ impl ComputedStyle {
             Longhand::BackgroundColor => made.background = tokens,
             Longhand::BorderColor(side) => *made.borders.side(side) = tokens,
             _ => {}
+        }
+    }
+
+    /// The color of the text, of the background or of a border, in the color
+    /// space that it is in.
+    pub(crate) fn exact_color(&self, property: Longhand) -> AnyColor {
+        let read = |tokens: &[Token]| parse_any(&mut Cursor::new(tokens), Some(self.color), 0);
+        let text = || {
+            let written = self.written_color.as_deref().and_then(|text| read(&tokenize(text)));
+            written.unwrap_or_else(|| self.color.into())
+        };
+        if property == Longhand::Color {
+            return text();
+        }
+        match (self.made(property), self.own_color(property)) {
+            (Some(tokens), (color, _)) => read(tokens).unwrap_or_else(|| color.into()),
+            (None, (color, true)) if color == self.color => text(),
+            (None, (color, _)) => color.into(),
+        }
+    }
+
+    /// Sets one of those to a color that does not follow the text.
+    pub(super) fn set_exact_color(&mut self, property: Longhand, color: AnyColor) {
+        let written = color.text();
+        let made = |text: &String| Rc::from(tokenize(text));
+        match property {
+            Longhand::Color => {
+                (self.color, self.written_color) = (color.to_srgb(), written.map(Rc::from));
+            }
+            Longhand::BorderColor(side) => {
+                *self.border_color.side(side) = color.to_srgb();
+                *self.borders_follow.side(side) = false;
+                self.set_made(property, written.as_ref().map(made));
+            }
+            _ => {
+                (self.background_color, self.background_follows) = (color.to_srgb(), false);
+                self.set_made(property, written.as_ref().map(made));
+            }
         }
     }
 

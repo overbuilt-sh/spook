@@ -1,8 +1,7 @@
 //! Boxes next to others that do not show, as `position-visibility` says:
 //! <https://drafts.csswg.org/css-anchor-position-1/#position-visibility>
 //!
-//! Known gaps: only the border box of an anchor counts, without its shadows,
-//! and scripts still see such boxes as visible.
+//! Known gap: only the border box of an anchor counts, without its shadows.
 
 use crate::scroll::{Bounds, MAX_CHAIN, Tree, address, bounds, join};
 use spook_css::Position;
@@ -159,6 +158,11 @@ impl Hiding {
     /// Whether other boxes should show by now.
     pub fn is_outdated(&self, shifts: &[[f32; 2]]) -> bool {
         !self.is_empty() && self.hidden.get().is_none_or(|hidden| *hidden != self.now(shifts))
+    }
+
+    /// Whether there is any such box that does not show.
+    pub fn hides_any(&self) -> bool {
+        self.hidden.get().is_some_and(|hidden| !hidden.is_empty())
     }
 
     /// Whether neither a box nor anything in it shows.

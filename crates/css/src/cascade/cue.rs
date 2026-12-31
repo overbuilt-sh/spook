@@ -374,7 +374,14 @@ impl CueClasses {
                 Length::Em(v) => v * size,
                 _ => unreachable!(),
             });
-            result.push(Shadow { color: entry.color, offset: [x, y], blur, spread: 0.0, inset: false });
+            result.push(Shadow {
+                color: entry.color,
+                exact: None,
+                offset: [x, y],
+                blur,
+                spread: 0.0,
+                inset: false,
+            });
         }
         Some(result)
     }

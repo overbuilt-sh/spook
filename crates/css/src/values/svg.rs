@@ -4,7 +4,11 @@
 //! Most elements set none of them, so an element only stores those that differ
 //! from what they are at first.
 
-use super::property::{Value, color, keyword, length, non_negative_length, non_negative_number, number};
+use super::color::parse_any;
+use super::color_space::AnyColor;
+use super::property::{
+    Value, exact_color, keyword, length, non_negative_length, non_negative_number, number,
+};
 use super::{Color, Length, LengthPercentage, calc, path};
 use crate::syntax::{Cursor, Token, tokenize};
 use std::rc::Rc;
@@ -276,10 +280,12 @@ pub enum SvgColor {
     Current,
     Color(Color),
     System(Color),
-    /// Made from the current color.
+    /// Made from the current color, or in a color space of its own.
     Mixed(Rc<[Token]>),
-    /// The result of that.
-    Derived(Color),
+    /// The result of that, if it goes by the current color.
+    Derived(AnyColor),
+    /// The result of that otherwise.
+    Exact(AnyColor),
     /// What the element fills with that refers to this one.
     ContextFill,
     ContextStroke,
@@ -288,7 +294,18 @@ pub enum SvgColor {
 impl SvgColor {
     pub fn resolve(&self, current: Color) -> Option<Color> {
         match self {
-            Self::Color(color) | Self::System(color) | Self::Derived(color) => Some(*color),
+            Self::Color(color) | Self::System(color) => Some(*color),
+            Self::Derived(color) | Self::Exact(color) => Some(color.to_srgb()),
+            Self::Current => Some(current),
+            _ => None,
+        }
+    }
+
+    /// The same in the color space that it is in.
+    pub(crate) fn exact(&self, current: AnyColor) -> Option<AnyColor> {
+        match self {
+            Self::Color(color) | Self::System(color) => Some((*color).into()),
+            Self::Derived(color) | Self::Exact(color) => Some(*color),
             Self::Current => Some(current),
             _ => None,
         }
@@ -305,7 +322,7 @@ fn paint(cursor: &mut Cursor) -> Option<SvgColor> {
 }
 
 pub(super) fn plain_color(cursor: &mut Cursor) -> Option<SvgColor> {
-    Some(match color(cursor)? {
+    Some(match exact_color(cursor)? {
         Value::Color(color) => SvgColor::Color(color),
         Value::MixedColor(tokens) => SvgColor::Mixed(tokens),
         _ => SvgColor::Current,
@@ -458,11 +475,17 @@ impl SvgValue<Length> {
     pub(crate) fn compute(
         &self,
         property: SvgProperty,
-        mixed: impl Fn(&[Token]) -> Color,
+        current: Color,
         length: impl Fn(&Length) -> LengthPercentage,
     ) -> SvgValue<LengthPercentage> {
         let color = |color: &SvgColor| match color {
-            SvgColor::Mixed(tokens) => SvgColor::Derived(mixed(tokens)),
+            SvgColor::Mixed(tokens) => match parse_any(&mut Cursor::new(tokens), None, 0) {
+                Some(color) => SvgColor::Exact(color),
+                None => {
+                    let color = parse_any(&mut Cursor::new(tokens), Some(current), 0);
+                    SvgColor::Derived(color.unwrap_or_else(|| current.into()))
+                }
+            },
             other => other.clone(),
         };
         let can_be_negative = property.can_be_negative();
@@ -587,11 +610,14 @@ impl SvgStyle {
             SvgColor::None => "none".to_owned(),
             SvgColor::ContextFill => "context-fill".to_owned(),
             SvgColor::ContextStroke => "context-stroke".to_owned(),
-            other => (write.color)(other.resolve(write.current).unwrap_or(Color::BLACK)),
+            other => {
+                let color = other.exact(write.current).unwrap_or_else(|| Color::BLACK.into());
+                color.text().unwrap_or_else(|| (write.color)(color.to_srgb()))
+            }
         };
         match self.get(property) {
-            None if property.initial() == "currentcolor" => (write.color)(write.current),
-            None | Some(SvgValue::Word(_)) if property == P::CaretColor => (write.color)(write.current),
+            None if property.initial() == "currentcolor" => color(&SvgColor::Current),
+            None | Some(SvgValue::Word(_)) if property == P::CaretColor => color(&SvgColor::Current),
             None => property.initial().to_owned(),
             Some(SvgValue::Word(word)) => (*word).to_owned(),
             Some(SvgValue::Number(n)) => (write.number)(*n),
@@ -617,7 +643,7 @@ impl SvgStyle {
 
 /// How to write the parts of a value.
 pub(crate) struct Writer<'a> {
-    pub current: Color,
+    pub current: AnyColor,
     pub color: &'a dyn Fn(Color) -> String,
     pub number: &'a dyn Fn(f32) -> String,
     pub length: &'a dyn Fn(&LengthPercentage) -> String,
