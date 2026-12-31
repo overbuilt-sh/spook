@@ -179,3 +179,28 @@ fn highlight_shadows_inherit_until_a_rule_says_none() {
         assert!(shadows("i").is_none());
     }
 }
+
+#[test]
+fn little_can_come_after_a_pseudo_element() {
+    let is_valid = |selector: &str| supports(&format!("selector({selector})"));
+    for selector in [
+        "::selection.a",
+        "::selection:hover",
+        "::target-text:hover",
+        "::grammar-error#a",
+        "::before.a",
+        "::before::before",
+        "::marker::marker",
+        "::before::marker::marker",
+        "::file-selector-button#id",
+        "::file-selector-button:host",
+        "::file-selector-button::before",
+    ] {
+        assert!(!is_valid(selector), "{selector}");
+    }
+    for selector in
+        ["p::selection", "::before:hover", "::before::marker", "::file-selector-button:is(:hover)"]
+    {
+        assert!(is_valid(selector), "{selector}");
+    }
+}

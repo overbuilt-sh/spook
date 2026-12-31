@@ -244,7 +244,7 @@ fn parse_compound(cursor: &mut Cursor, place: Place, highlight: &mut Option<Rc<s
         match cursor.peek() {
             // Only the state of something elsewhere is known.
             Some(Token::Hash(..) | Token::Delim('.' | '&') | Token::OpenSquare)
-                if compound.reach.is_some() =>
+                if compound.reach.is_some() || compound.pseudo_element.is_some() =>
             {
                 return None;
             }
@@ -283,7 +283,15 @@ fn parse_compound(cursor: &mut Cursor, place: Place, highlight: &mut Option<Rc<s
                     if compound.pseudo_element.is_some() || compound.reach.replace(reach.into()).is_some() {
                         return None;
                     }
-                } else if let Some(element) =
+                    any = true;
+                    continue;
+                }
+                // Nothing can come after these, not even a state.
+                let ends = matches!(cursor.tokens(), [Token::Colon, Token::Ident(name), ..]
+                    if ["selection", "target-text", "spelling-error", "grammar-error"]
+                        .iter()
+                        .any(|end| name.eq_ignore_ascii_case(end)));
+                if let Some(element) =
                     parse_pseudo_element(cursor, place, highlight, &mut compound.cue_selector)?
                 {
                     if matches!(compound.reach.as_deref(), Some(Reach::ViewTransition { .. })) {
@@ -323,14 +331,30 @@ fn parse_compound(cursor: &mut Cursor, place: Place, highlight: &mut Option<Rc<s
                         }
                         continue;
                     }
-                    if compound.pseudo_element.replace(element).is_some() {
+                    // Known gap: this has no style of its own.
+                    if element == PseudoElement::Marker
+                        && matches!(
+                            compound.pseudo_element,
+                            Some(PseudoElement::Before | PseudoElement::After)
+                        )
+                    {
+                        if compound.nested.replace(PseudoElement::Other).is_some() {
+                            return None;
+                        }
+                        continue;
+                    }
+                    if compound.nested.is_some() || compound.pseudo_element.replace(element).is_some() {
                         return None;
                     }
-                    if element == PseudoElement::Highlight || compound.cue_selector.is_some() {
+                    if ends || element == PseudoElement::Highlight || compound.cue_selector.is_some() {
                         return Some(compound);
                     }
                 } else {
                     let pseudo = parse_pseudo(cursor, place)?;
+                    if compound.pseudo_element == Some(PseudoElement::FileButton) && !is_about_itself(&pseudo)
+                    {
+                        return None;
+                    }
                     // The select element says whether its picker is open.
                     if compound.pseudo_element == Some(PseudoElement::Picker)
                         && matches!(pseudo, PseudoClass::State(State::PopoverOpen))
