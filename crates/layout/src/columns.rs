@@ -933,12 +933,12 @@ fn balanced<'a>(
             low = height;
         }
         let mut more = planner.shortage;
-        // All of it in one column is only right if nothing lower is.
-        is_guess = !more.is_finite() || high < whole || low + more >= high;
         if is_forced && depth == 0 && !fills {
             // What goes too far can be spread over all of the columns.
             more = more.min((planner.bottom - before - height * count) / count);
         }
+        // All of it in one column is only right if nothing lower is.
+        is_guess = !planner.shortage.is_finite() || high < whole || low + more >= high;
         let next = if is_guess { (low + high) / 2.0 } else { low + more.max(1.0 / 64.0) };
         height = round(next);
     }
