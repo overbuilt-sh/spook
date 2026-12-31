@@ -163,6 +163,18 @@ pub fn item(value: &str) -> Option<Field> {
     reader.0.is_empty().then_some(field)
 }
 
+/// A header with values in some order. It says nothing if any of it is wrong.
+pub fn list(value: &str) -> Option<Vec<Field>> {
+    let mut reader = Reader(value.trim_matches(' '));
+    let mut members = Vec::new();
+    let mut has_more = !reader.0.is_empty();
+    while has_more {
+        members.push(reader.field()?);
+        has_more = reader.next()?;
+    }
+    Some(members)
+}
+
 /// A header with values that have names. It says nothing if any of it is wrong.
 pub fn dictionary(value: &str) -> Option<Vec<(String, Field)>> {
     let mut reader = Reader(value.trim_matches(' '));
@@ -193,6 +205,20 @@ mod tests {
         assert_eq!(field.parameter("report-to").and_then(Item::string), Some("a\"b"));
         for wrong in ["", "a, b", "a b", "\"a", "(a", "?2", "a;B=1"] {
             assert_eq!(item(wrong), None, "{wrong}");
+        }
+    }
+
+    #[test]
+    fn lists() {
+        let found = list("\"a, b\", c;d=1 ,(\"e\" f)").unwrap();
+        assert_eq!(
+            found.iter().map(|field| field.item.string()).collect::<Vec<_>>(),
+            [Some("a, b"), None, None]
+        );
+        assert_eq!(found[1].item.token(), Some("c"));
+        assert_eq!(list(""), Some(Vec::new()));
+        for wrong in ["x y", "\"a\",", "\"a\" \"b\"", ","] {
+            assert_eq!(list(wrong), None, "{wrong}");
         }
     }
 

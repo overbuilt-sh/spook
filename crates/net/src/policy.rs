@@ -37,6 +37,7 @@ impl Request {
             }
             Destination::Image => "image/png,image/svg+xml,image/*;q=0.8,*/*;q=0.5",
             Destination::Json => "application/json,*/*;q=0.5",
+            Destination::SpeculationRules => "application/speculationrules+json,*/*;q=0.5",
             Destination::Style => "text/css,*/*;q=0.1",
             Destination::Text => "text/plain,*/*;q=0.5",
             _ => "*/*",

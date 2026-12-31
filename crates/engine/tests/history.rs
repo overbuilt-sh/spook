@@ -1289,6 +1289,51 @@ fn visit(page: &mut Page, action: &str, title: &str) {
 }
 
 #[test]
+fn a_header_can_name_rules_for_what_to_load_ahead() {
+    let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let noted = seen.clone();
+    let mut page = at(serve(move |path| {
+        noted.lock().unwrap().push(path.to_owned());
+        // There is no script in there, and no script may run.
+        let headers = "Content-Security-Policy: default-src 'self'; script-src 'none'\r\n\
+             Speculation-Rules: \"/far/rules\", token\r\nSpeculation-Rules: \"/wrong\"";
+        let (kind, headers, body) = match path {
+            "/" | "/?" => ("text/html", headers, "<!doctype html><a href=/link>link</a>"),
+            "/far/rules" => (
+                "application/speculationrules+json",
+                "",
+                r#"{"prefetch": [{"urls": ["next"]}, {"urls": ["near"], "relative_to": "document"}, {
+                    "where": {"href_matches": "link", "relative_to": "document"}, "eagerness": "immediate"
+                }, {"where": {"href_matches": "link", "relative_to": "other"}}]}"#,
+            ),
+            "/wrong" => ("application/json", "", r#"{"prefetch": [{"urls": ["/bad"]}]}"#),
+            _ => ("text/html", "", ""),
+        };
+        let headers = if headers.is_empty() { String::new() } else { format!("{headers}\r\n") };
+        format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: {kind}\r\n{headers}Content-Length: {}\r\n\
+             Connection: close\r\n\r\n{body}",
+            body.len()
+        )
+    }));
+    let sorted = || {
+        let mut all = seen.lock().unwrap().clone();
+        all.sort();
+        all
+    };
+    let mut expected = vec!["/", "/far/next", "/far/rules", "/link", "/near", "/wrong"];
+    page.run_until(Duration::from_secs(10), &mut |_| sorted().len() >= expected.len());
+    assert_eq!(sorted(), expected);
+    // Nobody goes anywhere from within a frame.
+    page.evaluate("document.body.append(Object.assign(document.createElement('iframe'), {src: '/?'})); 0")
+        .unwrap();
+    page.run_until(Duration::from_secs(10), &mut |_| sorted().len() > expected.len());
+    page.run_until(Duration::from_millis(300), &mut |_| false);
+    expected.insert(1, "/?");
+    assert_eq!(sorted(), expected);
+}
+
+#[test]
 fn a_window_that_a_page_opened_uses_what_it_loaded_ahead() {
     let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
     let noted = seen.clone();

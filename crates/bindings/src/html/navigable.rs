@@ -794,6 +794,7 @@ impl Source {
             encoding: markup.encoding,
             last_modified: None,
             refresh: None,
+            speculation: None,
             language: None,
             serial: session::next_serial(),
             coming: Coming::default(),
@@ -1341,6 +1342,7 @@ pub fn send(cx: &mut Cx, navigable: &Rc<Navigable>, mut request: Request, trip: 
             new.origin.client = reserved;
             new.origin.last_modified = response.header("last-modified").map(str::to_owned);
             new.origin.refresh = response.header("refresh").map(str::to_owned);
+            new.origin.speculation = response.list("speculation-rules");
             new.origin.language = response.header("content-language").map(str::to_owned);
             if let Some((id, input, load)) = feed {
                 new.feed = Some((id, input));

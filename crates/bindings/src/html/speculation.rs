@@ -8,19 +8,24 @@
 
 use super::{navigable, policy};
 use crate::dom::mutation;
-use crate::embedder::{Destination, Mode, ReferrerPolicy, Request};
+use crate::embedder::{Credentials, Destination, Mode, Priority, ReferrerPolicy, Request, Response};
 use crate::streams::queue_microtask;
 use crate::url_pattern::UrlPattern;
 use crate::webidl::Cx;
+use crate::window::Window;
 use crate::world::World;
 use spook_css::{Display, SelectorList, SelectorTree, parse_selector_list};
 use spook_dom::NodeId;
 use spook_js::{JsResult, ObjectId, Value};
 use spook_net::Redirect;
+use spook_net::policies::fields;
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeSet;
+use std::rc::Rc;
 use url::{Position, Url};
 
+/// How many sets of rules a header can name.
+const MAX_SETS: usize = 10;
 /// How many addresses one page may have loaded without waiting for the user.
 const MAX_AT_ONCE: usize = 10;
 
@@ -81,12 +86,28 @@ pub struct Speculation {
 }
 
 struct RuleSet {
-    /// The `<script>` that they are in.
-    script: NodeId,
+    /// The `<script>` that they are in, unless a header named them.
+    script: Option<NodeId>,
     text: String,
-    /// What their addresses are relative to.
-    base: Url,
+    bases: Bases,
     rules: Vec<Rule>,
+}
+
+/// What addresses in rules can be relative to.
+struct Bases {
+    set: Url,
+    document: Url,
+}
+
+impl Bases {
+    /// None if it is relative to something else.
+    fn choose(&self, relative_to: Option<&str>) -> Option<&Url> {
+        match relative_to {
+            None | Some("ruleset") => Some(&self.set),
+            Some("document") => Some(&self.document),
+            Some(_) => None,
+        }
+    }
 }
 
 impl Speculation {
@@ -107,11 +128,52 @@ pub fn add(cx: &mut Cx, script: NodeId, text: &str) {
         return;
     }
     let base = cx.world.base_url(script);
-    let read = read(cx, text, &base);
-    let Some(rules) = report(cx, read) else { return };
-    let set = RuleSet { script, text: text.to_owned(), base, rules };
-    cx.window().speculation.sets.borrow_mut().push(set);
-    plan(cx);
+    let bases = Bases { set: base.clone(), document: base };
+    match read(cx, text, &bases) {
+        Ok(rules) => {
+            let set = RuleSet { script: Some(script), text: text.to_owned(), bases, rules };
+            cx.window().speculation.sets.borrow_mut().push(set);
+            plan(cx);
+        }
+        Err(error) => _ = cx.check(Err(error)),
+    }
+}
+
+/// Loads the rules that a header names:
+/// <https://html.spec.whatwg.org/multipage/speculative-loading.html#the-speculation-rules-header>
+pub fn fetch(cx: &mut Cx, window: &Rc<Window>, list: &str) {
+    if !window.navigable.is_top() {
+        return;
+    }
+    let document = window.document.get();
+    let client = cx.world.info(document).client();
+    let base = cx.world.base_url(document);
+    let named = fields::list(list).unwrap_or_default();
+    let urls = named.iter().filter_map(|field| base.join(field.item.string()?).ok());
+    for url in urls.filter(|url| matches!(url.scheme(), "http" | "https")).take(MAX_SETS) {
+        let request = Request {
+            mode: Mode::Cors,
+            credentials: Credentials::SameOrigin,
+            destination: Destination::SpeculationRules,
+            priority: Priority::Low,
+            ..Request::get(url, client.clone())
+        };
+        cx.world.request_for(Some(window), request, Vec::new(), false, move |cx, _, result| {
+            let is_meant = |response: &Response| {
+                response.is_ok() && response.mime_type() == "application/speculationrules+json"
+            };
+            let Some(response) = result.ok().filter(is_meant) else { return };
+            let text = String::from_utf8_lossy(&response.body);
+            let text = text.trim_start_matches('\u{feff}').to_owned();
+            let bases = Bases { set: response.url, document: cx.world.base_url(document) };
+            // Nobody hears if it is wrong.
+            if let Ok(rules) = read(cx, &text, &bases) {
+                let set = RuleSet { script: None, text, bases, rules };
+                cx.window().speculation.sets.borrow_mut().push(set);
+                plan(cx);
+            }
+        });
+    }
 }
 
 /// A `<script>` left the document, and its rules with it.
@@ -119,7 +181,7 @@ pub fn removed(cx: &mut Cx, script: NodeId) {
     let Some(window) = cx.world.window_for(script) else { return };
     let mut sets = window.speculation.sets.borrow_mut();
     let count = sets.len();
-    sets.retain(|set| set.script != script);
+    sets.retain(|set| set.script != Some(script));
     if sets.len() != count
         && let Some(element) = cx.world.document.borrow_mut().element_mut(script)
     {
@@ -199,12 +261,13 @@ pub fn look(cx: &mut Cx) {
 fn follow_base(cx: &mut Cx) {
     let window = cx.window();
     let mut sets = window.speculation.sets.take();
-    for set in &mut sets {
-        let base = cx.world.base_url(set.script);
-        if base != set.base {
-            set.rules = read(cx, &set.text, &base).unwrap_or_default();
-            set.base = base;
+    let base = cx.world.base_url(window.document.get());
+    for set in sets.iter_mut().filter(|set| set.bases.document != base) {
+        set.bases.document = base.clone();
+        if set.script.is_some() {
+            set.bases.set = base.clone();
         }
+        set.rules = read(cx, &set.text, &set.bases).unwrap_or_default();
     }
     *window.speculation.sets.borrow_mut() = sets;
 }
@@ -348,19 +411,8 @@ fn read_tag(cx: &mut Cx, object: ObjectId) -> JsResult<Option<Option<String>>> {
     Ok(Some(Some(text).filter(|text| text.bytes().all(|byte| matches!(byte, b' '..=b'~')))))
 }
 
-/// Tells the page what is wrong with its rules.
-fn report(cx: &mut Cx, read: JsResult<Vec<Rule>>) -> Option<Vec<Rule>> {
-    match read {
-        Ok(rules) => Some(rules),
-        Err(error) => {
-            cx.check(Err(error));
-            None
-        }
-    }
-}
-
 /// <https://html.spec.whatwg.org/multipage/speculative-loading.html#parse-a-speculation-rule-set-string>
-fn read(cx: &mut Cx, text: &str, base: &Url) -> JsResult<Vec<Rule>> {
+fn read(cx: &mut Cx, text: &str, bases: &Bases) -> JsResult<Vec<Rule>> {
     let parse = cx.vm.builtin("JSON.parse")?;
     let text = cx.vm.new_string(text);
     let Value::Object(all) = cx.vm.call(parse, Value::Undefined, &[text])? else {
@@ -377,7 +429,7 @@ fn read(cx: &mut Cx, text: &str, base: &Url) -> JsResult<Vec<Rule>> {
     for name in ["prefetch", "prerender"] {
         for rule in list(cx, all, name)? {
             if let Value::Object(rule) = rule {
-                rules.extend(read_rule(cx, rule, base, &tags)?);
+                rules.extend(read_rule(cx, rule, bases, &tags)?);
             }
         }
     }
@@ -411,7 +463,7 @@ fn texts(cx: &mut Cx, object: ObjectId, name: &str) -> JsResult<Option<Vec<Strin
 }
 
 /// Rules with anything unknown do not count, as it could be what limits them.
-fn read_rule(cx: &mut Cx, rule: ObjectId, base: &Url, tags: &Tags) -> JsResult<Option<Rule>> {
+fn read_rule(cx: &mut Cx, rule: ObjectId, bases: &Bases, tags: &Tags) -> JsResult<Option<Rule>> {
     const KNOWN: [&str; 10] = [
         "source",
         "urls",
@@ -456,16 +508,13 @@ fn read_rule(cx: &mut Cx, rule: ObjectId, base: &Url, tags: &Tags) -> JsResult<O
     let (urls, condition) = (cx.member(Some(rule), "urls")?, cx.member(Some(rule), "where")?);
     let targets = match (source.as_deref(), urls, condition) {
         (None | Some("list"), Some(Value::Object(_)), None) => {
-            // Both are the same for rules inside of the document.
-            if !matches!(relative_to.as_deref(), None | Some("ruleset" | "document")) {
-                return Ok(None);
-            }
+            let Some(base) = bases.choose(relative_to.as_deref()) else { return Ok(None) };
             let Some(urls) = texts(cx, rule, "urls")? else { return Ok(None) };
             Targets::These(urls.iter().filter_map(|url| base.join(url).ok()).collect())
         }
         (Some("document"), None, None) if relative_to.is_none() => Targets::Links(Condition::All(Vec::new())),
         (None | Some("document"), None, Some(Value::Object(condition))) if relative_to.is_none() => {
-            let Some(condition) = read_condition(cx, condition, base, 0)? else { return Ok(None) };
+            let Some(condition) = read_condition(cx, condition, bases, 0)? else { return Ok(None) };
             Targets::Links(condition)
         }
         _ => return Ok(None),
@@ -487,28 +536,33 @@ fn read_rule(cx: &mut Cx, rule: ObjectId, base: &Url, tags: &Tags) -> JsResult<O
 }
 
 /// None if this is not understood, as then nobody knows what to leave out.
-fn read_condition(cx: &mut Cx, object: ObjectId, base: &Url, depth: usize) -> JsResult<Option<Condition>> {
-    let keys = cx.vm.own_keys(object)?;
+fn read_condition(cx: &mut Cx, object: ObjectId, bases: &Bases, depth: usize) -> JsResult<Option<Condition>> {
+    let mut keys = cx.vm.own_keys(object)?;
+    let relative_to = cx.member_string(Some(object), "relative_to")?;
+    if relative_to.is_some() {
+        keys.retain(|key| cx.vm.key_name(*key).to_string() != "relative_to");
+    }
     let [key] = keys[..] else { return Ok(None) };
-    if depth > 20 {
+    let name = cx.vm.key_name(key).to_string();
+    if depth > 20 || relative_to.is_some() && name != "href_matches" {
         return Ok(None);
     }
-    let name = cx.vm.key_name(key).to_string();
     Ok(match name.as_str() {
         "and" | "or" => {
             let mut inner = Vec::new();
             for value in list(cx, object, &name)? {
                 let Value::Object(value) = value else { return Ok(None) };
-                let Some(condition) = read_condition(cx, value, base, depth + 1)? else { return Ok(None) };
+                let Some(condition) = read_condition(cx, value, bases, depth + 1)? else { return Ok(None) };
                 inner.push(condition);
             }
             Some(if name == "and" { Condition::All(inner) } else { Condition::Any(inner) })
         }
         "not" => {
             let Value::Object(inner) = cx.vm.get(object, key)? else { return Ok(None) };
-            read_condition(cx, inner, base, depth + 1)?.map(|inner| Condition::Not(inner.into()))
+            read_condition(cx, inner, bases, depth + 1)?.map(|inner| Condition::Not(inner.into()))
         }
         "href_matches" => {
+            let Some(base) = bases.choose(relative_to.as_deref()) else { return Ok(None) };
             let texts = texts(cx, object, &name)?.unwrap_or_default();
             let all = texts.iter().map(|text| UrlPattern::parse(text, Some(base.as_str()), false).ok());
             all.collect::<Option<Vec<_>>>().filter(|all| !all.is_empty()).map(Condition::Href)

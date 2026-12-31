@@ -23,6 +23,7 @@ pub enum Destination {
     Script,
     ServiceWorker,
     SharedWorker,
+    SpeculationRules,
     Style,
     Text,
     Track,
@@ -31,7 +32,7 @@ pub enum Destination {
 }
 
 impl Destination {
-    pub const ALL: [Self; 21] = [
+    pub const ALL: [Self; 22] = [
         Self::Empty,
         Self::Audio,
         Self::AudioWorklet,
@@ -48,6 +49,7 @@ impl Destination {
         Self::Script,
         Self::ServiceWorker,
         Self::SharedWorker,
+        Self::SpeculationRules,
         Self::Style,
         Self::Text,
         Self::Track,
@@ -73,6 +75,7 @@ impl Destination {
             Self::Script => "script",
             Self::ServiceWorker => "serviceworker",
             Self::SharedWorker => "sharedworker",
+            Self::SpeculationRules => "speculationrules",
             Self::Style => "style",
             Self::Text => "text",
             Self::Track => "track",
