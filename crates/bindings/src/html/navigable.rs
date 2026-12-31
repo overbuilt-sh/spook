@@ -292,6 +292,20 @@ impl World {
         children
     }
 
+    /// Those of them that scripts find in the window, which are not in shadow
+    /// trees:
+    /// <https://html.spec.whatwg.org/multipage/document-sequences.html#document-tree-child-navigables>
+    pub fn listed_children(&self, parent: &Rc<Navigable>) -> Vec<Rc<Navigable>> {
+        let mut children = self.children(parent);
+        if let Ok(document) = self.document.try_borrow()
+            && document.has_shadow_trees()
+        {
+            let is_listed = |node: NodeId| document.root_of(node) == document.owner(node);
+            children.retain(|child| child.container.is_none_or(is_listed));
+        }
+        children
+    }
+
     pub fn navigable_in(&self, container: NodeId) -> Option<Rc<Navigable>> {
         self.navigables.borrow().iter().find(|n| n.container == Some(container)).cloned()
     }
@@ -2159,6 +2173,6 @@ pub fn content_document(cx: &mut Cx) -> JsResult {
 
 /// A window inside of this one by its place or name.
 pub fn child(cx: &Cx, parent: &Rc<Navigable>, name: &str) -> Option<Rc<Navigable>> {
-    let children = cx.world.children(parent);
+    let children = cx.world.listed_children(parent);
     children.into_iter().find(|n| !name.is_empty() && *n.name.borrow() == name)
 }

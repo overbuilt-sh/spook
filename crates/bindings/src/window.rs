@@ -1018,7 +1018,7 @@ impl Numbered {
     fn frames(&self, vm: &mut Vm) -> Vec<Rc<Navigable>> {
         // Scripts of other windows ask too.
         let world = world_of(vm);
-        let found = world.and_then(|world| Some(world.children(&world.window_in(self.0)?.navigable)));
+        let found = world.and_then(|world| Some(world.listed_children(&world.window_in(self.0)?.navigable)));
         found.unwrap_or_default()
     }
 }
@@ -1235,7 +1235,9 @@ pub const WINDOW: Interface = interface("Window")
             let around = container.and_then(|node| cx.world.window_for(node));
             cx.wrap_opt(container.filter(|_| around.is_some_and(|a| a.origin == window.origin)))
         }),
-        replaceable!("length", |cx| Ok((cx.world.children(&cx.window().navigable).len() as f64).into())),
+        replaceable!("length", |cx| Ok(
+            (cx.world.listed_children(&cx.window().navigable).len() as f64).into()
+        )),
         Unforgeable(&Get("document", |cx| {
             let document = document(cx);
             cx.wrap(document)

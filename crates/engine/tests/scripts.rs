@@ -3872,3 +3872,19 @@ fn windows_opened_with_undefined_features_are_no_popups() {
         .map(rest => open('about:blank', '_blank', ...rest).locationbar.visible).join()";
     assert_eq!(page.evaluate(script).unwrap(), "true,true,true,true,false,false");
 }
+
+#[test]
+fn windows_do_not_list_frames_in_shadow_trees() {
+    let mut page = Page::new(200.0, 100.0);
+    page.load_html(
+        "<div id=h></div><iframe name=light></iframe>
+         <script>h.attachShadow({ mode: 'closed' }).innerHTML = '<iframe name=dark></iframe>';
+             const inner = h.appendChild(document.createElement('iframe'));
+             inner.name = 'slotted'</script>",
+        None,
+    );
+    page.wait();
+    let script = "[length, frames[0].name, frames[1].name, frames[2], 'light' in window, 'dark' in window,
+        Object.keys(window).filter(key => key >= 0)].join()";
+    assert_eq!(page.evaluate(script).unwrap(), "2,slotted,light,,true,false,0,1");
+}
