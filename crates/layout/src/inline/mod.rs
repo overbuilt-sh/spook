@@ -14,6 +14,7 @@ use crate::block::{Contents, Intrinsic, LaidOut, Layout, Sizing, inset};
 use crate::boxes::{BoxContent, BoxNode, FirstLine, InlineItem};
 use crate::breaks::{Breaking, LineSpan};
 use crate::clamp::{Clamp, Escaped, Held};
+use crate::counts::{Work, count};
 use crate::floats::Flow;
 use crate::position::{placeholder, relative_offset};
 use crate::ruby::Reach;
@@ -650,6 +651,7 @@ impl Layout<'_> {
                 }
             }
             let Some((font, rtl)) = font else { continue };
+            count(Work::Join);
             let parts = self.shaper.shape_parts(&font, &whole, rtl, &ends);
             for (index, part) in group.iter().zip(parts.iter()) {
                 let Piece::Text { text, shaped, style, level, .. } = &mut pieces[*index] else { continue };
@@ -879,8 +881,15 @@ impl Layout<'_> {
     /// the next lines it stays whole.
     fn split(&self, chunk: &mut Chunk, (index, at): (usize, usize), basis: f32) -> Option<Chunk> {
         let mut rest = chunk.pieces.split_off(index);
-        let is_joined = |piece: &Piece| matches!(piece, Piece::Text { joined: true, .. });
-        let is_shaped_again = chunk.pieces.iter().chain(&rest).any(is_joined);
+        // Whether what is cut here is shaped together with text next to it.
+        let is_shaped_again = rest
+            .iter()
+            .filter_map(|piece| match piece {
+                Piece::Text { text, joined, .. } if !text.is_empty() => Some(*joined),
+                _ => None,
+            })
+            .take(2)
+            .any(|joined| joined);
         if let Some(Piece::Text { text, shaped, node, style, level, origin, joined, .. }) = rest.first_mut()
             && at > 0
         {
@@ -914,7 +923,18 @@ impl Layout<'_> {
             });
             first.into_iter().for_each(|joined| *joined = false);
             self.shape_joined(&mut chunk.pieces, false);
-            self.shape_joined(&mut rest, false);
+            // Only what belongs to the first text, as the others stay the same.
+            // There may be thousands of them, and as many lines.
+            let mut texts = 0;
+            let others = rest.iter().position(|piece| match piece {
+                Piece::Text { text, joined, .. } if !text.is_empty() => {
+                    texts += 1;
+                    texts > 1 && !joined
+                }
+                _ => false,
+            });
+            let end = others.unwrap_or(rest.len());
+            self.shape_joined(&mut rest[..end], false);
         }
         let kept: f32 = chunk.pieces.iter().map(|piece| advance(piece, basis)).sum();
         let rest = Chunk {
