@@ -931,6 +931,16 @@ fn parse_pseudo(cursor: &mut Cursor, place: Place) -> Option<PseudoClass> {
     }
 }
 
+/// The digits of a number. Those that the tokenizer has cut off are as large as
+/// they get. A sign that stands alone comes before that.
+fn uncut(n: f32) -> String {
+    match () {
+        () if n >= 1e9 => i32::MAX.to_string(),
+        () if n <= -1e9 => i32::MIN.to_string(),
+        () => n.to_string(),
+    }
+}
+
 /// <https://drafts.csswg.org/css-syntax/#anb-microsyntax>
 ///
 /// The tokenizer splits `2n+1` and `2n-1` differently, so the tokens are
@@ -947,9 +957,11 @@ pub(crate) fn parse_nth(cursor: &mut Cursor) -> Option<(i32, i32, bool)> {
                 break;
             }
             Token::Ident(name) => text.push_str(&name.to_ascii_lowercase()),
-            Token::Number(n) if text.ends_with('n') && *n >= 0.0 => text.push_str(&format!("+{n}")),
-            Token::Number(n) => text.push_str(&n.to_string()),
-            Token::Dimension(n, unit) => text.push_str(&format!("{n}{unit}")),
+            Token::Number(n) if text.ends_with('n') && *n >= 0.0 => {
+                text.push_str(&format!("+{}", uncut(*n)));
+            }
+            Token::Number(n) => text.push_str(&uncut(*n)),
+            Token::Dimension(n, unit) => text.push_str(&format!("{}{unit}", uncut(*n))),
             Token::Delim(c @ ('+' | '-')) => text.push(*c),
             _ => return None,
         }
@@ -959,11 +971,9 @@ pub(crate) fn parse_nth(cursor: &mut Cursor) -> Option<(i32, i32, bool)> {
         "odd" => return Some((2, 1, has_list)),
         _ => {}
     }
-    // Numbers that the tokenizer has cut off are as large as they get.
-    let whole = |text: &str| match text.parse::<i32>().ok()? {
-        1_000_000_000 => Some(i32::MAX),
-        -1_000_000_000 => Some(i32::MIN),
-        number => Some(number),
+    let whole = |text: &str| {
+        let number = text.parse::<i128>().ok()?;
+        Some(number.clamp(i32::MIN.into(), i32::MAX.into()) as i32)
     };
     let Some((a, b)) = text.split_once('n') else { return Some((0, whole(&text)?, has_list)) };
     let a = match a {
