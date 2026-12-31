@@ -152,8 +152,8 @@ impl<'a> Reader<'a, '_> {
         }
         let tokens = self.tokens;
         let (mut depth, mut in_rect) = (0_usize, false);
-        for index in start..end {
-            match &tokens[index] {
+        for (index, token) in tokens.iter().enumerate().take(end).skip(start) {
+            match token {
                 Token::Function(function) => {
                     in_rect = depth == 0 && name == "clip" && function.eq_ignore_ascii_case("rect");
                     depth += 1;

@@ -41,6 +41,7 @@ fn draw(browser: &mut Browser) {
 }
 
 /// Takes in news until something is so.
+#[track_caller]
 fn until(browser: &mut Browser, is_done: impl Fn(&Browser) -> bool) {
     let end = Instant::now() + LIMIT;
     while !is_done(browser) {
