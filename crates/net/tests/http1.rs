@@ -388,6 +388,50 @@ fn files_can_be_larger_than_other_answers() {
 }
 
 #[test]
+fn files_go_on_where_the_connection_was_lost() {
+    let (url, seen) = serve(|head, _, stream| {
+        let head = head.to_ascii_lowercase();
+        let tag = if head.starts_with("get /weak") { "W/\"a\"" } else { "\"a\"" };
+        if !head.contains("range: bytes=") {
+            // The rest never comes.
+            let start = format!("HTTP/1.1 200 OK\r\nContent-Length: 10\r\nETag: {tag}\r\n\r\nhalf");
+            send(stream, &start);
+            return false;
+        }
+        assert!(head.contains("if-range: \"a\"\r\n"), "{head}");
+        let (status, range, body) = match () {
+            () if head.starts_with("get /changed") => ("200 OK", "", "0123456789"),
+            () if head.starts_with("get /other") => ("206 Partial Content", "bytes 3-9/10", " a file"),
+            // This gets lost as well.
+            () if head.contains("bytes=4-") => ("206 Partial Content", "bytes 4-9/10", " a "),
+            () => ("206 Partial Content", "bytes 7-9/10", "fil"),
+        };
+        let size = if range.starts_with("bytes 4") { 6 } else { body.len() };
+        let range = if range.is_empty() { String::new() } else { format!("Content-Range: {range}\r\n") };
+        send(
+            stream,
+            &format!("HTTP/1.1 {status}\r\nContent-Length: {size}\r\nETag: \"a\"\r\n{range}\r\n{body}"),
+        );
+        false
+    });
+    let client = Client::default();
+    let save = |path: &str| {
+        let request = Request { files: Files::Always, ..Request::get(url.join(path).unwrap(), None) };
+        let mut body = client.fetch(&request).unwrap().rest.unwrap().take().unwrap();
+        let mut file = String::new();
+        let result = body.read_to_string(&mut file).map_err(|error| error.kind());
+        let count = std::mem::take(&mut *seen.requests.lock().unwrap()).len();
+        (result.is_ok(), file, count)
+    };
+    assert_eq!(save("file"), (true, "half a fil".to_owned(), 3));
+    // Nothing else is mixed into it.
+    for (path, count) in [("changed", 2), ("other", 2), ("weak", 1)] {
+        let (is_whole, _, requests) = save(path);
+        assert_eq!((is_whole, requests), (false, count), "{path}");
+    }
+}
+
+#[test]
 fn whoever_saves_a_file_can_stop_while_the_server_sends_nothing() {
     let (url, _) = serve(|head, _, stream| {
         if !head.starts_with("GET /file") {

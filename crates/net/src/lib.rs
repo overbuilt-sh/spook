@@ -25,6 +25,7 @@ mod navigated;
 mod policy;
 pub mod private;
 pub mod record;
+mod resume;
 mod server_timing;
 mod service;
 mod site;

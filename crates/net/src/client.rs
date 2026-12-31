@@ -3,6 +3,7 @@
 use crate::cache::{Cache, Entry, Key as CacheKey, Turn};
 use crate::control::Pieces;
 use crate::dictionaries::Dictionaries;
+use crate::resume::Resume;
 use crate::transport::{Body, Group, Key, Transport, runtime};
 use crate::{
     Cookies, Error, Mode, Place, Request, Response, ResponseKind, Rest, Url, cors, data, file, http, policy,
@@ -192,12 +193,23 @@ const LOOK: Duration = Duration::from_millis(500);
 struct Reader {
     content: Content,
     piece: Bytes,
+    /// How to go on after the connection was lost.
+    resume: Option<Resume>,
+}
+
+impl Reader {
+    async fn next(&mut self) -> Result<Option<Bytes>, Error> {
+        match &mut self.resume {
+            Some(resume) => resume.next(&mut self.content).await,
+            None => self.content.next().await,
+        }
+    }
 }
 
 impl io::Read for Reader {
     fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
         while self.piece.is_empty() {
-            let next = async { tokio::time::timeout(LOOK, self.content.next()).await };
+            let next = async { tokio::time::timeout(LOOK, self.next()).await };
             match runtime().block_on(next) {
                 Ok(Ok(Some(piece))) => self.piece = piece,
                 Ok(Ok(None)) => return Ok(0),
@@ -340,7 +352,8 @@ impl Client {
         if request.files.include(&response) {
             types::check(&request, &response)?;
             policy::check(&request, &response)?;
-            response.rest = Some(Rest::new(Reader { content, piece: Bytes::new() }));
+            let resume = Resume::new(self, &request, &response, &content);
+            response.rest = Some(Rest::new(Reader { content, piece: Bytes::new(), resume }));
             return Ok((response, Content::Whole(Bytes::new())));
         }
         if policy::expects_content(&request) {
