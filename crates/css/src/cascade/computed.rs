@@ -155,7 +155,7 @@ pub struct ComputedStyle {
     pub table: TableStyle,
     pub pointer_events: PointerEvents,
     pub touch_action: &'static str,
-    resize: &'static str,
+    pub(crate) resize: &'static str,
     /// `None` defers inheritance on ::scroll-marker to its generated group.
     pub interactivity_inert: Option<bool>,
     /// The computed value stays `auto` even when a parent prevents selection.

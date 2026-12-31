@@ -2968,7 +2968,7 @@ fn mouse_cursor(cursor: &mut Cursor) -> Option<Value> {
             return None;
         }
         // Addresses have no lengths and no colors.
-        pictures.push((picture.map(Color::BLACK, &|_| LengthPercentage::ZERO), point));
+        pictures.push((picture.map(Color::BLACK, &|_| crate::LengthPercentage::ZERO), point));
     }
 }
 
