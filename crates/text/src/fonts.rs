@@ -40,6 +40,10 @@ const MAX_CLUSTERED: usize = 5_000;
 /// Ways to choose fonts that are remembered, before all of them are forgotten.
 const MAX_SELECTIONS: usize = 2000;
 
+/// Fonts that are set up, before those that no text has are forgotten. Each weight
+/// and setting is one, and animations go through many.
+const MAX_FACES: usize = 500;
+
 /// How many sizes there are to a pixel, of fonts with shapes for each.
 const OPTICAL_STEPS: f32 = 4.0;
 /// Ways to shape text that each font remembers, for its features, scripts and
@@ -98,7 +102,14 @@ pub struct Fonts {
 pub(crate) struct Cache {
     /// By slot, with whose that is now.
     faces: Vec<Option<(FaceId, Box<Face>)>>,
+    /// How many of them were set up since those without use were forgotten, and
+    /// how many had one then.
+    new_faces: usize,
+    used_faces: usize,
     pub(crate) face_ids: HashMap<FaceKey, Option<FaceId>>,
+    /// Those with palettes by names that stand for others now. There can still be
+    /// text in them.
+    renamed: Vec<(Source, FaceId)>,
     /// Those that have the shapes for a size.
     sized: HashMap<(FaceId, u32), FaceId>,
     /// What drawing needs of the same.
@@ -306,10 +317,11 @@ impl Fonts {
     /// rules, and the palettes that it names.
     pub fn use_web_faces(&self, faces: &[Rc<WebFace>], palettes: &[Rc<FontPalette>]) {
         let mut cache = self.cache.borrow_mut();
-        cache.make_room();
         if palettes != cache.palettes {
             let is_named = |key: &FaceKey| matches!(key.palette, Palette::Named(_));
-            cache.face_ids.retain(|key, _| !is_named(key));
+            let Cache { face_ids, renamed, .. } = &mut *cache;
+            let old = face_ids.extract_if(|key, _| is_named(key));
+            renamed.extend(old.filter_map(|(key, id)| Some((key.source, id?))));
             cache.sized.clear();
             cache.palettes = palettes.to_vec();
             cache.web_done = usize::MAX;
@@ -354,16 +366,18 @@ impl Fonts {
     /// Frees fonts that no page uses anymore.
     pub fn forget(&self, faces: &[Rc<WebFace>]) {
         let mut cache = self.cache.borrow_mut();
-        let Cache { faces: all, face_ids, glyphs, sized, .. } = &mut *cache;
+        let Cache { faces: all, face_ids, renamed, glyphs, sized, .. } = &mut *cache;
         sized.clear();
-        face_ids.retain(|key, id| {
-            let gone = faces.iter().any(|face| key.source == Source::Web(face.id));
+        let mut is_kept = |source: Source, id: Option<FaceId>| {
+            let gone = faces.iter().any(|face| source == Source::Web(face.id));
             if let Some(id) = id.filter(|_| gone) {
                 all[id.slot()] = None;
                 glyphs.forget(id);
             }
             !gone
-        });
+        };
+        face_ids.retain(|key, id| is_kept(key.source, *id));
+        renamed.retain(|(source, id)| is_kept(*source, Some(*id)));
         if !faces.is_empty() {
             cache.forget_selections(&faces.iter().map(|face| face.id).collect());
         }
@@ -387,6 +401,7 @@ impl Cache {
             self.faces[id.slot()] = Some((id, face.into()));
             id
         });
+        self.new_faces += 1;
         self.face_ids.insert(key, id);
         id
     }
@@ -463,16 +478,47 @@ impl Cache {
         list
     }
 
-    /// Starts over if there are too many ways to choose fonts, as when a page
-    /// animates their weight.
+    /// Starts over if there are too many fonts or ways to choose them, as when a
+    /// page animates their weight.
     fn make_room(&mut self) {
-        if self.selections.len() > MAX_SELECTIONS {
+        // If many are in use, the next time is only worth it after as many more.
+        let has_many = self.new_faces > MAX_FACES.max(self.used_faces);
+        if has_many || self.selections.len() > MAX_SELECTIONS {
             self.selections.clear();
             self.known.clear();
             self.lists.clear();
             self.recent = Default::default();
             self.forget_words();
         }
+        if has_many {
+            self.forget_faces();
+        }
+    }
+
+    /// Frees all fonts that nothing outside of this has text in.
+    fn forget_faces(&mut self) {
+        let mut used = HashSet::new();
+        for slot in &mut self.faces {
+            let Some((id, face)) = slot else { continue };
+            // One is here, and one is for drawing. Nobody else can get at a font
+            // without holding it.
+            if Arc::strong_count(&face.drawn) > 2 {
+                used.insert(*id);
+            } else {
+                self.glyphs.forget(*id);
+                *slot = None;
+            }
+        }
+        self.face_ids.retain(|_, id| id.is_some_and(|id| used.contains(&id)));
+        self.renamed.retain(|(_, id)| used.contains(id));
+        self.sized.clear();
+        (self.new_faces, self.used_faces) = (0, used.len());
+    }
+
+    /// How many fonts are set up.
+    #[cfg(test)]
+    pub fn loaded(&self) -> usize {
+        self.faces.iter().flatten().count()
     }
 
     /// Frees the words that were shaped without a font that is here now.
@@ -535,6 +581,7 @@ impl Cache {
         if let Some((_, index)) = self.recent.iter().flatten().find(same) {
             return *index;
         }
+        self.make_room();
         let key = (request.families.clone(), look_of(request), request.options.clone(), request.language);
         let index = self.find_selection(database, &key);
         self.recent[self.next_recent] = Some((key, index));

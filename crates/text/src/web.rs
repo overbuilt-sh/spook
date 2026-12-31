@@ -112,7 +112,7 @@ pub fn select<'a>(
 #[cfg(test)]
 mod tests {
     use crate::fonts::look_of;
-    use crate::{FaceId, FontData, Fonts, TextShaper};
+    use crate::{FaceId, FontData, Fonts, ShapedText, TextShaper};
     use spook_css::font::FontOptions;
     use spook_css::{ComputedStyle, FontFamily, FontRequest, StyleEngine, Viewport, parse_stylesheet};
     use std::rc::Rc;
@@ -220,5 +220,37 @@ mod tests {
             old.push(face);
             fonts.forget(&faces);
         }
+    }
+
+    #[test]
+    fn fonts_stay_only_while_there_is_text_in_them() {
+        let fonts = Fonts::new();
+        let shape = |weight: u32| {
+            fonts.use_web_faces(&[], &[]);
+            let variations = vec![(*b"wght", (weight as f32 / 8.0).to_bits())];
+            let options = FontOptions { variations, ..FontOptions::default() };
+            fonts.shape(
+                &FontRequest { options: Some(options.into()), ..ComputedStyle::default().font() },
+                "word",
+            )
+        };
+        let outline = |shaped: &ShapedText| {
+            let run = &shaped.runs[0];
+            fonts.outline(run.face, run.glyphs[0].id)
+        };
+        let kept: Vec<_> = (0..20).map(shape).collect();
+        let before: Vec<_> = kept.iter().map(|shaped| outline(shaped)).collect();
+        assert!(before.iter().all(Option::is_some));
+        let gone = shape(100);
+        let (face, glyph) = (gone.runs[0].face, gone.runs[0].glyphs[0].id);
+        drop(gone);
+        for weight in 0..5000 {
+            shape(1000 + weight);
+        }
+        assert!(fonts.cache.borrow().loaded() < 1000);
+        // What still has text looks as it did, and what has none is not another.
+        assert!(kept.iter().map(|shaped| outline(shaped)).eq(before));
+        assert!(fonts.outline(face, glyph).is_none());
+        assert!(outline(&shape(100)).is_some());
     }
 }
