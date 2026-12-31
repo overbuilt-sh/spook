@@ -1,6 +1,7 @@
 use crate::changes::{Journals, Seen};
 use crate::flat::Slots;
 use crate::names::Names;
+use crate::registry::{Registries, Registry};
 use crate::{Animated, Attribute, DocumentKind, Element, Mode, Namespace, NodeData, NodeId};
 use std::cmp::Ordering;
 use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
@@ -47,9 +48,9 @@ struct Slot {
 /// The part of a custom element definition the parser can use while it
 /// owns the tree. Script objects stay in the window's registry.
 #[derive(Clone, Debug)]
-struct Definition {
-    local: String,
-    disable_shadow: bool,
+pub(crate) struct Definition {
+    pub(crate) local: String,
+    pub(crate) disable_shadow: bool,
 }
 
 /// Creation names never follow edits to the `is` attribute. Keep handles
@@ -110,6 +111,7 @@ pub struct Document {
     /// The elements that were made since someone wanted to know.
     created: Option<Vec<NodeId>>,
     definitions: HashMap<NodeId, Arc<HashMap<String, Definition>>>,
+    pub(crate) registries: Registries,
     candidates: Option<Candidates>,
     /// Each document has at most one inert document for template contents.
     /// An inert document maps to itself, even if its creator has gone away.
@@ -162,6 +164,7 @@ impl Document {
             journals: Journals::default(),
             created: None,
             definitions: HashMap::new(),
+            registries: Registries::default(),
             candidates: None,
             template_documents: HashMap::new(),
             languages: HashMap::new(),
@@ -211,6 +214,7 @@ impl Document {
             single_selections: self.single_selections.clone(),
             changed_selects: Vec::new(),
             definitions: self.definitions.clone(),
+            registries: Registries::default(),
             candidates: None,
             template_documents: self.template_documents.clone(),
             languages: self.languages.clone(),
@@ -549,6 +553,17 @@ impl Document {
     /// Matching elements in shadow-including tree order at definition time.
     /// Pages without definitions and copies made for layout need no index.
     pub fn upgrade_candidates(&mut self, document: NodeId, name: &str, local: &str) -> Vec<NodeId> {
+        self.upgrade_candidates_of(document, Registry::Global, name, local)
+    }
+
+    /// The same for the elements that have this registry.
+    pub fn upgrade_candidates_of(
+        &mut self,
+        document: NodeId,
+        registry: Registry,
+        name: &str,
+        local: &str,
+    ) -> Vec<NodeId> {
         if self.candidates.is_none() {
             let mut candidates = Candidates::default();
             for (index, slot) in self.slots.iter().enumerate() {
@@ -564,6 +579,7 @@ impl Document {
         };
         let matches = |&id: &NodeId| {
             self.owner(id) == document
+                && self.registry(id) == registry
                 && self.element(id).is_some_and(|e| e.name == local && e.custom_name() == Some(name))
         };
         let mut found = Vec::new();
@@ -596,21 +612,23 @@ impl Document {
         found
     }
 
-    fn definition(&self, owner: NodeId, element: &Element) -> Option<&Definition> {
-        if self.definitions.is_empty() {
-            return None;
-        }
-        let name = element.custom_name()?;
-        self.definitions.get(&owner)?.get(name).filter(|d| d.local == element.name)
+    fn definition(&self, owner: NodeId, registry: Registry, element: &Element) -> Option<&Definition> {
+        let found = match registry {
+            Registry::Global if self.definitions.is_empty() => None,
+            Registry::Global => self.definitions.get(&owner)?.get(element.custom_name()?),
+            Registry::None { .. } => None,
+            Registry::Scoped(number) => self.registries.definition(number, element.custom_name()?),
+        };
+        found.filter(|d| d.local == element.name)
     }
 
-    pub fn has_definition(&self, owner: NodeId, element: &Element) -> bool {
-        self.definition(owner, element).is_some()
+    pub fn has_definition(&self, owner: NodeId, registry: Registry, element: &Element) -> bool {
+        self.definition(owner, registry, element).is_some()
     }
 
     pub fn disables_shadow(&self, node: NodeId) -> bool {
         self.element(node)
-            .and_then(|e| self.definition(self.owner(node), e))
+            .and_then(|e| self.definition(self.owner(node), self.registry(node), e))
             .is_some_and(|d| d.disable_shadow)
     }
 
@@ -1085,6 +1103,7 @@ impl Document {
                     self.template_documents.retain(|_, inert| *inert != id);
                 }
             }
+            self.registries.forget(id);
             let slot = &mut self.slots[id.index as usize];
             if let Some(candidates) = &mut self.candidates
                 && let Some(node) = &slot.node

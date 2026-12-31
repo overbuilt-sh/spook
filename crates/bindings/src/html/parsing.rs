@@ -1,6 +1,7 @@
 //! Turning markup into nodes and back:
 //! <https://html.spec.whatwg.org/multipage/dynamic-markup-insertion.html>
 
+use super::custom_elements::registry::{self, is_boundary};
 use super::elements;
 use super::history;
 use super::policy;
@@ -154,6 +155,9 @@ pub fn parse_fragment(cx: &mut Cx, context: NodeId, markup: &str, shadow_roots: 
         let nodes = cx.world.document.borrow().shadow_including_descendants(fragment);
         nodes.into_iter().for_each(|node| policy::check_attributes(cx, node));
     }
+    if !element.is_html("template") {
+        registry::parsed(cx, context, fragment);
+    }
     // Connected insertions already enqueue upgrades. Markup parsed into an
     // ordinary detached element also uses its document's registry.
     if !element.is_html("template") {
@@ -305,7 +309,7 @@ pub fn serialize_children(cx: &mut Cx, node: NodeId) -> JsResult<String> {
     let markup = {
         let document = cx.world.document.borrow();
         if !document.kind(node).xml {
-            return Ok(spook_html::serialize_children(&document, node, &|_| false));
+            return Ok(spook_html::serialize_children(&document, node, &|_| false, &|n| is_boundary(cx, n)));
         }
         let context = crate::dom::shadow::host_of(&document, node).unwrap_or(node);
         let default = locate_namespace(&document, context, None).is_some();
@@ -324,7 +328,7 @@ fn serialize_node(cx: &mut Cx, node: NodeId) -> JsResult<String> {
     let markup = {
         let document = cx.world.document.borrow();
         if !document.kind(node).xml {
-            return Ok(spook_html::serialize(&document, node, &|_| false));
+            return Ok(spook_html::serialize(&document, node, &|_| false, &|n| is_boundary(cx, n)));
         }
         let default = document.parent_element(node).and_then(|p| locate_namespace(&document, p, None));
         spook_html::serialize_xml_fragment(&document, node, default.is_some())
@@ -349,7 +353,7 @@ fn get_html(cx: &mut Cx) -> JsResult {
                 || (serializable
                     && matches!(document.data(root), Some(NodeData::ShadowRoot { options, .. }) if options.serializable))
         };
-        spook_html::serialize_children(&document, node, &shows)
+        spook_html::serialize_children(&document, node, &shows, &|n| is_boundary(cx, n))
     };
     cx.new_string(&html)
 }

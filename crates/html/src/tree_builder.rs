@@ -3,7 +3,7 @@
 use crate::foreign;
 use crate::tokenizer::Doctype;
 use crate::{ContentModel, Token, Tokenizer};
-use spook_dom::{Attribute, Document, Element, Mode, Namespace, NodeData, NodeId, ShadowOptions};
+use spook_dom::{Attribute, Document, Element, Mode, Namespace, NodeData, NodeId, Registry, ShadowOptions};
 
 /// Elements nested deeper than this are added as siblings instead. It bounds
 /// recursion in every later stage, whatever the page does.
@@ -766,15 +766,17 @@ impl TreeBuilder {
         }
         let (parent, before) = self.place(document, None);
         let owner = document.owner(parent);
+        let registry = document.parsed_registry(parent, &element);
         let construct = from_token
             && self.options.scripting
             && self.context.is_none()
-            && document.has_definition(owner, &element)
+            && document.has_definition(owner, registry, &element)
             && !self.inert_template(document);
         // The parser's form pointer only applies to the built-in kinds.
         // Autonomous fields resolve their owner upon insertion.
         let form = self.form.filter(|_| is_form_associated(&element) && !self.is_in_template(document));
         let node = self.create(document, owner, element);
+        document.set_registry(node, registry);
         if construct {
             self.pause = Some(Step::Construct { node, parent, before, form });
         } else {
@@ -1324,6 +1326,11 @@ impl TreeBuilder {
         };
         let shadow = document.create(NodeData::ShadowRoot { host, options });
         document.set_owner(shadow, document.owner(host));
+        let registry = match has("shadowrootcustomelementregistry") {
+            true => Registry::None { kept: true },
+            false => document.registry(document.owner(host)),
+        };
+        document.set_registry(shadow, registry);
         if let Some(host) = document.element_mut(host) {
             host.extra_mut().shadow_root = Some(shadow);
         }

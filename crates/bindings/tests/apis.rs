@@ -1491,6 +1491,22 @@ fn the_mouse_is_in_what_was_around_a_removed_element() {
         page.eval("told()"),
         "pointerout:a pointerover:c pointerenter:c mouseout:a mouseover:c mouseenter:c pointermove:c mousemove:c"
     );
+    // No pointer moves over what a listener removed just before that.
+    page.run("a.append(b); b.append(c)");
+    for kind in ["pointerover", "mouseover"] {
+        page.host.under_mouse.set(None);
+        input::mouse_moved(&mut page.vm, &world, at(1.0));
+        page.run(&format!(
+            "b.append(c); c.addEventListener('{kind}', () => c.remove(), {{once: true}}); told()"
+        ));
+        point(&page, "c");
+        input::mouse_moved(&mut page.vm, &world, at(2.0));
+        let told = page.eval("told()");
+        assert!(told.contains(&format!("{kind}:c")), "{told}");
+        assert!(!told.contains("pointermove"), "{told}");
+        assert!(told.ends_with("mousemove:b"), "{told}");
+    }
+    page.run("b.append(c)");
     // It leaves what is around it even if it never comes back to it.
     page.run("a.remove()");
     page.host.under_mouse.set(None);

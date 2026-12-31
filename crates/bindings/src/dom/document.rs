@@ -6,7 +6,7 @@ use super::{element, events, mutation, names, parent_node, range, traversal, xpa
 use crate::cssom::{fonts, sheets};
 use crate::editing;
 use crate::html::trusted_types::{self, Kind};
-use crate::html::{cookies, focus, handlers, parsing, script};
+use crate::html::{cookies, custom_elements, focus, handlers, parsing, script};
 use crate::webidl::Member::{self, Attr, Get, Handler, Method};
 use crate::webidl::{Cx, Interface, interface};
 use crate::window::Window;
@@ -245,7 +245,6 @@ pub const DOCUMENT: Interface = interface("Document")
         }),
         Method("createElement", 1, |cx| {
             let (document, name) = (cx.this_node()?, cx.string(0)?);
-            let is = cx.member_string(cx.arg(1).as_object(), "is")?;
             if !names::is_element_name(&name) {
                 return cx.throw("InvalidCharacterError", &format!("'{name}' is not a valid element name"));
             }
@@ -254,13 +253,14 @@ pub const DOCUMENT: Interface = interface("Document")
             let is_xhtml = *cx.world.info(document).content_type.borrow() == "application/xhtml+xml";
             let namespace = if !kind.xml || is_xhtml { Namespace::Html } else { Namespace::None };
             let data = Element { name, namespace, ..Element::default() };
-            crate::html::custom_elements::create(cx, document, data, is)
+            let options = cx.arg(1).as_object();
+            custom_elements::create(cx, document, data, options)
         }),
         Method("createElementNS", 2, |cx| {
             let (document, namespace, name) = (cx.this_node()?, cx.nullable_string(0)?, cx.string(1)?);
-            let is = cx.member_string(cx.arg(2).as_object(), "is")?;
             let data = element_ns(cx, namespace, &name)?;
-            crate::html::custom_elements::create(cx, document, data, is)
+            let options = cx.arg(2).as_object();
+            custom_elements::create(cx, document, data, options)
         }),
         Method("createDocumentFragment", 0, |cx| {
             let document = cx.this_node()?;
@@ -304,11 +304,20 @@ pub const DOCUMENT: Interface = interface("Document")
             ) {
                 return cx.throw("NotSupportedError", "This node cannot be imported");
             }
-            let deep = match cx.arg(1) {
-                Value::Object(options) => !cx.member_bool(Some(options), "selfOnly")?,
-                other => cx.vm.to_boolean(other),
+            let (deep, registry) = match cx.arg(1) {
+                Value::Object(options) => {
+                    let options = Some(options);
+                    if cx.member(options, "customElementRegistry")?.is_some_and(|value| value == Value::Null)
+                    {
+                        return cx.type_error("The customElementRegistry is null");
+                    }
+                    let registry = custom_elements::registry::given(cx, options, document)?;
+                    (!cx.member_bool(options, "selfOnly")?, registry)
+                }
+                other => (cx.vm.to_boolean(other), None),
             };
-            let copy = mutation::clone(cx, node, document, deep);
+            let registry = registry.unwrap_or_else(|| cx.world.document.borrow().registry(document));
+            let copy = mutation::import(cx, node, document, deep, registry);
             cx.wrap_opt(copy)
         }),
         Method("adoptNode", 1, |cx| {
@@ -456,6 +465,7 @@ pub const DOCUMENT: Interface = interface("Document")
         Method("getAnimations", 0, crate::animations::all_in_tree),
         Get("styleSheets", sheets::sheet_list),
         Attr("adoptedStyleSheets", sheets::adopted, sheets::set_adopted),
+        Get("customElementRegistry", custom_elements::registry::of_node),
         Get("images", |cx| elements(cx, "images", |e| e.is_html("img"))),
         Get("embeds", |cx| elements(cx, "embeds", |e| e.is_html("embed"))),
         Get("plugins", |cx| elements(cx, "embeds", |e| e.is_html("embed"))),

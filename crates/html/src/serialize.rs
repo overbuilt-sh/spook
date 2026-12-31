@@ -58,33 +58,37 @@ enum Work {
     Text(String),
 }
 
-/// Decides whether a shadow root is written.
-type Shows<'a> = &'a dyn Fn(NodeId) -> bool;
+/// Says something about a node.
+type Asks<'a> = &'a dyn Fn(NodeId) -> bool;
 
-/// A node as HTML, with everything in it.
-pub fn serialize(document: &Document, node: NodeId, shows: Shows) -> String {
-    write_html(document, vec![Work::Node(node)], shows)
+/// Decides whether a shadow root is written.
+type Shows<'a> = Asks<'a>;
+
+/// A node as HTML, with everything in it. `marks` tells which have another
+/// custom element registry than what is around them.
+pub fn serialize(document: &Document, node: NodeId, shows: Shows, marks: Asks) -> String {
+    write_html(document, vec![Work::Node(node)], shows, marks)
 }
 
-pub fn serialize_children(document: &Document, node: NodeId, shows: Shows) -> String {
+pub fn serialize_children(document: &Document, node: NodeId, shows: Shows, marks: Asks) -> String {
     let is_void = document.element(node).is_some_and(|e| e.namespace == Namespace::Html && is_void(&e.name));
     if is_void {
         return String::new();
     }
-    let mut work = children(document, node, shows);
+    let mut work = children(document, node, shows, marks);
     work.reverse();
-    write_html(document, work, shows)
+    write_html(document, work, shows, marks)
 }
 
 /// What is inside of an element, in order. Templates have their content in a
 /// fragment.
-fn children(document: &Document, node: NodeId, shows: Shows) -> Vec<Work> {
+fn children(document: &Document, node: NodeId, shows: Shows, marks: Asks) -> Vec<Work> {
     let mut found = Vec::new();
     if let Some(root) = document.shadow_root(node).filter(|root| shows(*root))
         && let Some(NodeData::ShadowRoot { options, .. }) = document.data(root)
     {
-        found.push(Work::Text(shadow_tag(options)));
-        found.extend(children(document, root, shows));
+        found.push(Work::Text(shadow_tag(options, marks(root))));
+        found.extend(children(document, root, shows, marks));
         found.push(Work::Text("</template>".to_owned()));
     }
     let content = document.element(node).and_then(|e| e.extra.as_ref()?.content);
@@ -92,13 +96,14 @@ fn children(document: &Document, node: NodeId, shows: Shows) -> Vec<Work> {
     found
 }
 
-fn shadow_tag(options: &ShadowOptions) -> String {
+fn shadow_tag(options: &ShadowOptions, is_marked: bool) -> String {
     let mut tag = format!("<template shadowrootmode=\"{}\"", if options.open { "open" } else { "closed" });
     for (is_set, name, value) in [
         (options.delegates_focus, "delegatesfocus", ""),
         (options.serializable, "serializable", ""),
         (options.manual_slots, "slotassignment", "manual"),
         (options.clonable, "clonable", ""),
+        (is_marked, "customelementregistry", ""),
     ] {
         if is_set {
             _ = write!(tag, " shadowroot{name}=\"{value}\"");
@@ -109,7 +114,7 @@ fn shadow_tag(options: &ShadowOptions) -> String {
 }
 
 /// Works through a stack, as trees can be deep.
-fn write_html(document: &Document, mut work: Vec<Work>, shows: Shows) -> String {
+fn write_html(document: &Document, mut work: Vec<Work>, shows: Shows, marks: Asks) -> String {
     let mut out = String::new();
     while let Some(next) = work.pop() {
         let node = match next {
@@ -135,6 +140,9 @@ fn write_html(document: &Document, mut work: Vec<Work>, shows: Shows) -> String 
                     escape(is, true, &mut out);
                     out.push('"');
                 }
+                if marks(node) {
+                    out.push_str(" customelementregistry=\"\"");
+                }
                 for attribute in &element.attributes {
                     _ = write!(out, " {}=\"", attribute_name(attribute));
                     escape(&attribute.value, true, &mut out);
@@ -145,7 +153,7 @@ fn write_html(document: &Document, mut work: Vec<Work>, shows: Shows) -> String 
                     continue;
                 }
                 work.push(Work::Text(format!("</{name}>")));
-                work.extend(children(document, node, shows).into_iter().rev());
+                work.extend(children(document, node, shows, marks).into_iter().rev());
             }
             NodeData::Text(text) | NodeData::CData(text) => {
                 if document.parent(node).and_then(|p| document.element(p)).is_some_and(is_raw) {
@@ -157,7 +165,7 @@ fn write_html(document: &Document, mut work: Vec<Work>, shows: Shows) -> String 
             NodeData::Comment(text) => _ = write!(out, "<!--{text}-->"),
             NodeData::ProcessingInstruction { target, data } => _ = write!(out, "<?{target} {data}>"),
             NodeData::Doctype { name, .. } => _ = write!(out, "<!DOCTYPE {name}>"),
-            _ => work.extend(children(document, node, shows).into_iter().rev()),
+            _ => work.extend(children(document, node, shows, marks).into_iter().rev()),
         }
     }
     out
