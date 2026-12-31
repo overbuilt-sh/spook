@@ -2,6 +2,7 @@
 
 use std::any::Any;
 use std::rc::Rc;
+use std::thread::Thread;
 
 use crate::heap::{Flags, Marker, ObjectId, PropertyKey};
 use crate::value::Value;
@@ -95,6 +96,13 @@ pub trait HostModule: HostData + std::fmt::Debug {
 pub trait Hooks {
     /// Asked now and then while a script runs. Returning true stops it.
     fn should_interrupt(&mut self) -> bool {
+        false
+    }
+
+    /// A script is about to block this thread, or no longer does if that is
+    /// `None`. Returns whether the host unparks the thread as soon as
+    /// `should_interrupt` returns true. Otherwise it is asked again and again.
+    fn will_block(&mut self, _thread: Option<Thread>) -> bool {
         false
     }
 

@@ -11,6 +11,7 @@ use std::collections::VecDeque;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
+use std::thread::Thread;
 use std::time::{Duration, Instant};
 
 /// Something for another thread's world to do.
@@ -69,6 +70,8 @@ struct Inside {
     /// Whether to look around although no letter came.
     is_called: bool,
     rest: Rest,
+    /// The thread, while a script blocks it.
+    blocked: Option<Thread>,
 }
 
 pub struct Post {
@@ -170,9 +173,36 @@ impl Post {
         // What a letter has may send others as it goes.
         drop(self.take());
         self.call();
+        if let Some(thread) = &lock(&self.state).blocked {
+            thread.unpark();
+        }
+    }
+
+    /// Notes the thread that a script blocks, so that stopping this wakes it.
+    pub fn set_blocked(&self, thread: Option<Thread>) {
+        lock(&self.state).blocked = thread;
     }
 
     pub fn is_stopped(&self) -> bool {
         self.is_stopped.load(Ordering::Relaxed)
     }
+}
+
+#[test]
+fn stopping_wakes_a_thread_that_a_script_blocks() {
+    let post = Post::new(None);
+    let own = post.clone();
+    let (sender, news) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        own.set_blocked(Some(std::thread::current()));
+        sender.send(()).unwrap();
+        while !own.is_stopped() {
+            std::thread::park();
+        }
+        sender.send(()).unwrap();
+    });
+    news.recv().unwrap();
+    std::thread::sleep(Duration::from_millis(50));
+    post.stop();
+    assert!(news.recv_timeout(Duration::from_secs(10)).is_ok(), "it sleeps for ever");
 }

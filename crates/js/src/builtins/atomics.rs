@@ -176,9 +176,7 @@ fn wait(vm: &mut Vm, call: &Call, is_async: bool) -> JsResult {
     if !is_async && !vm.limits.can_block {
         return vm.throw_type("Atomics.wait cannot be called in this context");
     }
-    // NaN stands for no limit, and the clock cannot tell some others from none.
-    let limit = Duration::try_from_secs_f64(timeout.max(0.0) / 1000.0).ok().filter(|_| !timeout.is_nan());
-    let end = limit.and_then(|limit| Instant::now().checked_add(limit));
+    let end = end_of(timeout);
     let size = view.element.size();
     let at = view.offset + index * size;
     let waiting = match vm.buffer_bytes(view.buffer) {
@@ -198,7 +196,10 @@ fn wait(vm: &mut Vm, call: &Call, is_async: bool) -> JsResult {
     };
     if !is_async {
         let text = match result {
-            Ok(Wait::Shared(waiting)) => block(vm, waiting, end)?,
+            Ok(Wait::Shared(waiting)) => {
+                vm.block(end, || waiting.is_woken())?;
+                outcome(waiting)
+            }
             Ok(Wait::Local(..)) => {
                 vm.sleep(timeout)?;
                 "timed-out"
@@ -230,16 +231,32 @@ impl Vm {
     /// Waits for so many milliseconds, or for ever if that is infinite. Nothing
     /// can wake a runtime from that but the time and its host.
     pub fn sleep(&mut self, milliseconds: f64) -> JsResult<()> {
-        let start = Instant::now();
-        loop {
-            self.check_interrupt()?;
-            let left = milliseconds - start.elapsed().as_secs_f64() * 1000.0;
-            // Also for NaN, which stands for no limit.
-            if left <= 0.0 {
-                return Ok(());
+        self.block(end_of(milliseconds), || false)
+    }
+
+    /// Blocks the thread until some time, or until something woke and unparked
+    /// it. The host may want to stop the script meanwhile.
+    fn block(&mut self, end: Option<Instant>, is_woken: impl Fn() -> bool) -> JsResult<()> {
+        /// How often to ask a host that does not tell.
+        const STEP: Duration = Duration::from_millis(5);
+        // It has to know the thread before this looks whether to stop.
+        let tells = self.hooks.will_block(Some(std::thread::current()));
+        let result = loop {
+            if let Err(error) = self.check_interrupt() {
+                break Err(error);
             }
-            std::thread::sleep(Duration::from_secs_f64(left.min(5.0) / 1000.0));
-        }
+            let left = end.map(|end| end.saturating_duration_since(Instant::now()));
+            if is_woken() || left.is_some_and(|left| left.is_zero()) {
+                break Ok(());
+            }
+            match left {
+                None if tells => std::thread::park(),
+                Some(left) if tells => std::thread::park_timeout(left),
+                left => std::thread::park_timeout(left.map_or(STEP, |left| left.min(STEP))),
+            }
+        };
+        self.hooks.will_block(None);
+        result
     }
 
     /// Wakes up to `count` of those that wait for a position in shared memory
@@ -261,17 +278,12 @@ impl Vm {
 }
 
 /// Blocks the thread until something wakes it or the time is over.
-fn block(vm: &mut Vm, waiting: Waiting, end: Option<Instant>) -> JsResult<&'static str> {
-    // The host may want to stop the script meanwhile.
-    const STEP: Duration = Duration::from_millis(5);
-    loop {
-        vm.check_interrupt()?;
-        let left = end.map_or(STEP, |end| end.saturating_duration_since(Instant::now()));
-        if waiting.is_woken() || left.is_zero() {
-            return Ok(outcome(waiting));
-        }
-        std::thread::park_timeout(left.min(STEP));
-    }
+/// When so many milliseconds are over. NaN stands for no limit, and the clock
+/// cannot tell some others from none.
+fn end_of(milliseconds: f64) -> Option<Instant> {
+    let limit = Duration::try_from_secs_f64(milliseconds.max(0.0) / 1000.0).ok();
+    let limit = limit.filter(|_| !milliseconds.is_nan());
+    limit.and_then(|limit| Instant::now().checked_add(limit))
 }
 
 fn outcome(waiting: Waiting) -> &'static str {
