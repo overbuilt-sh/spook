@@ -594,7 +594,7 @@ fn cue_voice(mut body: Cursor) -> Option<CueSelector> {
     if tag != "v" || !body.eat(&Token::OpenSquare) {
         return None;
     }
-    let attr = parse_attribute(body.block(&Token::CloseSquare))?;
+    let attr = parse_attribute(body.block(&Token::CloseSquare), Place::default())?;
     if !body.is_empty()
         || attr.name != "voice"
         || attr.operator != AttributeMatch::Equals
