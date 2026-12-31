@@ -523,7 +523,11 @@ impl Tree {
         }
 
         // Pieces of inline boxes only stand for the blocks in them.
-        let mut shown = if fragment.is_piece() { NOTHING } else { bounds(rect) };
+        let is_empty = fragment.is_empty_line();
+        let mut shown = if is_empty || fragment.is_piece() { NOTHING } else { bounds(rect) };
+        if is_empty {
+            content = NOTHING;
+        }
         if let Some(index) = scroller {
             let range = range(fragment, port, rect, content);
             if style.generated.is_marker_group

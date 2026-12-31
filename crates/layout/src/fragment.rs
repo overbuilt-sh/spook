@@ -465,6 +465,22 @@ impl Fragment {
         self.ends == [false; 2] && self.style.display == Display::Block
     }
 
+    /// Whether this is only there for the boxes of empty elements next to a block.
+    /// It has no line, so nobody sees it or scrolls there.
+    pub fn is_empty_line(&self) -> bool {
+        let is_nothing = |child: &Self| {
+            child.is_box()
+                && child.style.display == Display::Inline
+                && child.rect.width <= 0.0
+                && child.rect.height <= 0.0
+        };
+        self.node.is_none()
+            && self.is_box()
+            && self.style.display == Display::Block
+            && self.rect.height <= 0.0
+            && self.children.iter().all(is_nothing)
+    }
+
     /// The same box without anything in it.
     pub fn shell(&self) -> Self {
         let mut shell = Self { content: self.content.clone(), ..Self::plain(self.style.clone(), self.rect) };

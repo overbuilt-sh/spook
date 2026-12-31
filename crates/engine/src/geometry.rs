@@ -369,7 +369,8 @@ pub fn scroll_size(fragment: &Fragment) -> [f32; 2] {
     for child in fragment.children.iter().filter(|child| !fragment.is_legend(child)) {
         reach(child, -border.left, -border.top, &mut size);
         let is_text = matches!(child.content, FragmentContent::Text { .. });
-        if !is_text && !child.is_piece() && !child.style.position.leaves_flow() {
+        let is_seen = !child.is_piece() && !child.is_empty_line();
+        if !is_text && is_seen && !child.style.position.leaves_flow() {
             let width = fragment.rect.width;
             let (padding, margin) = (&fragment.style.padding, &child.style.margin);
             let (right, bottom) = (padding.right.resolve(width), padding.bottom.resolve(width));
@@ -384,7 +385,7 @@ pub fn scroll_size(fragment: &Fragment) -> [f32; 2] {
 }
 
 fn reach(fragment: &Fragment, x: f32, y: f32, size: &mut [f32; 2]) {
-    if fragment.style.position == Position::Fixed || fragment.style.is_on_top {
+    if fragment.style.position == Position::Fixed || fragment.style.is_on_top || fragment.is_empty_line() {
         return;
     }
     let (x, y) = (x + fragment.rect.x, y + fragment.rect.y);
