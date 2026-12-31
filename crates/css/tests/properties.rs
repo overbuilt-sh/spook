@@ -212,3 +212,57 @@ fn touch_actions_have_one_order() {
     }
     assert_eq!(texts("#p { touch-action: none }", "touch-action"), "auto");
 }
+
+#[test]
+fn cursors_have_pictures_and_all_words() {
+    let set = "image-set(\"a\" 1x, url(b) type(\"image/png\")) 5 6, grab";
+    let cases = [
+        ("E-RESIZE", Some("e-resize"), "e-resize"),
+        ("nesw-resize", Some("nesw-resize"), "nesw-resize"),
+        ("all-scroll", Some("all-scroll"), "all-scroll"),
+        ("url(#a), pointer", Some("url(\"#a\"), pointer"), "url(\"#a\"), pointer"),
+        (
+            "url(a) 1 calc(2 + 0), url(b), copy",
+            Some("url(\"a\") 1 calc(2), url(\"b\"), copy"),
+            "url(\"a\") 1 2, url(\"b\"), copy",
+        ),
+        (
+            set,
+            Some("image-set(url(\"a\") 1x, url(\"b\") 1x type(\"image/png\")) 5 6, grab"),
+            "image-set(url(\"a\") 1dppx, url(\"b\") 1dppx type(\"image/png\")) 5 6, grab",
+        ),
+        (
+            "light-dark(url(a), url(b)), pointer",
+            Some("light-dark(url(\"a\"), url(\"b\")), pointer"),
+            "url(\"a\"), pointer",
+        ),
+        ("url(a) alias", None, "auto"),
+        ("1 2 url(a), copy", None, "auto"),
+        ("url(a) 3, move", None, "auto"),
+        ("url(a) 1px 2px, copy", None, "auto"),
+        ("url(a) 1 2 3, copy", None, "auto"),
+        ("url(a), url(b)", None, "auto"),
+        ("none, pointer", None, "auto"),
+        ("linear-gradient(red, blue), pointer", None, "auto"),
+        ("light-dark(url(a), linear-gradient(red, blue)), pointer", None, "auto"),
+        ("image-set(linear-gradient(red, blue) 1x), pointer", None, "auto"),
+        ("pointer, pointer", None, "auto"),
+    ];
+    for (value, written, computed) in cases {
+        assert_eq!(value_text("cursor", value).as_deref(), written, "{value}");
+        assert_eq!(texts(&format!("#t {{ cursor: {value} }}"), "cursor"), computed, "{value}");
+    }
+    assert_eq!(texts("#p { cursor: url(a), wait }", "cursor"), "url(\"a\"), wait", "it is inherited");
+}
+
+#[test]
+fn strings_in_sets_of_pictures_are_addresses() {
+    let css = "#t { background-image: -webkit-image-set('a' 1x type('image/png'), url('b') 2x), url(c); content: 'd' }";
+    let sheet = parse_stylesheet_at(css, &|address| Some(format!("x/{address}")));
+    let document = spook_html::parse("<div id=t>");
+    let engine = StyleEngine::new([sheet.into()]);
+    let styles = engine.style(&document, (document.root(), None), VIEWPORT, &|font, _| font.size / 2.0);
+    let text = styles[&find(&document, "t")].value_text("background-image");
+    let expected = "image-set(url(\"x/a\") 1dppx type(\"image/png\"), url(\"x/b\") 2dppx), url(\"x/c\")";
+    assert_eq!(text.as_deref(), Some(expected));
+}

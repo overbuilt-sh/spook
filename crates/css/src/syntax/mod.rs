@@ -16,7 +16,8 @@ pub(crate) use media::seen as seen_query;
 pub(crate) use navigation::NavigationRule;
 pub(crate) use parser::{
     CounterStyleRule, FontFaceRule, FontFeatureValuesRule, FontPaletteRule, FunctionRule, KeyframesRule,
-    PageDeclarations, PageRule, PositionTryRule, PropertyRule, ViewTransitionRule, resolve_addresses,
+    PageDeclarations, PageRule, PositionTryRule, PropertyRule, ViewTransitionRule, is_image_set,
+    resolve_addresses,
 };
 pub use parser::{
     Stylesheet, parse_counter_styles, parse_declarations, parse_font_face, parse_stylesheet,

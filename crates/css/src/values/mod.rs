@@ -678,12 +678,23 @@ pub enum MouseCursor {
     RowResize,
     EastWestResize,
     NorthSouthResize,
+    NorthEastSouthWestResize,
+    NorthWestSouthEastResize,
+    EastResize,
+    NorthResize,
+    NorthEastResize,
+    NorthWestResize,
+    SouthResize,
+    SouthEastResize,
+    SouthWestResize,
+    WestResize,
+    AllScroll,
     ZoomIn,
     ZoomOut,
 }
 
 impl MouseCursor {
-    pub(crate) const NAMES: [(&str, Self); 25] = [
+    pub(crate) const NAMES: [(&str, Self); 36] = [
         ("auto", Self::Auto),
         ("default", Self::Default),
         ("none", Self::None),
@@ -707,6 +718,17 @@ impl MouseCursor {
         ("row-resize", Self::RowResize),
         ("ew-resize", Self::EastWestResize),
         ("ns-resize", Self::NorthSouthResize),
+        ("nesw-resize", Self::NorthEastSouthWestResize),
+        ("nwse-resize", Self::NorthWestSouthEastResize),
+        ("e-resize", Self::EastResize),
+        ("n-resize", Self::NorthResize),
+        ("ne-resize", Self::NorthEastResize),
+        ("nw-resize", Self::NorthWestResize),
+        ("s-resize", Self::SouthResize),
+        ("se-resize", Self::SouthEastResize),
+        ("sw-resize", Self::SouthWestResize),
+        ("w-resize", Self::WestResize),
+        ("all-scroll", Self::AllScroll),
         ("zoom-in", Self::ZoomIn),
         ("zoom-out", Self::ZoomOut),
     ];
@@ -715,6 +737,10 @@ impl MouseCursor {
         Self::NAMES.iter().find(|(_, cursor)| *cursor == self).map_or("auto", |(name, _)| name)
     }
 }
+
+/// Pictures for the pointer, each with the point in it that counts.
+/// Known gap: they are only kept for scripts, and the keyword after them shows.
+pub type CursorPictures = Rc<[(image::Image<LengthPercentage>, Option<[f32; 2]>)]>;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum LineHeight {

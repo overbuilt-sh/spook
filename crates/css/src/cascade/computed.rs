@@ -43,11 +43,11 @@ use crate::values::transform::{OffsetPosition, Origins, Transform, TransformStyl
 use crate::values::typed::{Measure, Needs};
 use crate::values::writing::Orientation;
 use crate::values::{
-    AspectRatio, BorderStyle, Clear, ClipMargin, Color, Declaration, Display, FlexStyle, FlexWrap, Float,
-    FontFamily, FontStyle, FontUnit, Gauge, Language, Length, LengthPercentage, LineHeight, ListStyle,
-    Longhand, MouseCursor, Overflow, PointerEvents, Position, Size, TextAlign, TextStyle, UnicodeBidi,
-    Unparsed, UserSelect, Value, VerticalAlign, WhiteSpace, WhiteSpaceTrim, WritingMode, parse_property,
-    placed_name,
+    AspectRatio, BorderStyle, Clear, ClipMargin, Color, CursorPictures, Declaration, Display, FlexStyle,
+    FlexWrap, Float, FontFamily, FontStyle, FontUnit, Gauge, Language, Length, LengthPercentage, LineHeight,
+    ListStyle, Longhand, MouseCursor, Overflow, PointerEvents, Position, Size, TextAlign, TextStyle,
+    UnicodeBidi, Unparsed, UserSelect, Value, VerticalAlign, WhiteSpace, WhiteSpaceTrim, WritingMode,
+    parse_property, placed_name,
 };
 use spook_dom::{Document, NodeId};
 use std::borrow::Cow;
@@ -172,6 +172,7 @@ pub struct ComputedStyle {
     /// Whether that makes the element dark.
     pub dark: bool,
     pub cursor: MouseCursor,
+    pub cursor_pictures: Option<CursorPictures>,
     /// The lines on the text in this box, those of outer elements first. They
     /// are not inherited but apply to nearly all descendants.
     pub decorations: Option<Rc<[AppliedDecoration]>>,
@@ -627,6 +628,7 @@ impl Default for ComputedStyle {
             system_background: false,
             dark: false,
             cursor: MouseCursor::Auto,
+            cursor_pictures: None,
             appearance: false,
             has_native_corners: false,
             gauge: Gauge::None,
@@ -1070,6 +1072,7 @@ impl ComputedStyle {
             forced_colors: parent.forced_colors,
             dark: parent.dark,
             cursor: parent.cursor,
+            cursor_pictures: parent.cursor_pictures.clone(),
             page: parent.page.clone(),
             decorations: parent.decorations.clone(),
             text_shadows: parent.text_shadows.clone(),
@@ -1144,6 +1147,7 @@ impl ComputedStyle {
         like.opacity = other.opacity;
         like.z_index = other.z_index;
         like.cursor = other.cursor;
+        like.cursor_pictures.clone_from(&other.cursor_pictures);
         if like.gauge != Gauge::None && other.gauge != Gauge::None {
             like.gauge = other.gauge;
         }
@@ -2882,7 +2886,9 @@ impl ComputedStyle {
             }
             (Longhand::FieldSizing, Value::Flag(on)) => self.field_sizing_content = *on,
             (Longhand::InterpolateSize, Value::Flag(on)) => self.interpolate_size = *on,
-            (Longhand::Cursor, Value::Cursor(cursor)) => self.cursor = *cursor,
+            (Longhand::Cursor, Value::Cursor(cursor, pictures)) => {
+                (self.cursor, self.cursor_pictures) = (*cursor, pictures.clone());
+            }
             (Longhand::Float, Value::Float(float)) => self.float = *float,
             (Longhand::Clear, Value::Clear(clear)) => self.clear = *clear,
             (Longhand::TextIndent, Value::TextIndent(indent)) => {
@@ -3612,7 +3618,9 @@ impl ComputedStyle {
             }
             Longhand::FieldSizing => self.field_sizing_content = from.field_sizing_content,
             Longhand::InterpolateSize => self.interpolate_size = from.interpolate_size,
-            Longhand::Cursor => self.cursor = from.cursor,
+            Longhand::Cursor => {
+                (self.cursor, self.cursor_pictures) = (from.cursor, from.cursor_pictures.clone());
+            }
             Longhand::Float => {
                 self.float = from.told_float;
                 self.told_by_lines[0] = from.told_by_lines[0];

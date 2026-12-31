@@ -233,19 +233,40 @@ pub fn parse_stylesheet_at(css: &str, absolute: &dyn Fn(&str) -> Option<String>)
     sheet
 }
 
+/// Whether a token starts a set of pictures to choose from.
+pub(crate) fn is_image_set(token: &Token) -> bool {
+    matches!(token, Token::Function(name)
+        if ["image-set", "-webkit-image-set"].iter().any(|own| name.eq_ignore_ascii_case(own)))
+}
+
 /// Makes the addresses in a value absolute.
 pub(crate) fn resolve_addresses(tokens: &mut [Token], absolute: &dyn Fn(&str) -> Option<String>) {
     let absolute =
         |address: &str| if address.is_empty() || address.starts_with('#') { None } else { absolute(address) };
     let mut after_url = false;
+    // How deep a value is in parentheses, and where the set of pictures is whose strings are addresses.
+    let (mut depth, mut set) = (0_usize, None);
     for token in tokens {
+        match token {
+            Token::Function(_) | Token::OpenParen => {
+                depth += 1;
+                if is_image_set(token) {
+                    set = Some(depth);
+                }
+            }
+            Token::CloseParen => {
+                set = set.filter(|own| *own != depth);
+                depth = depth.saturating_sub(1);
+            }
+            _ => {}
+        }
         if let Token::Url(address) = token
             && let Some(resolved) = absolute(address)
         {
             *address = resolved;
         }
         if let Token::String(address) = token
-            && after_url
+            && (after_url || set == Some(depth))
             && let Some(resolved) = absolute(address)
         {
             *address = resolved;

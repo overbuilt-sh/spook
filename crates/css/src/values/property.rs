@@ -1,7 +1,6 @@
 //! Property grammars. Shorthands expand to longhands while parsing, so the
 //! cascade only ever sees longhands.
 
-use super::MouseCursor;
 use super::align::{Alignment, Kind, Place};
 use super::anchor::{self, AnchorPart, AnchorValue};
 use super::background::{self, BoxArea, LayerPart, LayerValues, ShadowValue};
@@ -42,6 +41,7 @@ use super::{
     FontStyle, FontUnit, Length, LineHeight, ListStyle, Overflow, PointerEvents, Position, TextAlign,
     UnicodeBidi, UserSelect, WhiteSpace,
 };
+use super::{CursorPictures, MouseCursor};
 use crate::cascade::{WillChange, is_valid, waits, with_counts};
 use crate::corners;
 use crate::cssom::write_tokens;
@@ -463,7 +463,7 @@ pub enum Value {
     ContentVisibility(ContentVisibility),
     ContainerType(ContainerType),
     ContainerName(ContainerNames),
-    Cursor(MouseCursor),
+    Cursor(MouseCursor, Option<CursorPictures>),
     PointerEvents(PointerEvents),
     UserSelect(UserSelect),
     ColorScheme(ColorScheme),
@@ -2928,13 +2928,35 @@ fn border_style(cursor: &mut Cursor) -> Option<Value> {
 /// <https://drafts.csswg.org/css-ui/#cursor>
 fn mouse_cursor(cursor: &mut Cursor) -> Option<Value> {
     // Pictures come first, and what to use without them last.
-    while !cursor.is_empty() {
-        if let Some(cursor) = keyword(cursor, &MouseCursor::NAMES) {
-            return Some(Value::Cursor(cursor));
+    let mut pictures = Vec::new();
+    loop {
+        cursor.skip_whitespace();
+        if let Some(word) = keyword(cursor, &MouseCursor::NAMES) {
+            return Some(Value::Cursor(word, (!pictures.is_empty()).then(|| pictures.into())));
         }
-        cursor.next();
+        let picture = image::image(cursor)?;
+        let is_url = |image: &Image<Length>| matches!(image, Image::Url(_));
+        let has_urls = match &picture {
+            Image::Set(set) => set.options.iter().all(|option| is_url(&option.image)),
+            picture => is_url(picture),
+        };
+        if !has_urls {
+            return None;
+        }
+        cursor.skip_whitespace();
+        let mut point = None;
+        if cursor.peek() != Some(&Token::Comma) {
+            let x = number(cursor)?;
+            cursor.skip_whitespace();
+            point = Some([x, number(cursor)?]);
+            cursor.skip_whitespace();
+        }
+        if !cursor.eat(&Token::Comma) {
+            return None;
+        }
+        // Addresses have no lengths and no colors.
+        pictures.push((picture.map(Color::BLACK, &|_| LengthPercentage::ZERO), point));
     }
-    None
 }
 
 /// All but `none` make a control look like the system's:
