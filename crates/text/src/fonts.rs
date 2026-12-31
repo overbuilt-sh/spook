@@ -7,7 +7,7 @@ use crate::math::{Growth, Ink, MathConstant, Stretched};
 use crate::runs::{FallbackKey, Run, is_mark};
 use crate::web::{self, WebFace};
 use crate::{
-    Baselines, Cluster, Clustered, FaceId, FontData, FontMetrics, FontRequest, Glyph, GlyphRun,
+    Baselines, Cluster, Clustered, Contact, FaceId, FontData, FontMetrics, FontRequest, Glyph, GlyphRun,
     OutlineCommand, ShapedText, TextShaper,
 };
 use harfrust::{
@@ -24,8 +24,10 @@ use spook_css::writing::Orientation;
 use spook_css::{FontFamily, FontStyle, Language};
 use std::cell::RefCell;
 use std::collections::HashMap;
+use std::ops::Range;
 use std::rc::Rc;
 use std::sync::Arc;
+use unicode_segmentation::UnicodeSegmentation;
 
 /// Words kept before the cache starts over.
 const MAX_CACHED_WORDS: usize = 50_000;
@@ -47,6 +49,8 @@ const SMALL_CAPS: f32 = 0.7;
 
 type Options = Option<Rc<FontOptions>>;
 type WordKey = (usize, [u32; 3], Option<bool>, Option<Orientation>);
+/// The parts of a text by where they end.
+type PartsKey = (WordKey, Box<str>, Box<[usize]>);
 type ListKey = (Rc<[FontFamily]>, Look, Options, Language);
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
@@ -117,6 +121,8 @@ pub(crate) struct Cache {
     word_count: usize,
     /// The same for texts of which more has to be known.
     clustered: HashMap<(WordKey, Box<str>), Rc<Clustered>>,
+    /// Texts that were shaped as a whole and then cut.
+    parts: HashMap<PartsKey, Rc<[Arc<ShapedText>]>>,
 
     /// Those of the current page, and how many of them have loaded.
     web: Vec<Rc<WebFace>>,
@@ -407,6 +413,7 @@ impl Cache {
         }
         self.recent_words = None;
         self.clustered.retain(|(key, _), _| !is_outdated(key));
+        self.parts.retain(|(key, ..), _| !is_outdated(key));
     }
 
     fn forget_words(&mut self) {
@@ -415,6 +422,7 @@ impl Cache {
         self.recent_words = None;
         self.word_count = 0;
         self.clustered.clear();
+        self.parts.clear();
     }
 
     pub(crate) fn selection(&mut self, database: &FontDatabase, request: &FontRequest) -> usize {
@@ -958,7 +966,94 @@ fn spacing(request: &FontRequest, c: char) -> f32 {
     letter + if separates { request.word_spacing } else { 0.0 }
 }
 
+/// Whether how letters look depends on more than the one next to them.
+fn depends_on_word(c: char) -> bool {
+    matches!(c, '\u{590}'..='\u{109f}' | '\u{1700}'..='\u{1cff}' | '\u{a800}'..='\u{abff}'
+        | '\u{fb1d}'..='\u{fdff}' | '\u{fe70}'..='\u{fefc}' | '\u{10800}'..='\u{11fff}' | '\u{1e900}'..='\u{1e95f}')
+}
+
+/// The part of a shaped text between two of its bytes. `starts` is where the
+/// letters of glyphs start, and where the text ends. `blank` finds a glyph that
+/// shows nothing.
+fn cut_out(
+    (shaped, clusters): &Clustered,
+    starts: &[usize],
+    part: Range<usize>,
+    rtl: bool,
+    blank: &dyn Fn(FaceId) -> Option<u32>,
+) -> ShapedText {
+    let mut clusters = clusters.iter();
+    let mut own: Vec<Cluster> = Vec::new();
+    let mut runs = Vec::new();
+    let mut extent: Option<[f32; 2]> = None;
+    for run in &shaped.runs {
+        let mut glyphs = Vec::new();
+        for (glyph, cluster) in run.glyphs.iter().zip(clusters.by_ref()) {
+            let end = starts[starts.partition_point(|start| *start <= cluster.start)];
+            let (from, to) = (cluster.start.max(part.start), end.min(part.end));
+            if from >= to {
+                continue;
+            }
+            let [mut left, mut right] = [cluster.left, cluster.right];
+            if to - from < end - cluster.start {
+                // Letters that share a glyph have equal parts of it.
+                let letters = &shaped.text[cluster.start..end];
+                let count = |until: usize| {
+                    let until = until - cluster.start;
+                    letters.grapheme_indices(true).take_while(|(at, _)| *at < until).count() as f32
+                };
+                let width = (right - left) / count(end).max(1.0);
+                let [before, until] = [from, to].map(|at| width * count(at));
+                [left, right] =
+                    if rtl { [right - until, right - before] } else { [left + before, left + until] };
+            }
+            let [first, last] = extent.get_or_insert([left, right]);
+            (*first, *last) = (first.min(left), last.max(right));
+            let start = from - part.start;
+            let glyph = if cluster.start >= part.start {
+                Glyph { start: start as u32, ..*glyph }
+            } else if own.last().is_some_and(|last| last.start == start) {
+                continue;
+            } else {
+                let Some(id) = blank(run.face) else { continue };
+                Glyph { id, start: start as u32, x: left, y: 0.0 }
+            };
+            glyphs.push(glyph);
+            own.push(Cluster { start, left, right, ..*cluster });
+        }
+        if !glyphs.is_empty() {
+            runs.push(GlyphRun { glyphs, ..*run });
+        }
+    }
+    let [left, right] = extent.unwrap_or_default();
+    runs.iter_mut().flat_map(|run| &mut run.glyphs).for_each(|glyph| glyph.x -= left);
+    own.iter_mut()
+        .for_each(|cluster| (cluster.left, cluster.right) = (cluster.left - left, cluster.right - left));
+    ShapedText {
+        text: shaped.text[part].into(),
+        is_thin: shaped.is_thin,
+        width: right - left,
+        runs,
+        clusters: Some(own.into()),
+        ..ShapedText::default()
+    }
+}
+
 impl Fonts {
+    /// The same for a text that is shaped already, maybe as a part of another.
+    pub fn clusters_of(
+        &self,
+        request: &FontRequest,
+        shaped: &Arc<ShapedText>,
+        text: &str,
+        rtl: bool,
+    ) -> Rc<Clustered> {
+        match &shaped.clusters {
+            Some(clusters) => Rc::new((shaped.clone(), clusters.to_vec())),
+            None => self.clusters(request, text, Some(rtl)),
+        }
+    }
+
     /// Shapes text, and tells which letters each glyph is for.
     pub fn clusters(&self, request: &FontRequest, text: &str, rtl: Option<bool>) -> Rc<Clustered> {
         let mut cache = self.cache.borrow_mut();
@@ -1070,6 +1165,87 @@ impl TextShaper for Fonts {
         cache.words[list].insert(text.into(), shaped.clone());
         cache.word_count += 1;
         shaped
+    }
+
+    fn contact(&self, request: &FontRequest, [before, after]: [&str; 2], rtl: bool) -> Contact {
+        let first = before.char_indices().rev().find(|(_, c)| !is_mark(*c));
+        let (Some((at, first)), Some(second)) = (first, after.chars().next()) else { return Contact::None };
+        if is_mark(second) || second == '\u{200d}' || before.ends_with('\u{200d}') {
+            return Contact::Merged;
+        }
+        if first.is_whitespace() || second.is_whitespace() {
+            return Contact::None;
+        }
+        if depends_on_word(first) && depends_on_word(second) {
+            return Contact::Near;
+        }
+        // Both letters are nearly always known already, and so is the pair in
+        // text that repeats.
+        let (first, second) = (&before[at..], &after[..second.len_utf8()]);
+        let pair = self.shape_in(request, &[first, second].concat(), Some(rtl));
+        let [own, next] = [first, second].map(|text| self.shape_in(request, text, Some(rtl)));
+        let glyphs = |shaped: &ShapedText| -> Vec<(FaceId, u32)> {
+            shaped
+                .runs
+                .iter()
+                .flat_map(|run| run.glyphs.iter().map(move |glyph| (run.face, glyph.id)))
+                .collect()
+        };
+        let mut alone = [glyphs(&own), glyphs(&next)];
+        if rtl {
+            alone.reverse();
+        }
+        let is_moved = (pair.width - own.width - next.width).abs() > 0.001;
+        let mut starts = pair.runs.iter().flat_map(|run| &run.glyphs).map(|glyph| glyph.start as usize);
+        match () {
+            () if !starts.any(|start| start >= first.len()) => Contact::Merged,
+            () if is_moved || glyphs(&pair) != alone.concat() => Contact::Near,
+            () => Contact::None,
+        }
+    }
+
+    fn shape_parts(
+        &self,
+        request: &FontRequest,
+        text: &str,
+        rtl: bool,
+        ends: &[usize],
+    ) -> Rc<[Arc<ShapedText>]> {
+        let key = {
+            let mut cache = self.cache.borrow_mut();
+            let selection = cache.selection(self.database, request);
+            let spacing = [request.size, request.letter_spacing, request.word_spacing].map(f32::to_bits);
+            let key: PartsKey = ((selection, spacing, Some(rtl), request.vertical), text.into(), ends.into());
+            if let Some(known) = cache.parts.get(&key) {
+                return known.clone();
+            }
+            key
+        };
+        let whole = self.clusters(request, text, Some(rtl));
+        let mut starts: Vec<usize> = whole.1.iter().map(|cluster| cluster.start).collect();
+        starts.push(text.len());
+        starts.sort_unstable();
+        starts.dedup();
+        let blank = |face: FaceId| {
+            let cache = self.cache.borrow();
+            cache.get(face)?.font.charmap().map(' ').map(|glyph| glyph.to_u32())
+        };
+        let from = std::iter::once(0).chain(ends.iter().copied());
+        let parts = from.zip(ends).map(|(start, end)| {
+            let mut part = cut_out(&whole, &starts, start..*end, rtl, &blank);
+            if whole.0.fallback != [0.0; 2] {
+                // Only the fonts in this part count for its line.
+                part.fallback = self.shape_in(request, &text[start..*end], Some(rtl)).fallback;
+            }
+            Arc::new(part)
+        });
+        let parts: Rc<[Arc<ShapedText>]> = parts.collect();
+        let mut cache = self.cache.borrow_mut();
+        if cache.parts.len() >= MAX_CLUSTERED {
+            cache.parts.clear();
+        }
+        cache.parts.insert(key, parts.clone());
+        parts
     }
 }
 

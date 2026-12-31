@@ -1500,7 +1500,7 @@ impl<'a> Painter<'a, '_> {
                 };
                 let mark = lines.as_ref().and_then(|lines| lines.emphasis.as_ref());
                 let centers = mark
-                    .map(|_| emphasis_centers(self.fonts, style, text, *rtl, rect.width))
+                    .map(|_| emphasis_centers(self.fonts, style, (shaped, &**text), *rtl, rect.width))
                     .unwrap_or_default();
                 let draw_marks = |items: &mut Vec<DisplayItem>,
                                   shadow: Option<&Shadow>,
@@ -1596,7 +1596,7 @@ impl<'a> Painter<'a, '_> {
                                 draw_marks(items, Some(&shadow), &[], [from, to]);
                                 let covers_all = from <= 0.0 && to >= rect.width;
                                 let clusters = (!covers_all)
-                                    .then(|| painter.fonts.clusters(&style.font(), text, Some(*rtl)));
+                                    .then(|| painter.fonts.clusters_of(&style.font(), shaped, text, *rtl));
                                 letters_shadow(items, &run, clusters.as_deref(), [from, to], &shadow, color);
                             }
                         }
@@ -1820,7 +1820,13 @@ impl<'a> Painter<'a, '_> {
 
 /// Cluster advances include ligatures, fallback fonts and changes of direction.
 /// A grapheme spanning several code points still takes only one mark.
-fn emphasis_centers(fonts: &Fonts, style: &ComputedStyle, text: &str, rtl: bool, width: f32) -> Vec<f32> {
+fn emphasis_centers(
+    fonts: &Fonts,
+    style: &ComputedStyle,
+    (shaped, text): (&Arc<ShapedText>, &str),
+    rtl: bool,
+    width: f32,
+) -> Vec<f32> {
     let spacing = style.text.letter_spacing.resolve(style.font_size);
     let center = |from, to| {
         let at = (from + to - spacing) / 2.0;
@@ -1831,7 +1837,7 @@ fn emphasis_centers(fonts: &Fonts, style: &ComputedStyle, text: &str, rtl: bool,
     if text.graphemes(true).nth(1).is_none() {
         return vec![center(0.0, width)];
     }
-    let mut ends = crate::selecting::ends(fonts, style, text, rtl).into_iter();
+    let mut ends = crate::selecting::ends(fonts, style, Some(shaped), text, rtl).into_iter();
     let mut from = 0.0;
     let mut positions = Vec::new();
     for unit in text.graphemes(true) {

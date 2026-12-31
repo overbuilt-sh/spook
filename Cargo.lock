@@ -4473,6 +4473,7 @@ dependencies = [
  "spook-css",
  "unicode-linebreak",
  "unicode-normalization",
+ "unicode-segmentation",
 ]
 
 [[package]]
