@@ -2083,6 +2083,8 @@ fn edit(cx: &mut Cx, node: NodeId, key: &Key) -> bool {
             let forward = key.key == "Delete";
             let (from, to) = deletion_range(&text, (start, end), key);
             let kind = match (forward, by_word && start == end) {
+                // This wins over words, as it does for how much goes.
+                (false, _) if modifiers.meta && start == end => "deleteSoftLineBackward",
                 (true, true) => "deleteWordForward",
                 (true, false) => "deleteContentForward",
                 (false, true) => "deleteWordBackward",

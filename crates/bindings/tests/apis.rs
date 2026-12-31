@@ -2,7 +2,7 @@
 
 mod common;
 use common::{Page, output};
-use spook_bindings::input::{self, Key, Mouse};
+use spook_bindings::input::{self, Key, Modifiers, Mouse};
 use spook_bindings::{Mode, Navigation};
 
 fn check(cases: &[(&str, &str)]) {
@@ -1834,6 +1834,28 @@ fn keys_can_type_more_than_one_letter() {
         input::key_pressed(&mut page.vm, &world, &Key { key: name.to_owned(), ..Key::default() });
     }
     assert_eq!(page.eval("i.value"), "لا");
+}
+
+#[test]
+fn fields_say_how_much_is_deleted() {
+    let mut page = Page::new("<body><input id=i>", &[]);
+    page.run("i.addEventListener('beforeinput', e => console.log(e.inputType)); i.focus()");
+    let world = page.world.clone();
+    let mut told = |[start, end]: [u32; 2], modifiers: Modifiers| {
+        page.host.log.borrow_mut().clear();
+        page.run(&format!("i.value = 'one two three'; i.setSelectionRange({start}, {end})"));
+        let key = Key { key: "Backspace".to_owned(), modifiers, ..Key::default() };
+        input::key_pressed(&mut page.vm, &world, &key);
+        let kind = page.log();
+        format!("{kind} {}", page.eval("i.value"))
+    };
+    let line = Modifiers { meta: true, ..Modifiers::default() };
+    let word = Modifiers { alt: true, ..Modifiers::default() };
+    assert_eq!(told([7, 7], line), "deleteSoftLineBackward  three");
+    assert_eq!(told([7, 7], word), "deleteWordBackward one  three");
+    assert_eq!(told([7, 7], Modifiers::default()), "deleteContentBackward one tw three");
+    // What is selected goes, and no more than that.
+    assert_eq!(told([4, 7], line), "deleteContentBackward one  three");
 }
 
 #[test]
