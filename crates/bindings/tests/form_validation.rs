@@ -129,7 +129,7 @@ fn controls_know_what_belongs_to_them() {
         "secret.required = true; const says = () => secret.matches(':required') + ' ' + secret.matches(':optional');
          console.log(says()); secret.type = 'text'; console.log(says());",
     );
-    assert_eq!(log, "false true\ntrue false");
+    assert_eq!(log, "false false\ntrue false");
 }
 
 #[test]
