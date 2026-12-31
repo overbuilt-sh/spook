@@ -129,11 +129,17 @@ impl Builder<'_> {
             }
             Role::Bases => {
                 self.finish();
-                for item in part.items {
-                    match item {
-                        Item::Ruby(inner) if inner.role == Role::Text => {}
-                        item => self.add(item),
+                let is_note = |item: &Item| matches!(item, Item::Ruby(inner) if inner.role == Role::Text);
+                let mut items = part.items.into_iter().peekable();
+                while let Some(item) = items.next() {
+                    if !is_note(&item) {
+                        self.add(item);
+                        continue;
                     }
+                    // They belong to an empty base, not to those around them.
+                    let mut notes = vec![item];
+                    notes.extend(std::iter::from_fn(|| items.next_if(is_note)));
+                    self.loose.extend(columns(self.document, self.style, notes));
                 }
                 self.flush(false);
                 self.is_full = true;

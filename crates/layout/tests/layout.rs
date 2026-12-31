@@ -3913,6 +3913,14 @@ fn empty_containers_of_notes_are_a_level() {
 }
 
 #[test]
+fn notes_among_bases_are_over_nothing() {
+    let html = "<p><ruby><rbc>ab<rt id=r>xx</rt>cd</rbc></ruby>";
+    assert_eq!(boxes("p{ruby-overhang:none}", html, "r"), [[20.0, 0.0, 10.0, 10.0]]);
+    let last = *texts("p{ruby-overhang:none}", html).last().unwrap();
+    assert_eq!(last, [30.0, 10.0, 20.0, 20.0]);
+}
+
+#[test]
 fn ruby_align_distributes_the_space_that_is_left() {
     let x = |css: &str, note: &str| {
         let html = format!("<p><ruby>\u{3042}\u{3042}\u{3042}\u{3042}<rt>{note}</rt></ruby>");
