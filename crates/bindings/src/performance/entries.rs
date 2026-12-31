@@ -1,5 +1,6 @@
 //! The entries of a timeline, and marks that others are measured from.
 
+use super::events::Processed;
 use super::{SOON, Step, Timeline, all};
 use crate::html::reflect::parse_float;
 use crate::html::structured_clone;
@@ -10,10 +11,13 @@ use spook_net::{Load, Metric, ResponseKind, Revisit, Routed};
 use std::sync::atomic::Ordering;
 
 /// What there are entries of, in the order of the alphabet.
-pub const SUPPORTED: &[&str] = &["mark", "measure", "navigation", "paint", "resource"];
+pub const SUPPORTED: &[&str] =
+    &["event", "first-input", "mark", "measure", "navigation", "paint", "resource"];
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
+    Event,
+    FirstInput,
     Mark,
     Measure,
     Navigation,
@@ -35,6 +39,8 @@ pub struct Entry {
     /// What the script adds to a mark or measure.
     detail: Value,
     load: Option<Box<Loaded>>,
+    /// What it knows of an event.
+    pub(super) input: Option<Box<Processed>>,
 }
 
 /// What is known of a load, in the time of the page.
@@ -200,7 +206,7 @@ fn step(cx: &Cx, step: Step) -> f64 {
 
 impl Entry {
     fn new(kind: Kind, name: String, start: f64, duration: f64, detail: Value) -> Self {
-        Self { kind, name, start, duration, detail, load: None }
+        Self { kind, name, start, duration, detail, load: None, input: None }
     }
 
     pub fn name(&self) -> &str {
@@ -209,6 +215,17 @@ impl Entry {
 
     pub fn of_paint(name: &str, start: f64) -> Self {
         Self::new(Kind::Paint, name.to_owned(), start, 0.0, Value::Null)
+    }
+
+    /// Whether it took at least this long.
+    pub fn takes(&self, time: f64) -> bool {
+        self.duration >= time
+    }
+
+    pub fn of_event(is_first: bool, name: &str, [start, duration]: [f64; 2], input: Processed) -> Self {
+        let kind = if is_first { Kind::FirstInput } else { Kind::Event };
+        let entry = Self::new(kind, name.to_owned(), start, duration, Value::Null);
+        Self { input: Some(Box::new(input)), ..entry }
     }
 
     pub fn of_document(name: String) -> Self {
@@ -333,7 +350,7 @@ impl Moment {
 }
 
 /// An object with some attributes of this one.
-fn to_json(cx: &mut Cx, names: &[&[&str]]) -> JsResult {
+pub(super) fn to_json(cx: &mut Cx, names: &[&[&str]]) -> JsResult {
     let (object, this) = (cx.vm.new_object(), cx.this);
     for name in names.iter().copied().flatten() {
         let key = cx.vm.key(name);
@@ -343,7 +360,7 @@ fn to_json(cx: &mut Cx, names: &[&[&str]]) -> JsResult {
     Ok(object.into())
 }
 
-const OWN: &[&str] = &["name", "entryType", "startTime", "duration"];
+pub(super) const OWN: &[&str] = &["name", "entryType", "startTime", "duration"];
 
 pub const ENTRY: Interface = interface("PerformanceEntry").everywhere().members(&[
     Get("name", |cx| {

@@ -533,6 +533,8 @@ const MAIN: &[&Interface] = &[
     &performance::entries::PAINT,
     &performance::entries::SERVER_TIMING,
     &performance::entries::TIMING,
+    &performance::events::TIMING,
+    &performance::events::COUNTS,
     &performance::observer::OBSERVER,
     &performance::observer::LIST,
     &wasm::MODULE,

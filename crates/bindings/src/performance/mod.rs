@@ -1,15 +1,17 @@
 //! What pages measure, and what was measured for them:
 //! <https://w3c.github.io/hr-time/>, <https://w3c.github.io/performance-timeline/>,
-//! <https://w3c.github.io/user-timing/>, <https://w3c.github.io/navigation-timing/>
-//! and <https://w3c.github.io/resource-timing/>
+//! <https://w3c.github.io/user-timing/>, <https://w3c.github.io/navigation-timing/>,
+//! <https://w3c.github.io/resource-timing/> and <https://w3c.github.io/event-timing/>
 
 pub mod entries;
+pub mod events;
 pub mod observer;
 
 use crate::webidl::Member::{Const, Get, Handler, InWindows, Method};
 use crate::webidl::{Cx, Interface, interface};
 use crate::window::Window;
 use entries::{Entry, Kind};
+use spook_dom::NodeId;
 use spook_js::{JsResult, Tracer, Value};
 use spook_net::{Load, Navigated, Revisit};
 use std::cell::{Cell, RefCell};
@@ -19,6 +21,8 @@ use std::time::Instant;
 /// How many loads are kept at first, and how much of anything at most.
 const LOADS: usize = 250;
 const MOST: usize = 100_000;
+/// How many slow events are kept for observers that come later.
+const EVENTS: usize = 150;
 
 /// When something was that happened right after the start. It is not 0, as that
 /// stands for never.
@@ -57,6 +61,9 @@ pub struct Timeline {
     /// Entries of loads that came when there was no room.
     second: RefCell<Vec<Value>>,
     is_full: Cell<bool>,
+    /// Slow events, which only observers get to see.
+    events: RefCell<Vec<Value>>,
+    pub interactions: events::Interactions,
     /// How many of the first paints there are entries for.
     paints: Cell<usize>,
     /// What the first frame had to wait for, by address. Something else may have
@@ -78,6 +85,8 @@ impl Default for Timeline {
             loads: RefCell::default(),
             second: RefCell::default(),
             is_full: Cell::default(),
+            events: RefCell::default(),
+            interactions: events::Interactions::default(),
             paints: Cell::default(),
             blocking: RefCell::default(),
         }
@@ -86,7 +95,7 @@ impl Default for Timeline {
 
 impl Timeline {
     pub fn trace(&self, tracer: &mut Tracer) {
-        for list in [&self.entries, &self.observers, &self.second] {
+        for list in [&self.entries, &self.observers, &self.second, &self.events] {
             list.borrow().iter().for_each(|value| tracer.value(*value));
         }
     }
@@ -280,6 +289,36 @@ fn add(cx: &mut Cx, object: Value) {
     tell(cx, object);
 }
 
+/// Tells of an event, and keeps it if it was slow.
+fn add_event(cx: &mut Cx, object: Value, is_slow: bool) {
+    let window = cx.window();
+    let mut events = window.timeline.events.borrow_mut();
+    if is_slow && events.len() < EVENTS {
+        events.push(object);
+    }
+    drop(events);
+    tell(cx, object);
+}
+
+/// A node that an entry is about, unless it left the document since then or is
+/// in a shadow tree: <https://w3c.github.io/element-timing/#get-an-element>
+fn node_in_document(cx: &mut Cx, node: Option<NodeId>) -> JsResult {
+    let root = cx.window().document.get();
+    let is_there = |node: &NodeId| {
+        let document = cx.world.document.borrow();
+        document.is_connected(*node) && document.root_of(*node) == root
+    };
+    match node.filter(is_there) {
+        Some(node) => cx.wrap(node),
+        None => Ok(Value::Null),
+    }
+}
+
+/// An object with what all entries have and these attributes.
+fn to_json(cx: &mut Cx, names: &[&str]) -> JsResult {
+    entries::to_json(cx, &[entries::OWN, names])
+}
+
 /// <https://w3c.github.io/performance-timeline/#dfn-queue-a-performanceentry>
 fn tell(cx: &mut Cx, object: Value) {
     let window = cx.window();
@@ -358,6 +397,10 @@ pub const PERFORMANCE: Interface = interface("Performance").everywhere().extends
         let start = origin(cx);
         cx.cached("timing", |cx| cx.create("PerformanceTiming", entries::Timing(start)))
     })),
+    InWindows(&Get("eventCounts", |cx| {
+        cx.cached("eventCounts", |cx| cx.create("EventCounts", events::Counts))
+    })),
+    InWindows(&Get("interactionCount", |cx| Ok(events::interactions(cx).into()))),
     InWindows(&Get("navigation", |cx| cx.cached("navigation", |cx| cx.create("PerformanceNavigation", ())))),
     Method("toJSON", 0, |cx| {
         let object = cx.vm.new_object();
