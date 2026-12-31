@@ -126,6 +126,8 @@ impl Feature {
                     let order = match limit {
                         // This way, all have an order, also those with a zero.
                         Limit::Ratio([across, down]) => {
+                            // Nothing by nothing is as wide as it gets.
+                            let across = if *across == 0.0 && *down == 0.0 { &1.0 } else { across };
                             let [width, height] = size.map(f64::from);
                             (width * f64::from(*down)).partial_cmp(&(height * f64::from(*across)))
                         }
