@@ -1016,6 +1016,16 @@ fn lay_out_absurd_columns() {
     assert!(count > 100_000 && count < 1_000_000, "{count}");
 }
 
+#[test]
+fn infinitely_wide_boxes_have_a_column() {
+    // Each of these is ten million times as wide as the one around it.
+    let css = "div{width:1e9%;column-width:10px;column-gap:100%}";
+    for depth in 1..9 {
+        let html = format!("{}<p>x", "<div>".repeat(depth));
+        assert!(fragments(css, &html) > depth, "{depth}");
+    }
+}
+
 /// How many fragments a page has.
 fn fragments(css: &str, body: &str) -> usize {
     fn count(fragment: &Fragment) -> usize {
