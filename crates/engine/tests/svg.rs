@@ -271,6 +271,30 @@ fn addresses_of_used_elements_are_in_the_encoding_of_the_page() {
 }
 
 #[test]
+fn pictures_can_be_decoded_while_the_page_is_read() {
+    let url = serve(&[
+        (
+            "/",
+            "200 OK\r\nContent-Type: text/html",
+            "<!DOCTYPE html><svg id=s></svg><script>
+             const image = document.createElementNS('http://www.w3.org/2000/svg', 'image');
+             image.setAttribute('href', '/a.svg');
+             image.decode().then(() => result = 'there', error => result = error.name);
+             s.append(image)</script>",
+        ),
+        (
+            "/a.svg",
+            "200 OK\r\nContent-Type: image/svg+xml",
+            "<svg xmlns='http://www.w3.org/2000/svg' width='9' height='9'/>",
+        ),
+    ]);
+    let mut page = Page::new(200.0, 100.0);
+    page.navigate(url);
+    page.wait();
+    assert_eq!(page.evaluate("result").as_deref(), Ok("there"));
+}
+
+#[test]
 fn addresses_say_what_shows_of_a_document() {
     let url = serve(&[(
         "/a.svg",

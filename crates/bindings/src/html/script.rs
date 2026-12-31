@@ -1491,8 +1491,8 @@ fn watch_parsed(cx: &mut Cx, document: NodeId) {
     for (node, name) in found {
         match name.as_str() {
             "body" | "frameset" => _ = cx.wrap(node),
-            "img" => super::loads::image_connected(cx, node),
-            "image" | "feImage" | "use" | "input" => super::loads::image_changed(cx, node),
+            // Those that a script made may be loading already.
+            "img" | "image" | "feImage" | "use" | "input" => super::loads::image_connected(cx, node),
             "link" => super::loads::link_changed(cx, node),
             _ => super::loads::style_changed(cx, node),
         }
