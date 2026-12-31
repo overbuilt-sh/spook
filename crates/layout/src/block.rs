@@ -634,6 +634,11 @@ impl Layout<'_> {
             // Rows are never cut off.
             height = height.max(contents.height);
         }
+        if height != contents.height {
+            // The end of the last child is not that of the box then:
+            // <https://drafts.csswg.org/css2/box.html#collapsing-margins>
+            bottom = MarginStrut::new(margin.bottom);
+        }
         let width = contents.width.filter(|_| is_formula).unwrap_or(width - contents.removed);
         let before_alignment = contents.first_baseline;
         if node.is_centered && contents.height < height {

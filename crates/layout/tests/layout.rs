@@ -152,6 +152,20 @@ fn empty_boxes_below_floats_keep_their_margins_in_the_parent() {
 }
 
 #[test]
+fn margins_stay_in_boxes_whose_height_is_limited() {
+    let next = |css: &str| {
+        let html = "<div id=o><div style='height:50px;margin-bottom:10px'></div></div><p id=t>a";
+        boxes(&format!("#o{{{css}}}"), html, "t")[0][1]
+    };
+    assert_eq!(next(""), 60.0);
+    assert_eq!(next("max-height:40px"), 40.0);
+    assert_eq!(next("min-height:55px"), 55.0);
+    assert_eq!(next("min-height:55px;margin-bottom:3px"), 58.0);
+    // Limits that change nothing do not matter.
+    assert_eq!(next("min-height:50px;max-height:55px"), 60.0);
+}
+
+#[test]
 fn margins_collapse_through_parents_and_empty_boxes() {
     let html = "<div>a</div><div class=o><div class=e></div><div id=t>b</div></div><div id=u>c</div>";
     let css = ".o{margin:10px 0} .e{margin:15px 0} #t{margin:25px 0}";
