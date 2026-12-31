@@ -1,9 +1,9 @@
 //! Fonts that a page brings along.
 
-use crate::FontData;
 use crate::database::{Look, stretch_distance, weight_distance};
 use crate::fonts::look_of;
-use spook_css::font::{FontDisplay, FontFace};
+use crate::{FontData, Fonts};
+use spook_css::font::{FontDisplay, FontFace, FontSource};
 use spook_css::{FontFamily, FontRequest};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -23,6 +23,8 @@ pub struct WebFace {
     /// When text first needed it, which is when its periods start.
     needed: Cell<Option<Instant>>,
     period: Cell<Period>,
+    /// Whether it was looked for among the installed fonts.
+    is_sought: Cell<bool>,
 }
 
 /// <https://drafts.csswg.org/css-fonts/#font-display-timeline>
@@ -49,7 +51,28 @@ impl WebFace {
     pub(crate) fn new(rule: Rc<FontFace>, id: usize) -> Self {
         let period = if rule.display == FontDisplay::Swap { Period::Swap } else { Period::Block };
         let state = RefCell::new(State::Unused);
-        Self { rule, id, state, needed: Cell::new(None), period: Cell::new(period) }
+        Self {
+            rule,
+            id,
+            state,
+            needed: Cell::new(None),
+            period: Cell::new(period),
+            is_sought: Cell::new(false),
+        }
+    }
+
+    /// Takes an installed font, if that comes first, before any text is laid
+    /// out. Pages adjust such fonts to be as large as one that is on its way, so
+    /// text would move twice if they came later.
+    pub(crate) fn find_installed(&self) {
+        let is_open = matches!(*self.state.borrow(), State::Unused | State::Wanted);
+        if is_open
+            && !self.is_sought.replace(true)
+            && let Some(FontSource::Local(name)) = self.rule.sources.first()
+            && let Some(data) = Fonts::local(name)
+        {
+            self.finish(Some(data));
+        }
     }
 
     /// Asks for the font because there is text for it.
@@ -265,6 +288,27 @@ mod tests {
             assert_eq!(is_used, open.is_none(), "{display}");
             assert!(face.is_usable());
         }
+    }
+
+    #[test]
+    fn installed_fonts_are_there_for_the_first_text() {
+        let fonts = Fonts::new();
+        let look = look_of(&ComputedStyle::default().font());
+        let face = fonts.database.select(&FontFamily::SansSerif, look).into_iter().next();
+        let Some(name) = face.map(|face| fonts.database.family(face)) else { return };
+        let css = format!("@font-face {{ font-family: other; src: local('{name}'); size-adjust: 200% }}");
+        let engine = StyleEngine::new([parse_stylesheet(&css).into()]);
+        let viewport = Viewport::screen(100.0, 100.0);
+        let faces: Vec<_> = engine.font_faces(viewport).map(|rule| fonts.web_face(rule.clone())).collect();
+        fonts.use_web_faces(&faces, &[]);
+        assert!(faces[0].is_unused());
+        let request = FontRequest {
+            families: [FontFamily::Named("other".into())].into(),
+            ..ComputedStyle::default().font()
+        };
+        let shaped = fonts.shape(&request, "word");
+        assert!(!shaped.runs[0].hidden && shaped.runs[0].scale == 2.0);
+        assert!(faces[0].is_usable());
     }
 
     #[test]

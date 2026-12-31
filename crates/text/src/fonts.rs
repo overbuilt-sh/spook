@@ -621,6 +621,7 @@ impl Cache {
                 let found: Vec<_> = web::select(&self.web, name, look).cloned().collect();
                 if !found.is_empty() {
                     for web in found {
+                        web.find_installed();
                         let face = self.web_face(&web, look, options);
                         faces.push(Candidate::Web(web, face));
                     }
