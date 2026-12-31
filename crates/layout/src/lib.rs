@@ -276,7 +276,11 @@ pub fn layout_again(input: &Input, boxes: &mut Boxes, pending: &Pending) -> Layo
     route::note(&mut root, window, document);
     space::note(&mut root);
     let bottom = if writing.is_vertical() { 0.0 } else { bottom };
-    let end = position::end(&root, 0.0, 0.0, position::Reach::default());
+    let reach = match writing.is_vertical() {
+        true => position::Reach::default(),
+        false => position::Reach::of_window(viewport.width, flow.rtl),
+    };
+    let end = position::end(&root, 0.0, 0.0, reach);
     let height = bottom.max(end).max(viewport.height);
     let anchors = layout.anchors.used.take();
     LayoutTree { root: Some(root), height, overflow, has_foreign, anchors }
