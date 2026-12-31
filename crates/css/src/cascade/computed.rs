@@ -2204,7 +2204,9 @@ impl ComputedStyle {
             }
             (Longhand::Orphans, Value::Number(n)) => self.together.orphans = *n as u32,
             (Longhand::Widows, Value::Number(n)) => self.together.widows = *n as u32,
-            (Longhand::OutlineWidth, _) => self.outline_mut().width = length().resolve(0.0).max(0.0),
+            (Longhand::OutlineWidth, _) => {
+                self.outline_mut().width = crate::values::columns::gaps::snapped(length().resolve(0.0));
+            }
             (Longhand::OutlineStyle, Value::BorderStyle(style)) => self.outline_mut().style = *style,
             (Longhand::OutlineColor, _) => {
                 self.outline_mut().color = (*value != Value::CurrentColor).then(color);

@@ -6377,6 +6377,22 @@ fn only_controls_have_an_appearance_of_their_own() {
 }
 
 #[test]
+fn outlines_stop_in_the_middle_in_each_direction() {
+    let mut page = Page::new(200.0, 100.0);
+    let html = "<!doctype html><style>body { margin: 0 } div { width: 160px; height: 80px; background: red;
+        outline: 40px solid lime; outline-offset: -80px }</style><div id=t></div>";
+    page.load_html(html, None);
+    let colors = [[35, 40], [45, 5], [45, 75], [70, 20], [115, 40], [125, 40], [80, 90]]
+        .map(|[x, y]| pixel(&mut page, x, y)[..3].to_vec());
+    let (red, lime, white) = (vec![255, 0, 0], vec![0, 255, 0], vec![255; 3]);
+    assert_eq!(colors, [&red, &lime, &lime, &lime, &lime, &red, &white].map(Clone::clone));
+    for (width, wanted) in [("0", "0px"), ("0.1px", "1px"), ("2.75px", "2px"), ("medium", "3px")] {
+        let script = format!("t.style.outline = 'blue {width} dotted'; getComputedStyle(t).outline");
+        assert_eq!(page.evaluate(&script), Ok(format!("{wanted} dotted rgb(0, 0, 255)")));
+    }
+}
+
+#[test]
 fn appearance_keeps_its_word_and_has_an_old_name() {
     let mut page = Page::new(800.0, 600.0);
     page.load_html(

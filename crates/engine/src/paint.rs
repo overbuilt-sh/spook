@@ -1476,14 +1476,14 @@ impl<'a> Painter<'a, '_> {
                 }
                 self.control(placed, rect);
                 if let Some(outline) = style.outline.as_deref().filter(|o| o.style != BorderStyle::None) {
-                    let reach = outline.width + outline.offset;
-                    // Not further in than the middle.
-                    let reach = reach.max(outline.width - rect.width.min(rect.height) / 2.0);
+                    // In each direction, not further in than the middle.
+                    let [x, y] =
+                        [rect.width, rect.height].map(|size| outline.offset.max(-size / 2.0) + outline.width);
                     // The inner edge goes along the corners of the box.
-                    let inner = grow_radii(radii, [rect.width, rect.height], reach - outline.width);
+                    let inner = grow_radii(radii, [rect.width, rect.height], outline.offset);
                     let radii = inner.inset([-outline.width; 4]);
                     let item = DisplayItem::Border {
-                        rect: grow(area, reach),
+                        rect: [area[0] - x, area[1] - y, area[2] + 2.0 * x, area[3] + 2.0 * y],
                         radii,
                         widths: [outline.width; 4],
                         colors: [outline.color.unwrap_or(style.color); 4],

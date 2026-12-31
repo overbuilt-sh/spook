@@ -461,7 +461,9 @@ impl ComputedStyle {
                 let currents = [a.color, b.color];
                 let (a, b, own) = (a.outline(), b.outline(), self.outline_mut());
                 match property {
-                    L::OutlineWidth => put(&mut own.width, &a.width, &b.width, how, at_least_0),
+                    L::OutlineWidth => put(&mut own.width, &a.width, &b.width, how, |a, b| {
+                        Some(crate::values::columns::gaps::animated_width(how.number(*a, *b)))
+                    }),
                     L::OutlineOffset => put(&mut own.offset, &a.offset, &b.offset, how, number),
                     _ => put_color(&mut own.color, [a.color, b.color], currents, how),
                 }

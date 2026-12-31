@@ -494,7 +494,7 @@ fn checked(name: &str, mut value: Cursor) -> Option<String> {
         }
         _ => {}
     }
-    if parts::is_line(name) {
+    if parts::is_line(name) || name == "outline" {
         return Some(parts::order_line(&text));
     }
     if let Some(sides) = parts::side_names(name) {
@@ -1520,6 +1520,10 @@ impl ComputedStyle {
             },
             "orphans" => self.together.orphans.to_string(),
             "widows" => self.together.widows.to_string(),
+            "outline" => {
+                let part = |part: &str| self.value_text(&format!("outline-{part}"));
+                [part("width")?, part("style")?, part("color")?].join(" ")
+            }
             "outline-width" => px(self.outline.as_ref().map_or(3.0, |o| o.width)),
             "outline-style" => word(self.outline.as_ref().map_or("none", |o| border_style(o.style))),
             "outline-color" => color_text(self.outline.as_ref().and_then(|o| o.color).unwrap_or(self.color)),
