@@ -18,6 +18,7 @@ mod line;
 mod live;
 mod painted;
 mod partial;
+mod profile;
 mod rasterizer;
 mod scene;
 mod shadow;

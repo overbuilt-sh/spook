@@ -32,6 +32,16 @@ static CURVE: LazyLock<Curve> = LazyLock::new(|| {
     Curve { light: std::array::from_fn(|byte| light(byte as f64) as f32), bytes }
 });
 
+/// How much light each value of sRGB is.
+pub(crate) fn light() -> &'static [f32; 256] {
+    &CURVE.light
+}
+
+/// The value of sRGB for that much light. What it does not have becomes the nearest that it has.
+pub(crate) fn byte(light: f32) -> u8 {
+    CURVE.bytes[(light.clamp(0.0, 1.0) * STEPS as f32 + 0.5) as usize]
+}
+
 /// How colors get from one space to another.
 struct Way {
     is_from_linear: bool,
@@ -90,8 +100,9 @@ impl Way {
     }
 }
 
-/// How PNG files name a space other than that of sRGB: <https://www.w3.org/TR/png-3/#cICP-chunk>
-const CODES: [(Space, [u8; 4]); 3] = [
+/// How PNG files name a space: <https://www.w3.org/TR/png-3/#cICP-chunk>
+const CODES: [(Space, [u8; 4]); 4] = [
+    (Space::Srgb, [1, 13, 0, 1]),
     (Space::SrgbLinear, [1, 8, 0, 1]),
     (Space::DisplayP3, [12, 13, 0, 1]),
     (Space::DisplayP3Linear, [12, 8, 0, 1]),
@@ -99,21 +110,21 @@ const CODES: [(Space, [u8; 4]); 3] = [
 
 /// What tells the space of a PNG file, to put after its header. Files without this are sRGB.
 pub(crate) fn png_tag(space: Space) -> Option<Vec<u8>> {
-    let (_, code) = CODES.iter().find(|(known, _)| *known == space)?;
+    let (_, code) = CODES.iter().find(|(known, _)| *known == space && space != Space::Srgb)?;
     let chunk = [&b"cICP"[..], code].concat();
     let sum = crc32fast::hash(&chunk);
     Some([&4u32.to_be_bytes()[..], &chunk, &sum.to_be_bytes()].concat())
 }
 
-/// The space that a PNG file names in this way.
-pub(crate) fn png_space(file: &[u8]) -> Space {
+/// The space that a PNG file names in this way, if it is one of these.
+pub(crate) fn png_space(file: &[u8]) -> Option<Space> {
     let mut rest = file.strip_prefix(b"\x89PNG\r\n\x1a\n").unwrap_or_default();
     while let Some(([a, b, c, d, name @ ..], after)) = rest.split_first_chunk::<8>() {
         match name {
             b"cICP" => {
                 let code = after.get(..4).unwrap_or_default();
                 let known = CODES.iter().find(|(_, known)| known.as_slice() == code);
-                return known.map_or(Space::Srgb, |(space, _)| *space);
+                return known.map(|(space, _)| *space);
             }
             // It has to come before these.
             b"PLTE" | b"IDAT" => break,
@@ -123,7 +134,7 @@ pub(crate) fn png_space(file: &[u8]) -> Space {
         let length = u32::from_be_bytes([*a, *b, *c, *d]) as usize;
         rest = length.checked_add(4).and_then(|length| after.get(length..)).unwrap_or_default();
     }
-    Space::Srgb
+    None
 }
 
 /// Converts pixels whose colors are not multiplied with their alpha.
