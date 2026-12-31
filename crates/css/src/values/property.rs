@@ -1611,7 +1611,6 @@ pub(super) fn single(mut cursor: Cursor, property: Longhand) -> Option<Value> {
         }
         Longhand::PointerEvents => keyword(&mut cursor, &PointerEvents::NAMES).map(Value::PointerEvents)?,
         Longhand::TouchAction => Value::RuleKeyword(touch_action(&mut cursor)?),
-        // Known gap: there is no corner to drag.
         Longhand::Resize => {
             let words = ["none", "both", "horizontal", "vertical", "block", "inline"];
             Value::RuleKeyword(keyword(&mut cursor, &words.map(|word| (word, word)))?)

@@ -32,6 +32,7 @@ use crate::scroll::Gesture;
 use crate::services::Services;
 use crate::site_data::SiteData;
 use crate::timing::{Stage, measure};
+use crate::view::resizing::Resizing;
 use crate::view::{FirstLook, Frame, Message, Setup, View, background, leads_somewhere};
 use spook_bindings::input::{self, Key, Modifiers, Mouse};
 use spook_bindings::media_controls::Act;
@@ -106,6 +107,10 @@ pub struct Page {
     /// The scrollbar that the mouse holds, and where.
     dragged: Option<Dragged>,
     held: Option<Held>,
+    /// The corner of a box that it resizes.
+    resizing: Option<Resizing>,
+    /// Whether that ended although the mouse is still pressed.
+    has_let_go: bool,
     gesture: Option<Gesture<Target>>,
     /// Where the mouse was last pressed, for keys that scroll.
     pressed_at: Option<(Rc<View>, Option<NodeId>)>,
@@ -409,6 +414,8 @@ impl Page {
             is_awaited: Arc::default(),
             dragged: None,
             held: None,
+            resizing: None,
+            has_let_go: false,
             gesture: None,
             pressed_at: None,
             selecting: None,
@@ -517,6 +524,9 @@ impl Page {
     /// Whether anyone can see the page. Films in hidden ones go on, but decode no
     /// pictures, and nothing waits for frames.
     pub fn set_hidden(&mut self, is_hidden: bool) {
+        if is_hidden {
+            self.let_go_of_corner();
+        }
         if self.tabs.is_hidden.replace(is_hidden) != is_hidden {
             if let Some(Scripts { world, .. }) = &self.shown.scripts {
                 world.players.watch(!is_hidden);
@@ -529,6 +539,10 @@ impl Page {
     /// Says whether the window of the page has the focus, which it has at first.
     /// What has it in the page stays the same.
     pub fn set_focused(&mut self, has_focus: bool) {
+        if !has_focus {
+            // Another window may get to know where the mouse goes from here.
+            self.let_go_of_corner();
+        }
         if self.tabs.is_unfocused.replace(!has_focus) == has_focus {
             if let Some(Scripts { world, .. }) = &self.shown.scripts {
                 spook_bindings::focus_changed(world, has_focus);
@@ -1740,6 +1754,9 @@ impl Page {
     }
 
     pub fn cursor_at(&self, x: f32, y: f32) -> MouseCursor {
+        if let Some(resizing) = &self.resizing {
+            return resizing.cursor;
+        }
         if self.dragged.is_some() || self.bar_at([x, y]).is_some() {
             return MouseCursor::Default;
         }
@@ -1766,7 +1783,7 @@ impl Page {
 
     pub fn mouse_moved(&mut self, x: f32, y: f32, modifiers: Modifiers) {
         self.shown.mouse = None;
-        if self.bar_moved([x, y]) || self.deck_moved([x, y]) {
+        if self.corner_moved([x, y]) || self.bar_moved([x, y]) || self.deck_moved([x, y]) {
             return;
         }
         let view = &self.shown.view;
@@ -1920,6 +1937,10 @@ impl Page {
 
     pub fn mouse_left(&mut self) {
         self.shown.mouse = None;
+        // While it is pressed it can come back.
+        if self.resizing.is_some() {
+            return;
+        }
         if let Some(Scripts { vm, world }) = &mut self.shown.scripts {
             measure(Stage::Script, || input::mouse_left(vm, world));
             return self.after_scripts();
@@ -1936,7 +1957,13 @@ impl Page {
     /// `button` is 0 for the main button, 1 for the middle one and 2 for the
     /// other.
     pub fn mouse_pressed(&mut self, x: f32, y: f32, button: u8, modifiers: Modifiers) {
-        if button == 0 && (self.bar_pressed([x, y]) || self.deck_pressed([x, y])) {
+        if button == 0 {
+            // Then nobody said that the mouse was released.
+            (self.resizing, self.has_let_go) = (None, false);
+            if self.bar_pressed([x, y]) || self.corner_pressed([x, y]) || self.deck_pressed([x, y]) {
+                return;
+            }
+        } else if self.resizing.is_some() {
             return;
         }
         let (inside, left, top) = self.shown.view.view_at(x, y);
@@ -1957,12 +1984,51 @@ impl Page {
         if button == 0 && (self.dragged.take().is_some() || self.held.take().is_some()) {
             return false;
         }
+        // The page did not hear of the press either, so there is no click.
+        if self.resizing.is_some() || button == 0 && self.has_let_go {
+            if button == 0 {
+                (self.resizing, self.has_let_go) = (None, false);
+            }
+            return false;
+        }
         self.selecting = None;
         let Scripts { vm, world } = self.shown.scripts();
         let shows_menu =
             measure(Stage::Script, || input::mouse_released(vm, world, mouse(x, y, button, modifiers)));
         self.after_scripts();
         shows_menu
+    }
+
+    /// Returns whether the mouse takes hold of the corner of a box.
+    fn corner_pressed(&mut self, [x, y]: [f32; 2]) -> bool {
+        let page = &self.shown.view;
+        let (inside, left, top) = page.view_at(x, y);
+        self.resizing = inside.hold_corner(page, [left, top], [x, y]);
+        self.resizing.is_some()
+    }
+
+    /// Returns whether the mouse resizes a box.
+    fn corner_moved(&mut self, point: [f32; 2]) -> bool {
+        let Some(resizing) = &mut self.resizing else { return false };
+        if !Rc::ptr_eq(&resizing.page, &self.shown.view) || !resizing.goes_on() {
+            self.let_go_of_corner();
+            return false;
+        }
+        let (node, values) = (resizing.node, resizing.follow(point));
+        if !values.is_empty() {
+            let Scripts { vm, world } = self.shown.scripts();
+            measure(Stage::Script, || input::resized(vm, world, node, &values));
+            self.after_scripts();
+        }
+        true
+    }
+
+    /// Ends that before the mouse is released. The box stays as it is. Returns
+    /// whether there was one.
+    fn let_go_of_corner(&mut self) -> bool {
+        let is_held = self.resizing.take().is_some();
+        self.has_let_go |= is_held;
+        is_held
     }
 
     /// Returns whether the controls of a film or sound take the mouse.
@@ -2230,6 +2296,9 @@ impl Page {
 
     /// Returns whether the host may still use the key, as nothing here did.
     pub fn key_pressed(&mut self, key: &Key) -> bool {
+        if key.key == "Escape" && self.let_go_of_corner() {
+            return false;
+        }
         let is_command = key.modifiers.control || key.modifiers.meta;
         let selects_all = is_command && key.key.eq_ignore_ascii_case("a");
         let has_access_key = || {

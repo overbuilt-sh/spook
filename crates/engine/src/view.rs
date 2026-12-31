@@ -8,6 +8,7 @@ mod markers;
 mod nearness;
 mod nested;
 mod print;
+pub mod resizing;
 mod transition;
 
 pub use nearness::Nearby;
@@ -2466,6 +2467,11 @@ impl View {
 
     /// What the mouse pointer should look like over a point.
     pub fn cursor(&self, x: f32, y: f32) -> MouseCursor {
+        if let Some((node, _, Some(crate::hits::MarkerHit::Corner))) = self.hit_detail(x, y)
+            && let Some(style) = self.style_of(node)
+        {
+            return resizing::cursor(&style);
+        }
         let Some(node) = self.hit(x, y) else { return MouseCursor::Default };
         let cursor = self.style_of(node).map_or(MouseCursor::Auto, |style| style.cursor);
         let is_text = cursor == MouseCursor::Auto && self.is_over_text(node, [x, y]);

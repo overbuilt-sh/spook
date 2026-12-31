@@ -560,6 +560,16 @@ pub fn drag_rests(vm: &mut Vm, world: &Rc<World>) {
     world.task(vm, dragging::rest);
 }
 
+/// The user resizes an element with the mouse, which sets these properties in its
+/// `style` attribute: <https://drafts.csswg.org/css-ui/#resize>
+pub fn resized(vm: &mut Vm, world: &Rc<World>, node: NodeId, values: &[(String, String)]) {
+    world.task(vm, |cx| {
+        if let Ok(element) = cx.wrap(node) {
+            _ = crate::cssom::declaration::set_inline(cx, element, values);
+        }
+    });
+}
+
 pub fn mouse_left(vm: &mut Vm, world: &Rc<World>) {
     // While it is pressed it still belongs to the page.
     if world.input.is_pressed() {
