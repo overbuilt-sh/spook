@@ -464,10 +464,13 @@ pub fn mouse_moved(vm: &mut Vm, world: &Rc<World>, mouse: Mouse) -> bool {
         let target = target_of(cx, mouse);
         hover(cx, mouse, target);
         let moved = cx.world.input.pointer.get().position() != Some((mouse.x, mouse.y));
-        if let Some(target) = target.and_then(|target| still(cx, target))
+        if let Some(target) = target
             && moved
         {
-            let mut goes_on = send(cx, target, "pointermove", mouse, &[]);
+            // If a listener for the events above removed it, only the mouse
+            // events go to what was around it, as in other browsers.
+            let is_there = cx.world.document.borrow().is_connected(target);
+            let mut goes_on = !is_there || send(cx, target, "pointermove", mouse, &[]);
             if !cx.world.input.is_handled.get()
                 && let Some(target) = still(cx, target)
                 && !is_blocked(cx, target)
