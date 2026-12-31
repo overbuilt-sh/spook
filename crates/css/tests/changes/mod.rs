@@ -213,11 +213,12 @@ pub fn change(document: &mut Document, random: &mut Random, top: NodeId, loose: 
                 keyboard_active: one(),
                 focused: one(),
                 focus_visible: true,
-                target: one(),
-                target_in: None,
+                target_changes: document.interaction().target_changes,
             };
+            let target = one();
             document.set_interaction(now);
-            format!("{now:?}")
+            document.set_target(document.root(), target);
+            format!("{now:?} and {target:?} as the target")
         }
     }
 }

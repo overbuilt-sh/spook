@@ -16,7 +16,10 @@ struct State {
 }
 
 pub fn install(vm: &mut Vm, world: &Rc<World>) {
-    let console = vm.new_object();
+    // Namespaces have an empty prototype of their own, which this one needs:
+    // <https://console.spec.whatwg.org/#console-namespace>
+    let prototype = vm.new_object();
+    let console = vm.new_object_with_prototype(Some(prototype));
     let state = Rc::new(State::default());
     let mut add = |name: &'static str, run: fn(&mut Cx, &State) -> JsResult<Option<String>>| {
         let (world, state) = (world.clone(), state.clone());

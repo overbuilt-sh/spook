@@ -721,7 +721,7 @@ pub fn next(cx: &Cx, backwards: bool) -> Option<NodeId> {
     let now = cx.world.document.borrow().interaction();
     let target = {
         let document = cx.world.document.borrow();
-        document.target().filter(|target| document.is_connected(*target))
+        document.target(cx.window().document.get()).filter(|target| document.is_connected(*target))
     };
     // A click can give a panel the focus without moving the user's place to
     // its beginning. A later focus change or move out of the panel supersedes it.

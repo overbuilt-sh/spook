@@ -172,6 +172,21 @@ fn plain_text_does_not_go_where_code_does() {
 }
 
 #[test]
+fn copies_of_scripts_have_to_be_allowed_again() {
+    let markup = "<div id=d></div><script nonce=n>
+        const own = trustedTypes.createPolicy('own', { createScript: x => x }), asked = [];
+        const make = text => { const s = document.createElement('script'); s.text = own.createScript(text); return s };
+        const first = make('console.log(\"first\")');
+        d.append(first.cloneNode(true)); d.append(first);
+        const second = make('console.log(\"second\")'), range = new Range();
+        trustedTypes.createPolicy('default', { createScript: x => { asked.push(x); return x } });
+        document.createElement('p').append(second); range.selectNode(second);
+        d.append(range.cloneContents()); d.append(second); console.log(asked.length);</script>";
+    let found = with_policy(TYPES, markup);
+    assert!(found.starts_with("first\nsecond\nsecond\n1\n"), "{found}");
+}
+
+#[test]
 fn pages_cannot_stand_in_for_trusted_text() {
     let markup = "<p id=p></p><script nonce=n>
         const own = trustedTypes.createPolicy('own', { createHTML: x => x }).createHTML('safe');

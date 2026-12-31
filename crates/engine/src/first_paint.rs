@@ -45,7 +45,9 @@ pub fn seen(items: &[DisplayItem], drawings: &[Range<usize>]) -> Seen {
             DisplayItem::Text { shaped, origin, size, color, .. } => {
                 // Spaces cannot be seen.
                 let width = shaped.kept.get().copied().unwrap_or(shaped.width);
-                let is_there = color.a > 0 && now.is_on_page([origin[0], origin[1] - size, width, *size]);
+                let is_there = color.a > 0
+                    && !shaped.text.trim().is_empty()
+                    && now.is_on_page([origin[0], origin[1] - size, width, *size]);
                 if is_there { Seen::Content } else { Seen::Nothing }
             }
             DisplayItem::Image { rect, .. }

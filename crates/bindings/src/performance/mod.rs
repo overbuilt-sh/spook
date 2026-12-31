@@ -316,11 +316,15 @@ fn add_largest(cx: &mut Cx, object: Value) {
     tell(cx, object);
 }
 
-/// A node that an entry is about, unless it left the document since then or is
-/// in a shadow tree: <https://w3c.github.io/element-timing/#get-an-element>
+/// A node that an entry is about, unless it left the document since then, that
+/// is gone or it is in a shadow tree: <https://w3c.github.io/element-timing/#get-an-element>
 fn node_in_document(cx: &mut Cx, node: Option<NodeId>) -> JsResult {
-    let root = cx.window().document.get();
+    let window = cx.window();
+    let root = window.document.get();
     let is_there = |node: &NodeId| {
+        if !crate::html::navigation::is_active(&window) {
+            return false;
+        }
         let document = cx.world.document.borrow();
         document.is_connected(*node) && document.root_of(*node) == root
     };

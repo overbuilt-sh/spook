@@ -17,7 +17,8 @@ const PICTURE: &str = concat!(
 
 /// Serves canned responses by path, with a header that lets all origins read
 /// those below `/open`. `/echo` returns the request line and the body,
-/// `/language` the languages that were asked for, and `/cookies` the cookies.
+/// `/language` the languages that were asked for, `/cookies` the cookies and
+/// `/kind` the type of the body.
 fn serve(routes: &'static [(&'static str, &'static str, &'static str)]) -> Url {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let address = listener.local_addr().unwrap();
@@ -41,8 +42,13 @@ fn serve(routes: &'static [(&'static str, &'static str, &'static str)]) -> Url {
             let cookies =
                 headers.iter().find_map(|h| h.to_lowercase().strip_prefix("cookie: ").map(str::to_owned));
             let cookies = cookies.unwrap_or_default();
+            let sent_kind = headers.iter().find_map(|h| {
+                let (name, value) = h.split_once(": ")?;
+                name.eq_ignore_ascii_case("content-type").then_some(value)
+            });
             let (kind, body) = match routes.iter().find(|(route, ..)| *route == path) {
                 Some((_, kind, body)) => (*kind, *body),
+                None if path == "/kind" => (TEXT, sent_kind.unwrap_or("none")),
                 None if path == "/language" => (TEXT, language.unwrap_or("none")),
                 None if path.starts_with("/cookies") => (HTML, &*cookies),
                 None => (HTML, if path.starts_with("/echo") { &*echo } else { "missing" }),
@@ -1343,6 +1349,80 @@ fn scripts_load_fonts() {
     assert_eq!(page.title(), "1,false,true,2,bold,error,NetworkError,true,loaded");
     page.run_until(std::time::Duration::from_secs(5), &mut |page| page.is_at_rest());
     assert!(page.is_at_rest());
+}
+
+#[test]
+fn every_document_has_its_own_target_before_it_is_loaded() {
+    const INSIDE: &str = "<style>:target { width: 7px }</style><script>onload = () => parent.log.push(
+        document.querySelectorAll(':target').length + document.querySelector(':target')?.id)</script>
+        <div id=a></div><div id=b></div>";
+    const SOURCE: &str = "<script>const log = []; onload = () => log.push(document.querySelector(':target')?.id)</script>
+        <p id=own></p><iframe src=/inside#a></iframe><iframe src=/inside#b></iframe><iframe src=/inside></iframe>";
+    let server = serve(&[("/", HTML, SOURCE), ("/inside", HTML, INSIDE)]);
+    let mut page = load(server.join("#own").unwrap());
+    page.run_until(std::time::Duration::from_secs(10), &mut |page| page.is_at_rest());
+    let all = "log.sort().join() + ' ' + [document, ...[...frames].map(f => f.document)]
+        .map(d => [...d.querySelectorAll(':target')].map(e => e.id + (getComputedStyle(e).width === '7px'))).join('|')";
+    assert_eq!(page.evaluate(all).unwrap(), "0undefined,1a,1b,own ownfalse|atrue|btrue|");
+    // Going elsewhere in one of them leaves the others alone.
+    let moved = page.evaluate(
+        "frames[0].location.hash = 'b'; location.hash = 'none';
+        [document, ...[...frames].map(f => f.document)].map(d => d.querySelector(':target')?.id).join('|')",
+    );
+    assert_eq!(moved.unwrap(), "|b|b|");
+}
+
+#[test]
+fn requests_have_no_document_for_broken_xml() {
+    let mut page = load(serve(&[
+        ("/", HTML, ""),
+        ("/good", "text/xml", "<a>b</a>"),
+        ("/open", "text/xml", "<a>"),
+        ("/crossed", "image/svg+xml", "<a><b></a></b>"),
+        ("/two", "application/xml", "<a/><b/>"),
+        ("/empty", "text/xml", ""),
+        ("/html", HTML, "<a><b></a>"),
+    ]));
+    let all = page.evaluate(
+        "found = [];
+        for (const path of ['good', 'open', 'crossed', 'two', 'empty', 'html']) {
+            const request = new XMLHttpRequest();
+            request.open('GET', path);
+            request.responseType = 'document';
+            request.onload = () => {
+                const [first, second] = [request.response, request.responseXML];
+                found.push(path + (first && first.documentElement.localName) + (first === second));
+            };
+            request.send();
+        } 0",
+    );
+    assert!(all.is_ok());
+    page.wait();
+    let all = page.evaluate(
+        "found.sort().join() + new DOMParser().parseFromString('<a>', 'text/xml').documentElement.localName",
+    );
+    assert_eq!(
+        all.unwrap(),
+        "crossednulltrue,emptynulltrue,goodatrue,htmlhtmltrue,opennulltrue,twonulltrueparsererror"
+    );
+}
+
+#[test]
+fn only_text_changes_the_encoding_that_a_request_names() {
+    let mut page = load(serve(&[("/", HTML, "")]));
+    let all = page.evaluate(
+        "const plain = new XMLHttpRequest(), ask = (body, kind) => {
+            plain.open('POST', '/kind', false);
+            plain.setRequestHeader('content-type', kind);
+            plain.send(body);
+            return plain.responseText;
+        };
+        const page = new DOMParser().parseFromString('<p>', 'text/html');
+        ['a', new URLSearchParams('a=b'), page, new Blob(['a'], { type: 'text/plain;charset=UTF-8' }), new Uint8Array(1)]
+            .map(body => ask(body, 'a/b;charset=koi8-r')).join()",
+    );
+    let (text, bytes) = ("a/b;charset=UTF-8", "a/b;charset=koi8-r");
+    assert_eq!(all.unwrap(), [text, text, text, bytes, bytes].join(","));
 }
 
 #[test]
@@ -3129,6 +3209,52 @@ fn pages_know_when_they_were_first_seen() {
     assert_eq!(then("document.body.style.background = 'red'"), "first-paint");
     assert_eq!(then("document.querySelector('p').style.opacity = .5"), "first-paint,first-contentful-paint");
     assert_eq!(then("document.body.append('more')"), "first-paint,first-contentful-paint");
+}
+
+#[test]
+fn drawings_are_content_too() {
+    const DRAWING: &str = "data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' width='40' height='30'>\
+        <rect width='40' height='30' fill='red'/></svg>";
+    let mut page = Page::new(200.0, 200.0);
+    page.load_html(
+        "<!doctype html><input value='  '><div id=a style='width: 40px; height: 30px'></div>
+        <script>all = []; const watch = new PerformanceObserver(list => all.push(...list.getEntries()));
+            watch.observe({ type: 'paint', buffered: true });
+            watch.observe({ type: 'largest-contentful-paint', buffered: true });</script>",
+        None,
+    );
+    let mut then = |script: &str| {
+        page.evaluate(script).unwrap();
+        for _ in 0..4 {
+            page.wait();
+            page.render(&mut [0; 200 * 200 * 4], 200, 200, 1.0);
+        }
+        page.evaluate("all.splice(0).map(entry => entry.name || entry.id + entry.size).join()").unwrap()
+    };
+    assert_eq!(then(""), "first-paint");
+    // One that nobody can see does not count.
+    let hidden = format!("a.style.opacity = 0; a.style.backgroundImage = `url(\"{DRAWING}\")`");
+    assert_eq!(then(&hidden), "");
+    assert_eq!(then("a.style.opacity = 1"), "first-contentful-paint,a1200");
+    let larger = DRAWING.replace("40", "60");
+    let set = format!("a.style.width = '60px'; a.style.backgroundImage = `image-set(\"{larger}\" 1x)`");
+    assert_eq!(then(&set), "a1800");
+}
+
+#[test]
+fn entries_forget_the_elements_of_frames_that_are_gone() {
+    let mut page = Page::new(200.0, 200.0);
+    page.load_html(
+        "<!doctype html><iframe id=f srcdoc=\"<p id=a>text<script>
+            new PerformanceObserver(list => parent.entry ??= list.getEntries()[0])
+                .observe({ type: 'largest-contentful-paint', buffered: true })</script>\"></iframe>",
+        None,
+    );
+    for _ in 0..4 {
+        page.wait();
+        page.render(&mut [0; 200 * 200 * 4], 200, 200, 1.0);
+    }
+    assert_eq!(page.evaluate("[entry.element.id, (f.remove(), entry.element)].join()").unwrap(), "a,");
 }
 
 #[test]

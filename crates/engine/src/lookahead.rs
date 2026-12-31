@@ -2,7 +2,7 @@
 //! scripts still run or wait: <https://html.spec.whatwg.org/multipage/parsing.html#speculative-html-parsing>
 
 use crate::link_header;
-use crate::loader::resolve_in;
+use crate::loader::{resolve, resolve_in};
 use crate::network::Network;
 use crate::responsive::{self, Screen};
 use crate::sheets;
@@ -10,10 +10,11 @@ use spook_bindings::{
     Connect, PictureChoice, PictureSource, credentials, dictionary_request, is_for_image, nonce_of,
     preload_request, read_meta,
 };
+use spook_css::imports;
 use spook_dom::{Document, Element, Namespace, NodeId};
 use spook_encoding::Encoding;
 use spook_html::{Options, Parser, Step};
-use spook_net::policies::{Destination, Policies, ReferrerPolicy};
+use spook_net::policies::{Destination, Inline, Policies, ReferrerPolicy};
 use spook_net::{Credentials, Mode, Priority, Request, Response, Url};
 use std::sync::Arc;
 
@@ -59,6 +60,8 @@ pub struct Lookahead {
     network: Network,
     /// See [`Document::created_since`].
     mark: usize,
+    /// A `<style>` that more text may come for.
+    open_style: Option<NodeId>,
     spent: Spent,
     has_scripts: bool,
 }
@@ -81,6 +84,7 @@ impl Lookahead {
             policies,
             network,
             mark: 0,
+            open_style: None,
             spent: Spent::default(),
             has_scripts: false,
         }
@@ -193,7 +197,19 @@ impl Lookahead {
         let document = std::mem::take(&mut self.document);
         let (created, mark) = document.created_since(self.mark);
         self.mark = mark;
+        let is_open = |node| self.parser.as_ref().is_some_and(|parser| parser.is_open(node));
+        let is_style =
+            |node: &NodeId| document.element(*node).is_some_and(|e| e.name == "style" && sheets::is_css(e));
+        let mut styles: Vec<_> = self.open_style.take().into_iter().collect();
+        styles.extend(created.iter().copied().filter(is_style));
+        // Only the last one can be. Its first rules may still lack their end.
+        self.open_style = styles.pop_if(|node| is_open(*node));
+        let mut styles = styles.into_iter().peekable();
         for node in created {
+            // In order, as a `<base>` only counts for what follows.
+            while let Some(style) = styles.next_if(|style| style.index() <= node.index()) {
+                self.style(&document, style);
+            }
             let Some(element) = document.element(node) else { continue };
             let may_run = may_run(element);
             let matters = matches!(
@@ -206,7 +222,33 @@ impl Lookahead {
                 self.found(&document, node, element, is_known);
             }
         }
+        for style in styles {
+            self.style(&document, style);
+        }
         self.document = document;
+    }
+
+    /// Asks for what the rules in a `<style>` import. The page only gets to that
+    /// after all style sheets and scripts before it.
+    fn style(&mut self, document: &Document, node: NodeId) {
+        let Some(element) = document.element(node) else { return };
+        let is_known = matches!(element.namespace, Namespace::Html | Namespace::Svg);
+        if !is_known || document.shadow_including_root(node) != document.root() {
+            return;
+        }
+        let css = document.text_content(node);
+        let found = imports(&css);
+        let allows =
+            |policies: &Policies| policies.would_allow_inline(Inline::Style, nonce_of(element), &css);
+        if found.is_empty() || !allows(&self.network.policies) || !allows(&self.policies) {
+            return;
+        }
+        for import in found.iter().filter(|import| !import.url.trim().is_empty()) {
+            let url = resolve(self.bases.now.as_ref(), &import.url);
+            if let Some(url) = url.filter(|url| matches!(url.scheme(), "http" | "https")) {
+                self.start(Request { destination: Destination::Style, ..self.network.request(url) });
+            }
+        }
     }
 
     fn found(&mut self, document: &Document, node: NodeId, element: &Element, is_known: IsKnown) {

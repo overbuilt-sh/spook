@@ -112,6 +112,10 @@ pub const XHR: Interface = interface("XMLHttpRequest")
         Method("open", 2, open),
         Method("setRequestHeader", 2, |cx| {
             let (name, value, xhr) = (cx.string(0)?, cx.string(1)?, cx.state::<Xhr>()?);
+            // These cannot be bytes: <https://webidl.spec.whatwg.org/#es-ByteString>
+            if name.chars().chain(value.chars()).any(|c| c > '\u{ff}') {
+                return cx.type_error("Headers only have characters up to U+00FF");
+            }
             if xhr.state.get() != 1 || xhr.sent.get() {
                 return wrong_state(cx);
             }
@@ -331,8 +335,44 @@ pub fn progress(cx: &mut Cx, target: Value, kind: &str, loaded: usize, total: us
     events::dispatch(cx, target, event);
 }
 
+/// Corrects a type that names another encoding for text, which is always sent in
+/// this one: <https://xhr.spec.whatwg.org/#the-send()-method>
+fn say_utf_8(given: &mut String) {
+    let Some(mut kind) = MimeType::parse(given) else { return };
+    if kind.parameter("charset").is_some_and(|charset| !charset.eq_ignore_ascii_case("UTF-8")) {
+        kind.replace("charset", "UTF-8");
+        *given = kind.to_string();
+    }
+}
+
+/// The bytes of what is sent, and what type they have by themselves.
+fn read(cx: &mut Cx, data: Value) -> JsResult<(Vec<u8>, Option<String>)> {
+    let document = cx.node_of(data).filter(|_| cx.is(data, "Document"));
+    let Some(document) = document else {
+        if data.as_object().is_some_and(|object| cx.vm.is_shared_buffer(object)) {
+            return cx.type_error("The buffer is shared");
+        }
+        return extract(cx, data);
+    };
+    if !cx.world.document.borrow().kind(document).xml {
+        let text = parsing::serialize_children(cx, document)?;
+        return Ok((text.into_bytes(), Some("text/html;charset=UTF-8".to_owned())));
+    }
+    let markup = cx.vm.builtin("XMLSerializer")?;
+    let serializer = cx.vm.construct_object(markup, &[])?;
+    let method = cx.vm.builtin("XMLSerializer.prototype.serializeToString")?;
+    let text = cx.vm.call(method, serializer, &[data])?;
+    let is_html = *cx.world.info(document).content_type.borrow() == "text/html";
+    let kind = if is_html { "text/html" } else { "application/xml" };
+    Ok((cx.text(text)?.into_bytes(), Some(format!("{kind};charset=UTF-8"))))
+}
+
 fn send(cx: &mut Cx) -> JsResult {
     let xhr = cx.state::<Xhr>()?;
+    let data = cx.arg(0);
+    // This can run scripts, which may open or send it. What counts is how it is
+    // after that.
+    let read = if data.is_nullish() { None } else { Some(read(cx, data)?) };
     let url = xhr.url.borrow().clone();
     let Some(url) = url.filter(|_| xhr.state.get() == 1 && !xhr.sent.get() && is_active(cx)) else {
         return wrong_state(cx);
@@ -346,27 +386,15 @@ fn send(cx: &mut Cx) -> JsResult {
     request.mode = Mode::Cors;
     request.initiator = "xmlhttprequest";
     request.credentials = if xhr.credentials.get() { Credentials::Include } else { Credentials::SameOrigin };
-    let data = cx.arg(0);
-    if !data.is_nullish() && !matches!(request.method.as_str(), "GET" | "HEAD") {
-        let document = cx.node_of(data).filter(|_| cx.is(data, "Document"));
-        let is_html = document.is_some_and(|document| !cx.world.document.borrow().kind(document).xml);
-        let (bytes, kind) = if let Some(document) = document.filter(|_| is_html) {
-            let text = parsing::serialize_children(cx, document)?;
-            (text.into_bytes(), Some("text/html;charset=UTF-8".to_owned()))
-        } else if document.is_some() {
-            let markup = cx.vm.builtin("XMLSerializer")?;
-            let serializer = cx.vm.construct_object(markup, &[])?;
-            let method = cx.vm.builtin("XMLSerializer.prototype.serializeToString")?;
-            let text = cx.vm.call(method, serializer, &[data])?;
-            let node = cx.node(0)?;
-            let is_html = *cx.world.info(node).content_type.borrow() == "text/html";
-            let kind = if is_html { "text/html" } else { "application/xml" };
-            (cx.text(text)?.into_bytes(), Some(format!("{kind};charset=UTF-8")))
-        } else {
-            extract(cx, data)?
-        };
-        if let Some(kind) = kind.filter(|_| headers::get(&request.headers, "content-type").is_none()) {
-            request.headers.push(("Content-Type".to_owned(), kind));
+    if let Some((bytes, kind)) = read
+        && !matches!(request.method.as_str(), "GET" | "HEAD")
+    {
+        let is_text = kind.as_deref().is_some_and(|kind| kind.ends_with(";charset=UTF-8"))
+            && cx.state_of::<Blob>(data).is_none();
+        match request.headers.iter_mut().find(|(name, _)| name.eq_ignore_ascii_case("content-type")) {
+            Some((_, given)) if is_text => say_utf_8(given),
+            Some(_) => {}
+            None => request.headers.extend(kind.map(|kind| ("Content-Type".to_owned(), kind))),
         }
         request.body = Some(bytes);
     }
@@ -573,7 +601,10 @@ fn document(cx: &mut Cx, xhr: &Xhr) -> JsResult {
     };
     cx.cached("responseDocument", |cx| {
         let from = cx.window().document.get();
-        let document = parsing::parse_for(cx, &text, &essence, essence == "text/html", from);
+        let is_html = essence == "text/html";
+        let Some(document) = parsing::parse_well_formed(cx, &text, &essence, is_html, from) else {
+            return Ok(Value::Null);
+        };
         cx.world.info(document).encoding.set(encoding);
         let url = xhr.response.borrow().as_ref().map(|response| response.url.clone());
         if let Some(url) = url {
@@ -599,5 +630,29 @@ fn response(cx: &mut Cx) -> JsResult {
         }),
         // What is not valid is null.
         _ => cx.cached("response", |cx| Ok(parse_json(cx, &bytes).unwrap_or(Value::Null))),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn text_is_said_to_be_in_utf_8() {
+        for (given, expected) in [
+            ("text/javascript;charset=ASCII", "text/javascript;charset=UTF-8"),
+            ("YO/yo;charset=x;yo=YO; X=y", "yo/yo;charset=UTF-8;yo=YO;x=y"),
+            ("text/plain;charset=\" utf-8\"", "text/plain;charset=UTF-8"),
+            // What is right or says nothing about it stays exactly as it is.
+            ("text/plain;charset=utf-8 ;x=x", "text/plain;charset=utf-8 ;x=x"),
+            ("text/plain;charset=\"utf-8\"", "text/plain;charset=\"utf-8\""),
+            ("Text/Plain;  hi=bye", "Text/Plain;  hi=bye"),
+            ("charset=bogus", "charset=bogus"),
+            ("", ""),
+        ] {
+            let mut kind = given.to_owned();
+            say_utf_8(&mut kind);
+            assert_eq!(kind, expected, "{given}");
+        }
     }
 }

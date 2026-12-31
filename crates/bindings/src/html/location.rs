@@ -13,7 +13,7 @@ use crate::webidl::Member::{Attr, Get, Method, Unforgeable};
 use crate::webidl::{Cx, Interface, interface};
 use crate::window::Window;
 use crate::world::World;
-use spook_dom::{Document, Interaction, NodeId};
+use spook_dom::{Document, NodeId};
 use spook_js::{Flags, HostClass, JsResult, Value, Vm};
 use std::rc::Rc;
 use url::Url;
@@ -368,8 +368,7 @@ pub fn indicated(document: &Document, root: NodeId, url: &Url) -> Option<NodeId>
 pub(super) fn set_target(cx: &Cx, root: NodeId, url: &Url) -> bool {
     let mut document = cx.world.document.borrow_mut();
     let target = indicated(&document, root, url);
-    let interaction = Interaction { target, target_in: Some(root), ..document.interaction() };
-    document.set_interaction(interaction);
+    document.set_target(root, target);
     target.is_some()
 }
 
@@ -397,7 +396,7 @@ pub(super) fn reveal_target(cx: &mut Cx, window: &Window, fragment: &str) -> boo
 pub(super) fn focus_target(cx: &mut Cx, entry: &str) {
     let target = {
         let document = cx.world.document.borrow();
-        document.target().filter(|target| document.is_connected(*target))
+        document.target(cx.window().document.get()).filter(|target| document.is_connected(*target))
     };
     let Some(target) = target else { return };
     focus::fragment(cx, target, entry);

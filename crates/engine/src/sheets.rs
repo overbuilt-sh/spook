@@ -1014,7 +1014,7 @@ fn wrap(mut sheets: Vec<StyleText>, rules: &[String]) -> Vec<StyleText> {
 }
 
 /// Whether an element's type is that of CSS, or not given.
-fn is_css(element: &spook_dom::Element) -> bool {
+pub fn is_css(element: &spook_dom::Element) -> bool {
     element.attr("type").is_none_or(|kind| kind.is_empty() || kind.eq_ignore_ascii_case("text/css"))
 }
 

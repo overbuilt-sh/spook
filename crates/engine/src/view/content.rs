@@ -144,7 +144,11 @@ impl Walk<'_> {
             let layout::Rect { width, height, .. } = fragment.rect;
             let area = layout::Rect { x: 0.0, y: 0.0, width, height };
             for image in &style.background.images {
-                if let StyleImage::Url(address) = image {
+                let shown = match image {
+                    StyleImage::Set(set) => &set.shown,
+                    image => image,
+                };
+                if let StyleImage::Url(address) = shown {
                     note(key_of(address), Some(address.clone()), area, true);
                 }
             }
@@ -162,6 +166,13 @@ impl Walk<'_> {
         } else if responsive::has_choice(document, node, element) {
             note(key_of(""), None, *area, false);
         }
+    }
+}
+
+fn is_drawing(image: &Image) -> bool {
+    match image {
+        Image::Dense(inner, _) => is_drawing(inner),
+        image => matches!(image, Image::Vector(_)),
     }
 }
 
@@ -185,9 +196,26 @@ fn scale_of(natural: &layout::Natural, drawn: f64) -> f64 {
 }
 
 impl View {
+    /// Whether a picture shows that is a drawing. In what is painted, those look
+    /// like the shapes of boxes.
+    pub(super) fn shows_drawing(&self) -> bool {
+        let is_there = |content: &ShownContent| content.rect.width > 0.0 && content.rect.height > 0.0;
+        // This leaves out texts.
+        self.find_pictures(&|_, key| key == 0, is_drawing).iter().any(is_there)
+    }
+
     /// The texts and pictures that `is_known` is false for and that are at least
     /// partly where the window is.
     pub(super) fn find_content(&self, is_known: &dyn Fn(NodeId, u64) -> bool) -> Vec<ShownContent> {
+        self.find_pictures(is_known, |_| true)
+    }
+
+    /// The same with only those pictures that `counts` is true for.
+    fn find_pictures(
+        &self,
+        is_known: &dyn Fn(NodeId, u64) -> bool,
+        counts: fn(&Image) -> bool,
+    ) -> Vec<ShownContent> {
         let laid = self.laid();
         let Some(root) = &laid.tree.root else { return Vec::new() };
         let scroll = self.scroll.get();
@@ -225,6 +253,7 @@ impl View {
             }
         }
         let placed = self.with_scene(document, |_, find| {
+            let find = |picture: Picture| find(picture).filter(counts);
             let placed = pictures.into_iter().filter_map(|found| {
                 let (rect, scale) = match &found.place {
                     Place::Window(rect) => {

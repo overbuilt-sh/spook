@@ -1769,6 +1769,41 @@ fn a_page_without_an_encoding_shows_before_its_head_ends() {
     assert_eq!(run(&mut page, state), "KOI8-R?%C3%A9");
 }
 
+/// Nothing is asked for twice because of an encoding, and nothing starts over that
+/// the user sees already.
+#[test]
+fn guessing_an_encoding_never_loads_a_page_again() {
+    let server = serve_as("text/html", "");
+    let start: &str = Box::leak(
+        format!(
+            "<script>runs = (self.runs || 0) + 1</script><form method=post><input id=t name=a></form>{}",
+            " ".repeat(1024)
+        )
+        .into_boxed_str(),
+    );
+    let mut page = Page::new(100.0, 100.0);
+    page.navigate(server.url.clone());
+    let count = |server: &Server| server.seen.lock().unwrap().iter().filter(|path| *path == "/").count();
+    for loads in 1..=2 {
+        server.page.send(start).unwrap();
+        wait_for(&mut page, |page| run(page, "document.readyState + self.runs + !!self.t") == "loading1true");
+        run(&mut page, "t.value = 'typed'; t.focus(); mark = 1");
+        server.page.send("<p>caf\u{e9}</p>").unwrap();
+        wait_for(&mut page, |page| run(page, "document.querySelector('p') !== null") == "true");
+        // This is too late.
+        server.page.send("<meta charset=utf-8><i>\u{1f600}</i>").unwrap();
+        server.page.send("").unwrap();
+        wait_for(&mut page, |page| run(page, "document.readyState") == "complete");
+        let state = "[t.value, document.activeElement === t, mark, runs, document.characterSet].join()";
+        assert_eq!(run(&mut page, state), "typed,true,1,1,windows-1252");
+        assert_eq!(count(&server), loads);
+        // The second time it is the answer to a form.
+        if loads == 1 {
+            run(&mut page, "document.forms[0].submit()");
+        }
+    }
+}
+
 #[test]
 fn stopping_the_parser_discards_buffered_and_future_markup() {
     let server = serve("");
@@ -1811,6 +1846,30 @@ fn a_page_shows_before_it_is_complete() {
     assert_eq!(run(&mut page, "document.readyState"), "loading");
     server.page.send("").unwrap();
     wait_for(&mut page, |page| run(page, "document.readyState") == "complete");
+}
+
+/// Without waiting for what comes before it, as long as the rule is complete.
+#[test]
+fn what_a_style_imports_is_asked_for_ahead_of_scripts() {
+    let server = serve("");
+    let mut page = Page::new(100.0, 100.0);
+    page.navigate(server.url.clone());
+    let send = |text: &'static str| server.page.send(text).unwrap();
+    send("<!doctype html><script src=/slow.js></script><script>self.ended = true</script>");
+    send("<style type=text/less>@import '/less.css';</style><style>p {} @import '/late.css';</style>");
+    send("<template><style>@import '/template.css';</style></template><style>@import url(/hal");
+    wait_for(&mut page, |_| server.has_seen("/slow.js"));
+    send("f.css); @import '/other.css' print;</style><p>");
+    wait_for(&mut page, |_| server.has_seen("/half.css") && server.has_seen("/other.css"));
+    assert_eq!(run(&mut page, "String(self.ended)"), "undefined");
+    send("");
+    wait_for(&mut page, |page| run(page, "document.readyState") == "complete");
+    let color = "getComputedStyle(document.body).backgroundColor";
+    assert_eq!(run(&mut page, color), "rgb(0, 255, 0)");
+    let mut seen = server.seen.lock().unwrap().clone();
+    seen.retain(|path| path.ends_with(".css"));
+    seen.sort();
+    assert_eq!(seen, ["/half.css", "/other.css"]);
 }
 
 #[test]

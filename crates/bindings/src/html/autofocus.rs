@@ -70,7 +70,7 @@ pub fn flush(cx: &mut Cx) {
     // The address may only be followed once everything is there.
     let has_target = |cx: &Cx, window: &Rc<Window>| {
         let (own, document) = (window.document.get(), cx.world.document.borrow());
-        document.target().is_some_and(|target| document.owner(target) == own)
+        document.target(own).is_some()
             || location::indicated(&document, own, &cx.world.info(own).url.borrow()).is_some()
     };
     let has_focus = now.focused.and_then(|node| cx.world.window_for(node)).is_some_and(|own| is_own(&own));

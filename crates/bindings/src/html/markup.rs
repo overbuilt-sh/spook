@@ -85,6 +85,16 @@ fn may_guess(response: &Response, around: Option<Encoding>) -> bool {
     around.is_none() && matches!(response.mime_type().as_str(), "" | "text/html" | "text/plain")
 }
 
+/// Whether there is a character from which to guess, and not only the start of the
+/// first one that is not ASCII. The rest of that comes with the next piece.
+fn can_tell(bytes: &[u8]) -> bool {
+    let start = bytes.iter().position(|byte| !byte.is_ascii());
+    start.is_some_and(|start| match std::str::from_utf8(&bytes[start..]) {
+        Ok(_) => true,
+        Err(error) => error.valid_up_to() > 0 || error.error_len().is_some(),
+    })
+}
+
 pub(super) fn encoding_of(response: &Response, around: Option<Encoding>) -> Encoding {
     // The web relies on pages that forgot to say so not being UTF-8. Nobody
     // can say so for files.
@@ -141,6 +151,8 @@ pub struct Decoding {
     /// Whether the first text that is not ASCII, which is the same in all that
     /// can be meant, still has to tell the encoding.
     is_open: bool,
+    /// The start of a character that is not enough to tell.
+    held: Vec<u8>,
 }
 
 impl Decoding {
@@ -150,7 +162,7 @@ impl Decoding {
         let encoding = mark.map_or_else(|| encoding_of(response, around), |(encoding, _)| encoding);
         response.body.drain(..mark.map_or(0, |(_, length)| length));
         let is_open = mark.is_none()
-            && response.body.is_ascii()
+            && !can_tell(&response.body)
             && may_guess(response, around)
             && named(response).is_none();
         let is_told = mark.is_some()
@@ -161,6 +173,7 @@ impl Decoding {
             decoder: Decoder::new(encoding, false),
             searched: (!is_told).then(Vec::new),
             is_open,
+            held: Vec::new(),
         }
     }
 
@@ -170,7 +183,13 @@ impl Decoding {
     /// document, and the second value is true.
     pub fn decode(&mut self, bytes: &[u8], is_last: bool, can_restart: bool) -> (String, bool) {
         let mut all = None;
+        let mut joined = std::mem::take(&mut self.held);
+        let held = joined.len();
+        joined.extend_from_slice(bytes);
+        let mut bytes = joined.as_slice();
         if let Some(searched) = &mut self.searched {
+            // What was held is among these bytes again.
+            searched.truncate(searched.len() - held);
             let is_same = searched.is_ascii();
             searched.extend_from_slice(bytes);
             let declared = spook_html::declared(searched, is_last);
@@ -186,10 +205,16 @@ impl Decoding {
                 self.searched = None;
             }
         }
-        if self.is_open && !bytes.is_ascii() {
-            self.is_open = false;
-            self.encoding = spook_encoding::guess(bytes);
-            self.decoder = Decoder::new(self.encoding, false);
+        let start = bytes.iter().position(|byte| !byte.is_ascii());
+        if let Some(start) = start.filter(|_| self.is_open) {
+            if is_last || can_tell(bytes) {
+                self.is_open = false;
+                self.encoding = spook_encoding::guess(bytes);
+                self.decoder = Decoder::new(self.encoding, false);
+            } else {
+                self.held = bytes[start..].to_vec();
+                bytes = &bytes[..start];
+            }
         }
         let text = self.decoder.decode(all.as_deref().unwrap_or(bytes), is_last).unwrap_or_default();
         (text, all.is_some())
@@ -266,6 +291,69 @@ fn documents_that_say_nothing_are_read_as_what_they_look_like() {
     };
     assert_eq!(late("<p>"), ("windows-1251", text.to_owned()));
     assert_eq!(late("<meta charset=utf-8>").0, "UTF-8");
+}
+
+/// The same as in other browsers, where authors would otherwise not notice that
+/// they forgot to say it. Only files are read as UTF-8, which nobody can say of.
+#[test]
+fn documents_in_utf_8_have_to_say_so_unless_they_are_files() {
+    let pages = [
+        "<p>Un café, s’il vous plaît</p> and then only English text",
+        "<title>Plain</title><p>All of this is English \u{1f600}",
+        "<p>これは文字実験です。</p>",
+        "<p>only ASCII",
+    ];
+    for page in pages {
+        let found = |address: &str, kind| {
+            Response::found(spook_net::Url::parse(address).unwrap(), kind, page.as_bytes().to_vec())
+        };
+        let web = found("https://example.org/", "text/html");
+        assert_eq!(read(&web).encoding, Encoding::WINDOWS_1252, "{page}");
+        let is_ascii = page.is_ascii();
+        for kind in ["text/html", "text/plain"] {
+            let file = found("file:///tmp/a", kind);
+            assert_eq!(read(&file).encoding, Encoding::Utf8, "{page}");
+            assert_eq!(Decoding::new(&mut file.clone(), None).encoding, Encoding::Utf8, "{page}");
+        }
+        assert_eq!(read(&found("https://example.org/", "text/html;charset=utf-8")).text, page);
+        // It does not matter where the network cuts it.
+        for cut in 0..=page.len() {
+            let (start, end) = page.as_bytes().split_at(cut);
+            let mut first = Response { body: start.to_vec(), ..web.clone() };
+            let mut decoding = Decoding::new(&mut first, None);
+            let (mut text, _) = decoding.decode(&first.body, false, false);
+            text += &decoding.decode(end, true, false).0;
+            assert_eq!((decoding.encoding, &text), (Encoding::WINDOWS_1252, &read(&web).text), "{cut}");
+            assert!(!is_ascii || text == page);
+        }
+    }
+}
+
+#[test]
+fn half_a_character_does_not_tell_the_encoding() {
+    let url = spook_net::Url::parse("https://example.org/").unwrap();
+    let russian = Encoding::from_label("windows-1251").unwrap();
+    let encoded = |text| spook_encoding::encode(russian, text, &mut |_, _| {});
+    let (start, rest) = (encoded("<p>Д"), encoded("обро пожаловать на наш сайт!"));
+    let read = |start: &[u8], pieces: &[&[u8]]| {
+        let mut response = Response::found(url.clone(), "text/html", start.to_vec());
+        let mut decoding = Decoding::new(&mut response, None);
+        let mut texts = vec![decoding.decode(&response.body, pieces.is_empty(), false).0];
+        for (at, piece) in pieces.iter().enumerate() {
+            texts.push(decoding.decode(piece, at + 1 == pieces.len(), false).0);
+        }
+        (decoding.encoding.name(), texts.join("|"))
+    };
+    let text = "<p>|Добро пожаловать на наш сайт!";
+    assert_eq!(read(&start, &[&rest]), ("windows-1251", text.to_owned()));
+    // Also if it comes later, or nothing follows.
+    assert_eq!(read(b"<p>", &[&start[3..], &rest]), ("windows-1251", format!("<p>|{}", &text[3..])));
+    assert_eq!(read(b"<p>\xe9", &[]), ("windows-1252", "<p>é".to_owned()));
+    assert_eq!(read(b"<p>\xe9", &[b""]), ("windows-1252", "<p>|é".to_owned()));
+    // What the document says after it still counts, as nobody saw it yet.
+    let named = "<title>é</title><meta charset=utf-8>".as_bytes();
+    let (start, rest) = named.split_at(8);
+    assert_eq!(read(start, &[rest]), ("UTF-8", "<title>|é</title><meta charset=utf-8>".to_owned()));
 }
 
 #[test]
