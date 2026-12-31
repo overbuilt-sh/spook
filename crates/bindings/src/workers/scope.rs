@@ -6,6 +6,7 @@ use crate::dom::events;
 use crate::embedder::{Credentials, Destination, Policies, Request};
 use crate::html::error::{self, Report};
 use crate::html::messaging::{self, End, Port};
+use crate::html::permission_status::Permits;
 use crate::html::trusted_types::{self, Kind};
 use crate::html::{navigator, policy, timers};
 use crate::post::{Commons, Post, Rest};
@@ -38,6 +39,10 @@ pub struct Inside {
     /// Who started it, and what that allows itself.
     pub creator: Url,
     pub creator_policies: Arc<Policies>,
+    /// What the user lets who started it do.
+    pub permits: Cell<Permits>,
+    /// Whether it is of no origin that the user could have said anything about.
+    is_opaque: bool,
     /// The port to who started it, unless it is shared.
     port: Option<Rc<Port>>,
     /// Whether its module was asked for.
@@ -58,6 +63,10 @@ impl Inside {
             return Destination::ServiceWorker;
         }
         super::destination(self.is_shared)
+    }
+
+    pub fn set_permits(&self, permits: Permits) {
+        self.permits.set(if self.is_opaque { Permits::NONE } else { permits });
     }
 }
 
@@ -161,6 +170,7 @@ fn open(vm: &mut Vm, world: &Rc<World>, plan: Plan, is_module: bool) {
         is_secure,
         is_isolated,
         is_keyed,
+        permits,
         end,
         parent,
         credentials,
@@ -170,6 +180,7 @@ fn open(vm: &mut Vm, world: &Rc<World>, plan: Plan, is_module: bool) {
     let (creator, creator_policies, policies) = (plan.creator, plan.creator_policies, plan.policies);
     vm.task(|vm| {
         let mut cx = Cx::new(vm, world);
+        let is_opaque = !origin.is_tuple();
         let standing = window::Standing { origin, is_secure, is_isolated, is_keyed, reserved: plan.reserved };
         let window = window::open_for_worker(&mut cx, name, url, client, policies, standing);
         if world.is_worklet() {
@@ -187,6 +198,8 @@ fn open(vm: &mut Vm, world: &Rc<World>, plan: Plan, is_module: bool) {
             address,
             creator,
             creator_policies,
+            permits: Cell::new(if is_opaque { Permits::NONE } else { permits }),
+            is_opaque,
             port,
             has_asked: Cell::new(false),
             is_ready: Cell::new(false),

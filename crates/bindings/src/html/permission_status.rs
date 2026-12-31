@@ -1,13 +1,12 @@
 //! `navigator.permissions`: <https://w3c.github.io/permissions/>. What does not
-//! exist here is denied.
-//!
-//! Known gap: workers cannot ask.
+//! exist here is denied. Workers know what the window that started them may do.
 
 use super::{geolocation, notifications, storage_access};
 use crate::dom::events;
 use crate::service_workers;
 use crate::webidl::Member::{Async, Get, Handler};
 use crate::webidl::{Cx, Interface, State, interface};
+use crate::workers;
 use crate::world::World;
 use spook_js::{JsResult, ObjectId, Tracer, Value, Vm};
 use std::cell::{Cell, RefCell};
@@ -57,12 +56,40 @@ pub enum Permit {
 /// Takes the answer of the user.
 pub type TellPermit = Box<dyn FnOnce(Permit) + Send>;
 
-/// Whether a document may do it.
+/// What a window or worker may do, for the workers that it starts.
+#[derive(Clone, Copy, Debug)]
+pub struct Permits {
+    location: Permit,
+    notifications: Permit,
+}
+
+impl Permits {
+    pub const NONE: Self = Self { location: Permit::Denied, notifications: Permit::Denied };
+
+    pub fn of(cx: &Cx) -> Self {
+        Self {
+            location: permit(cx, Permission::Location),
+            notifications: permit(cx, Permission::Notifications),
+        }
+    }
+
+    fn get(self, permission: Permission) -> Permit {
+        match permission {
+            Permission::Location => self.location,
+            Permission::Notifications => self.notifications,
+        }
+    }
+}
+
+/// Whether a document or worker may do it.
 pub fn permit(cx: &Cx, permission: Permission) -> Permit {
     if permission == Permission::Notifications
         && let Some(permit) = service_workers::permit_inside(&cx.world)
     {
         return permit;
+    }
+    if let Some(inside) = cx.world.inside() {
+        return inside.permits.get().get(permission);
     }
     let is_allowed = match permission {
         Permission::Location => geolocation::is_allowed(cx),
@@ -97,6 +124,11 @@ impl Statuses {
 /// Tells scripts if the user said something else than before.
 pub fn permits_changed(vm: &mut Vm, world: &Rc<World>) {
     service_workers::permits_changed(vm, world);
+    tell(vm, world);
+}
+
+/// Tells the scripts of this thread, and those of the workers that it started.
+pub fn tell(vm: &mut Vm, world: &Rc<World>) {
     let known: Vec<_> = world.statuses.0.borrow().iter().copied().collect();
     for (object, realm, permission) in known {
         world.task(vm, |cx| {
@@ -109,6 +141,7 @@ pub fn permits_changed(vm: &mut Vm, world: &Rc<World>) {
             });
         });
     }
+    world.task(vm, workers::permits_changed);
 }
 
 impl State for Status {}
@@ -144,6 +177,8 @@ fn query(cx: &mut Cx) -> JsResult {
         return Ok(status);
     }
     let state = match name.as_str() {
+        // Workers have neither a clipboard nor a frame that could ask.
+        "clipboard-write" | "clipboard-read" | "storage-access" if cx.world.inside().is_some() => "denied",
         // The user has to click first, but is not asked.
         "clipboard-write" => "granted",
         // What the user said before is up to the host.
@@ -155,19 +190,20 @@ fn query(cx: &mut Cx) -> JsResult {
     cx.create("PermissionStatus", Status { name, state: Cell::new(state) })
 }
 
-pub const PERMISSIONS: Interface = interface("Permissions").members(&[Async("query", 1, query)]);
+pub const PERMISSIONS: Interface = interface("Permissions").everywhere().members(&[Async("query", 1, query)]);
 
-pub const PERMISSION_STATUS: Interface = interface("PermissionStatus").extends("EventTarget").members(&[
-    Get("name", |cx| {
-        let status = cx.state::<Status>()?;
-        cx.new_string(&status.name)
-    }),
-    Get("state", |cx| {
-        let status = cx.state::<Status>()?;
-        cx.new_string(status.state.get())
-    }),
-    Handler("onchange"),
-]);
+pub const PERMISSION_STATUS: Interface =
+    interface("PermissionStatus").everywhere().extends("EventTarget").members(&[
+        Get("name", |cx| {
+            let status = cx.state::<Status>()?;
+            cx.new_string(&status.name)
+        }),
+        Get("state", |cx| {
+            let status = cx.state::<Status>()?;
+            cx.new_string(status.state.get())
+        }),
+        Handler("onchange"),
+    ]);
 
 pub fn permissions(cx: &mut Cx) -> JsResult {
     cx.cached("permissions", |cx| cx.create("Permissions", ()))

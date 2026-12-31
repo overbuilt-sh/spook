@@ -13,6 +13,7 @@ pub use scope::{Inside, report_outside};
 use crate::dom::events;
 use crate::embedder::{Credentials, Destination, Loader, Mode, Policies, Request, Response};
 use crate::html::messaging::{self, End, Port, pipe};
+use crate::html::permission_status::{self, Permits};
 use crate::html::policy;
 use crate::html::trusted_types;
 use crate::post::{Commons, Post, Rest};
@@ -60,6 +61,8 @@ struct Plan {
     is_secure: bool,
     is_isolated: bool,
     is_keyed: bool,
+    /// What the user lets who starts it do.
+    permits: Permits,
     place: Place,
     stores: Arc<Stores>,
     services: Arc<ServiceWorkers>,
@@ -234,6 +237,7 @@ fn start(cx: &mut Cx, options: Options, object: ObjectId, end: Option<End>, post
         is_secure: window.is_secure,
         is_isolated: !is_shared && url.scheme() != "data" && window::is_isolated(cx),
         is_keyed: !is_shared && window::is_keyed(cx),
+        permits: Permits::of(cx),
         place: window.view.place(),
         stores: window.view.stores(),
         services: window.view.service_workers(),
@@ -355,6 +359,7 @@ pub fn launch_worklet(
         // Worklets cannot share memory yet.
         is_isolated: false,
         is_keyed: window.is_keyed,
+        permits: Permits::NONE,
         place: window.view.place(),
         stores: window.view.stores(),
         services: window.view.service_workers(),
@@ -411,6 +416,7 @@ pub fn launch_service(
         is_secure: true,
         is_isolated: false,
         is_keyed: false,
+        permits: Permits::NONE,
         place: setting.place,
         stores: setting.home.stores,
         services: service.all(),
@@ -440,6 +446,25 @@ pub fn launch_service(
     let thread = std::thread::Builder::new().name("service worker".to_owned()).stack_size(STACK);
     if let Err(error) = thread.spawn(run) {
         eprintln!("could not start a service worker: {error}");
+    }
+}
+
+/// Tells the workers of this thread what the user lets their windows do now.
+pub fn permits_changed(cx: &mut Cx) {
+    let running: Vec<(Arc<Post>, Rc<Window>)> = {
+        let workers = cx.world.workers.borrow();
+        // Worklets have no object, and cannot ask.
+        let workers = workers.iter().filter(|worker| !worker.objects.is_empty());
+        workers.filter_map(|w| Some((w.post.clone(), w.windows.iter().find_map(Weak::upgrade)?))).collect()
+    };
+    for (post, window) in running {
+        let permits = cx.in_realm(window.realm, |cx| Permits::of(cx));
+        post.send(move |world, vm| {
+            if let Some(inside) = world.inside() {
+                inside.set_permits(permits);
+                permission_status::tell(vm, world);
+            }
+        });
     }
 }
 

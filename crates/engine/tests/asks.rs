@@ -793,6 +793,25 @@ fn scripts_find_the_user_with_permission() {
 }
 
 #[test]
+fn workers_know_what_the_user_said() {
+    let (mut page, permit) = asking_page(Permit::Ask);
+    let start = "ask = `navigator.permissions.query({name: 'geolocation'}).then(async s => {
+            const other = await navigator.permissions.query({name: 'clipboard-write'});
+            postMessage(s.state + ' ' + other.state); s.onchange = () => postMessage(s.state) })`;
+        inner = `new Worker(URL.createObjectURL(new Blob([${JSON.stringify(ask)}]))).onmessage = e => postMessage(e.data)`;
+        start = address => { new Worker(address).onmessage = e => say(e.data) };
+        start(URL.createObjectURL(new Blob([inner])))";
+    page.evaluate(start).unwrap();
+    says(&mut page, "prompt denied");
+    permit.set(Permit::Granted);
+    page.permits_changed();
+    says(&mut page, "prompt denied granted");
+    // The user said nothing about something without an origin.
+    page.evaluate("said = ''; start('data:text/javascript,' + encodeURIComponent(ask))").unwrap();
+    says(&mut page, "denied denied");
+}
+
+#[test]
 fn scripts_follow_the_user_until_they_stop() {
     let (mut page, _) = asking_page(Permit::Granted);
     page.evaluate("id = navigator.geolocation.watchPosition(place, wrong)").unwrap();
