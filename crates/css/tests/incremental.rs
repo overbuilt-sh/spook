@@ -145,6 +145,36 @@ fn incremental_styles_are_the_same() {
     changes::run_all(run);
 }
 
+/// Blocks keep the rules for their first line. Others in front of those have no
+/// part in that.
+#[test]
+fn first_lines_stay_when_other_sheets_come() {
+    let document = spook_html::parse("<div><p>a <span>b</span></p></div>");
+    let own = "@layer a { p::first-line { color: red !important; top: 1px } }
+        @layer b { p::first-line { color: blue !important; font-size: 2em } }
+        p::first-line { font-size: 3em } p::first-line { letter-spacing: 1px } div::first-line { color: lime }";
+    let other = "@layer c { b { top: 1px } } b { top: 2px } i { top: 3px }";
+    let [own, other]: [Rc<Stylesheet>; 2] = [own, other].map(|css| parse_stylesheet(css).into());
+    let mut engine = Rc::new(StyleEngine::new([own.clone()]));
+    let mut styles = Styles::default();
+    for sheets in [vec![own.clone()], vec![other.clone(), own.clone()], vec![own]] {
+        styles.release();
+        let sheets = sheets.into_iter().map(|sheet| (sheet, None)).collect();
+        Rc::get_mut(&mut engine).unwrap().update(sheets, Vec::new());
+        let input = StyleInput {
+            engine: &engine,
+            document: &document,
+            root: document.root(),
+            container: None,
+            viewport: VIEWPORT,
+            units: &|font, _| font.size / 2.0,
+            fonts: 0,
+        };
+        styles.update(&input);
+        styles.check(&input).unwrap();
+    }
+}
+
 /// `<meta name=color-scheme>` counts for the root element.
 #[test]
 fn pages_turn_dark() {
