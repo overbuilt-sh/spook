@@ -112,6 +112,12 @@ fn settle(cx: &mut Cx, root: NodeId, owner: NodeId) {
             if let Some(content) = tree.element(node).and_then(|e| e.extra.as_ref()?.content) {
                 roots.push((content, tree.template_owner(owner)));
             }
+            // Saying that something changes costs more than all of this, and next
+            // to nothing does.
+            let changes = |e: &Element| e.name == "script" || e.extra.is_some();
+            if !tree.element(node).is_some_and(changes) {
+                continue;
+            }
             let Some(element) = tree.element_mut(node) else { continue };
             if element.name == "script" {
                 element.extra_mut().already_started = true;
