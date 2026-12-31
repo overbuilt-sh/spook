@@ -939,6 +939,12 @@ pub trait Embedder {
         None
     }
 
+    /// Whether any `<select>` ever had `appearance: base-select`. While it is
+    /// not so, no page shows the options of one itself.
+    fn uses_base_select(&self) -> bool {
+        false
+    }
+
     /// Whether something does not show because an element around it skips what
     /// is in it, or is a closed `<details>`.
     fn is_skipped(&self, _node: NodeId) -> bool {

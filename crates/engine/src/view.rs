@@ -4672,6 +4672,11 @@ impl Embedder for View {
         self.style_of(node)
     }
 
+    fn uses_base_select(&self) -> bool {
+        self.update_styles();
+        self.styles.borrow().uses_base_select()
+    }
+
     fn is_skipped(&self, node: NodeId) -> bool {
         self.update_styles();
         self.styles.borrow().map().is_skipped(&self.document.borrow(), node)
