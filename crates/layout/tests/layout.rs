@@ -3256,6 +3256,26 @@ fn turned_boxes_fit_their_lines() {
 }
 
 #[test]
+fn turned_boxes_fit_in_their_parent_or_what_scrolls() {
+    // The lines would be 140 pixels long.
+    let body = "<section><div><p id=t>aa aa aa aa aa</p></div></section>";
+    let height = |css: &str| {
+        let css = format!("p{{margin:0;writing-mode:vertical-rl}}{css}");
+        boxes(&css, body, "t")[0][3]
+    };
+    let all = height("");
+    assert_eq!(height("div{max-height:90px}"), 90.0);
+    // The least height counts for more.
+    assert_eq!(height("div{max-height:50px;min-height:90px}"), 90.0);
+    // Boxes further out only count if they scroll,
+    assert_eq!(height("section{max-height:90px}"), all);
+    assert_eq!(height("section{max-height:90px;overflow:hidden}"), 90.0);
+    assert_eq!(height("section{height:90px;overflow:hidden}"), 90.0);
+    // and only the nearest one of those.
+    assert_eq!(height("section{height:90px;overflow:hidden} div{overflow:hidden}"), all);
+}
+
+#[test]
 fn boxes_with_parallel_lines_keep_their_axes() {
     // Blocks go the other way in there, but lines are as long as around it.
     let css = "#p{writing-mode:vertical-rl;height:80px} #c{writing-mode:vertical-lr} #i{margin-left:30px;width:20px}";

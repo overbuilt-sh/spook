@@ -187,7 +187,7 @@ const MAX_KEPT: usize = 4;
 /// What came out for a box, and all that it depends on.
 struct Kept {
     space: Space,
-    room: f32,
+    room: [f32; 2],
     retries: u32,
     trims: [bool; 3],
     /// How far up it looked for floats, from the top of the box.
@@ -246,8 +246,9 @@ pub struct Layout<'a> {
     pub shaper: &'a dyn TextShaper,
     /// The size of the window.
     pub window: [f32; 2],
-    /// How high the boxes around the current one can be at most.
-    pub room: Cell<f32>,
+    /// How high the box around the current one can be at most, and the nearest
+    /// one that scrolls.
+    pub room: Cell<[f32; 2]>,
     /// How many boxes around the current one may be laid out again.
     pub retries: Cell<u32>,
     /// Whether the content will be cut in pieces.
@@ -543,10 +544,14 @@ impl Layout<'_> {
         self.borrows.set(is_open && (space.is_borrowed || !node.is_anonymous()));
         let columns = columns_of(node);
         let room = self.room.get();
-        self.room.set(
-            if style.overflow_y.scrolls() { fixed_height.unwrap_or(max_height) } else { max_height }
-                .min(room),
-        );
+        if node.across().is_some() {
+            // In there, these would be widths.
+            self.room.set([f32::INFINITY; 2]);
+        } else if !node.is_anonymous() {
+            let most = max_height.max(min_height);
+            let scrolls = style.overflow_y.scrolls();
+            self.room.set([most, if scrolls { fixed_height.unwrap_or(most) } else { room[1] }]);
+        }
         let own_trims = style.text_box_trim;
         self.trims.set([
             own_trims[0] || (trims[0] && inset.top == 0.0),
