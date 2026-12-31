@@ -907,8 +907,9 @@ fn add_import_map(cx: &mut Cx, text: &str, base: &Url) {
         cx.vm.call(parse, Value::Undefined, &[text])
     });
     let Some(Value::Object(map)) = cx.check(parsed) else { return };
-    if let Some(new) = ImportMap::read(cx, map, base).map_or_else(|error| cx.check(Err(error)), Some) {
-        cx.window().scripts.import_map.borrow_mut().merge(new);
+    match ImportMap::read(cx, map, base) {
+        Ok(new) => cx.window().scripts.import_map.borrow_mut().merge(new),
+        Err(error) => _ = cx.check(Err(error)),
     }
 }
 
