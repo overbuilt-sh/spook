@@ -228,6 +228,19 @@ fn item(cx: &mut Cx, index: usize) -> JsResult {
     track_for(cx, *node)
 }
 
+/// Those that a script added have an empty one.
+fn by_id(cx: &mut Cx) -> JsResult {
+    let id = cx.string(0)?;
+    let list = cx.state::<Tracks>()?;
+    let elements = track_elements(cx, &list);
+    let has_id = |node: &NodeId| mutation::attribute(cx, *node, None, "id").unwrap_or_default() == id;
+    if let Some(node) = elements.into_iter().find(has_id) {
+        return track_for(cx, node);
+    }
+    let added = list.added.borrow().first().copied().filter(|_| id.is_empty());
+    Ok(added.unwrap_or(Value::Null))
+}
+
 fn kind(value: Option<&str>) -> &'static str {
     let Some(value) = value else { return "subtitles" };
     KINDS.into_iter().find(|kind| value.eq_ignore_ascii_case(kind)).unwrap_or("metadata")
@@ -246,7 +259,7 @@ pub const TRACKS: Interface =
     interface("TextTrackList").extends("EventTarget").class(|| Rc::new(Items { count, item })).members(&[
         ArrayLike,
         Get("length", |cx| Ok(count(cx)?.into())),
-        Method("getTrackById", 1, |cx| cx.string(0).map(|_| Value::Null)),
+        Method("getTrackById", 1, by_id),
         Handler("onchange"),
         Handler("onaddtrack"),
         Handler("onremovetrack"),
@@ -271,7 +284,7 @@ pub const TRACK: Interface = interface("TextTrack").extends("EventTarget").membe
             From::Element(_) => "",
         })
     }),
-    Get("id", |cx| cx.new_string("")),
+    Get("id", |cx| described(cx, "id", |_| "")),
     Attr(
         "mode",
         |cx| {

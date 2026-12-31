@@ -63,6 +63,20 @@ fn live_track_order_keeps_script_tracks_last_and_reports_only_membership_transit
 }
 
 #[test]
+fn tracks_are_found_by_the_id_of_their_element() {
+    let mut page = Page::new("<video><track id=a><track id=b><track></video>", &[]);
+    let script = "const list = document.querySelector('video').textTracks, [a, b, c] = list;
+        a.id = 'other';
+        console.log(a.id, b.id, c.id === '', list.getTrackById('b') === b, list.getTrackById('c'));
+        document.querySelector('track').id = 'c';
+        console.log(a.id, list.getTrackById('c') === a, list.getTrackById('') === c);
+        document.querySelectorAll('track')[2].remove();
+        console.log(list.getTrackById(''), document.querySelector('video').addTextTrack('metadata').id === '',
+            list.getTrackById('') === list[2])";
+    assert_eq!(page.run(script), "a b true true null\nc true true\nnull true true");
+}
+
+#[test]
 fn membership_tasks_follow_adoption_and_skip_a_discarded_list() {
     let mut page = Page::new("<iframe srcdoc='<video></video><audio></audio>'></iframe>", &[]);
     let script = "const frame = document.querySelector('iframe'), doc = frame.contentDocument;
