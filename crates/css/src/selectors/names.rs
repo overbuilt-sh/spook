@@ -51,6 +51,10 @@ impl Tables {
         if !self.attributes.is_empty() || !self.ids.is_empty() {
             for attribute in &element.attributes {
                 names.extend(self.attributes.get(&*lower(&attribute.name)));
+                // Selectors only have the local name.
+                if attribute.prefix().is_some() {
+                    names.extend(self.attributes.get(&*lower(attribute.local_name())));
+                }
                 if attribute.name == "id" {
                     names.extend(self.ids.get(attribute.value.as_str()));
                 }
@@ -92,6 +96,14 @@ impl Names {
     /// The number of an attribute, if selectors can tell two versions of an
     /// element apart by it.
     pub fn changed_attribute(&self, name: &str, old: &Element, new: &Element) -> Option<Name> {
+        let prefixed = |element: &Element| {
+            let attribute = element.attributes.iter().find(|attribute| attribute.name == name)?;
+            attribute.prefix().and_then(|_| self.attribute(attribute.local_name()))
+        };
+        // These are too rare to find out what changed.
+        if let Some(number) = prefixed(old).or_else(|| prefixed(new)) {
+            return Some(number);
+        }
         let number = self.attribute(name)?;
         let mut tests = self.tests.get(&number).into_iter().flatten();
         let is_other = old.attr(name).is_some() != new.attr(name).is_some()

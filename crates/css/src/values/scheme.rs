@@ -152,7 +152,9 @@ fn write_side(mut cursor: Cursor, dark: bool, out: &mut Vec<Token>, depth: usize
             }
             token => out.push(match system(token) {
                 Some((_, light, of_dark)) => {
-                    Token::Hash(format!("{:06x}", if dark { of_dark } else { light }))
+                    let digits = format!("{:06x}", if dark { of_dark } else { light });
+                    let is_id = !digits.starts_with(|c: char| c.is_ascii_digit());
+                    Token::Hash(digits, is_id)
                 }
                 None => token.clone(),
             }),

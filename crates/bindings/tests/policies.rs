@@ -231,6 +231,62 @@ fn reports_are_plain_objects() {
 }
 
 #[test]
+fn servers_can_ask_for_the_hashes_of_scripts() {
+    let files = [("a.js", "a"), ("m.js", "import './n.js'"), ("n.js", "1"), ("d.json", "{}")];
+    let mut page = Page::new("<p>", &files);
+    let kind = "text/javascript".to_owned();
+    page.host.resources.insert("https://other.example/b.js".to_owned(), (kind, "1".to_owned()));
+    let headers = [
+        ("Reporting-Endpoints", "e=\"/reports\""),
+        ("Content-Security-Policy", "script-src * 'unsafe-inline' 'report-sha256'; report-to e"),
+    ]
+    .map(|(name, value)| (name.to_owned(), value.to_owned()));
+    let address = spook_net::Url::parse("https://example.org/dir/page.html").unwrap();
+    let policies = spook_net::policies::Policies::from_response(&address, 200, &headers);
+    let document = page.world.document.borrow().root();
+    page.world.info(document).policies().replace(&policies);
+    let log = page.run(
+        "new ReportingObserver(() => console.log('observed')).observe();
+         const add = (src, more) => new Promise(done => {
+             const s = Object.assign(document.createElement('script'), { src, ...more });
+             s.onload = s.onerror = done;
+             document.head.append(s);
+         });
+         (async () => {
+             await add('a.js?1');
+             await add('https://other.example/b.js');
+             await add('https://other.example/b.js', { crossOrigin: 'anonymous' });
+             await add('m.js', { type: 'module' });
+             await add('missing.js');
+             await import('https://example.org/dir/d.json', { with: { type: 'json' } });
+             document.head.append(Object.assign(document.createElement('script'), { text: '2' }));
+             console.log('done');
+         })()",
+    );
+    assert!(log.ends_with("done") && !log.contains("observed"), "{log}");
+    let seen = page.host.seen.borrow();
+    let sent = seen.iter().filter(|request| request.url.path() == "/reports");
+    let bodies: Vec<_> =
+        sent.map(|request| String::from_utf8(request.body.clone().unwrap()).unwrap()).collect();
+    let one = "sha256-a4ayc/80/OGda4BO/1o/V0etpOqiLx1JwB5S3beHW0s=";
+    let expected = [
+        ("https://example.org/dir/a.js?1", "sha256-ypeBEsobvcr6wjGzmiPcTaeG7/gUfE5yuYB3ha/uSLs="),
+        ("https://other.example/b.js", ""),
+        ("https://other.example/b.js", one),
+        ("https://example.org/dir/m.js", "sha256-mOy825fdVcHAvM4I4w9e6e4mXG/yxYn2jhNrwHRFGNI="),
+        ("https://example.org/dir/n.js", one),
+    ];
+    assert_eq!(bodies.len(), expected.len(), "{bodies:?}");
+    for (body, (url, hash)) in bodies.iter().zip(expected) {
+        let part = format!(
+            "\"body\":{{\"documentURL\":\"https://example.org/dir/page.html\",\"subresourceURL\":\"{url}\",\
+             \"hash\":\"{hash}\",\"type\":\"subresource\",\"destination\":\"script\"}}"
+        );
+        assert!(body.contains("\"type\":\"csp-hash\"") && body.contains(&part), "{body}\n{part}");
+    }
+}
+
+#[test]
 fn lines_count_from_the_start_of_the_page() {
     let markup = "\n<p>\u{e9}\n</p><script nonce=n>
         document.addEventListener('securitypolicyviolation', e =>

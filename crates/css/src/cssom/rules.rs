@@ -679,7 +679,7 @@ fn write_selector(mut cursor: Cursor, out: &mut String) {
                 out.push_str(if is_single && !is_old { ":" } else { "::" });
                 out.push_str(&name);
             }
-            Token::Hash(id) => {
+            Token::Hash(id, _) => {
                 out.push('#');
                 write_ident(id, out);
             }

@@ -126,8 +126,9 @@ pub mod names {
     use super::*;
 
     /// What asks for something, where an answer came from, and protocols.
-    const KNOWN: [&str; 26] = [
+    const KNOWN: [&str; 27] = [
         "",
+        "audio",
         "beacon",
         "cache",
         "css",
@@ -214,6 +215,15 @@ mod tests {
             format!("{:?}", Request { policies: None, controller: Control::Unknown, ..request.clone() })
         };
         assert_eq!(shown(&copy), shown(&request));
+    }
+
+    #[test]
+    fn requests_arrive_whatever_asks_for_them() {
+        let page = url("https://example.org/");
+        for initiator in ["audio", "css", "fetch", "img", "link", "script", "video", "xmlhttprequest"] {
+            let request = Request { initiator, ..Request::get(page.clone(), page.clone()) };
+            assert_eq!(there(&request).initiator, initiator);
+        }
     }
 
     #[test]

@@ -49,7 +49,10 @@ pub enum AttributeMatch {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct AttributeSelector {
+    /// The local name.
     pub name: String,
+    /// Whether it may be in any namespace, as `*|` says. Others are in none.
+    pub any_namespace: bool,
     pub operator: AttributeMatch,
     pub value: String,
     pub ignore_case: bool,
@@ -194,6 +197,8 @@ pub struct Compound {
     /// The most selective comes first.
     pub names: Option<Box<[names::Name]>>,
     pub tag: Option<String>,
+    /// Whether `|` stands before the tag, for elements in no namespace.
+    pub no_namespace: bool,
     pub ids: Vec<String>,
     pub classes: Vec<String>,
     pub attributes: Vec<AttributeSelector>,
@@ -293,6 +298,7 @@ impl SelectorList {
     pub fn plain(&self) -> Option<Plain<'_>> {
         let [Selector { subject, ancestry, .. }] = self.0.as_slice() else { return None };
         let is_plain = ancestry.is_empty()
+            && !subject.no_namespace
             && subject.ids.is_empty()
             && subject.attributes.is_empty()
             && subject.pseudo_classes.is_empty()

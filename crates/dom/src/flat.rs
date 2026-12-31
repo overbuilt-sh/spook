@@ -37,6 +37,39 @@ impl Document {
         self.note_slots(slot);
     }
 
+    /// The slot that a script gave a node to, even if they do not belong
+    /// together at the moment.
+    fn given_slot(&self, node: NodeId) -> Option<NodeId> {
+        self.manual_slots.iter().find(|(_, nodes)| nodes.contains(&node)).map(|(slot, _)| *slot)
+    }
+
+    /// The slot that had a node which is not in a host anymore, if scripts
+    /// decide what is in the slots of that host.
+    pub fn slot_left_by(&self, node: NodeId, host: NodeId) -> Option<NodeId> {
+        if self.manual_slots.is_empty() || self.parent(node) == Some(host) {
+            return None;
+        }
+        let slot = self.given_slot(node)?;
+        let root = self.root_of(slot);
+        let is_own = matches!(self.data(root), Some(NodeData::ShadowRoot { host: of, options })
+            if *of == host && options.manual_slots);
+        (is_own && self.element(slot)?.is_html("slot")).then_some(slot)
+    }
+
+    /// The slots in a node, or the one that it is, which show what scripts gave
+    /// them.
+    pub fn given_slots_in(&self, node: NodeId) -> Vec<NodeId> {
+        if self.manual_slots.is_empty() {
+            return Vec::new();
+        }
+        let is_manual = matches!(self.data(self.root_of(node)),
+            Some(NodeData::ShadowRoot { options, .. }) if options.manual_slots);
+        let slots = self.manual_slots.iter().filter(|_| is_manual).map(|(slot, _)| *slot);
+        slots
+            .filter(|slot| self.is_inclusive_descendant(*slot, node) && !self.slotted(*slot).is_empty())
+            .collect()
+    }
+
     /// Looks at all slots once after each change.
     fn slots(&self) -> Arc<Slots> {
         let mut known = self.slots_cache.lock().unwrap_or_else(PoisonError::into_inner);

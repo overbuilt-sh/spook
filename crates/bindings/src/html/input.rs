@@ -330,8 +330,11 @@ fn send_here(
         _ if is_pointer => "PointerEvent",
         _ => "MouseEvent",
     };
-    let event =
-        events::create(cx, interface, kind, [!is_enter, !is_enter && !is_capture, !is_enter], &fields);
+    let is_cancelable = match kind {
+        "wheel" => events::may_stop_wheel(cx, target),
+        _ => !is_enter && !is_capture,
+    };
+    let event = events::create(cx, interface, kind, [!is_enter, is_cancelable, !is_enter], &fields);
     if marker {
         events::dispatch_marker_click(cx, object, event)
     } else {

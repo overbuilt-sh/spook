@@ -3957,6 +3957,48 @@ fn what_may_stop_the_wheel_is_not_scrolled_ahead() {
 }
 
 #[test]
+fn wheel_events_can_be_canceled_only_where_a_listener_may() {
+    let mut page = Page::new(200.0, 200.0);
+    let mut turn = |script: &str| {
+        let html = format!(
+            "<body style='margin: 0; height: 900px'><div id=box style='height: 100px'></div>
+             <script>const seen = [], note = e => seen.push(e.type, e.cancelable), stop = e => {{
+                 note(e); e.preventDefault() }}; {script}</script>"
+        );
+        page.load_html(&html, None);
+        page.wait();
+        let scrolled = wheel(&mut page, 50.0, 50.0, 20.0);
+        (page.evaluate("seen.join()").unwrap(), scrolled)
+    };
+    let mut check = |script: &str, seen: &str, scrolled: bool| {
+        assert_eq!(turn(script), (seen.to_owned(), scrolled), "{script}");
+    };
+    for kind in ["wheel", "mousewheel"] {
+        let [free, held] = [false, true].map(|can| format!("{kind},{can}"));
+        // Those of the whole page are passive by themselves.
+        for target in ["window", "document", "document.body"] {
+            check(&format!("{target}.addEventListener('{kind}', stop)"), &free, true);
+            let active = format!("{target}.addEventListener('{kind}', stop, {{ passive: false }})");
+            check(&active, &held, false);
+        }
+        check(&format!("box.addEventListener('{kind}', stop, {{ passive: true }})"), &free, true);
+        check(&format!("box.addEventListener('{kind}', stop)"), &held, false);
+        let removed = format!(
+            "box.addEventListener('{kind}', stop); box.removeEventListener('{kind}', stop);
+             addEventListener('{kind}', note)"
+        );
+        check(&removed, &free, true);
+    }
+    // One listener for each name on the same target hears of a turn once.
+    let both = "for (const kind of ['wheel', 'mousewheel']) box.addEventListener(kind, note)";
+    check(both, "wheel,true", true);
+    // What scripts send themselves has no other name.
+    let own = "box.addEventListener('mousewheel', note); box.dispatchEvent(new WheelEvent('wheel'));
+               seen.push('sent')";
+    check(own, "sent,mousewheel,true", true);
+}
+
+#[test]
 fn frames_scroll_on_their_own() {
     let mut page = Page::new(200.0, 200.0);
     let html = "<body style='margin: 0; height: 900px'><iframe srcdoc='<p style=height:900px>'

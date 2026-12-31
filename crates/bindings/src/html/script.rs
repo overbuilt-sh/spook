@@ -6,6 +6,7 @@ use super::feed::Feed;
 use super::filled::{Filled, fill_in};
 use super::policy;
 use super::rendering;
+use super::reporting;
 use super::trusted_types;
 use crate::dom::{events, mutation, observer, shadow};
 use crate::embedder::{Credentials, Destination, Mode, ReferrerPolicy, Request, Response, credentials};
@@ -531,7 +532,12 @@ fn load(cx: &Cx, script: Rc<Script>, url: Url) {
     let charset = mutation::attr(cx, script.node, "charset").and_then(|label| Encoding::from_label(&label));
     let encoding = charset.unwrap_or_else(|| cx.world.info(script.node).encoding.get());
     let blocks = true;
-    cx.request(request, Vec::new(), blocks, move |_, _, result| {
+    let url = request.url.clone();
+    cx.request(request, Vec::new(), blocks, move |cx, _, result| {
+        if let Ok(response) = &result {
+            let info = cx.world.info(script.node);
+            reporting::script_came(cx, &info, &url, response);
+        }
         *script.source.borrow_mut() = match result {
             Ok(response) if response.is_ok() => {
                 script.place.borrow_mut().is_muted = response.kind == spook_net::ResponseKind::Opaque;
@@ -719,9 +725,14 @@ fn request_module(cx: &mut Cx, address: String, kind: Option<String>, is_preload
     if cx.world.inside().is_some_and(|inside| inside.service.is_some()) {
         request.cache = service_workers::cache_mode(&cx.world);
     }
+    let asked = url.clone();
     let done = move |cx: &mut Cx, mut result: Result<Response, String>| {
         let place = result.as_ref().ok().map(|response| response.url.clone());
         if let Ok(response) = &result {
+            if kind.is_none() {
+                let info = cx.world.info(cx.window().document.get());
+                reporting::script_came(cx, &info, &asked, response);
+            }
             cx.window().scripts.answered(&address, response);
             if is_worker && matches!(response.url.scheme(), "http" | "https") {
                 let policies = response.policies();
