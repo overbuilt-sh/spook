@@ -600,8 +600,9 @@ fn checked(name: &str, mut value: Cursor) -> Option<String> {
         [Value::TextBoxEdge(edges)] => return Some(inline::edges(*edges)),
         [Value::MarginTrim(trims)] => return Some(inline::margin_trim(*trims).to_owned()),
         [Value::Spacing(_)] if name == "text-decoration-inset" => {
+            let with_unit = |word: &str| if word == "0" { "0px" } else { word }.to_owned();
             if let [first, second] = parts::words(&text)[..] {
-                return Some(two(first.to_owned(), second.to_owned()));
+                return Some(two(with_unit(first), with_unit(second)));
             }
         }
         [Value::FontSizeAdjust(_)] => {
@@ -2074,6 +2075,11 @@ mod tests {
     #[test]
     fn values_are_checked() {
         assert_eq!(value_text("width", "0").as_deref(), Some("0px"));
+        for (value, right) in
+            [("0 20%", "0px 20%"), ("0 0px", "0px"), ("calc(10% - 1em) 0", "calc(10% - 1em) 0px")]
+        {
+            assert_eq!(value_text("text-decoration-inset", value).as_deref(), Some(right));
+        }
         for name in ["font-size-adjust", "animation-iteration-count"] {
             assert_eq!(value_text(name, "0").as_deref(), Some("0"), "{name}");
         }
