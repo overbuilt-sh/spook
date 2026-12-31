@@ -138,6 +138,21 @@ fn answers_depend_on_headers_they_name() {
 }
 
 #[test]
+fn servers_say_which_parts_of_a_query_do_not_matter() {
+    let (url, _) = serve("Cache-Control: max-age=100\r\nNo-Vary-Search: params=(\"from\")\r\n");
+    let client = Client::default();
+    let with = |query: &str, method: &str| {
+        let url = url.join(query).unwrap();
+        body(&client, &Request { method: method.into(), ..Request::get(url, page("a")) })
+    };
+    assert_eq!((with("?id=1&from=a", "GET"), with("?from=b&id=1", "GET")), ("1".into(), "1".into()));
+    assert_eq!((with("?id=2&from=a", "GET"), with("?id=1", "GET")), ("2".into(), "1".into()));
+    // What was sent there may have changed the others as well.
+    assert_eq!((with("?id=1&from=c", "POST"), with("?id=1", "GET")), ("3".into(), "4".into()));
+    assert_eq!(with("?id=2", "GET"), "2");
+}
+
+#[test]
 fn what_is_on_its_way_is_not_asked_for_again() {
     let ask = |headers, destination| {
         let (url, seen) = serve(headers);
