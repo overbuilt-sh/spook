@@ -46,25 +46,63 @@ pub struct Place {
 /// around it, and how much of that box counts.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Subject {
+    /// Where layout put them, whatever sticks.
     pub edges: [f64; 2],
     pub port: [f64; 2],
+    /// Sticky boxes that it is or is in. Further ones do not count.
+    pub stuck: [Option<Stuck>; 2],
+}
+
+/// While a sticky box moves something. It is `above` its place until this much
+/// is scrolled at least, and `below` it from there on, apart from when it goes
+/// from one to the other.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Stuck {
+    pub until: f64,
+    pub above: f64,
+    pub from: f64,
+    pub below: f64,
+}
+
+/// Places come from numbers that are less exact.
+const NEAR: f64 = 0.01;
+
+impl Stuck {
+    /// How much later something happens that would happen at `at` without it.
+    /// What goes on for as long as the box sticks starts with that and ends with
+    /// it, so that all of the way counts.
+    fn delay(&self, at: f64) -> f64 {
+        if at >= self.from - NEAR {
+            self.below
+        } else if at <= self.until + NEAR {
+            -self.above
+        } else {
+            0.0
+        }
+    }
 }
 
 impl Place {
     /// How far things are scrolled where a part starts and ends.
     fn part(&self, name: RangeName) -> [f64; 2] {
-        let Some(Subject { edges: [start, end], port: [first, last] }) = self.subject else {
+        let Some(Subject { edges: [start, end], port: [first, last], stuck }) = self.subject else {
             return self.limits;
         };
-        let cover = [start - last, end - first];
-        let contain = [(start - first).min(end - last), (start - first).max(end - last)];
+        // How far everything is scrolled once an edge meets one of the box around it.
+        let meet = |edge: f64, side: f64| {
+            let at = edge - side;
+            at + stuck.iter().flatten().map(|stuck| stuck.delay(at)).sum::<f64>()
+        };
+        let cover = [meet(start, last), meet(end, first)];
+        let (starts, ends) = (meet(start, first), meet(end, last));
+        let contain = [starts.min(ends), starts.max(ends)];
         match name {
             RangeName::Cover => cover,
             RangeName::Contain => contain,
             RangeName::Entry => [cover[0], contain[0]],
             RangeName::Exit => [contain[1], cover[1]],
-            RangeName::EntryCrossing => [start - last, end - last],
-            RangeName::ExitCrossing => [start - first, end - first],
+            RangeName::EntryCrossing => [cover[0], ends],
+            RangeName::ExitCrossing => [starts, cover[1]],
             RangeName::Scroll => self.limits,
         }
     }
@@ -190,7 +228,7 @@ mod tests {
 
     fn view(at: f64, edges: [f64; 2]) -> Rc<Line> {
         let line = Line::missing();
-        let subject = Some(Subject { edges, port: [0.0, 200.0] });
+        let subject = Some(Subject { edges, port: [0.0, 200.0], stuck: [None; 2] });
         line.set_place(Some(Place { at, limits: [0.0, 1500.0], subject }), false);
         line
     }
@@ -218,6 +256,21 @@ mod tests {
         let at = |name, percent| (600.0 + line.percent_of(&point(name, percent)).unwrap() * 6.0).round();
         assert_eq!([at(Contain, 0.0), at(Contain, 100.0)], [800.0, 1000.0]);
         assert_eq!([at(EntryCrossing, 0.0), at(EntryCrossing, 100.0)], [600.0, 1000.0]);
+    }
+
+    #[test]
+    fn sticky_boxes_change_when_edges_meet() {
+        // 50 pixels that stick to both sides of a box of 500, and have 200
+        // pixels to go up and 250 to go down.
+        let stuck = Stuck { until: 250.0, above: 200.0, from: 700.0, below: 250.0 };
+        let subject = Subject { edges: [700.0, 750.0], port: [0.0, 500.0], stuck: [Some(stuck), None] };
+        let place = Place { at: 0.0, limits: [0.0, 1000.0], subject: Some(subject) };
+        assert_eq!(place.part(RangeName::Cover), [0.0, 1000.0]);
+        assert_eq!(place.part(RangeName::Contain), [50.0, 950.0]);
+        assert_eq!(place.part(RangeName::Entry), [0.0, 50.0]);
+        assert_eq!(place.part(RangeName::ExitCrossing), [950.0, 1000.0]);
+        // Nothing sticks in between.
+        assert_eq!(stuck.delay(400.0), 0.0);
     }
 
     #[test]

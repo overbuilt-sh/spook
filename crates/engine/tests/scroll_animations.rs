@@ -37,6 +37,31 @@ fn check(html: &str, script: &str, expected: &str) {
 }
 
 #[test]
+fn what_sticks_is_in_view_for_longer() {
+    check(
+        "<style>
+            #hold { height: 400px } #t { position: sticky; top: 0; bottom: 0 }
+            #line { animation: move linear both; animation-timeline: --it }
+            body { timeline-scope: --it } #t { view-timeline: --it }
+        </style>
+        <div id=line></div>
+        <div id=box><div id=before></div><div id=hold><div style='height: 100px'></div><div id=t></div></div>
+        <div id=before></div></div>",
+        "const seen = [];
+        // It is 300 pixels down and can go up by 100, so that it comes at 100. It
+        // can go down by 250 and is 50 high, so that it is gone at 600.
+        for (const top of [100, 350, 600]) {
+            box.scrollTop = top;
+            await next();
+            seen.push(moved(line));
+        }
+        const { startOffset, endOffset } = line.getAnimations()[0].timeline;
+        return [...seen, startOffset, endOffset];",
+        "0px,50px,100px,100px,600px",
+    );
+}
+
+#[test]
 fn styles_follow_the_box_around_them() {
     check(
         &format!(
