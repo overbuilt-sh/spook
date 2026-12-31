@@ -5,12 +5,14 @@
 //! changed that, the engine applies it instead of what was loaded.
 
 mod adopted;
+mod feature_values;
 mod lists;
 mod rule;
 mod shared;
 mod sheet;
 
 pub use adopted::{adopted, set_adopted};
+pub use feature_values::{FONT_FEATURE_VALUES_MAP, FONT_FEATURE_VALUES_RULE};
 pub use lists::{Items, MEDIA_LIST, RULE_LIST, SHEET_LIST, sheet_list};
 pub use rule::*;
 pub use shared::ScriptSheet;

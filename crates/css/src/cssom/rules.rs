@@ -1,7 +1,10 @@
 //! The rules of a style sheet as scripts see them:
 //! <https://drafts.csswg.org/cssom/#css-rules>
 
-use super::{DeclarationText, checked, declarations_in, media_text, write_ident, write_string, write_tokens};
+use super::{
+    DeclarationText, checked, declarations_in, family, list, media_text, write_ident, write_string,
+    write_tokens,
+};
 use crate::selectors::{
     SelectorList, parse_nested_selectors, parse_scoped_selectors, parse_selectors, uses_has,
 };
@@ -9,9 +12,10 @@ use crate::syntax::{
     ContainerQueries, Cursor, Token, scope_parts, scope_selectors, tokenize, tokenize_with_starts,
 };
 use crate::values::container::is_container_name;
+use crate::values::font::{self, FontFeatureValues, NamedValues, font_feature_values};
 use crate::values::page::{MarginBox, PageSelector, page_orientation, page_selectors, page_size};
-use crate::values::position_try;
 use crate::values::registered::{PropertyRule, short_property};
+use crate::values::{FontFamily, position_try};
 use std::fmt::Write;
 use std::rc::Rc;
 
@@ -33,6 +37,9 @@ pub enum RuleKind {
     FontFace,
     CounterStyle,
     FontPaletteValues,
+    FontFeatureValues,
+    /// What the names of one kind of features stand for, in the rule above.
+    FeatureValues,
     /// `@property`
     Property,
     PositionTry,
@@ -238,6 +245,7 @@ fn read_rule(cursor: &mut Cursor, around: &Around) -> Option<RuleText> {
             "font-face"
             | "counter-style"
             | "font-palette-values"
+            | "font-feature-values"
             | "page"
             | "property"
             | "position-try"
@@ -251,6 +259,9 @@ fn read_rule(cursor: &mut Cursor, around: &Around) -> Option<RuleText> {
             "counter-style" => (RuleKind::CounterStyle, text),
             "page" => (RuleKind::Page, write_page_selectors(prelude)?),
             "font-palette-values" => (RuleKind::FontPaletteValues, text),
+            "font-feature-values" => {
+                return Some(feature_values_rule(font_feature_values(prelude, block)?));
+            }
             "property" => {
                 return Some(property_rule(PropertyRule::parse(prelude, block)?));
             }
@@ -325,6 +336,30 @@ fn property_rule(PropertyRule { registration, syntax }: PropertyRule) -> RuleTex
             .collect(),
         ..rule(RuleKind::Property, registration.name.to_string())
     }
+}
+
+fn feature_values_rule(values: FontFeatureValues) -> RuleText {
+    let declaration = |(name, values): &NamedValues| DeclarationText {
+        name: name.to_string(),
+        value: values.iter().map(u32::to_string).collect::<Vec<_>>().join(" "),
+        important: false,
+    };
+    let blocks = values.blocks.iter().map(|(kind, values)| RuleText {
+        declarations: values.iter().map(declaration).collect(),
+        ..rule(RuleKind::FeatureValues, kind.word().to_owned())
+    });
+    let rules = blocks.collect();
+    RuleText { rules, ..rule(RuleKind::FontFeatureValues, write_families(&values.families)) }
+}
+
+fn write_families(names: &[String]) -> String {
+    list(names, |name| family(&FontFamily::Named(name.clone())))
+}
+
+/// The fonts of a `@font-feature-values` rule as they are written, if they are
+/// valid.
+pub fn feature_families_text(text: &str) -> Option<String> {
+    font::families(Cursor::new(&tokenize(text))).map(|names| write_families(&names))
 }
 
 /// The queries of an `@container`.
@@ -783,7 +818,16 @@ pub fn write_rule(
     declarations: &[DeclarationText],
     rules: &[String],
 ) -> String {
-    let declarations = write_declarations(declarations);
+    let declarations = match kind {
+        RuleKind::FeatureValues => {
+            let escaped = declarations.iter().map(|declaration| DeclarationText {
+                name: write_tokens(&[Token::Ident(declaration.name.clone())]),
+                ..declaration.clone()
+            });
+            write_declarations(&escaped.collect::<Vec<_>>())
+        }
+        _ => write_declarations(declarations),
+    };
     let name = match kind {
         RuleKind::Import => return format!("@import {prelude};"),
         RuleKind::LayerStatement => return format!("@layer {prelude};"),
@@ -798,11 +842,12 @@ pub fn write_rule(
         RuleKind::FontFace => "@font-face",
         RuleKind::CounterStyle => "@counter-style",
         RuleKind::FontPaletteValues => "@font-palette-values",
+        RuleKind::FontFeatureValues => "@font-feature-values",
         RuleKind::Property => "@property",
         RuleKind::PositionTry => "@position-try",
         RuleKind::Keyframes => "@keyframes",
         RuleKind::Page => "@page",
-        RuleKind::Margin => "@",
+        RuleKind::Margin | RuleKind::FeatureValues => "@",
     };
     let mut out = name.to_owned();
     if !prelude.is_empty() {
@@ -815,7 +860,7 @@ pub fn write_rule(
             _ => out.push_str(prelude),
         }
     }
-    if kind == RuleKind::Page {
+    if matches!(kind, RuleKind::Page | RuleKind::FontFeatureValues) {
         let own = (!declarations.is_empty()).then_some(&declarations);
         let parts: Vec<&str> = own.into_iter().chain(rules).map(String::as_str).collect();
         _ = write!(out, " {{ {}{}}}", parts.join(" "), if parts.is_empty() { "" } else { " " });
@@ -863,6 +908,20 @@ mod tests {
         for selector in ["a:not(#\\#)", "#\\31 x", ".b\\:c", "#plain"] {
             assert_eq!(selector_text(selector, None).as_deref(), Some(selector));
         }
+    }
+
+    #[test]
+    fn values_of_features() {
+        for (css, text) in [
+            (
+                "@font-feature-values Own Font,'b'{@styleset{a:1  2;\\:c:3;a:4}x;@swash{b:5}@styleset{B:6}}",
+                "@font-feature-values \"Own Font\", b { @styleset { a: 4; \\:c: 3; B: 6; } @swash { b: 5; } }",
+            ),
+            ("@font-feature-values a{@swash{b:1 2}}", "@font-feature-values a { }"),
+        ] {
+            assert_eq!(write(&rule_text(css).unwrap()), text);
+        }
+        assert!(rule_text("@font-feature-values serif{}").is_none());
     }
 
     #[test]

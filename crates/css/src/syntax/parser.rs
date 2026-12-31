@@ -9,7 +9,7 @@ use crate::selectors::{
     uses_has,
 };
 use crate::values::counter_style::{CounterStyle, counter_style};
-use crate::values::font::{self, FontFace, FontPalette};
+use crate::values::font::{self, FontFace, FontFeatureValues, FontPalette};
 use crate::values::motion::{MotionPart, MotionValues};
 use crate::values::page::{MarginBox, PageSelector, PageSize, page_orientation, page_selectors, page_size};
 use crate::values::position_try;
@@ -47,6 +47,7 @@ pub struct Stylesheet {
     pub(crate) counter_styles: Vec<CounterStyleRule>,
     pub(crate) font_faces: Vec<FontFaceRule>,
     pub(crate) font_palettes: Vec<FontPaletteRule>,
+    pub(crate) font_feature_values: Vec<FontFeatureValuesRule>,
     pub(crate) pages: Vec<PageRule>,
     pub(crate) keyframes: Vec<KeyframesRule>,
     pub(crate) position_tries: Vec<PositionTryRule>,
@@ -115,6 +116,14 @@ pub(crate) struct FontPaletteRule {
     pub layer: Option<usize>,
     pub media: Vec<Rc<MediaQueryList>>,
     pub palette: Rc<FontPalette>,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct FontFeatureValuesRule {
+    /// Index into [`Stylesheet::layers`].
+    pub layer: Option<usize>,
+    pub media: Vec<Rc<MediaQueryList>>,
+    pub values: Rc<FontFeatureValues>,
 }
 
 #[derive(Clone, Debug)]
@@ -332,6 +341,7 @@ fn parse_rules(mut cursor: Cursor, around: &Surroundings, sheet: &mut Stylesheet
                 match name.as_str() {
                     "counter-style"
                     | "font-palette-values"
+                    | "font-feature-values"
                     | "font-face"
                     | "page"
                     | "position-try"
@@ -383,6 +393,13 @@ fn parse_rules(mut cursor: Cursor, around: &Surroundings, sheet: &mut Stylesheet
                         if let Some(palette) = font::font_palette(prelude, block) {
                             let (media, palette) = (inner.media, palette.into());
                             sheet.font_palettes.push(FontPaletteRule { layer, media, palette });
+                        }
+                        continue;
+                    }
+                    "font-feature-values" => {
+                        if let Some(values) = font::font_feature_values(prelude, block) {
+                            let (media, values) = (inner.media, values.into());
+                            sheet.font_feature_values.push(FontFeatureValuesRule { layer, media, values });
                         }
                         continue;
                     }
@@ -618,10 +635,11 @@ pub fn supports(condition: &str) -> bool {
 }
 
 /// The rules that do something here.
-const AT_RULES: [&str; 16] = [
+const AT_RULES: [&str; 17] = [
     "container",
     "counter-style",
     "font-face",
+    "font-feature-values",
     "font-palette-values",
     "import",
     "keyframes",

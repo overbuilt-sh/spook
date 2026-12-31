@@ -24,11 +24,12 @@ use crate::selectors::{
     matches_states,
 };
 use crate::syntax::{
-    ContainerQueries, CounterStyleRule, FontFaceRule, FontPaletteRule, KeyframesRule, MediaQueryList,
-    PageRule, PositionTryRule, PropertyRule, Stylesheet, parse_declarations, parse_stylesheet,
+    ContainerQueries, CounterStyleRule, FontFaceRule, FontFeatureValuesRule, FontPaletteRule, KeyframesRule,
+    MediaQueryList, PageRule, PositionTryRule, PropertyRule, Stylesheet, parse_declarations,
+    parse_stylesheet,
 };
 use crate::values::anchor::{AnchorPart, Depths};
-use crate::values::font::{FontFace, FontPalette};
+use crate::values::font::{FontFace, FontFeatureValues, FontPalette};
 use crate::values::position_try::Try;
 use crate::values::registered::Registration;
 use crate::values::{Color, Declaration, Language, Longhand, UserSelect, Value};
@@ -209,6 +210,7 @@ pub struct StyleEngine {
     counter_styles: Vec<CounterStyleRule>,
     font_faces: Vec<FontFaceRule>,
     font_palettes: Vec<FontPaletteRule>,
+    font_feature_values: Vec<FontFeatureValuesRule>,
     /// What style sheets say about custom properties, the strongest last.
     properties: Vec<PropertyRule>,
     /// What scripts said about others, which is stronger.
@@ -381,6 +383,7 @@ impl StyleEngine {
             counter_styles: Vec::new(),
             font_faces: Vec::new(),
             font_palettes: Vec::new(),
+            font_feature_values: Vec::new(),
             properties: Vec::new(),
             registrations: Vec::new(),
             outermost: RefCell::default(),
@@ -577,6 +580,13 @@ impl StyleEngine {
     pub fn font_palettes(&self, viewport: Viewport) -> impl Iterator<Item = &Rc<FontPalette>> {
         let applies = move |rule: &&FontPaletteRule| rule.media.iter().all(|media| media.matches(viewport));
         self.font_palettes.iter().filter(applies).map(|rule| &rule.palette)
+    }
+
+    /// What the names of features stand for, in the order of the rules.
+    pub fn font_feature_values(&self, viewport: Viewport) -> impl Iterator<Item = &Rc<FontFeatureValues>> {
+        let applies =
+            move |rule: &&FontFeatureValuesRule| rule.media.iter().all(|media| media.matches(viewport));
+        self.font_feature_values.iter().filter(applies).map(|rule| &rule.values)
     }
 
     /// Computes the style of every element below `root`, which is a document.

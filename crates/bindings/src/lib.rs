@@ -442,6 +442,8 @@ const MAIN: &[&Interface] = &[
     &cssom::sheets::MARGIN_RULE,
     &cssom::sheets::COUNTER_STYLE_RULE,
     &cssom::sheets::FONT_PALETTE_RULE,
+    &cssom::sheets::FONT_FEATURE_VALUES_RULE,
+    &cssom::sheets::FONT_FEATURE_VALUES_MAP,
     &cssom::sheets::PROPERTY_RULE,
     &cssom::sheets::POSITION_TRY_RULE,
     &cssom::sheets::KEYFRAME_RULE,

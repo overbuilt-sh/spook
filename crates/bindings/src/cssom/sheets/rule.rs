@@ -40,6 +40,9 @@ pub fn interface_name(kind: RuleKind) -> &'static str {
         RuleKind::FontFace => "CSSFontFaceRule",
         RuleKind::CounterStyle => "CSSCounterStyleRule",
         RuleKind::FontPaletteValues => "CSSFontPaletteValuesRule",
+        RuleKind::FontFeatureValues => "CSSFontFeatureValuesRule",
+        // Scripts get no object for it.
+        RuleKind::FeatureValues => "CSSRule",
         RuleKind::Property => "CSSPropertyRule",
         RuleKind::PositionTry => "CSSPositionTryRule",
         RuleKind::Keyframes => "CSSKeyframesRule",
@@ -62,6 +65,7 @@ fn type_number(kind: RuleKind) -> i32 {
         RuleKind::Margin => 9,
         RuleKind::CounterStyle => 11,
         RuleKind::Supports => 12,
+        RuleKind::FontFeatureValues => 14,
         _ => 0,
     }
 }
@@ -93,13 +97,13 @@ impl RuleObject {
     }
 }
 
-fn prelude(cx: &mut Cx) -> JsResult {
+pub(super) fn prelude(cx: &mut Cx) -> JsResult {
     let state = cx.state::<RuleObject>()?;
     let text = state.rule.prelude.borrow().clone();
     cx.new_string(&text)
 }
 
-fn set_prelude(cx: &mut Cx, text: String) -> JsResult {
+pub(super) fn set_prelude(cx: &mut Cx, text: String) -> JsResult {
     let state = cx.state::<RuleObject>()?;
     *state.rule.prelude.borrow_mut() = text;
     state.changed(cx);

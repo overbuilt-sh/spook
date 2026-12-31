@@ -207,6 +207,7 @@ impl StyleEngine {
         self.counter_styles = layered(sheets(), |sheet| &sheet.counter_styles, |rule| rule.layer);
         self.font_faces = layered(sheets(), |sheet| &sheet.font_faces, |rule| rule.layer);
         self.font_palettes = layered(sheets(), |sheet| &sheet.font_palettes, |rule| rule.layer);
+        self.font_feature_values = layered(sheets(), |sheet| &sheet.font_feature_values, |rule| rule.layer);
         let tries = layered(sheets(), |sheet| &sheet.position_tries, |rule| rule.layer);
         let mut tries: Vec<_> = tries.into_iter().map(|rule| (None, rule)).collect();
         // Shadow trees have no pages.

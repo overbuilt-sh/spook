@@ -1864,6 +1864,9 @@ impl ComputedStyle {
                     own.features[group as usize].clone_from(features);
                 });
             }
+            (Longhand::FontFeatures(_), Value::FontAlternates(alternates)) => {
+                font::change(&mut self.font_options, |own| own.alternates.clone_from(alternates));
+            }
             (Longhand::FontVariations, Value::FontSettings(variations)) => {
                 font::change(&mut self.font_options, |own| own.variations.clone_from(variations));
             }
@@ -2548,6 +2551,7 @@ impl ComputedStyle {
             | Longhand::FontSynthesis(_) => {
                 let from = from.font_options.as_deref().cloned().unwrap_or_default();
                 font::change(&mut self.font_options, |own| match property {
+                    Longhand::FontFeatures(FeatureGroup::Alternates) => own.alternates = from.alternates,
                     Longhand::FontFeatures(group) => {
                         own.features[group as usize].clone_from(&from.features[group as usize]);
                     }

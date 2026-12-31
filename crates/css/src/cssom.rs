@@ -18,9 +18,9 @@ mod transforms;
 pub use motion::easing as easing_text;
 pub use parts::{find_sided, join_sides, part_names, remove_declaration, side_names};
 pub use rules::{
-    ImportText, PAGED, RuleKind, RuleText, SCOPED, container_text, import_text, inner_rule_text,
-    keyframe_selector_text, page_selector_text, rule_text, rule_texts, scope_text, selector_text, unquoted,
-    write_declarations, write_rule,
+    ImportText, PAGED, RuleKind, RuleText, SCOPED, container_text, feature_families_text, import_text,
+    inner_rule_text, keyframe_selector_text, page_selector_text, rule_text, rule_texts, scope_text,
+    selector_text, unquoted, write_declarations, write_rule,
 };
 pub(crate) use sums::simplify as simplify_sums;
 pub(crate) use transforms::functions as transform_functions;
@@ -34,8 +34,7 @@ use crate::values::columns::{BREAKS, Break, ColumnFill, ColumnStyle, ColumnWrap}
 use crate::values::container::ContainerType;
 use crate::values::decoration::{LineStyle, Thickness};
 use crate::values::emphasis::{self, Style as EmphasisStyle};
-use crate::values::font::FeatureGroup;
-use crate::values::font::Smoothing;
+use crate::values::font::{Alternate, FeatureGroup, Smoothing};
 use crate::values::grid::GridLine;
 use crate::values::image::{Image, ImageSet, ObjectFit};
 use crate::values::inline::write as inline;
@@ -1756,7 +1755,20 @@ impl ComputedStyle {
     }
 
     fn features_text(&self, group: FeatureGroup) -> String {
-        let features = self.font_options.as_ref().map(|options| options.features[group as usize].as_slice());
+        let options = self.font_options.as_ref();
+        if let Some(options) =
+            options.filter(|options| group == FeatureGroup::Alternates && !options.alternates.is_empty())
+        {
+            let one = |asked: &Alternate| match asked.names.as_slice() {
+                [] => asked.kind.word().to_owned(),
+                names => {
+                    let ident = |name: &Rc<str>| write_tokens(&[Token::Ident(name.to_string())]);
+                    format!("{}({})", asked.kind.word(), list(names, ident))
+                }
+            };
+            return options.alternates.iter().map(one).collect::<Vec<_>>().join(" ");
+        }
+        let features = options.map(|options| options.features[group as usize].as_slice());
         crate::values::font::features_text(group, features.unwrap_or_default())
     }
 

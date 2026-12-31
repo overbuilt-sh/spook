@@ -1471,6 +1471,44 @@ fn fonts_that_come_and_go_change_what_uses_them() {
 }
 
 #[test]
+fn names_of_features_can_be_changed() {
+    let mut page = Page::new(400.0, 200.0);
+    page.load_html(
+        "<style id=s>@font-feature-values Own { @styleset { a: 1 2; b\\ c: 3 } }</style><p id=p>",
+        None,
+    );
+    let mut is = |script: &str, wanted: &str| {
+        assert_eq!(page.evaluate(script).as_deref(), Ok(wanted), "{script}");
+    };
+    is("r = s.sheet.cssRules[0]; r.constructor.name + r.type", "CSSFontFeatureValuesRule14");
+    is("JSON.stringify([...r.styleset])", r#"[["a",[1,2]],["b c",[3]]]"#);
+    is("(r.styleset === r.styleset) + ' ' + r.swash.size + ' ' + r.swash.get('a')", "true 0 undefined");
+    is(
+        "r.swash.set('k', 1.7).set('l', [4]); r.styleset.delete('a'); r.fontFamily = 'serif'; r.cssText",
+        "@font-feature-values Own { @styleset { b\\ c: 3; } @swash { k: 1; l: 4; } }",
+    );
+    is(
+        "r.styleset.clear(); r.fontFamily = 'New One'; r.cssText",
+        "@font-feature-values \"New One\" { @swash { k: 1; l: 4; } }",
+    );
+    for (value, wanted) in [
+        ("swash( a ) historical-forms stylistic(B)", "stylistic(B) historical-forms swash(a)"),
+        ("styleset(a,b)", "styleset(a, b)"),
+        ("normal", "normal"),
+        ("styleset(a) styleset(b)", ""),
+        ("stylistic(a, b)", ""),
+        ("swash()", ""),
+        ("annotation(inherit)", ""),
+    ] {
+        for name in ["fontVariantAlternates", "fontVariant"] {
+            is(&format!("p.style.cssText = ''; p.style.{name} = '{value}'; p.style.{name}"), wanted);
+            let computed = if wanted.is_empty() { "normal" } else { wanted };
+            is(&format!("getComputedStyle(p).{name}"), computed);
+        }
+    }
+}
+
+#[test]
 fn shadows_have_one_color() {
     // Only where a font for emoji is installed is there anything to see.
     let mut page = Page::new(200.0, 100.0);

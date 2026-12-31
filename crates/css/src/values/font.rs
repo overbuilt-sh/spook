@@ -1,8 +1,14 @@
 //! Fonts from the web and the features of fonts:
 //! <https://drafts.csswg.org/css-fonts/>
 //!
-//! Known gaps: `font-variant-alternates` with names, `font-size-adjust`,
-//! `palette-mix()` and `font-language-override`.
+//! Known gaps: `font-size-adjust`, `palette-mix()` and `font-language-override`.
+
+mod alternates;
+
+pub(crate) use alternates::families;
+pub use alternates::{
+    Alternate, AlternateKind, FontFeatureValues, NamedValues, alternate_features, font_feature_values,
+};
 
 use super::property::{keyword, number};
 use super::{Color, FontStyle};
@@ -79,6 +85,8 @@ pub enum Palette {
 pub struct FontOptions {
     /// By [`FeatureGroup`].
     pub features: [Vec<Setting<u32>>; 8],
+    /// Those of [`FeatureGroup::Alternates`] depend on the font.
+    pub alternates: Vec<Alternate>,
     /// Axes of variable fonts, with the bits of an `f32`.
     pub variations: Vec<Setting<u32>>,
     /// Which kinds of [`Synthesis`] are off.
@@ -115,7 +123,8 @@ const WORDS: [&[Words]; 8] = [
         ("unicase", &[(*b"unic", 1)]),
         ("titling-caps", &[(*b"titl", 1)]),
     ]],
-    &[&[("historical-forms", &[(*b"hist", 1)])]],
+    // Those are more than words.
+    &[],
     &[
         &[("lining-nums", &[(*b"lnum", 1)]), ("oldstyle-nums", &[(*b"onum", 1)])],
         &[("proportional-nums", &[(*b"pnum", 1)]), ("tabular-nums", &[(*b"tnum", 1)])],
@@ -144,11 +153,17 @@ const WORDS: [&[Words]; 8] = [
 struct Variants {
     found: Vec<(FeatureGroup, usize)>,
     features: [Vec<Setting<u32>>; 8],
+    alternates: Vec<Alternate>,
 }
 
 impl Variants {
     fn eat(&mut self, cursor: &mut Cursor, groups: &[FeatureGroup]) -> Option<()> {
         for group in groups {
+            if *group == FeatureGroup::Alternates
+                && let Some(found) = alternates::alternate(cursor)
+            {
+                return alternates::add(&mut self.alternates, found);
+            }
             for (index, choices) in WORDS[*group as usize].iter().enumerate() {
                 if let Some(features) = keyword(cursor, choices) {
                     let is_new = !self.found.contains(&(*group, index));
@@ -208,21 +223,36 @@ pub fn features(cursor: &mut Cursor, group: FeatureGroup) -> Option<Vec<Setting<
     }
 }
 
-/// The whole `font-variant` shorthand, by [`FeatureGroup`].
-pub fn variant(cursor: &mut Cursor) -> Option<[Vec<Setting<u32>>; 8]> {
+/// `font-variant-alternates`.
+pub fn alternates(cursor: &mut Cursor) -> Option<Vec<Alternate>> {
+    if keyword(cursor, &[("normal", ())]).is_some() {
+        return Some(Vec::new());
+    }
+    let mut variants = Variants::default();
+    loop {
+        variants.eat(cursor, &[FeatureGroup::Alternates])?;
+        cursor.skip_whitespace();
+        if cursor.is_empty() {
+            return Some(variants.alternates);
+        }
+    }
+}
+
+/// The whole `font-variant` shorthand, by [`FeatureGroup`], and its alternates.
+pub fn variant(cursor: &mut Cursor) -> Option<([Vec<Setting<u32>>; 8], Vec<Alternate>)> {
     let mut variants = Variants::default();
     if keyword(cursor, &[("normal", ())]).is_some() {
-        return Some(variants.features);
+        return Some((variants.features, variants.alternates));
     }
     if keyword(cursor, &[("none", ())]).is_some() {
         variants.features[FeatureGroup::Ligatures as usize] = NO_LIGATURES.to_vec();
-        return Some(variants.features);
+        return Some((variants.features, variants.alternates));
     }
     loop {
         variants.eat(cursor, &FeatureGroup::VARIANTS)?;
         cursor.skip_whitespace();
         if cursor.is_empty() {
-            return Some(variants.features);
+            return Some((variants.features, variants.alternates));
         }
     }
 }

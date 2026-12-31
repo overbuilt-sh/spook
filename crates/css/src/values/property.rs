@@ -16,7 +16,7 @@ use super::counter_style;
 use super::decoration::{self, LineStyle, Lines, UnderlinePosition};
 use super::emphasis;
 use super::filter::{self, BlendMode, Filter};
-use super::font::{self, FeatureGroup, Palette, Setting, Smoothing, Synthesis};
+use super::font::{self, Alternate, FeatureGroup, Palette, Setting, Smoothing, Synthesis};
 use super::grid::{self, Areas, GridLine, Template, Track};
 use super::image::{self, Image, ObjectFit};
 use super::inline::{self, Baseline, BaselineSource, Shift, TextEdge};
@@ -320,6 +320,7 @@ pub enum Value {
     FontWeight(u16),
     FontStretch(u16),
     FontSettings(Vec<Setting<u32>>),
+    FontAlternates(Vec<Alternate>),
     FontPalette(Palette),
     FontLanguage(Option<[u8; 4]>),
     FontSmoothing(Smoothing),
@@ -1274,6 +1275,9 @@ pub(super) fn single(mut cursor: Cursor, property: Longhand) -> Option<Value> {
         Longhand::RuleInset(_) => columns::gaps::inset(&mut cursor)?,
         Longhand::Display => display(cursor)?,
         Longhand::FontFamily => return font_family(cursor),
+        Longhand::FontFeatures(FeatureGroup::Alternates) => {
+            Value::FontAlternates(font::alternates(&mut cursor)?)
+        }
         Longhand::FontFeatures(group) => font::features(&mut cursor, group).map(Value::FontSettings)?,
         Longhand::FontLanguage => Value::FontLanguage(font::language_override(&mut cursor)?),
         Longhand::FontPalette => Value::FontPalette(font::palette(&mut cursor)?),
@@ -2693,8 +2697,11 @@ fn font_synthesis(mut cursor: Cursor) -> Parsed {
 }
 
 fn font_variant(mut cursor: Cursor) -> Parsed {
-    let mut features = font::variant(&mut cursor).filter(|_| cursor.is_empty())?;
-    let value = |group: FeatureGroup| Value::FontSettings(std::mem::take(&mut features[group as usize]));
+    let (mut features, mut alternates) = font::variant(&mut cursor).filter(|_| cursor.is_empty())?;
+    let value = |group: FeatureGroup| match group {
+        FeatureGroup::Alternates => Value::FontAlternates(std::mem::take(&mut alternates)),
+        group => Value::FontSettings(std::mem::take(&mut features[group as usize])),
+    };
     Some(
         FeatureGroup::VARIANTS
             .into_iter()
