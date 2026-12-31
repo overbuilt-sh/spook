@@ -416,11 +416,11 @@ impl Pool {
             if let Ok((_, true)) = opened {
                 pool.lock().offers.is_broken(&key);
             }
-            pool.opened(&key, opened.map(|(opened, _)| opened), can_share);
+            pool.opened(&key, opened.map(|(opened, _)| opened));
         });
     }
 
-    fn opened(self: &Arc<Self>, key: &Key, opened: Result<Opened, Error>, can_share: bool) {
+    fn opened(self: &Arc<Self>, key: &Key, opened: Result<Opened, Error>) {
         let mut state = self.lock();
         let Some(server) = state.servers.get_mut(key) else { return };
         server.connecting -= 1;
