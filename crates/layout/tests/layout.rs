@@ -133,6 +133,25 @@ fn sibling_margins_collapse() {
 }
 
 #[test]
+fn empty_boxes_below_floats_keep_their_margins_in_the_parent() {
+    let place = |css: &str, after: &str| {
+        let css = format!(".f{{float:left;width:9px;height:40px}} .c{{clear:left;{css}}}");
+        let html = format!("<div id=t><div class=f></div><div class=c id=c></div>{after}</div><p id=u>a");
+        ["c", "t", "u"].map(|id| boxes(&css, &html, id)[0]).map(|[_, y, _, height]| [y, height])
+    };
+    // The margins of what follows collapse with its own, but not with those
+    // of the parent.
+    let empty = "<div style='margin-top:60px'></div>";
+    assert_eq!(place("", empty), [[40.0, 0.0], [0.0, 100.0], [100.0, 20.0]]);
+    // Its own margin starts above it, so that only what is more shows.
+    assert_eq!(place("margin:10px 0 30px", ""), [[40.0, 0.0], [0.0, 60.0], [60.0, 20.0]]);
+    assert_eq!(place("margin:20px 0", "")[1], [0.0, 40.0]);
+    // With anything after it the parent ends there.
+    let solid = "<div style='margin:10px 0 5px;height:1px'></div>";
+    assert_eq!(place("margin:20px 0", solid)[1..], [[0.0, 41.0], [46.0, 20.0]]);
+}
+
+#[test]
 fn margins_collapse_through_parents_and_empty_boxes() {
     let html = "<div>a</div><div class=o><div class=e></div><div id=t>b</div></div><div id=u>c</div>";
     let css = ".o{margin:10px 0} .e{margin:15px 0} #t{margin:25px 0}";

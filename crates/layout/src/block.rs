@@ -1212,6 +1212,10 @@ impl Layout<'_> {
         let mut pending = MarginStrut::default();
         // Whether nothing so far separates `pending` from the parent's top.
         let mut at_top = open[0];
+        // Whether `pending` has the margins of an empty box that was moved below
+        // floats, which never leave the parent:
+        // <https://drafts.csswg.org/css2/box.html#collapsing-margins>
+        let mut is_cleared = false;
         // The last block that shows anything, if that matters.
         let last = flow.clamp.as_ref().and_then(|_| blocks.iter().rposition(|block| shows(block)));
         let after = flow.clamp.as_ref().is_some_and(|clamp| clamp.more);
@@ -1273,7 +1277,9 @@ impl Layout<'_> {
             pending = pending.join(margins.top);
             let mut top = if at_top { y } else { y + pending.resolve() };
             if let Some(end) = flow.end(style.clear, top) {
-                (top, y, pending, at_top) = (end, end, MarginStrut::default(), false);
+                // Its margin starts above it, and can grow with those that follow.
+                (top, y, pending) = (end, end - margins.top.resolve(), margins.top);
+                (at_top, is_cleared) = (false, true);
             }
             let across = flow.span.filter(|_| style.breaks.spans);
             if across.is_some() {
@@ -1314,7 +1320,7 @@ impl Layout<'_> {
             laid.fragment.rect.y = top;
             if across.is_some() {
                 // Its margins only collapse with those of others that go across.
-                at_top = false;
+                (at_top, is_cleared) = (false, false);
                 contents.first_baseline = contents.first_baseline.or(laid.first_baseline.map(|b| b + top));
                 contents.last_baseline = laid.last_baseline.map(|b| b + top).or(contents.last_baseline);
                 contents.outside_tables = None;
@@ -1325,7 +1331,7 @@ impl Layout<'_> {
                 pending = pending.join(margins.bottom);
                 flow.empty(if at_top { y } else { y + pending.resolve() });
             } else {
-                at_top = false;
+                (at_top, is_cleared) = (false, false);
                 let scrolls = self.scrolls_down(block);
                 let clamped = |at: f32| clamp_baseline(at, laid.fragment.rect.height, scrolls) + top;
                 contents.first_baseline = contents.first_baseline.or(laid.first_baseline.map(clamped));
@@ -1346,8 +1352,8 @@ impl Layout<'_> {
         match outer_bottom {
             // Everything was empty: the margins all pass through the parent.
             _ if at_top => {}
-            Some(bottom) => *bottom = bottom.join(pending),
-            None => y += pending.resolve(),
+            Some(bottom) if !is_cleared => *bottom = bottom.join(pending),
+            _ => y += pending.resolve(),
         }
         contents.height = y.max(0.0);
         if self.cutting.get() {
