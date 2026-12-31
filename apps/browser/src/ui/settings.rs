@@ -323,7 +323,8 @@ mod tests {
     #[test]
     fn the_whole_path_of_downloads_is_only_told() {
         let mut out = Html::default();
-        let settings = Settings { downloads: Some("/a/b".into()), ..Settings::default() };
+        let mut settings = Settings::default();
+        settings.downloads = Some("/a/b".into());
         let look = Look {
             settings: &settings,
             is_private: false,

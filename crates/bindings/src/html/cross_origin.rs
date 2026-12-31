@@ -3,7 +3,7 @@
 
 use super::messaging;
 use super::navigable::{self, Navigable};
-use super::tabs::{self, Errand, Spot};
+use super::tabs::{self, Errand, TabFrame};
 use crate::webidl::{Cx, Op, world_of};
 use spook_js::{Flags, HostClass, HostData, JsResult, ObjectId, PropertyKey, Tracer, Value, Vm};
 use std::cell::OnceCell;
@@ -124,7 +124,7 @@ impl WindowProxy {
         Ok(Some(match name {
             "window" | "self" | "frames" => proxy.into(),
             "parent" | "top" if let Some(spot) = &navigable.tab => {
-                let around = if name == "top" { Spot::page(spot.tab.clone()) } else { spot.parent() };
+                let around = if name == "top" { TabFrame::page(spot.tab.clone()) } else { spot.parent() };
                 match spot.is_gone() {
                     true => Value::Null,
                     false => tabs::navigable(cx.vm, &cx.world.clone(), &around).proxy.into(),
@@ -185,7 +185,7 @@ pub fn close(cx: &mut Cx) -> JsResult {
     let navigable = navigable_of(cx, cx.this);
     let tab = navigable.as_ref().and_then(|navigable| match &navigable.tab {
         None if Rc::ptr_eq(navigable, &cx.world.main()) => cx.world.embedder.own_tab(),
-        spot => spot.clone().filter(Spot::is_page).map(|spot| spot.tab),
+        spot => spot.clone().filter(TabFrame::is_page).map(|spot| spot.tab),
     });
     if let Some(tab) = tab.filter(|tab| tab.is_from_script()) {
         tab.send(Errand::Close);

@@ -8,7 +8,7 @@ use crate::html::geolocation::{NoPlace, Seeker};
 use crate::html::notifications::Notice;
 use crate::html::permission_status::{Permission, Permit, TellPermit};
 use crate::html::storage::{SessionAreas, StorageArea};
-use crate::html::tabs::{Spot, Tab};
+use crate::html::tabs::{Tab, TabFrame};
 use crate::post::Post;
 use crate::service_workers::ServiceWorkers;
 pub use crate::svg::Side;
@@ -303,7 +303,7 @@ pub enum Dialog {
 pub struct NewTab {
     pub tab: Arc<Tab>,
     /// The window that opened it, if the two may know of each other.
-    pub opener: Option<Spot>,
+    pub opener: Option<TabFrame>,
     pub is_in_front: bool,
     /// Whether the user did something that may have asked for this. Without, it
     /// should not open on its own, and the page is told that it did not.
@@ -670,7 +670,7 @@ pub trait Embedder {
     }
 
     /// The window that opened this page, and all tabs that this one opened.
-    fn known_tabs(&self) -> (Option<Spot>, Vec<Arc<Tab>>) {
+    fn known_tabs(&self) -> (Option<TabFrame>, Vec<Arc<Tab>>) {
         (None, Vec::new())
     }
 

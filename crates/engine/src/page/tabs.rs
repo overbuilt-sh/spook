@@ -3,7 +3,7 @@
 use super::asks::Asks;
 use super::{NavigationKind, Page};
 use crate::network::Signal;
-use spook_bindings::{Errand, NewTab, Post, Spot, Tab};
+use spook_bindings::{Errand, NewTab, Post, Tab, TabFrame};
 use spook_net::policies::isolation::{Opener, separates};
 use spook_net::policies::{Policies, Sandbox};
 use spook_net::{Origin, Url};
@@ -17,7 +17,7 @@ pub struct Tabs {
     /// Another one once the page does not want to be known to those that knew
     /// the one before.
     own: RefCell<Arc<Tab>>,
-    opener: RefCell<Option<Spot>>,
+    opener: RefCell<Option<TabFrame>>,
     /// The page that is shown, or at first the one that opened this.
     last: RefCell<Option<(Opener, Origin)>>,
     is_used: Cell<bool>,
@@ -41,7 +41,7 @@ impl Tabs {
         self.is_on.get().then(|| self.own.borrow().clone())
     }
 
-    pub fn known(&self) -> (Option<Spot>, Vec<Arc<Tab>>) {
+    pub fn known(&self) -> (Option<TabFrame>, Vec<Arc<Tab>>) {
         (self.opener.borrow().clone(), self.opened.borrow().clone())
     }
 

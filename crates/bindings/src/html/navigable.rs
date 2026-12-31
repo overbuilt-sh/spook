@@ -10,7 +10,7 @@ use super::overlays::fullscreen;
 use super::script::{AnyParser, ReadyState};
 use super::session::{self, Coming, Entries};
 use super::storage::SessionAreas;
-use super::tabs::{self, Errand, Spot, Tab};
+use super::tabs::{self, Errand, Tab, TabFrame};
 use super::{history, location, policy, reporting, reveal, script, trusted_types, user_activation};
 use crate::animations::transition as view_transition;
 use crate::dom::{events, mutation};
@@ -99,7 +99,7 @@ pub struct Navigable {
     /// that of their tab.
     areas: OnceCell<Rc<SessionAreas>>,
     /// What this stands for if that is in another tab. It has no window.
-    pub tab: Option<Spot>,
+    pub tab: Option<TabFrame>,
 }
 
 /// <https://drafts.csswg.org/cssom-view/#set-up-browsing-context-features>
@@ -177,7 +177,7 @@ impl Navigable {
     }
 
     /// See [`tabs::navigable`].
-    pub fn for_tab(vm: &mut Vm, spot: Spot) -> Rc<Self> {
+    pub fn for_tab(vm: &mut Vm, spot: TabFrame) -> Rc<Self> {
         Self::with(vm, None, None, None, String::new(), Some(spot))
     }
 
@@ -187,7 +187,7 @@ impl Navigable {
         parent: Option<Rc<Self>>,
         opener: Option<Rc<Self>>,
         name: String,
-        tab: Option<Spot>,
+        tab: Option<TabFrame>,
     ) -> Rc<Self> {
         let (proxy, place) = new_proxy(vm);
         let navigable = Rc::new(Self {
@@ -233,7 +233,7 @@ impl Navigable {
     }
 
     pub fn is_gone(&self) -> bool {
-        self.tab.as_ref().map_or(self.is_closed.get() || self.is_closing.get(), Spot::is_gone)
+        self.tab.as_ref().map_or(self.is_closed.get() || self.is_closing.get(), TabFrame::is_gone)
     }
 
     pub fn is_top(&self) -> bool {
@@ -1957,11 +1957,11 @@ pub fn choose(cx: &mut Cx, name: &str, has_opener: bool, url: Option<&Url>) -> O
         }
         let is_wanted = creator.user.is_active();
         let tab = Tab::from_script(name);
-        let asker = Spot::of(&cx.world, &own).filter(|_| has_opener);
+        let asker = TabFrame::of(&cx.world, &own).filter(|_| has_opener);
         let new = NewTab { tab: tab.clone(), opener: asker, is_in_front: true, is_wanted, url: url.cloned() };
         cx.world.embedder.open_tab(new);
         user_activation::use_up(&cx.world);
-        return is_wanted.then(|| (tabs::navigable(cx.vm, &cx.world.clone(), &Spot::page(tab)), true));
+        return is_wanted.then(|| (tabs::navigable(cx.vm, &cx.world.clone(), &TabFrame::page(tab)), true));
     }
     if !cx.world.embedder.opens_windows() {
         return Some((own.top(), false));
@@ -2008,7 +2008,7 @@ fn find_named(cx: &mut Cx, own: &Rc<Navigable>, name: &str) -> Option<Rc<Navigab
     let (opener, opened) = cx.world.embedder.known_tabs();
     let opener = opener.map(|spot| spot.tab);
     let tab = opened.into_iter().chain(opener).find(|tab| !tab.is_closed() && tab.name() == name)?;
-    Some(tabs::navigable(cx.vm, &cx.world.clone(), &Spot::page(tab)))
+    Some(tabs::navigable(cx.vm, &cx.world.clone(), &TabFrame::page(tab)))
 }
 
 /// Opens an address in a tab because the user asked for that, whatever the page
@@ -2020,7 +2020,7 @@ pub fn open_beside(cx: &mut Cx, url: Url, is_in_front: bool, policy: ReferrerPol
     let tab = Arc::new(Tab::default());
     let new = NewTab { tab: tab.clone(), opener: None, is_in_front, is_wanted: true, url: Some(url.clone()) };
     cx.world.embedder.open_tab(new);
-    let target = tabs::navigable(cx.vm, &cx.world.clone(), &Spot::page(tab));
+    let target = tabs::navigable(cx.vm, &cx.world.clone(), &TabFrame::page(tab));
     navigate_with(cx, &target, url, Trip { referrer_policy: policy, finds_text: true, ..Trip::default() });
     true
 }

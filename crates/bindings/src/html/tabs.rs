@@ -115,19 +115,19 @@ impl Tab {
 
 /// A window in a tab: that of its page, or of a frame in there.
 #[derive(Clone, Debug)]
-pub struct Spot {
+pub struct TabFrame {
     pub tab: Arc<Tab>,
     /// The frame and those around it, from the outside. Nothing for the page.
     frames: Arc<[u64]>,
 }
 
-impl PartialEq for Spot {
+impl PartialEq for TabFrame {
     fn eq(&self, other: &Self) -> bool {
         Arc::ptr_eq(&self.tab, &other.tab) && self.frames == other.frames
     }
 }
 
-impl Spot {
+impl TabFrame {
     pub fn page(tab: Arc<Tab>) -> Self {
         Self { tab, frames: Arc::default() }
     }
@@ -178,7 +178,7 @@ impl Spot {
 }
 
 /// What a script has for a window in another tab.
-pub fn navigable(vm: &mut Vm, world: &World, spot: &Spot) -> Rc<Navigable> {
+pub fn navigable(vm: &mut Vm, world: &World, spot: &TabFrame) -> Rc<Navigable> {
     let is_it = |n: &&Rc<Navigable>| n.tab.as_ref() == Some(spot);
     if let Some(known) = world.tabs.borrow().iter().find(is_it) {
         return known.clone();
@@ -190,10 +190,10 @@ pub fn navigable(vm: &mut Vm, world: &World, spot: &Spot) -> Rc<Navigable> {
 
 /// `postMessage` to a window in a tab. `target` is the origin that may get it,
 /// or `None` for any.
-pub fn post(cx: &Cx, spot: &Spot, from: &Window, message: Message, target: Option<url::Origin>) {
+pub fn post(cx: &Cx, spot: &TabFrame, from: &Window, message: Message, target: Option<url::Origin>) {
     let Some(post) = lock(&spot.tab.inside).post.clone() else { return };
     let (spot, origin) = (spot.clone(), from.origin.clone());
-    let source = Spot::of(&cx.world, &from.navigable);
+    let source = TabFrame::of(&cx.world, &from.navigable);
     post.send(move |world, _| {
         let window = spot.window(world);
         let Some(window) = window.filter(|w| target.is_none_or(|target| target == w.origin)) else { return };
