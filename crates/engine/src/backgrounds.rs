@@ -92,7 +92,7 @@ pub fn opacity(picture: &FlowPicture, pictures: Pictures, fonts: &Fonts) -> Opti
     let [width, height] = size.map(|side| side.ceil().max(1.0));
     let mut list = DisplayList::default();
     let area = Rect { x: 0.0, y: 0.0, width, height };
-    layer(&style.layer(0)?, &ComputedStyle::default(), *place, area, &shared, &mut list.items);
+    layer(&style.layer(0)?, &ComputedStyle::default(), [*place, area], None, &shared, &mut list.items);
     let bitmap = Rasterizer::new(fonts.glyphs()).picture(&list, width as u32, height as u32)?;
     let (width, _, pixels) = bitmap.pixels();
     let alphas = pixels.as_chunks::<4>().0.iter().map(|pixel| pixel[3]).collect();
