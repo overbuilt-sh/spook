@@ -458,6 +458,12 @@ impl World {
         workers.iter().find(|w| Arc::ptr_eq(&w.post, post)).map_or_else(Vec::new, |w| w.objects.clone())
     }
 
+    /// The window that started a worker, which others may have a part in too.
+    fn worker_window(&self, post: &Arc<Post>) -> Option<Rc<Window>> {
+        let workers = self.workers.borrow();
+        workers.iter().find(|w| Arc::ptr_eq(&w.post, post))?.windows.iter().find_map(Weak::upgrade)
+    }
+
     /// Stops a worker, unless it is over already, and returns its objects.
     fn end_worker(&self, post: &Arc<Post>) -> Vec<ObjectId> {
         let objects = self.worker_objects(post);

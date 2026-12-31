@@ -288,9 +288,9 @@ pub fn report_outside(world: &World, report: Report) {
     let post = world.post.clone();
     inside.parent.send(move |world, vm| {
         world.task(vm, |cx| {
+            let Some(window) = cx.world.worker_window(&post) else { return };
             for object in cx.world.worker_objects(&post) {
-                let realm = cx.vm.realm_of(object.into()).unwrap_or(0);
-                cx.in_realm(realm, |cx| error::report_from_worker(cx, object, &report));
+                cx.in_realm(window.realm, |cx| error::report_from_worker(cx, object, &report));
             }
         });
     });
