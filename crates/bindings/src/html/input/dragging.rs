@@ -362,7 +362,9 @@ pub fn start(cx: &mut Cx, mouse: Mouse) {
     } else if let Some(address) = address(cx, source) {
         drag.items.push(("text/uri-list".to_owned(), address));
     }
-    let Some(told) = tell(cx, &drag, source, "dragstart", mouse, "none", None) else { return };
+    // Pages keep where in the element that was, to put it down the same way.
+    let pressed = Mouse { modifiers: mouse.modifiers, ..drag.from };
+    let Some(told) = tell(cx, &drag, source, "dragstart", pressed, "none", None) else { return };
     if !told.goes_on {
         // The user can still select something else from there.
         return press_after_all(cx, &drag);
