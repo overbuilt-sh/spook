@@ -3844,3 +3844,20 @@ fn flex_shorthands_have_computed_values() {
     let read = "let s = getComputedStyle(a); `${s.flex}|${s.flexFlow}|${getComputedStyle(b).flexBasis}`";
     assert_eq!(page.evaluate(read).unwrap(), "2 0 0px|column wrap|content");
 }
+
+#[test]
+fn elements_and_their_internals_say_which_changes_are_relevant() {
+    let mut page = Page::new(200.0, 100.0);
+    page.load_html("<div id=d aria-relevant=text></div>", None);
+    page.wait();
+    let script = "customElements.define('x-y', class extends HTMLElement { own = this.attachInternals() });
+        const own = document.createElement('x-y').own;
+        const seen = [d.ariaRelevant, own.ariaRelevant];
+        d.ariaRelevant = 'removals';
+        own.ariaRelevant = 'all';
+        seen.push(d.getAttribute('aria-relevant'), own.ariaRelevant);
+        d.ariaRelevant = null;
+        seen.push(d.hasAttribute('aria-relevant'));
+        JSON.stringify(seen)";
+    assert_eq!(page.evaluate(script).unwrap(), r#"["text",null,"removals","all",false]"#);
+}
