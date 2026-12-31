@@ -368,10 +368,16 @@ fn send_here(
     }
 }
 
-/// A disabled control gets no clicks and hides them from what is around it.
+/// Whether pressing something does nothing, as it is in a disabled control. It
+/// still hears of that itself.
 fn is_blocked(cx: &Cx, node: NodeId) -> bool {
     let document = cx.world.document.borrow();
-    std::iter::once(node).chain(document.ancestors(node)).any(|n| document.is_disabled(n))
+    std::iter::once(node).chain(document.ancestors(node)).any(|n| document.blocks_clicks(n))
+}
+
+/// Whether something hears of clicks on it.
+fn hears_clicks(cx: &Cx, node: NodeId) -> bool {
+    !cx.world.document.borrow().blocks_clicks(node)
 }
 
 /// An element that is removed under the mouse leaves the mouse in what was
@@ -488,7 +494,6 @@ pub fn mouse_moved(vm: &mut Vm, world: &Rc<World>, mouse: Mouse) -> bool {
             let mut goes_on = !is_there || send(cx, target, "pointermove", mouse, &[]);
             if !cx.world.input.is_handled.get()
                 && let Some(target) = still(cx, target)
-                && !is_blocked(cx, target)
             {
                 goes_on &= send(cx, target, "mousemove", mouse, &[]);
             }
@@ -616,8 +621,9 @@ pub fn mouse_pressed(vm: &mut Vm, world: &Rc<World>, mouse: Mouse, offset: Optio
         let offset = offset.filter(|_| pressed == target);
         // Canceling `pointerdown` also keeps the mouse events away.
         let goes_on = !input.is_handled.get()
-            && !is_blocked(cx, target)
-            && send(cx, target, "mousedown", mouse, &[button[0], button[1], ("detail", count.into())]);
+            && hears_clicks(cx, target)
+            && send(cx, target, "mousedown", mouse, &[button[0], button[1], ("detail", count.into())])
+            && !is_blocked(cx, target);
         if goes_on && mouse.button == 0 && marker.is_none() {
             // Listeners may have selected something else.
             let is_held =
@@ -1132,8 +1138,9 @@ pub fn mouse_released(vm: &mut Vm, world: &Rc<World>, mouse: Mouse) -> bool {
             }
             if !input.is_handled.get()
                 && let Some(target) = still(cx, target)
-                && !is_blocked(cx, target)
+                && hears_clicks(cx, target)
                 && send(cx, target, "mouseup", mouse, &button)
+                && !is_blocked(cx, target)
                 && mouse.button == 0
                 && let Some(press) = press
             {
@@ -1163,7 +1170,7 @@ pub fn mouse_released(vm: &mut Vm, world: &Rc<World>, mouse: Mouse) -> bool {
             let around: Vec<NodeId> = document.flat_ancestors(b).collect();
             document.flat_ancestors(a).find(|n| around.contains(n) && document.element(*n).is_some())
         });
-        let clicked = clicked.filter(|n| !is_blocked(cx, *n));
+        let clicked = clicked.filter(|n| hears_clicks(cx, *n));
         if mouse.button == 0 {
             if let Some(clicked) = clicked {
                 let Modifiers { shift, control, meta, .. } = mouse.modifiers;
@@ -1173,7 +1180,9 @@ pub fn mouse_released(vm: &mut Vm, world: &Rc<World>, mouse: Mouse) -> bool {
                 let activation = marker.and_then(|((host, column), target)| {
                     Some((host, focus::markers::clicked_target(cx, host, target, column)?))
                 });
-                let toggles = pressed == Some(clicked) && is_on_default_summary(cx, clicked, mouse);
+                let toggles = pressed == Some(clicked)
+                    && !is_blocked(cx, clicked)
+                    && is_on_default_summary(cx, clicked, mouse);
                 let allowed = send_mouse(cx, clicked, "click", mouse, &button, marker.is_some());
                 input.beside.set(None);
                 if allowed && let Some((host, target)) = activation {

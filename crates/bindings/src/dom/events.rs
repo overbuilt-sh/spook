@@ -772,9 +772,15 @@ fn build_path(
     };
     let mut current = target_node;
     let target_root = cx.world.document.borrow().root_of(node);
+    let is_press = event.trusted.get()
+        && matches!(event.kind.borrow().as_str(), "mousedown" | "mouseup" | "click" | "dblclick");
     while let Some(parent) = event_parent(cx, node, event, target_root) {
         cx.hold(&[parent]);
         let parent_node = cx.node_of(parent);
+        // Neither disabled controls nor what is around them hear of presses.
+        if is_press && parent_node.is_some_and(|parent| cx.world.document.borrow().blocks_clicks(parent)) {
+            break;
+        }
         let related = retargeted(cx, parent_node);
         let is_inside = {
             let document = cx.world.document.borrow();

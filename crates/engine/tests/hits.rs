@@ -527,6 +527,41 @@ fn areas_are_above_their_image() {
 }
 
 #[test]
+fn what_is_in_disabled_controls_hears_of_presses_alone() {
+    let mut page = Page::new(SIZE[0] as f32, SIZE[1] as f32);
+    page.load_html(
+        "<!doctype html><style>body { margin: 0 } #around > * { display: block; width: 100px; height: 40px;
+         margin: 0; border: 0; padding: 0 } i { display: block; height: 20px }</style>
+         <div id=around><button id=b disabled><i id=x></i></button><fieldset id=f disabled><i id=y></i></fieldset></div>
+         <script>var log = [];
+         for (const element of [around, b, x, f, y])
+             for (const kind of ['mousemove', 'mousedown', 'mouseup', 'click'])
+                 element.addEventListener(kind, e => log.push(kind + ' ' + element.id))</script>",
+        None,
+    );
+    page.wait();
+    let mut heard = |script: &str, at: Option<[f32; 2]>| {
+        page.evaluate(&format!("log = []; {script}")).unwrap();
+        if let Some([x, y]) = at {
+            page.mouse_moved(x, y, Default::default());
+            page.click(x, y);
+        }
+        page.evaluate("log + ''").unwrap()
+    };
+    let inside = heard("", Some([50.0, 20.0]));
+    assert!(inside.contains("mousemove x,mousemove b,mousemove around"), "{inside}");
+    assert!(inside.ends_with("mousedown x,mouseup x,click x"), "{inside}");
+    let own = heard("", Some([50.0, 35.0]));
+    assert!(own.contains("mousemove b,mousemove around"), "{own}");
+    assert!(!own.contains("down") && !own.contains("up") && !own.contains("click"), "{own}");
+    // A group of controls is none itself.
+    let group = heard("", Some([50.0, 50.0]));
+    assert!(group.ends_with("click y,click f,click around"), "{group}");
+    assert_eq!(heard("f.click()", None), "click f,click around");
+    assert_eq!(heard("b.click()", None), "");
+}
+
+#[test]
 fn areas_have_what_the_mouse_does() {
     let mut page = Page::new(SIZE[0] as f32, SIZE[1] as f32);
     page.load_html(
