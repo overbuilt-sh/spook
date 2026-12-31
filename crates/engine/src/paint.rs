@@ -24,8 +24,8 @@ use spook_css::image;
 use spook_css::scheme::{ColorScheme, canvas};
 use spook_css::svg::SvgProperty;
 use spook_css::{
-    BorderStyle, Color, ComputedStyle, Gauge, PARTS, PointerEvents, Position, PseudoElement, Viewport,
-    WritingMode,
+    BorderStyle, Color, ComputedStyle, Display, Gauge, PARTS, PointerEvents, Position, PseudoElement,
+    Viewport, WritingMode,
 };
 use spook_dom::{Document, NodeId};
 use spook_graphics::{

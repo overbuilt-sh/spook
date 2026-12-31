@@ -257,7 +257,7 @@ mod tests {
                     tiny_skia::PremultipliedColorU8::from_rgba(255, 0, 0, 255).unwrap();
             }
         }
-        let effects = Effects { origin: [0.0; 2], region: [0.0, 0.0, 20.0, 20.0], steps };
+        let effects = Effects { origin: [0.0; 2], region: [0.0, 0.0, 20.0, 20.0], steps, is_private: false };
         effects.apply(&source, Transform::identity(), |_| None).unwrap()
     }
 
