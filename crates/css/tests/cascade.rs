@@ -3192,3 +3192,16 @@ fn initial_letters_have_a_size_and_a_line() {
     let style = style_of("p { -webkit-initial-letter: 3 calc(1.6) }", "<p id=t>");
     assert_eq!(style.value_text("initial-letter").as_deref(), Some("3 2"));
 }
+
+#[test]
+fn placeholders_go_the_way_of_their_field() {
+    let css = "input::placeholder { writing-mode: vertical-rl; direction: rtl; text-orientation: upright; color: red }";
+    let style = style_of(css, "<input id=t placeholder=a>");
+    let own = style.parts.as_ref().unwrap().placeholder.as_ref().unwrap();
+    for (name, value) in
+        [("writing-mode", "horizontal-tb"), ("direction", "ltr"), ("text-orientation", "mixed")]
+    {
+        assert_eq!(own.value_text(name).unwrap(), value);
+    }
+    assert_eq!(own.color, RED);
+}

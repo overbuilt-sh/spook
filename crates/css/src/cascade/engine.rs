@@ -2114,7 +2114,8 @@ fn is_for_first_line(property: Longhand) -> bool {
 
 /// Whether only some properties apply to a pseudo-element.
 fn is_limited(part: PseudoElement) -> bool {
-    matches!(part, PseudoElement::FirstLine | PseudoElement::FirstLetter | PseudoElement::Marker)
+    use PseudoElement::{FirstLetter, FirstLine, Marker, Placeholder};
+    matches!(part, FirstLine | FirstLetter | Marker | Placeholder)
 }
 
 /// Whether a property applies to one of these:
@@ -2146,6 +2147,10 @@ fn applies(part: PseudoElement, property: Longhand) -> bool {
                         | Longhand::Named(_)
                         | Longhand::All
                 )
+        }
+        // <https://drafts.csswg.org/css-pseudo-4/#placeholder-pseudo>
+        PseudoElement::Placeholder => {
+            !matches!(property, Longhand::WritingMode | Longhand::Direction | Longhand::TextOrientation)
         }
         PseudoElement::Marker => match property {
             Longhand::ListStyle
