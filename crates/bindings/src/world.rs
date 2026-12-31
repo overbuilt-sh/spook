@@ -663,6 +663,7 @@ impl World {
         self.locks.close(Some(window));
         let ended: Vec<Running> = self.workers.borrow_mut().extract_if(.., |w| !w.leave(window)).collect();
         drop(ended);
+        window.view.closed();
     }
 
     /// Functions of its scripts still work if anyone has them.

@@ -5647,6 +5647,19 @@ impl Embedder for View {
         }
     }
 
+    fn closed(&self) {
+        // The page itself may come back.
+        let Some((around, _)) = &self.around else { return };
+        // This stays until a collection finds that no script has the window. Till
+        // then each frame and each question about a layout would look at it.
+        if let Some(around) = around.upgrade() {
+            around.children.borrow_mut().retain(|(_, view)| !std::ptr::eq(view.as_ptr(), self));
+        }
+        self.drop_boxes();
+        self.styles.take();
+        self.basis.set(None);
+    }
+
     fn is_hidden(&self) -> bool {
         self.tabs.is_hidden.get()
     }
@@ -5752,6 +5765,33 @@ mod tests {
         page.scene(1.0);
         let height = page.evaluate("high() + ' ' + heard").unwrap();
         (LAID.get() - before, height)
+    }
+
+    #[test]
+    fn closed_frames_take_no_part_in_what_comes_after() {
+        let mut page = Page::new(400.0, 200.0);
+        page.load_html("<!doctype html><body><script>globalThis.kept = []</script>", None);
+        page.wait();
+        for _ in 0..50 {
+            page.evaluate(
+                "frame = document.createElement('iframe');
+                 frame.srcdoc = '<!doctype html><p style=\"width:90px\">text</p>'; document.body.append(frame); 0",
+            )
+            .unwrap();
+            page.wait();
+            page.scene(1.0);
+            // Scripts may keep all of them.
+            page.evaluate("kept.push(frame.contentDocument); frame.remove(); 0").unwrap();
+        }
+        assert_eq!(page.view().children().len(), 0);
+        let before = PAINTED.get();
+        page.evaluate("document.body.append('text'); 0").unwrap();
+        page.wait();
+        page.scene(1.0);
+        assert!(PAINTED.get() - before <= 2, "{} documents were painted", PAINTED.get() - before);
+        let measure = "kept.map(d => [d.querySelector('p').offsetWidth, d.querySelector('p').textContent,
+            typeof getComputedStyle(d.querySelector('p')).width][1]).join('') === 'text'.repeat(50)";
+        assert_eq!(page.evaluate(measure).as_deref(), Ok("true"));
     }
 
     #[test]
