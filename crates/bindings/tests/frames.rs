@@ -1552,7 +1552,7 @@ fn pages_wait_for_the_script_addresses_that_they_send_frames_to() {
 #[test]
 fn what_a_frame_waits_for_does_not_depend_on_who_is_gone_by_then() {
     // The document that the form is sent to makes way for another one before.
-    let markup = "<form id=s target=f action=other.html></form><script>var log = []; onload = () => log.push('page')</script>
+    let markup = "<form id=s method=post target=f action=other.html></form><script>var log = []; onload = () => log.push('page')</script>
         <iframe name=f srcdoc=one onload=\"log.push('frame');
             if (log.length == 1) { this.srcdoc = 'two'; s.submit() }\"></iframe>";
     let mut page = Page::new(markup, &[("other.html", "other")]);
