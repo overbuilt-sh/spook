@@ -1,7 +1,8 @@
 //! <https://html.spec.whatwg.org/multipage/imagebitmap-and-animations.html#images-2>
 
 use super::{Backing, Source, pixels, size};
-use crate::fetch::blob::{self, Blob};
+use crate::fetch::blob::Blob;
+use crate::jobs;
 use crate::webidl::Member::{Get, Method};
 use crate::webidl::{Cx, Interface, State, interface};
 use spook_css::Color;
@@ -159,13 +160,23 @@ pub fn create(cx: &mut Cx) -> JsResult {
     let (plan, value) = (plan(cx)?, cx.arg(0));
     let promise = cx.vm.new_host_promise();
     if let Some(blob) = cx.state_of::<Blob>(value) {
-        cx.queue(vec![promise.into()], move |cx, values| {
-            // A broken picture must not take everything down with it.
-            let bytes = blob::now(cx, &blob.bytes).unwrap_or_default();
-            let decode = || spook_graphics::Bitmap::decode(&bytes);
-            let decoded = std::panic::catch_unwind(std::panic::AssertUnwindSafe(decode)).unwrap_or(None);
+        let finish = move |cx: &mut Cx, values: &[Value], decoded: Option<spook_graphics::Bitmap>| {
             let source = decoded.map(|bitmap| Source::new(Picture::of(&bitmap), true));
             settle(cx, values[0], &plan, source);
+        };
+        let Some(bytes) = blob.bytes.memory().cloned() else {
+            let contents = blob.bytes.clone();
+            let work = move || spook_graphics::Bitmap::decode(&contents.read().ok()?);
+            jobs::start(cx, vec![promise.into()], work, move |cx, values, decoded| {
+                finish(cx, values, decoded.flatten());
+            });
+            return Ok(promise.into());
+        };
+        cx.queue(vec![promise.into()], move |cx, values| {
+            // A broken picture must not take everything down with it.
+            let decode = || spook_graphics::Bitmap::decode(&bytes);
+            let decoded = std::panic::catch_unwind(std::panic::AssertUnwindSafe(decode)).unwrap_or(None);
+            finish(cx, values, decoded);
         });
         return Ok(promise.into());
     }

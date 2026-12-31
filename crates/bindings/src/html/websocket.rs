@@ -3,17 +3,18 @@
 use super::messaging::deliver;
 use super::{policy, websocket_stream};
 use crate::dom::events;
-use crate::fetch::blob::{self, Blob};
+use crate::fetch::blob::Blob;
 use crate::indexed_db::one_or_many;
+use crate::jobs;
 use crate::post::Rest;
 use crate::webidl::Member::{self, Attr, Const, Get, Handler, Method};
 use crate::webidl::{Cx, Field, Interface, Platform, State, interface};
 use crate::world::World;
 use spook_js::{JsResult, ObjectId, Shape, Tracer, Value};
 use spook_net::policies::Space;
-use spook_net::{End, Limits, Message, News, Request};
+use spook_net::{Contents, End, Limits, Message, News, Reason, Request};
 use std::cell::{Cell, RefCell};
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 use url::Url;
@@ -22,6 +23,15 @@ pub const CONNECTING: u32 = 0;
 pub const OPEN: u32 = 1;
 const CLOSING: u32 = 2;
 const CLOSED: u32 = 3;
+
+/// What the other end has to hear.
+#[derive(Debug)]
+enum Next {
+    Send(Message),
+    /// A message that is still being read from the disk, by a number of its own.
+    Read(u64),
+    Close(Option<Reason>),
+}
 
 /// The state of a `WebSocket`, or a part of that of a `WebSocketStream`.
 pub struct Socket {
@@ -36,6 +46,8 @@ pub struct Socket {
     makes_buffers: Cell<bool>,
     /// The other end. Dropping it closes the connection.
     remote: RefCell<Option<spook_net::Socket>>,
+    /// What waits for a file to be read, which comes first.
+    next: RefCell<VecDeque<Next>>,
 }
 
 impl State for Socket {}
@@ -51,17 +63,64 @@ impl Socket {
             extensions: RefCell::default(),
             makes_buffers: Cell::new(false),
             remote: RefCell::default(),
+            next: RefCell::default(),
         }
     }
 
     pub fn send(&self, cx: &Cx, message: Message) {
         // What comes too late counts as well, and is never sent.
         self.waiting.set(self.waiting.get() + message.size());
-        if let Some(remote) = self.remote.borrow().as_ref().filter(|_| self.ready.get() == OPEN) {
-            remote.send(message);
+        if self.ready.get() == OPEN {
+            self.pass(Next::Send(message));
         }
         if let Some(known) = cx.world.sockets.0.borrow_mut().get_mut(&self.id) {
             known.last = Instant::now();
+        }
+    }
+
+    /// Sends a file once another thread has read it. What comes later waits.
+    fn send_file(self: &Rc<Self>, cx: &Cx, contents: Contents) {
+        self.waiting.set(self.waiting.get() + contents.len());
+        let known = cx.world.sockets.0.borrow().get(&self.id).map(|known| (known.object, known.realm));
+        let Some((object, realm)) = known.filter(|_| self.ready.get() == OPEN) else { return };
+        let (number, own) = (cx.world.next_id(), self.clone());
+        self.next.borrow_mut().push_back(Next::Read(number));
+        let (window, work) = (cx.world.window_of(realm), move || contents.read().ok());
+        jobs::start_for(&cx.world, &window, vec![object.into()], work, move |_, _, bytes| {
+            own.was_read(number, bytes.flatten());
+        });
+    }
+
+    fn was_read(&self, number: u64, bytes: Option<Vec<u8>>) {
+        let message = match bytes {
+            Some(bytes) => Next::Send(Message::Binary(bytes)),
+            None => {
+                // The server must not take what follows for all there was.
+                self.is_closing();
+                Next::Close(None)
+            }
+        };
+        let mut next = self.next.borrow_mut();
+        let is_it = |next: &&mut Next| matches!(next, Next::Read(other) if *other == number);
+        if let Some(place) = next.iter_mut().find(is_it) {
+            *place = message;
+        }
+        while next.front().is_some_and(|first| !matches!(first, Next::Read(_))) {
+            next.pop_front().into_iter().for_each(|first| self.tell(first));
+        }
+    }
+
+    /// Tells the other end, after everything that waits.
+    fn pass(&self, last: Next) {
+        let mut next = self.next.borrow_mut();
+        if next.is_empty() { self.tell(last) } else { next.push_back(last) }
+    }
+
+    fn tell(&self, next: Next) {
+        match (&*self.remote.borrow(), next) {
+            (Some(remote), Next::Send(message)) => remote.send(message),
+            (Some(remote), Next::Close(reason)) => remote.close(reason),
+            _ => {}
         }
     }
 
@@ -80,12 +139,10 @@ impl Socket {
         self.ready.set(CLOSING.max(self.ready.get()));
     }
 
-    pub fn close(&self, reason: Option<(u16, String)>) {
+    pub fn close(&self, reason: Option<Reason>) {
         if self.ready.get() < CLOSING {
             self.ready.set(CLOSING);
-            if let Some(remote) = &*self.remote.borrow() {
-                remote.close(reason);
-            }
+            self.pass(Next::Close(reason));
         }
     }
 }
@@ -334,8 +391,10 @@ fn send_bytes(cx: &mut Cx, data: Value) -> JsResult<Option<Vec<u8>>> {
 
 fn send(cx: &mut Cx) -> JsResult {
     let data = cx.arg(0);
-    let message = if let Some(blob) = cx.state_of::<Blob>(data) {
-        Message::Binary(blob::now(cx, &blob.bytes)?.to_vec())
+    let blob = cx.state_of::<Blob>(data);
+    let message = if let Some(blob) = &blob {
+        // Nothing, if it is not in memory yet.
+        Message::Binary(blob.bytes.memory().map_or_else(Vec::new, |bytes| bytes.to_vec()))
     } else if let Some(bytes) = send_bytes(cx, data)? {
         Message::Binary(bytes)
     } else {
@@ -345,7 +404,10 @@ fn send(cx: &mut Cx) -> JsResult {
     if socket.ready.get() == CONNECTING {
         return cx.throw("InvalidStateError", "The socket is not connected yet");
     }
-    socket.send(cx, message);
+    match blob.filter(|blob| blob.bytes.memory().is_none()) {
+        Some(file) => socket.send_file(cx, file.bytes.clone()),
+        None => socket.send(cx, message),
+    }
     Ok(Value::Undefined)
 }
 
@@ -424,3 +486,54 @@ pub const CLOSE_EVENT: Interface = events::event(
     ],
 )
 .everywhere();
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use spook_net::SocketOrder;
+    use std::sync::{Arc, Mutex};
+
+    #[test]
+    fn messages_wait_for_files_before_them() {
+        let open = || {
+            let (told, socket) = (
+                Arc::<Mutex<Vec<String>>>::default(),
+                Socket::new(1, Url::parse("ws://a.example/").unwrap()),
+            );
+            let list = told.clone();
+            *socket.remote.borrow_mut() = Some(spook_net::Socket::new(move |order| {
+                list.lock().unwrap().push(match order {
+                    SocketOrder::Send(Message::Text(text)) => text,
+                    SocketOrder::Send(Message::Binary(bytes)) => format!("{bytes:?}"),
+                    SocketOrder::Close(reason) => format!("{reason:?}"),
+                    SocketOrder::Taken(_) => "taken".to_owned(),
+                });
+            }));
+            socket.ready.set(OPEN);
+            (socket, move || std::mem::take(&mut *told.lock().unwrap()).join(" "))
+        };
+        let text = |text: &str| Next::Send(Message::Text(text.to_owned()));
+        let (socket, told) = open();
+        socket.pass(text("a"));
+        socket.next.borrow_mut().push_back(Next::Read(1));
+        socket.pass(text("b"));
+        socket.next.borrow_mut().push_back(Next::Read(2));
+        socket.pass(text("c"));
+        assert_eq!(told(), "a");
+        // The second one is there earlier.
+        socket.was_read(2, Some(vec![2]));
+        assert_eq!(told(), "");
+        socket.was_read(1, Some(vec![1]));
+        assert_eq!(told(), "[1] b [2] c");
+        socket.next.borrow_mut().push_back(Next::Read(3));
+        socket.close(Some((3000, "done".to_owned())));
+        assert_eq!((told(), socket.ready.get()), (String::new(), CLOSING));
+        socket.was_read(3, Some(vec![3]));
+        assert_eq!(told(), "[3] Some((3000, \"done\"))");
+
+        let (socket, told) = open();
+        socket.next.borrow_mut().push_back(Next::Read(1));
+        socket.was_read(1, None);
+        assert_eq!((told(), socket.ready.get()), ("None".to_owned(), CLOSING));
+    }
+}

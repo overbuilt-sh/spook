@@ -289,6 +289,62 @@ fn files_stay_on_the_disk_until_a_page_reads_them() {
 }
 
 #[test]
+fn databases_and_bitmaps_take_files_from_the_disk() {
+    // Two pixels.
+    const PICTURE: &[u8] = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR\0\0\0\x02\0\0\0\x01\x08\x02\0\0\0\x7b\x40\xe8\xdd\
+        \0\0\0\rIDATx\x9cc\xf8\xcf\0\x04\xff\x01\x07\0\x01\xff\xe2\x23\x9eY\0\0\0\0IEND\xaeB`\x82";
+    let path = std::env::temp_dir().join(format!("spook-kept-{}", std::process::id()));
+    std::fs::write(&path, PICTURE).unwrap();
+    let (mut page, _) = page(None);
+    page.navigate(serve(&[(
+        "/",
+        HTML,
+        "<body style=margin:0><input type=file style='display:block;width:200px;height:40px'><script>
+        const input = document.querySelector('input'), log = [];
+        const failure = promise => promise.then(() => 'none', error => error.name);
+        const database = new Promise(done => {
+            const request = indexedDB.open('files');
+            request.onupgradeneeded = () => request.result.createObjectStore('all');
+            request.onsuccess = () => done(request.result);
+        });
+        const keep = async file => {
+            const own = (await database).transaction('all', 'readwrite'), all = own.objectStore('all');
+            const end = new Promise(done => own.oncomplete = own.onabort = event => done(event.type));
+            const tell = (name, request) => {
+                request.onsuccess = () => log.push(name);
+                request.onerror = event => { event.preventDefault(); log.push(name + request.error.name) };
+            };
+            tell('before', all.put('text', 1));
+            tell('file', all.put({ file, part: file.slice(1, 4) }, 2));
+            tell('after', all.put('text', 3));
+            const read = all.get(2);
+            return [await end, log.splice(0).join(), await read.result?.part.text(), read.result?.file.size].join();
+        };
+        const tell = make => { document.title = ''; make().then(all => document.title = all.join('|'), String) };
+        </script>",
+    )]));
+    page.wait();
+    page.click(100.0, 20.0);
+    assert!(page.file_request().is_some());
+    page.give_files(vec![ChosenFile::at(&path).unwrap()]);
+    page.evaluate(
+        "file = input.files[0];
+         tell(async () => { const { width, height } = await createImageBitmap(file); return [width, height, await keep(file)] })",
+    )
+    .unwrap();
+    page.wait();
+    let size = PICTURE.len();
+    assert_eq!(page.title(), format!("2|1|complete,before,file,after,PNG,{size}"));
+    // The transaction goes on if a page wants that. What was there stays.
+    std::fs::write(&path, "something else").unwrap();
+    page.evaluate("tell(async () => [await failure(createImageBitmap(file)), await keep(file)])").unwrap();
+    page.wait();
+    let expected = format!("InvalidStateError|complete,before,fileNotReadableError,after,PNG,{size}");
+    assert_eq!(page.title(), expected);
+    std::fs::remove_file(&path).unwrap();
+}
+
+#[test]
 fn pages_look_into_directories_that_are_dropped_on_them() {
     const SOURCE: &str = "<style>body { margin: 0 } input, div { display: block; width: 200px; height: 40px }</style>
         <div id=zone></div><input type=file id=control multiple><script>
