@@ -2869,8 +2869,9 @@ fn counters_stay_where_they_are_if_a_step_goes_too_far() {
         let said = with(&doc, &css, &|input| spoken(&doc, doc.root(), input.styles, input.counter_styles));
         said[&(doc.element_by_id(doc.root(), "x").unwrap(), Part::Before)].clone()
     };
-    assert_eq!(last("2000000000", "50000000"), "2100000000");
-    assert_eq!(last("-2000000000", "-50000000"), "-2100000000");
+    // The numbers in CSS itself end at 1e9, so only the third step goes too far.
+    assert_eq!(last("1000000000", "500000000"), "2000000000");
+    assert_eq!(last("-1000000000", "-500000000"), "-2000000000");
 }
 
 #[test]
