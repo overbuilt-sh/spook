@@ -101,6 +101,12 @@ impl Frames {
         self.last = None;
     }
 
+    /// Has a frame come whatever became of the one that was asked for. Systems can
+    /// forget about that while nobody sees the window.
+    pub fn again(&mut self) {
+        (self.is_stale, self.is_asked) = (true, false);
+    }
+
     /// Notes that everything was drawn, from `start` until now.
     pub fn drawn(&mut self, start: Instant) {
         (self.is_stale, self.is_asked) = (false, false);
@@ -189,5 +195,20 @@ mod tests {
         assert_eq!(frames.turn(|| unreachable!()), Next::Wait(None));
         frames.drawn(Instant::now());
         assert_eq!(frames.turn(|| unreachable!()), Next::Wait(None));
+    }
+
+    #[test]
+    fn frames_that_never_came_are_asked_for_again() {
+        let mut frames = Frames::new(Arc::default());
+        frames.changed();
+        assert_eq!(frames.turn(|| false), Next::Draw);
+        // The window was hidden before that came, and now it is seen again.
+        frames.changed();
+        assert_eq!(frames.turn(|| false), Next::Wait(None));
+        frames.again();
+        assert!(!frames.is_asked());
+        assert_eq!(frames.turn(|| false), Next::Draw);
+        frames.drawn(Instant::now());
+        assert_eq!(frames.turn(|| false), Next::Wait(None));
     }
 }

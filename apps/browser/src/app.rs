@@ -1122,7 +1122,7 @@ impl ApplicationHandler<Wake> for App {
             // What was drawn while nobody could see it was not kept.
             WindowEvent::Occluded(is_hidden) => {
                 browser.set_hidden(is_hidden);
-                window.frames.changed();
+                window.frames.again();
                 window.output.renew(is_hidden);
             }
             WindowEvent::ModifiersChanged(modifiers) => {
