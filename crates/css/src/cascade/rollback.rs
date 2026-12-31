@@ -109,6 +109,36 @@ fn is_apart(property: Longhand) -> bool {
     matches!(property, Longhand::Custom | Longhand::Direction | Longhand::UnicodeBidi)
 }
 
+/// What is there of a custom property after some values turned out to be words
+/// that go back, which `words` has with where the values are, strongest first.
+pub fn weaker<'a>(
+    declarations: &[&'a Declaration],
+    keys: &[(Key, &Declaration)],
+    name: &str,
+    words: &[(Value, *const Value)],
+) -> Option<&'a Value> {
+    let (word, last) = words.last()?;
+    reach(word)?;
+    let mut gone: Vec<(Reach, Place)> = Vec::new();
+    let mut is_after = false;
+    for (index, declaration) in declarations.iter().enumerate().rev() {
+        let Value::Custom(own, value) = &declaration.value else { continue };
+        let value: &'a Value = value;
+        let place = keys.get(index).map_or(Place::LAST, |(key, _)| Place::new(*key));
+        if **own != *name || gone.iter().any(|(reach, from)| place.is_within(*reach, *from)) {
+            continue;
+        }
+        let word = words.iter().find(|(_, at)| std::ptr::eq(*at, value));
+        match reach(word.map_or(value, |(word, _)| word)) {
+            Some(reach) => gone.push((reach, place)),
+            None if is_after => return Some(value),
+            None => {}
+        }
+        is_after |= std::ptr::eq(*last, value);
+    }
+    None
+}
+
 type Property<'a> = (Longhand, Option<&'a str>);
 
 fn property(declaration: &Declaration) -> Property<'_> {

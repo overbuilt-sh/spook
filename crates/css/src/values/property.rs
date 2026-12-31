@@ -1,7 +1,6 @@
 //! Property grammars. Shorthands expand to longhands while parsing, so the
 //! cascade only ever sees longhands.
 
-use super::MouseCursor;
 use super::align::{Alignment, Kind, Place};
 use super::anchor::{self, AnchorPart, AnchorValue};
 use super::background::{self, BoxArea, LayerPart, LayerValues, ShadowValue};
@@ -42,6 +41,7 @@ use super::{
     FontStyle, FontUnit, Length, LineHeight, ListStyle, Overflow, PointerEvents, Position, TextAlign,
     UnicodeBidi, UserSelect, WhiteSpace,
 };
+use super::{CursorPictures, MouseCursor};
 use crate::cascade::{WillChange, is_valid, waits, with_counts};
 use crate::corners;
 use crate::cssom::write_tokens;
@@ -260,6 +260,7 @@ pub enum Longhand {
     WillChange,
     PointerEvents,
     TouchAction,
+    Resize,
     Interactivity,
     UserSelect,
     Appearance,
@@ -463,7 +464,7 @@ pub enum Value {
     ContentVisibility(ContentVisibility),
     ContainerType(ContainerType),
     ContainerName(ContainerNames),
-    Cursor(MouseCursor),
+    Cursor(MouseCursor, Option<CursorPictures>),
     PointerEvents(PointerEvents),
     UserSelect(UserSelect),
     ColorScheme(ColorScheme),
@@ -818,17 +819,23 @@ pub fn parse_property(name: &str, mut cursor: Cursor, important: bool, out: &mut
         _ => scroll::shorthand(name, cursor)
             .unwrap_or_else(|| single(cursor, targets[0]).map(|value| vec![(targets[0], value)])),
     };
-    if parsed.is_none()
-        && cursor.tokens().iter().any(|t| matches!(t, Token::Function(name) if name == "sign"))
-    {
+    if parsed.is_none() {
         let mut all = Vec::new();
-        parse_property(name, Cursor::new(&[Token::Percentage(1.0)]), important, &mut all);
-        let takes_parts = !std::mem::take(&mut all).is_empty();
-        if calc::has_loose_sign(cursor.tokens(), !takes_parts) {
-            return;
+        if cursor.tokens().iter().any(|t| matches!(t, Token::Function(name) if name == "sign")) {
+            parse_property(name, Cursor::new(&[Token::Percentage(1.0)]), important, &mut all);
+            let takes_parts = !std::mem::take(&mut all).is_empty();
+            if calc::has_loose_sign(cursor.tokens(), !takes_parts) {
+                return;
+            }
+            if let Some(tokens) = calc::with_signs(cursor.tokens(), &|_| 1.0)
+                && tokens != cursor.tokens()
+            {
+                parse_property(name, Cursor::new(&tokens), important, &mut all);
+            }
         }
-        if let Some(tokens) = calc::with_signs(cursor.tokens(), &|_| 1.0)
-            && tokens != cursor.tokens()
+        // Known gap: numbers from lengths and percentages, which only layout knows.
+        if all.is_empty()
+            && let Some(tokens) = calc::with_lengths(cursor.tokens(), &|_| 1.0)
         {
             parse_property(name, Cursor::new(&tokens), important, &mut all);
         }
@@ -1310,6 +1317,7 @@ pub fn longhands(name: &str) -> Option<Vec<Longhand>> {
         _ if let Some(part) = MotionPart::from_name(name) => vec![Longhand::Motion(part)],
         "pointer-events" => vec![Longhand::PointerEvents],
         "touch-action" => vec![Longhand::TouchAction],
+        "resize" => vec![Longhand::Resize],
         "interactivity" => vec![Longhand::Interactivity],
         "user-select" | "-webkit-user-select" => vec![Longhand::UserSelect],
         "color-scheme" => vec![Longhand::ColorScheme],
@@ -1492,9 +1500,7 @@ pub(super) fn single(mut cursor: Cursor, property: Longhand) -> Option<Value> {
         | Longhand::Orphans
         | Longhand::Widows => columns::parse(&mut cursor, property)?,
         Longhand::OutlineStyle => outline_style(&mut cursor)?,
-        Longhand::OutlineOffset => {
-            length(&mut cursor).filter(|l| !matches!(l, Length::Percent(_))).map(Value::Length)?
-        }
+        Longhand::OutlineOffset => fixed_length(&mut cursor).map(Value::Length)?,
         Longhand::Transform => return transform::transforms(cursor).map(|t| Value::Transforms(t.into())),
         Longhand::TransformOrigin => {
             return transform::origin(cursor).map(|at| Value::TransformOrigin(at.into()));
@@ -1605,6 +1611,11 @@ pub(super) fn single(mut cursor: Cursor, property: Longhand) -> Option<Value> {
         }
         Longhand::PointerEvents => keyword(&mut cursor, &PointerEvents::NAMES).map(Value::PointerEvents)?,
         Longhand::TouchAction => Value::RuleKeyword(touch_action(&mut cursor)?),
+        // Known gap: there is no corner to drag.
+        Longhand::Resize => {
+            let words = ["none", "both", "horizontal", "vertical", "block", "inline"];
+            Value::RuleKeyword(keyword(&mut cursor, &words.map(|word| (word, word)))?)
+        }
         Longhand::Interactivity => Value::Flag(keyword(&mut cursor, &[("auto", false), ("inert", true)])?),
         Longhand::UserSelect => keyword(&mut cursor, &UserSelect::NAMES).map(Value::UserSelect)?,
         // Only whether controls look like the system's.
@@ -2146,6 +2157,11 @@ pub(super) fn non_negative_length(cursor: &mut Cursor) -> Option<Length> {
     non_negative_from(cursor, length)
 }
 
+/// The same without percentages, also in math functions.
+pub(super) fn non_negative_fixed_length(cursor: &mut Cursor) -> Option<Length> {
+    non_negative_from(cursor, fixed_length)
+}
+
 /// Apply the same range to `<length>` and `<length-percentage>` after
 /// checking the units allowed by the property.
 fn non_negative_from(cursor: &mut Cursor, parse: fn(&mut Cursor) -> Option<Length>) -> Option<Length> {
@@ -2276,7 +2292,7 @@ fn clip_margin(cursor: &mut Cursor) -> Option<Value> {
 }
 
 /// A length that depends on no other size.
-fn fixed_length(cursor: &mut Cursor) -> Option<Length> {
+pub(super) fn fixed_length(cursor: &mut Cursor) -> Option<Length> {
     length(cursor).filter(|length| match length {
         Length::Percent(_) => false,
         Length::Calc(calc) => !calc.has_percentage(),
@@ -2898,10 +2914,7 @@ fn display(mut cursor: Cursor) -> Option<Value> {
 
 pub(super) fn border_width(cursor: &mut Cursor) -> Option<Value> {
     let px = |n| Value::Length(Length::Px(n));
-    if matches!(cursor.peek(), Some(Token::Percentage(_))) {
-        return None;
-    }
-    non_negative(cursor).or_else(|| {
+    non_negative_fixed_length(cursor).map(Value::Length).or_else(|| {
         keyword(cursor, &[("hairline", px(1.0)), ("thin", px(1.0)), ("medium", px(3.0)), ("thick", px(5.0))])
     })
 }
@@ -2928,13 +2941,35 @@ fn border_style(cursor: &mut Cursor) -> Option<Value> {
 /// <https://drafts.csswg.org/css-ui/#cursor>
 fn mouse_cursor(cursor: &mut Cursor) -> Option<Value> {
     // Pictures come first, and what to use without them last.
-    while !cursor.is_empty() {
-        if let Some(cursor) = keyword(cursor, &MouseCursor::NAMES) {
-            return Some(Value::Cursor(cursor));
+    let mut pictures = Vec::new();
+    loop {
+        cursor.skip_whitespace();
+        if let Some(word) = keyword(cursor, &MouseCursor::NAMES) {
+            return Some(Value::Cursor(word, (!pictures.is_empty()).then(|| pictures.into())));
         }
-        cursor.next();
+        let picture = image::image(cursor)?;
+        let is_url = |image: &Image<Length>| matches!(image, Image::Url(_));
+        let has_urls = match &picture {
+            Image::Set(set) => set.options.iter().all(|option| is_url(&option.image)),
+            picture => is_url(picture),
+        };
+        if !has_urls {
+            return None;
+        }
+        cursor.skip_whitespace();
+        let mut point = None;
+        if cursor.peek() != Some(&Token::Comma) {
+            let x = number(cursor)?;
+            cursor.skip_whitespace();
+            point = Some([x, number(cursor)?]);
+            cursor.skip_whitespace();
+        }
+        if !cursor.eat(&Token::Comma) {
+            return None;
+        }
+        // Addresses have no lengths and no colors.
+        pictures.push((picture.map(Color::BLACK, &|_| LengthPercentage::ZERO), point));
     }
-    None
 }
 
 /// All but `none` make a control look like the system's:

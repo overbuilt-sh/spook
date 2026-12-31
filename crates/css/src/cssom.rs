@@ -27,15 +27,15 @@ pub use rules::{
     FunctionText, IN_FUNCTION, ImportText, PAGED, RuleKind, RuleText, SCOPED, container_text,
     feature_families_text, font_face_declaration_texts, font_face_value_text, function_declaration_texts,
     function_text, function_value_text, import_text, import_with_media, inner_rule_text,
-    keyframe_selector_text, namespace_rules, namespace_text, navigation_types_of, page_selector_text,
-    rule_text, rule_text_with, rule_texts, scope_text, selector_text, unquoted, write_declarations,
-    write_rule,
+    keyframe_selector_text, keyframe_text, namespace_rules, namespace_text, navigation_types_of,
+    page_selector_text, rule_text, rule_text_with, rule_texts, scope_text, selector_text, unquoted,
+    write_declarations, write_rule,
 };
 pub(crate) use transforms::functions as transform_functions;
 
 use crate::cascade::{ComputedStyle, FontUnits, Substitutions, Viewport};
 use crate::corners;
-use crate::syntax::{Cursor, MediaQueryList, Token, parse_declarations, seen_query, tokenize};
+use crate::syntax::{Cursor, MediaQueryList, Token, is_image_set, parse_declarations, seen_query, tokenize};
 use crate::values::anchor;
 use crate::values::background::{BackgroundStyle, BoxArea, Shadow};
 use crate::values::clamp::{Continue, LineClamp};
@@ -609,6 +609,7 @@ fn checked(name: &str, mut value: Cursor) -> Option<String> {
     let mut tokens: Vec<Token> = value.tokens().iter().map(lower).collect();
     close(&mut tokens);
     tokens = calculation::simplify(&tokens);
+    tokens = image_sets(&tokens);
     simplify_alignment(name, &mut tokens);
     link::order_modifiers(&mut tokens);
     if !has_references {
@@ -1197,6 +1198,50 @@ fn list<T>(items: impl IntoIterator<Item = T>, write: impl Fn(T) -> String) -> S
 pub(crate) fn quoted(text: &str) -> String {
     let mut out = String::new();
     write_string(text, &mut out);
+    out
+}
+
+/// Writes every option of an `image-set()` in one way: an address, how many
+/// pixels it has, and its type.
+fn image_sets(tokens: &[Token]) -> Vec<Token> {
+    let mut cursor = Cursor::new(tokens);
+    let mut out = Vec::with_capacity(tokens.len());
+    while let Some(token) = cursor.next() {
+        if !is_image_set(token) {
+            out.push(token.clone());
+            continue;
+        }
+        out.push(Token::Function("image-set".to_owned()));
+        for (index, mut option) in cursor.block(&Token::CloseParen).split_commas().into_iter().enumerate() {
+            if index > 0 {
+                out.push(Token::Comma);
+            }
+            let [mut own, mut kind] = [Vec::new(), Vec::new()];
+            let mut count = 0;
+            while let Some(token) = option.next() {
+                if *token == Token::Whitespace {
+                    continue;
+                }
+                let is_kind = matches!(token, Token::Function(name) if name.eq_ignore_ascii_case("type"));
+                let part = if is_kind { &mut kind } else { &mut own };
+                count += usize::from(!is_kind);
+                part.push(Token::Whitespace);
+                match token {
+                    Token::String(address) => part.push(Token::Url(address.clone())),
+                    token => part.push(token.clone()),
+                }
+                if let Token::Function(_) = token {
+                    part.extend_from_slice(option.block(&Token::CloseParen).tokens());
+                    part.push(Token::CloseParen);
+                }
+            }
+            if count == 1 {
+                own.extend([Token::Whitespace, Token::Dimension(1.0, "x".to_owned())]);
+            }
+            out.extend(own.into_iter().skip(1).chain(kind));
+        }
+        out.push(Token::CloseParen);
+    }
     out
 }
 
@@ -1826,6 +1871,7 @@ impl ComputedStyle {
             "visibility" => on(self.visible, "visible", "hidden"),
             "pointer-events" => word(self.pointer_events.name()),
             "touch-action" => word(self.touch_action),
+            "resize" => word(self.resize),
             "interactivity" => word(if self.is_inert() { "inert" } else { "auto" }),
             "user-select" | "-webkit-user-select" => word(self.user_select.name()),
             "color-scheme" => self.color_scheme.text().to_owned(),
@@ -1843,7 +1889,17 @@ impl ComputedStyle {
             "appearance" => word(self.appearance_name),
             "field-sizing" => on(self.field_sizing_content, "content", "fixed"),
             "interpolate-size" => on(self.interpolate_size, "allow-keywords", "numeric-only"),
-            "cursor" => word(self.cursor.name()),
+            "cursor" => {
+                let mut out = String::new();
+                for (picture, point) in self.cursor_pictures.iter().flat_map(|pictures| pictures.iter()) {
+                    out += &image(picture);
+                    if let Some([x, y]) = point {
+                        _ = write!(out, " {} {}", number(*x), number(*y));
+                    }
+                    out += ", ";
+                }
+                out + self.cursor.name()
+            }
             "overflow" => two(word(overflow(self.overflow_x)), word(overflow(self.overflow_y))),
             "overflow-clip-margin" => {
                 let ClipMargin { area, by } = self.clip_margin;
@@ -2300,11 +2356,18 @@ impl ComputedStyle {
         (if is_off { "none" } else { "auto" }).to_owned()
     }
 
+    /// The computed width of a border, which it has even if it does not show.
+    pub fn typed_border_width(&self, name: &str) -> Option<String> {
+        let side = name.strip_prefix("border-")?.strip_suffix("-width")?;
+        let side = SIDES.iter().position(|own| *own == side)?;
+        Some(px(*self.told_border_width.get(side as u8)))
+    }
+
     /// Properties that are parsed or known but have no effect, so far.
     fn initial_text(&self, name: &str) -> Option<String> {
         Some(
             match name {
-                "resize" | "float-reference" => "none",
+                "float-reference" => "none",
                 "caret-color" | "columns" | "column-count" | "column-width" => "auto",
                 _ => return None,
             }

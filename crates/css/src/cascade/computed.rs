@@ -13,7 +13,7 @@ use crate::values::align::{Alignment, Place};
 use crate::values::anchor::AnchorStyle;
 use crate::values::background::{BackgroundStyle, BoxArea, Shadow, ShadowValue};
 use crate::values::border_image::{BorderImagePart, BorderImageStyle};
-use crate::values::calc::{Calc, with_signs};
+use crate::values::calc::{Calc, with_lengths, with_signs};
 use crate::values::clamp::{Continue, LineClamp};
 use crate::values::color::parse_any;
 use crate::values::color_space::AnyColor;
@@ -43,11 +43,11 @@ use crate::values::transform::{OffsetPosition, Origins, Transform, TransformStyl
 use crate::values::typed::{Measure, Needs};
 use crate::values::writing::Orientation;
 use crate::values::{
-    AspectRatio, BorderStyle, Clear, ClipMargin, Color, Declaration, Display, FlexStyle, FlexWrap, Float,
-    FontFamily, FontStyle, FontUnit, Gauge, Language, Length, LengthPercentage, LineHeight, ListStyle,
-    Longhand, MouseCursor, Overflow, PointerEvents, Position, Size, TextAlign, TextStyle, UnicodeBidi,
-    Unparsed, UserSelect, Value, VerticalAlign, WhiteSpace, WhiteSpaceTrim, WritingMode, parse_property,
-    placed_name,
+    AspectRatio, BorderStyle, Clear, ClipMargin, Color, CursorPictures, Declaration, Display, FlexStyle,
+    FlexWrap, Float, FontFamily, FontStyle, FontUnit, Gauge, Language, Length, LengthPercentage, LineHeight,
+    ListStyle, Longhand, MouseCursor, Overflow, PointerEvents, Position, Size, TextAlign, TextStyle,
+    UnicodeBidi, Unparsed, UserSelect, Value, VerticalAlign, WhiteSpace, WhiteSpaceTrim, WritingMode,
+    parse_property, placed_name,
 };
 use spook_dom::{Document, NodeId};
 use std::borrow::Cow;
@@ -155,6 +155,7 @@ pub struct ComputedStyle {
     pub table: TableStyle,
     pub pointer_events: PointerEvents,
     pub touch_action: &'static str,
+    resize: &'static str,
     /// `None` defers inheritance on ::scroll-marker to its generated group.
     pub interactivity_inert: Option<bool>,
     /// The computed value stays `auto` even when a parent prevents selection.
@@ -172,6 +173,7 @@ pub struct ComputedStyle {
     /// Whether that makes the element dark.
     pub dark: bool,
     pub cursor: MouseCursor,
+    pub cursor_pictures: Option<CursorPictures>,
     /// The lines on the text in this box, those of outer elements first. They
     /// are not inherited but apply to nearly all descendants.
     pub decorations: Option<Rc<[AppliedDecoration]>>,
@@ -306,6 +308,8 @@ pub struct ComputedStyle {
     pub padding: Edges<LengthPercentage>,
     /// Zero wherever the border style is `none`.
     pub border_width: Edges<f32>,
+    /// The same with those that do not show, for children and animations.
+    pub(crate) told_border_width: Edges<f32>,
     pub border_style: Edges<BorderStyle>,
     pub border_color: Edges<Color>,
     /// Horizontal and vertical, clockwise from the top left corner.
@@ -613,6 +617,7 @@ impl Default for ComputedStyle {
             table: TableStyle::default(),
             pointer_events: PointerEvents::Auto,
             touch_action: "auto",
+            resize: "none",
             interactivity_inert: Some(false),
             user_select: UserSelect::Auto,
             used_user_select: UserSelect::Text,
@@ -627,6 +632,7 @@ impl Default for ComputedStyle {
             system_background: false,
             dark: false,
             cursor: MouseCursor::Auto,
+            cursor_pictures: None,
             appearance: false,
             has_native_corners: false,
             gauge: Gauge::None,
@@ -709,6 +715,7 @@ impl Default for ComputedStyle {
             margin: Edges::all(Size::Fixed(LengthPercentage::ZERO)),
             padding: Edges::all(LengthPercentage::ZERO),
             border_width: Edges::all(0.0),
+            told_border_width: Edges::all(MEDIUM_BORDER),
             border_style: Edges::all(BorderStyle::None),
             border_color: Edges::all(Color::BLACK),
             border_radius: [const { [LengthPercentage::ZERO; 2] }; 4],
@@ -793,13 +800,18 @@ struct Context<'a> {
 impl Context<'_> {
     /// What is left of a declaration that waited for the size of units.
     fn signed(&self, unparsed: &Unparsed, property: Longhand, font_size: f32) -> Value {
-        let result = |length: &Length| self.length(length, font_size).resolve(1.0);
-        let mut longhands = Vec::new();
-        if let Some(tokens) = with_signs(&unparsed.tokens, &result) {
-            parse_property(&unparsed.property, Cursor::new(&tokens), false, &mut longhands);
-        }
+        // Zoom comes to what is left.
+        let result = |length: &Length| self.length(length, font_size).resolve(1.0) / self.zoom;
         let is_known = |d: &Declaration| d.property == property && !matches!(d.value, Value::Unparsed(_));
-        longhands.into_iter().rev().find(is_known).map_or(Value::Unset, |known| known.value)
+        let read = |tokens: Vec<Token>| {
+            let mut longhands = Vec::new();
+            parse_property(&unparsed.property, Cursor::new(&tokens), false, &mut longhands);
+            longhands.into_iter().rev().find(is_known).map(|known| known.value)
+        };
+        with_signs(&unparsed.tokens, &result)
+            .and_then(read)
+            .or_else(|| with_lengths(&unparsed.tokens, &result).and_then(read))
+            .unwrap_or(Value::Unset)
     }
 
     fn font_unit(&self, unit: FontUnit, font: &FontRequest, line: LineHeight) -> f32 {
@@ -1070,6 +1082,7 @@ impl ComputedStyle {
             forced_colors: parent.forced_colors,
             dark: parent.dark,
             cursor: parent.cursor,
+            cursor_pictures: parent.cursor_pictures.clone(),
             page: parent.page.clone(),
             decorations: parent.decorations.clone(),
             text_shadows: parent.text_shadows.clone(),
@@ -1144,11 +1157,13 @@ impl ComputedStyle {
         like.opacity = other.opacity;
         like.z_index = other.z_index;
         like.cursor = other.cursor;
+        like.cursor_pictures.clone_from(&other.cursor_pictures);
         if like.gauge != Gauge::None && other.gauge != Gauge::None {
             like.gauge = other.gauge;
         }
         like.pointer_events = other.pointer_events;
         like.touch_action = other.touch_action;
+        like.resize = other.resize;
         like.user_select = other.user_select;
         like.used_user_select = other.used_user_select;
         like.in_editor = other.in_editor;
@@ -1365,6 +1380,8 @@ impl ComputedStyle {
         let outer = &parent.custom;
         let ground = custom::Ground {
             declarations,
+            given,
+            keys,
             parent,
             is_root: root.is_none(),
             style: &|declarations| {
@@ -1648,6 +1665,7 @@ impl ComputedStyle {
         style.border_color = Edges::all(style.color);
         style.borders_follow = Edges::all(true);
         style.border_width = Edges::all(MEDIUM_BORDER * style.scale);
+        style.told_border_width = style.border_width;
         for declaration in declarations {
             let property = declaration.property;
             let is_done = matches!(
@@ -2232,7 +2250,6 @@ impl ComputedStyle {
                 let mut initial = Self {
                     color: canvas(self.dark)[1],
                     border_color: Edges::all(self.color),
-                    border_width: Edges::all(MEDIUM_BORDER),
                     ..Self::default()
                 };
                 if self.scale != 1.0 {
@@ -2593,7 +2610,7 @@ impl ComputedStyle {
             (Longhand::Inset(side), _) => *self.inset.side(side) = size(),
             (Longhand::Padding(side), _) => *self.padding.side(side) = length().into_size(),
             (Longhand::BorderWidth(side), _) => {
-                *self.border_width.side(side) = length().resolve(0.0).max(0.0);
+                self.set_border_width(side, length().resolve(0.0).max(0.0));
             }
             (Longhand::BorderStyle(side), Value::BorderStyle(style)) => {
                 *self.border_style.side(side) = *style;
@@ -2873,6 +2890,7 @@ impl ComputedStyle {
             (Longhand::ColorScheme | Longhand::Zoom, _) => {}
             (Longhand::PointerEvents, Value::PointerEvents(events)) => self.pointer_events = *events,
             (Longhand::TouchAction, Value::RuleKeyword(action)) => self.touch_action = action,
+            (Longhand::Resize, Value::RuleKeyword(axes)) => self.resize = axes,
             (Longhand::Interactivity, Value::Flag(inert)) => self.interactivity_inert = Some(*inert),
             (Longhand::UserSelect, Value::UserSelect(value)) => self.user_select = *value,
             (Longhand::Appearance, Value::Appearance(name)) => {
@@ -2880,7 +2898,9 @@ impl ComputedStyle {
             }
             (Longhand::FieldSizing, Value::Flag(on)) => self.field_sizing_content = *on,
             (Longhand::InterpolateSize, Value::Flag(on)) => self.interpolate_size = *on,
-            (Longhand::Cursor, Value::Cursor(cursor)) => self.cursor = *cursor,
+            (Longhand::Cursor, Value::Cursor(cursor, pictures)) => {
+                (self.cursor, self.cursor_pictures) = (*cursor, pictures.clone());
+            }
             (Longhand::Float, Value::Float(float)) => self.float = *float,
             (Longhand::Clear, Value::Clear(clear)) => self.clear = *clear,
             (Longhand::TextIndent, Value::TextIndent(indent)) => {
@@ -3262,6 +3282,12 @@ impl ComputedStyle {
         }
     }
 
+    /// Sets the width of a border before it is known whether that shows.
+    pub(super) fn set_border_width(&mut self, side: u8, width: f32) {
+        *self.told_border_width.side(side) = width;
+        *self.border_width.side(side) = width;
+    }
+
     /// Takes the value of a property from another style.
     pub fn copy(&mut self, property: Longhand, from: &Self) {
         match property {
@@ -3426,7 +3452,7 @@ impl ComputedStyle {
             Longhand::Scroll(part) => Rc::make_mut(&mut self.scroll).copy(part, &from.scroll),
             Longhand::Padding(side) => *self.padding.side(side) = from.padding.get(side).clone(),
             Longhand::BorderWidth(side) => {
-                *self.border_width.side(side) = *from.border_width.get(side);
+                self.set_border_width(side, *from.told_border_width.get(side));
             }
             Longhand::BorderStyle(side) => {
                 *self.border_style.side(side) = *from.border_style.get(side);
@@ -3599,6 +3625,7 @@ impl ComputedStyle {
             }
             Longhand::PointerEvents => self.pointer_events = from.pointer_events,
             Longhand::TouchAction => self.touch_action = from.touch_action,
+            Longhand::Resize => self.resize = from.resize,
             Longhand::Interactivity => self.interactivity_inert = from.interactivity_inert,
             Longhand::UserSelect => self.user_select = from.user_select,
             Longhand::ColorScheme => {
@@ -3610,7 +3637,9 @@ impl ComputedStyle {
             }
             Longhand::FieldSizing => self.field_sizing_content = from.field_sizing_content,
             Longhand::InterpolateSize => self.interpolate_size = from.interpolate_size,
-            Longhand::Cursor => self.cursor = from.cursor,
+            Longhand::Cursor => {
+                (self.cursor, self.cursor_pictures) = (from.cursor, from.cursor_pictures.clone());
+            }
             Longhand::Float => {
                 self.float = from.told_float;
                 self.told_by_lines[0] = from.told_by_lines[0];

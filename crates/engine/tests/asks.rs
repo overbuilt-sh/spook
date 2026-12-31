@@ -1409,3 +1409,26 @@ fn only_the_frame_with_the_focus_and_those_around_it_have_it() {
     page.set_focused(false);
     assert_eq!(page.evaluate("tell()").unwrap(), "0000");
 }
+
+#[test]
+fn links_to_missing_style_sheets_have_an_empty_one() {
+    let mut page = Page::new(300.0, 200.0);
+    page.navigate(serve(&[
+        (
+            "/",
+            HTML,
+            "<!doctype html><script>log = []</script>
+             <link id=a rel=stylesheet href=none.css onload='log.push(1)' onerror='log.push(2)'>
+             <link id=b rel=stylesheet title=y href=b.css><p id=p>text</p>",
+        ),
+        ("/b.css", "200 OK\r\nContent-Type: text/css", "p { color: rgb(1, 1, 1) }"),
+    ]));
+    page.wait();
+    let look = "color = () => getComputedStyle(p).color; [...document.styleSheets].map(s => s.title).join() + ' ' +
+        [log, a.sheet === document.styleSheets[0], a.sheet.cssRules.length, a.sheet.href.endsWith('/none.css'),
+         color()].join()";
+    assert_eq!(page.evaluate(look).unwrap(), ",y 2,true,0,true,rgb(1, 1, 1)");
+    let change = "a.sheet.insertRule('p { color: rgb(2, 2, 2) !important }'); color()";
+    assert_eq!(page.evaluate(change).unwrap(), "rgb(2, 2, 2)");
+    assert_eq!(page.evaluate("a.remove(); document.styleSheets.length + color()").unwrap(), "1rgb(1, 1, 1)");
+}

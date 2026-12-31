@@ -212,3 +212,132 @@ fn touch_actions_have_one_order() {
     }
     assert_eq!(texts("#p { touch-action: none }", "touch-action"), "auto");
 }
+
+#[test]
+fn cursors_have_pictures_and_all_words() {
+    let set = "image-set(\"a\" 1x, url(b) type(\"image/png\")) 5 6, grab";
+    let cases = [
+        ("E-RESIZE", Some("e-resize"), "e-resize"),
+        ("nesw-resize", Some("nesw-resize"), "nesw-resize"),
+        ("all-scroll", Some("all-scroll"), "all-scroll"),
+        ("url(#a), pointer", Some("url(\"#a\"), pointer"), "url(\"#a\"), pointer"),
+        (
+            "url(a) 1 calc(2 + 0), url(b), copy",
+            Some("url(\"a\") 1 calc(2), url(\"b\"), copy"),
+            "url(\"a\") 1 2, url(\"b\"), copy",
+        ),
+        (
+            set,
+            Some("image-set(url(\"a\") 1x, url(\"b\") 1x type(\"image/png\")) 5 6, grab"),
+            "image-set(url(\"a\") 1dppx, url(\"b\") 1dppx type(\"image/png\")) 5 6, grab",
+        ),
+        (
+            "light-dark(url(a), url(b)), pointer",
+            Some("light-dark(url(\"a\"), url(\"b\")), pointer"),
+            "url(\"a\"), pointer",
+        ),
+        ("url(a) alias", None, "auto"),
+        ("1 2 url(a), copy", None, "auto"),
+        ("url(a) 3, move", None, "auto"),
+        ("url(a) 1px 2px, copy", None, "auto"),
+        ("url(a) 1 2 3, copy", None, "auto"),
+        ("url(a), url(b)", None, "auto"),
+        ("none, pointer", None, "auto"),
+        ("linear-gradient(red, blue), pointer", None, "auto"),
+        ("light-dark(url(a), linear-gradient(red, blue)), pointer", None, "auto"),
+        ("image-set(linear-gradient(red, blue) 1x), pointer", None, "auto"),
+        ("pointer, pointer", None, "auto"),
+    ];
+    for (value, written, computed) in cases {
+        assert_eq!(value_text("cursor", value).as_deref(), written, "{value}");
+        assert_eq!(texts(&format!("#t {{ cursor: {value} }}"), "cursor"), computed, "{value}");
+    }
+    assert_eq!(texts("#p { cursor: url(a), wait }", "cursor"), "url(\"a\"), wait", "it is inherited");
+}
+
+#[test]
+fn strings_in_sets_of_pictures_are_addresses() {
+    let css = "#t { background-image: -webkit-image-set('a' 1x type('image/png'), url('b') 2x), url(c); content: 'd' }";
+    let sheet = parse_stylesheet_at(css, &|address| Some(format!("x/{address}")));
+    let document = spook_html::parse("<div id=t>");
+    let engine = StyleEngine::new([sheet.into()]);
+    let styles = engine.style(&document, (document.root(), None), VIEWPORT, &|font, _| font.size / 2.0);
+    let text = styles[&find(&document, "t")].value_text("background-image");
+    let expected = "image-set(url(\"x/a\") 1dppx type(\"image/png\"), url(\"x/b\") 2dppx), url(\"x/c\")";
+    assert_eq!(text.as_deref(), Some(expected));
+}
+
+#[test]
+fn elements_say_how_they_may_be_resized() {
+    for value in ["none", "both", "horizontal", "vertical", "block", "inline"] {
+        assert_eq!(value_text("resize", value).as_deref(), Some(value));
+        assert_eq!(texts(&format!("#t {{ resize: {value} }}"), "resize"), value);
+    }
+    for value in ["auto", "both 0", "horizontal vertical"] {
+        assert_eq!(value_text("resize", value), None, "{value}");
+    }
+    assert_eq!(texts("#p { resize: both }", "resize"), "none", "it is not inherited");
+    let (document, styles) = styles("", "<textarea id=t></textarea>");
+    assert_eq!(styles[&find(&document, "t")].value_text("resize").as_deref(), Some("both"));
+}
+
+#[test]
+fn lengths_make_numbers() {
+    // The window is 800 by 600 pixels.
+    for (name, value, expected) in [
+        ("order", "calc(10px / 2px)", "5"),
+        ("order", "calc(100vw / 1px)", "800"),
+        ("order", "calc(3em / 1rem * 16)", "30"),
+        ("order", "calc(1s / 500ms)", "2"),
+        ("order", "sign(-3ms)", "-1"),
+        ("width", "calc(5px * 2em / 1px)", "100px"),
+        ("width", "calc(100px * 1px / 1px / 1)", "100px"),
+        ("width", "calc((0px * 0px - 2em * -3px) / 1px)", "60px"),
+        ("width", "calc(1px * tan(atan2(1em, 5px)))", "2px"),
+        ("opacity", "progress(5em, 0px, 10em)", "0.5"),
+        ("rotate", "atan2(1em, 10px)", "45deg"),
+        ("rotate", "calc(progress(10rem, 60px, 260px) * 180deg)", "90deg"),
+        // These are still no numbers and no lengths.
+        ("order", "calc(1em * 1px)", "0"),
+        ("order", "calc(1 / 1em)", "0"),
+        ("order", "calc(1em / 1s)", "0"),
+        ("width", "calc(1em * 1px)", "auto"),
+        ("width", "calc(1em / 1px)", "auto"),
+        ("width", "calc(1em + 1px * 1px)", "auto"),
+        ("width", "calc(1s)", "auto"),
+    ] {
+        let found = texts(&format!("#t {{ font-size: 10px; {name}: {value} }}"), name);
+        assert_eq!(found, expected, "{name}: {value}");
+    }
+    let css = property("--n", "<number>", "inherits: false; initial-value: 0");
+    assert_eq!(texts(&format!("{css} #t {{ font-size: 10px; --n: calc(5em / 1px) }}"), "--n"), "50");
+    // What is zoomed is the result.
+    let css = "#t { zoom: 2; font-size: 10px; order: calc(1em / 1px); width: calc(1em * 2px / 1px);
+                    height: calc(50% * 1em / 5px) }";
+    let (document, styles) = styles(css, "<div id=t></div>");
+    let style = &styles[&find(&document, "t")];
+    assert_eq!(style.value_text("order").as_deref(), Some("10"));
+    assert_eq!(style.width.resolve(0.0), Some(40.0));
+    assert_eq!(style.height.resolve(200.0), Some(200.0));
+}
+
+#[test]
+fn lengths_alone_take_no_percentages_in_math() {
+    for (name, before) in [
+        ("border-left-width", ""),
+        ("outline-width", ""),
+        ("outline-offset", ""),
+        ("column-width", ""),
+        ("column-rule-width", ""),
+        ("box-shadow", "1px "),
+        ("box-shadow", "1px 1px "),
+        ("text-shadow", "1px "),
+    ] {
+        for value in ["2%", "calc(2px + 2%)", "min(1px, 0%)", "max(0%)", "calc(0% + 0%)"] {
+            assert_eq!(value_text(name, &format!("{before}{value}")), None, "{name}: {before}{value}");
+        }
+        for value in ["2px", "calc(2px + 1em)", "min(1px, 1vw)"] {
+            assert!(value_text(name, &format!("{before}{value}")).is_some(), "{name}: {before}{value}");
+        }
+    }
+}

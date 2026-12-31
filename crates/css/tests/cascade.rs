@@ -1457,6 +1457,18 @@ fn keywords_go_back_to_weaker_rules() {
     assert_eq!(color("div{color:green} #t{color:red;color:var(--a,revert-rule)}"), GREEN);
     assert_eq!(color("div{color:red} #t{color:green!important} #t{color:revert-rule}"), GREEN);
     assert_eq!(color("html{color:green} div{color:red} #t{color:revert-layer}"), GREEN);
+    // Custom properties, whose values say so themselves or only after others are in place.
+    let layers = "@layer x{#t{--a:green}} @layer y{#t{--a:red}}";
+    for word in ["revert-layer", "var(--none, revert-layer)"] {
+        let css = format!("{layers} @layer y{{#t#t{{--a:{word}}}}} #t{{color:var(--a)}}");
+        assert_eq!(color(&css), GREEN, "{word}");
+    }
+    let rules = "div{--a:green} #t{--a:red;--a:var(--none, revert-rule);color:var(--a)}";
+    assert_eq!(color(rules), GREEN);
+    let twice = "html{--a:red} div{--a:green} #t{--a:var(--none, revert-rule)} \
+                 #t#t{--a:var(--none, revert-rule);color:var(--a)}";
+    assert_eq!(color(twice), GREEN);
+    assert_eq!(color("html{--a:green} #t{--a:var(--none, revert-rule);color:var(--a)}"), GREEN);
     // Only the layer that says so, and not what is written in the other way.
     let style = style_of("@layer a{#t{margin-left:3px}} #t{margin-inline-start:revert-layer}", "<div id=t>");
     assert_eq!(style.margin.left, Size::Fixed(LengthPercentage::Px(3.0)));

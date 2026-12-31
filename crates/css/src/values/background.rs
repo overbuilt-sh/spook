@@ -5,7 +5,9 @@ use super::color::parse_any;
 use super::color_space::AnyColor;
 use super::filter::{BlendMode, blend_mode};
 use super::image::{Image, background_position, image, offset, position};
-use super::property::{Longhand, Value, exact_color, keyword, length, non_negative_length};
+use super::property::{
+    Longhand, Value, exact_color, fixed_length, keyword, non_negative_fixed_length, non_negative_length,
+};
 use super::{Color, Length, LengthPercentage};
 use crate::syntax::{Cursor, Token};
 use std::rc::Rc;
@@ -704,12 +706,8 @@ pub fn shadows(mut cursor: Cursor, text: bool) -> Option<Rc<[ShadowValue]>> {
             } else if lengths.is_empty() {
                 while lengths.len() < if text { 3 } else { 4 } {
                     // Only the blur has to be positive.
-                    let next =
-                        if lengths.len() == 2 { non_negative_length(&mut part) } else { length(&mut part) };
-                    let Some(next) = next else { break };
-                    if matches!(next, Length::Percent(_)) {
-                        return None;
-                    }
+                    let read = if lengths.len() == 2 { non_negative_fixed_length } else { fixed_length };
+                    let Some(next) = read(&mut part) else { break };
                     lengths.push(next);
                     part.skip_whitespace();
                 }

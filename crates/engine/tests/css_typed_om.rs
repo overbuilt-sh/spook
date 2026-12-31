@@ -231,3 +231,41 @@ fn computed_maps_keep_numbers_and_values_with_several_parts() {
         [...own, map.get('line-height'), plain('border-top-left-radius'), plain('border-image-slice')].join()";
     assert_eq!(page.evaluate(script).unwrap(), "1.5,number,15px,20px,true,true");
 }
+
+#[test]
+fn rules_only_take_what_fits_in_them() {
+    let mut page = Page::new(400.0, 200.0);
+    page.load_html("<!doctype html><style>@media all { p {} } @keyframes k {}</style>", None);
+    page.wait();
+    let script = "[group, frames] = document.styleSheets[0].cssRules;
+        fails = (text, index) => { try { group.insertRule(text, index); return '-' } catch (e) { return e.name } };
+        append = text => { frames.appendRule(text); return frames.length };
+        [fails('???', 2), fails('???', 0), fails('@import url(a.css);', 0), fails('@namespace url(a);', 0),
+         fails('b {}', 1), group.cssRules.length, append('from { width: 0 } x'), append('from {} @media all {}'),
+         append('from {} to {}'), append('from { width: 0 '), append(' 50% { width: 1px } ')].join()";
+    let expected = "IndexSizeError,SyntaxError,HierarchyRequestError,HierarchyRequestError,-,2,0,0,0,1,2";
+    assert_eq!(page.evaluate(script).unwrap(), expected);
+}
+
+#[test]
+fn borders_that_do_not_show_keep_their_width() {
+    let mut page = Page::new(400.0, 200.0);
+    page.load_html(
+        "<!doctype html><style>
+            #p { border: 5px none } #c { border-top-style: solid; border-top-width: inherit }
+            #t { border: 30px none; transition: border-width 3s linear }
+            #t.on { border: 0 solid }
+         </style><div id=p><div id=c></div></div><div id=t></div>",
+        None,
+    );
+    page.wait();
+    let script = "const width = e => getComputedStyle(e).borderTopWidth + '/' +
+            e.computedStyleMap().get('border-top-width');
+        [p, c, t, document.body].map(width).join()";
+    assert_eq!(page.evaluate(script).unwrap(), "0px/5px,5px/5px,0px/30px,0px/3px");
+    let script = "t.className = 'on'; width(t);
+        const all = t.getAnimations();
+        all.forEach(one => { one.pause(); one.currentTime = 1000 });
+        all.length + ' ' + width(t)";
+    assert_eq!(page.evaluate(script).unwrap(), "4 20px/20px");
+}

@@ -210,19 +210,24 @@ pub fn insert(
     text: &str,
     index: u32,
 ) -> JsResult {
+    let count = group.map_or_else(|| state.sheet.rules().len(), |group| group.rules.borrow().len());
+    if index as usize > count {
+        return cx.throw("IndexSizeError", "There are not that many rules");
+    }
     let namespaces = state.sheet.namespaces();
     let found = match group {
         None => rule_text_with(text, &namespaces),
         Some(group) => inner_rule_text(text, group.clone().selectors().as_deref(), &namespaces),
     };
-    let Some(found) = found else { return cx.throw("SyntaxError", "The rule is not valid") };
+    let Some(found) = found else {
+        if group.is_some() && rule_text_with(text, &namespaces).is_some() {
+            return cx.throw("HierarchyRequestError", "The rule cannot be inside of another one");
+        }
+        return cx.throw("SyntaxError", "The rule is not valid");
+    };
     let index = index as usize;
     if found.kind == RuleKind::Import && state.sheet.constructor.is_some() {
         return cx.throw("SyntaxError", "Style sheets that scripts make cannot import others");
-    }
-    let count = group.map_or_else(|| state.sheet.rules().len(), |group| group.rules.borrow().len());
-    if index > count {
-        return cx.throw("IndexSizeError", "There are not that many rules");
     }
     if group.is_none() {
         let is_import = |rule: &Rc<Rule>| rule.kind == RuleKind::Import;
