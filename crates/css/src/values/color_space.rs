@@ -260,7 +260,7 @@ impl From<Color> for AnyColor {
 }
 
 impl Space {
-    pub(crate) fn name(self) -> &'static str {
+    pub fn name(self) -> &'static str {
         match self {
             Self::Srgb => "srgb",
             Self::SrgbLinear => "srgb-linear",
@@ -305,6 +305,11 @@ impl Space {
 impl AnyColor {
     /// The nearest color that can be shown.
     pub fn to_srgb(self) -> Color {
+        self.shown_in(Space::Srgb)
+    }
+
+    /// The nearest color of a space that has red, green and blue, which are those of the result.
+    pub fn shown_in(self, space: Space) -> Color {
         // Halves are rounded up in spite of small errors.
         let byte = |n: f64| (n * 255.0 + 1e-6).round().clamp(0.0, 255.0) as u8;
         // The lightest and darkest colors are white and black, whatever else
@@ -320,7 +325,7 @@ impl AnyColor {
             let n = if light < 0.5 { 0 } else { 255 };
             return Color { r: n, g: n, b: n, a: byte(if self.alpha.is_nan() { 0.0 } else { self.alpha }) };
         }
-        let [r, g, b] = self.convert(Space::Srgb).values.map(byte);
+        let [r, g, b] = self.convert(space).values.map(byte);
         Color { r, g, b, a: byte(if self.alpha.is_nan() { 0.0 } else { self.alpha }) }
     }
 

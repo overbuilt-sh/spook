@@ -1726,6 +1726,65 @@ fn canvases_without_elements() {
 }
 
 #[test]
+fn canvases_have_color_spaces() {
+    let mut page = Page::new("", &[]);
+    let source = "const spaces = ['srgb', 'srgb-linear', 'display-p3', 'display-p3-linear'], wrong = [];
+        const near = (name, got, wanted) => {
+            if (!wanted.every((n, i) => Math.abs(n - got[i]) <= 2)) wrong.push(name + ' ' + [...got]);
+        };
+        const same = (name, got, wanted) => { if (got !== wanted) wrong.push(name + ' ' + got) };
+        const make = colorSpace => new OffscreenCanvas(8, 8).getContext('2d', { colorSpace });
+        const at = (g, x, y, colorSpace) => g.getImageData(x, y, 1, 1, { colorSpace }).data;
+        for (const own of [undefined, ...spaces]) {
+            const g = make(own), wanted = own ?? 'srgb';
+            same('context', g.getContextAttributes().colorSpace, wanted);
+            same('read', g.getImageData(0, 0, 1, 1).colorSpace, wanted);
+            same('created', g.createImageData(1, 1).colorSpace, wanted);
+            for (const colorSpace of spaces) {
+                const image = g.getImageData(0, 0, 1, 1, { colorSpace });
+                same('read in ' + colorSpace, image.colorSpace, colorSpace);
+                same('like that', g.createImageData(image).colorSpace, colorSpace);
+                same('new', new ImageData(1, 1, { colorSpace }).colorSpace, colorSpace);
+                same('cloned', structuredClone(image).colorSpace, colorSpace);
+            }
+        }
+        const s = make('srgb'), p = make('display-p3'), red = [234, 51, 35, 255], full = [255, 0, 0, 255];
+        p.canvas.width = 8;
+        for (const [name, style, wanted] of [['named', 'red', red], ['wide', 'color(display-p3 1 0 0)', full]]) {
+            p.reset(); p.fillStyle = style; p.fillRect(0, 0, 8, 8); near(name, at(p, 1, 1), wanted);
+            near(name + ' as sRGB', at(p, 1, 1, 'srgb'), full);
+            p.reset(); p.fillStyle = style; p.beginPath(); p.arc(4, 4, 4, 0, 7); p.fill();
+            near(name + ' path', at(p, 4, 4), wanted);
+            p.reset(); const g = p.createLinearGradient(0, 0, 8, 0); g.addColorStop(1, style);
+            g.addColorStop(0, style); p.fillStyle = g; p.fillRect(0, 0, 8, 8);
+            near(name + ' gradient', at(p, 4, 4), wanted);
+            p.reset(); p.shadowColor = style; p.shadowOffsetX = 4; p.fillRect(0, 0, 4, 8);
+            near(name + ' shadow', at(p, 6, 4), wanted);
+        }
+        same('text', (p.fillStyle = 'color(display-p3 1 0 0)', p.fillStyle), 'color(display-p3 1 0 0)');
+        same('old text', (p.fillStyle = 'red', p.fillStyle), '#ff0000');
+        s.fillStyle = 'rgb(187 0 0)'; s.fillRect(0, 0, 8, 8);
+        near('sRGB as P3', at(s, 1, 1, 'display-p3'), [171, 35, 23, 255]);
+        p.reset(); p.drawImage(s.canvas, 0, 0); near('drawn', at(p, 1, 1), [171, 35, 23, 255]);
+        p.reset(); p.fillStyle = p.createPattern(s.canvas, 'repeat'); p.fillRect(0, 0, 8, 8);
+        near('pattern', at(p, 1, 1), [171, 35, 23, 255]);
+        const image = new ImageData(8, 8, { colorSpace: 'display-p3' });
+        for (let i = 0; i < 256; i += 4) image.data.set([187, 0, 0, 204], i);
+        s.reset(); s.putImageData(image, 0, 0); near('put', at(s, 1, 1), [205, 0, 0, 204]);
+        p.reset(); p.putImageData(image, 0, 0); near('put as it is', at(p, 1, 1), [187, 0, 0, 204]);
+        s.reset(); s.drawImage(p.canvas.transferToImageBitmap(), 0, 0);
+        near('transferred', at(s, 1, 1), [205, 0, 0, 204]);
+        Promise.all([createImageBitmap(image), createImageBitmap(image, 2, 2, 2, 2)]).then(all => {
+            for (const bitmap of [...all, ...all.map(bitmap => structuredClone(bitmap))]) {
+                s.reset(); s.drawImage(bitmap, 0, 0); near('bitmap', at(s, 1, 1), [205, 0, 0, 204]);
+                p.reset(); p.drawImage(bitmap, 0, 0); near('own bitmap', at(p, 1, 1), [187, 0, 0, 204]);
+            }
+            console.log(wrong.join('; ') || 'fine');
+        });";
+    assert_eq!(page.run(source), "fine");
+}
+
+#[test]
 fn matrices_and_points() {
     let mut page = Page::new("<canvas id=c></canvas>", &[]);
     let source = "const m = new DOMMatrix('translate(5px, 1px) scale(2)'), p = new DOMPoint(1, 2);

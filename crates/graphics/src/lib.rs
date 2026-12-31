@@ -11,6 +11,7 @@ mod damage;
 mod display_list;
 pub mod effects;
 mod filter;
+pub mod gamut;
 mod gradient;
 mod kept;
 mod line;

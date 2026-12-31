@@ -1,14 +1,16 @@
 //! A picture that is drawn on step by step, as by a `<canvas>`.
 
 use crate::effects::blend;
+use crate::gamut;
 use crate::rasterizer::path;
 use crate::shadow::{blurred, soften};
 use crate::trim::{stroked, trimmed};
 use crate::{LineCap, LineJoin};
 use spook_css::Color;
+use spook_css::color_space::Space;
 use spook_text::OutlineCommand;
 use std::borrow::Cow;
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 pub use tiny_skia::Path;
 use tiny_skia::{
     BlendMode, FillRule, FilterQuality, GradientStop, IntSize, LinearGradient, Mask, Paint, Pattern, Pixmap,
@@ -30,9 +32,14 @@ pub struct Surface {
     pixels: Option<Arc<Pixmap>>,
     /// Whether everything shows on black, so nothing is ever transparent.
     is_opaque: bool,
+    /// What the pixels mean, and the colors that are drawn with.
+    space: Space,
+    /// The pixels as sRGB if they are not that anyway, and those that they were made of.
+    shown: Option<(Weak<Pixmap>, Arc<Pixmap>)>,
 }
 
-/// How a color comes from the place it is drawn at.
+/// How a color comes from the place it is drawn at. Colors are in the space of the surface, and pictures can
+/// be in any.
 #[derive(Clone)]
 pub enum Ink {
     Color(Color),
@@ -66,7 +73,10 @@ pub enum Ink {
 
 /// A part of a surface, or another picture, that does not change.
 #[derive(Clone)]
-pub struct Picture(Arc<Pixmap>);
+pub struct Picture {
+    pixels: Arc<Pixmap>,
+    space: Space,
+}
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Shadow {
@@ -179,10 +189,14 @@ fn stops(stops: &[(f32, Color)]) -> Vec<GradientStop> {
 
 impl Picture {
     pub fn of(bitmap: &crate::Bitmap) -> Self {
-        Self(bitmap.full.clone())
+        Self::srgb(bitmap.full.clone())
     }
 
-    /// Makes a picture from colors that are not multiplied with their alpha.
+    fn srgb(pixels: Arc<Pixmap>) -> Self {
+        Self { pixels, space: Space::Srgb }
+    }
+
+    /// Makes a picture from colors of sRGB that are not multiplied with their alpha.
     pub fn from_rgba(width: u32, height: u32, bytes: &[u8]) -> Option<Self> {
         let mut pixels = bytes.to_vec();
         for pixel in pixels.as_chunks_mut::<4>().0 {
@@ -191,16 +205,39 @@ impl Picture {
                 *channel = ((u16::from(*channel) * alpha + 127) / 255) as u8;
             }
         }
-        Some(Self(Arc::new(Pixmap::from_vec(pixels, IntSize::from_wh(width, height)?)?)))
+        Some(Self::srgb(Arc::new(Pixmap::from_vec(pixels, IntSize::from_wh(width, height)?)?)))
     }
 
     pub fn size(&self) -> [u32; 2] {
-        [self.0.width(), self.0.height()]
+        [self.pixels.width(), self.pixels.height()]
+    }
+
+    pub fn space(&self) -> Space {
+        self.space
+    }
+
+    /// The same pixels, which mean colors of another space.
+    pub fn meant_in(self, space: Space) -> Self {
+        Self { space, ..self }
+    }
+
+    /// The same colors in another space, as far as it has them.
+    pub fn in_space(&self, space: Space) -> Self {
+        self.part_in(space, [0, 0, u32::MAX, u32::MAX])
+    }
+
+    /// The same, but only for what is between `[left, top, right, bottom]` if there is anything to convert.
+    fn part_in(&self, space: Space, part: [u32; 4]) -> Self {
+        if space == self.space {
+            return self.clone();
+        }
+        let pixels = gamut::recolored(&self.pixels, part, self.space, space);
+        pixels.map_or_else(|| self.clone(), |pixels| Self { pixels: Arc::new(pixels), space })
     }
 
     /// The colors, multiplied with their alpha.
     pub fn bytes(&self) -> &[u8] {
-        self.0.data()
+        self.pixels.data()
     }
 
     /// Makes a picture from what [`Self::bytes`] gave.
@@ -208,7 +245,33 @@ impl Picture {
         let is_right = |pixel: &[u8; 4]| pixel[..3].iter().all(|channel| *channel <= pixel[3]);
         let is_right = bytes.as_chunks().0.iter().all(is_right);
         let size = IntSize::from_wh(width, height).filter(|_| is_right)?;
-        Some(Self(Arc::new(Pixmap::from_vec(bytes.to_vec(), size)?)))
+        Some(Self::srgb(Arc::new(Pixmap::from_vec(bytes.to_vec(), size)?)))
+    }
+}
+
+impl Ink {
+    /// The same ink with its picture in the space of a surface that a path is filled on, if it is in another
+    /// one. `place` goes from the ink's coordinates to those of the path.
+    fn converted(&self, space: Space, path: &Path, place: Matrix) -> Option<Self> {
+        match self {
+            Self::Pattern { picture, repeats, transform } if picture.space != space => {
+                let picture = picture.in_space(space);
+                Some(Self::Pattern { picture, repeats: *repeats, transform: *transform })
+            }
+            Self::Picture { picture, transform } if picture.space != space => {
+                // Pages keep many small pictures in a large one.
+                let way = matrix(place).pre_concat(matrix(*transform)).invert();
+                let bounds = way.and_then(|way| path.bounds().transform(way));
+                let part = bounds.map_or([0, 0, u32::MAX, u32::MAX], |bounds| {
+                    // The pixels around it blend in.
+                    let start = |side: f32| (side.floor() - 2.0) as u32;
+                    let end = |side: f32| (side.ceil() + 2.0) as u32;
+                    [start(bounds.left()), start(bounds.top()), end(bounds.right()), end(bounds.bottom())]
+                });
+                Some(Self::Picture { picture: picture.part_in(space, part), transform: *transform })
+            }
+            _ => None,
+        }
     }
 }
 
@@ -310,17 +373,20 @@ pub fn image_shape(
     Some((path, Ink::Picture { picture: picture.clone(), transform: place }))
 }
 
-/// Fills a path on a surface of its own, which shows `[left, top, right, bottom]` of the pixels that the path is
-/// given in. How it goes together with what is there, its shadow and the clip are left for later.
+/// Fills a path on a surface of its own, which shows `[left, top, right, bottom]` of the pixels that the path
+/// is given in, and has the space that the pen's colors are in. How it goes together with what is there, its
+/// shadow and the clip are left for later.
 pub fn apart(
     path: &Path,
     even_odd: bool,
     pen: &Pen,
     [left, top, right, bottom]: [i32; 4],
+    space: Space,
 ) -> Option<Surface> {
     let side = |from: i32, to: i32| u32::try_from(to.saturating_sub(from)).ok();
     let mut surface = Surface::new(side(left, right)?, side(top, bottom)?);
     surface.pixels.as_ref()?;
+    surface.set_space(space);
     let (left, top) = (left as f32, top as f32);
     let path = path.clone().transform(Transform::from_translate(-left, -top))?;
     let [a, b, c, d, e, f] = pen.transform;
@@ -359,18 +425,29 @@ impl Surface {
             height,
             pixels: if fits { Pixmap::new(width, height).map(Arc::new) } else { None },
             is_opaque: false,
+            space: Space::Srgb,
+            shown: None,
         }
     }
 
     /// A surface that cannot be drawn on.
     pub fn unusable(width: u32, height: u32) -> Self {
-        Self { width, height, pixels: None, is_opaque: false }
+        Self { width, height, pixels: None, is_opaque: false, space: Space::Srgb, shown: None }
     }
 
     /// A surface with a picture on it.
     pub fn showing(picture: Picture) -> Self {
-        let pixels = picture.0;
-        Self { width: pixels.width(), height: pixels.height(), pixels: Some(pixels), is_opaque: false }
+        let ([width, height], Picture { pixels, space }) = (picture.size(), picture);
+        Self { width, height, pixels: Some(pixels), is_opaque: false, space, shown: None }
+    }
+
+    /// Chooses the space of a surface that nothing was drawn on yet.
+    pub fn set_space(&mut self, space: Space) {
+        self.space = space;
+    }
+
+    pub fn space(&self) -> Space {
+        self.space
     }
 
     pub fn set_opaque(&mut self, is_opaque: bool) {
@@ -393,18 +470,32 @@ impl Surface {
         self.height
     }
 
-    pub(crate) fn pixels(&self) -> Option<Arc<Pixmap>> {
-        self.pixels.clone()
+    /// The pixels to show, as sRGB.
+    pub(crate) fn pixels(&mut self) -> Option<Arc<Pixmap>> {
+        let pixels = self.pixels.as_ref()?;
+        if self.space == Space::Srgb {
+            return Some(pixels.clone());
+        }
+        // Whoever draws on the surface moves the pixels away from what is remembered here.
+        if let Some((from, shown)) = &self.shown
+            && from.upgrade().is_some_and(|from| Arc::ptr_eq(&from, pixels))
+        {
+            return Some(shown.clone());
+        }
+        let shown = self.picture()?.in_space(Space::Srgb).pixels;
+        self.shown = Some((Arc::downgrade(pixels), shown.clone()));
+        Some(shown)
     }
 
     /// How much memory it takes.
     pub fn bytes(&self) -> usize {
-        self.pixels.as_ref().map_or(0, |pixels| pixels.data().len())
+        let shown = self.shown.as_ref().map(|(_, shown)| shown);
+        self.pixels.iter().chain(shown).map(|pixels| pixels.data().len()).sum()
     }
 
     /// What it shows now, to draw elsewhere.
     pub fn picture(&self) -> Option<Picture> {
-        Some(Picture(self.pixels.clone()?))
+        Some(Picture { pixels: self.pixels.clone()?, space: self.space })
     }
 
     pub fn clear(&mut self) {
@@ -442,6 +533,8 @@ impl Surface {
     /// Fills a path that is given in pixels.
     pub fn fill(&mut self, path: &Path, even_odd: bool, pen: &Pen) {
         let Some(pixels) = self.pixels.as_mut().map(Arc::make_mut) else { return };
+        let converted = pen.ink.converted(self.space, path, pen.transform);
+        let pen = &Pen { ink: converted.as_ref().unwrap_or(pen.ink), ..*pen };
         if let Some(shadow) = pen.shadow.filter(Shadow::shows) {
             draw_shadow(pixels, path, even_odd, pen, shadow);
         }
@@ -472,7 +565,7 @@ impl Surface {
         }
     }
 
-    /// Colors that are not multiplied with their alpha. What is outside is transparent.
+    /// Colors in the surface's space that are not multiplied with their alpha. What is outside is transparent.
     pub fn read(&self, x: i32, y: i32, width: u32, height: u32) -> Vec<u8> {
         let mut out = vec![0; width as usize * height as usize * 4];
         let Some(pixels) = &self.pixels else { return out };
@@ -494,13 +587,14 @@ impl Surface {
     /// place.
     pub fn write(&mut self, picture: &Picture, at: [i32; 2], part: [u32; 4]) {
         let Some(pixels) = self.pixels.as_mut().map(Arc::make_mut) else { return };
+        let picture = picture.in_space(self.space).pixels;
         let (across, down) = (i64::from(pixels.width()), i64::from(pixels.height()));
-        for row in part[1]..part[1].saturating_add(part[3]).min(picture.0.height()) {
-            for column in part[0]..part[0].saturating_add(part[2]).min(picture.0.width()) {
+        for row in part[1]..part[1].saturating_add(part[3]).min(picture.height()) {
+            for column in part[0]..part[0].saturating_add(part[2]).min(picture.width()) {
                 let (x, y) = (i64::from(at[0]) + i64::from(column), i64::from(at[1]) + i64::from(row));
                 if (0..across).contains(&x)
                     && (0..down).contains(&y)
-                    && let Some(pixel) = picture.0.pixel(column, row)
+                    && let Some(pixel) = picture.pixel(column, row)
                 {
                     pixels.pixels_mut()[(y * across + x) as usize] = pixel;
                 }
@@ -510,7 +604,7 @@ impl Surface {
     }
 
     pub fn to_png(&self) -> Option<Vec<u8>> {
-        self.pixels.as_ref()?.encode_png().ok()
+        self.picture()?.in_space(Space::Srgb).pixels.encode_png().ok()
     }
 }
 
@@ -566,7 +660,7 @@ fn shader(ink: &Ink, transform: Transform, alpha: f32, smooth: bool) -> Option<S
         }
         Ink::Pattern { picture, transform: own, .. } => {
             return Some(pattern(
-                &picture.0,
+                &picture.pixels,
                 SpreadMode::Repeat,
                 transform.pre_concat(matrix(*own)),
                 alpha,
@@ -575,7 +669,7 @@ fn shader(ink: &Ink, transform: Transform, alpha: f32, smooth: bool) -> Option<S
         }
         Ink::Picture { picture, transform: own } => {
             return Some(pattern(
-                &picture.0,
+                &picture.pixels,
                 SpreadMode::Pad,
                 transform.pre_concat(matrix(*own)),
                 alpha,
@@ -603,7 +697,7 @@ fn spread(
     };
     let ((left, right), (top, bottom)) = (side(0), side(1));
     let paint = Paint {
-        shader: pattern(&picture.0, SpreadMode::Repeat, Transform::identity(), 1.0, smooth),
+        shader: pattern(&picture.pixels, SpreadMode::Repeat, Transform::identity(), 1.0, smooth),
         ..Paint::default()
     };
     out.fill_rect(Rect::from_ltrb(left, top, right, bottom)?, &paint, place, None);
@@ -839,5 +933,44 @@ mod tests {
             (Blend::named("copy").unwrap(), Shadow { color: RED, offset: [5.0, 0.0], blur: 0.0 });
         surface.fill(&square(0.0, 3.0), false, &Pen { blend, shadow: Some(shadow), ..pen(&ink) });
         assert_eq!((surface.read(1, 1, 1, 1), surface.read(6, 1, 1, 1)), (vec![0, 255, 0, 255], vec![0; 4]));
+    }
+
+    #[test]
+    fn surfaces_have_a_color_space() {
+        let near = |a: Vec<u8>, b: [u8; 4]| {
+            assert!(a.iter().zip(b).all(|(a, b)| a.abs_diff(b) <= 1), "{a:?} is not {b:?}");
+        };
+        // A picture of red, green and blue that is next to each other.
+        let bytes: Vec<u8> = [[255, 0, 0, 255], [0, 255, 0, 255], [0, 0, 255, 255]]
+            .iter()
+            .flat_map(|color| color.repeat(8))
+            .collect();
+        let picture = Picture::from_rgba(24, 1, &bytes).unwrap();
+        let mut surface = Surface::new(8, 8);
+        surface.set_space(Space::DisplayP3);
+        let ink = Ink::Color(Color::BLACK);
+        let whole = [0.0, 0.0, 8.0, 8.0];
+        surface.draw(&picture, [0.0, 0.0, 8.0, 1.0], whole, &pen(&ink));
+        near(surface.read(4, 4, 1, 1), [234, 51, 35, 255]);
+        // Only what is needed is converted, wherever that is.
+        surface.draw(&picture, [16.0, 0.0, 8.0, 1.0], whole, &Pen { smooth: false, ..pen(&ink) });
+        near(surface.read(0, 0, 1, 1), [0, 0, 245, 255]);
+        near(surface.read(7, 7, 1, 1), [0, 0, 245, 255]);
+        let red = Picture::from_rgba(1, 1, &[255, 0, 0, 255]).unwrap();
+        let ink = Ink::Pattern { picture: red.clone(), repeats: [true; 2], transform: IDENTITY };
+        surface.fill(&square(0.0, 8.0), false, &pen(&ink));
+        near(surface.read(4, 4, 1, 1), [234, 51, 35, 255]);
+        // It is shown as what it means, and converted once until it is drawn on.
+        let shown = surface.pixels().unwrap();
+        near(shown.data()[..4].to_vec(), [255, 0, 0, 255]);
+        assert!(Arc::ptr_eq(&shown, &surface.pixels().unwrap()));
+        surface.fill_pixels([0, 0, 8, 8], Color { r: 187, g: 0, b: 0, a: 255 });
+        near(surface.pixels().unwrap().data()[..4].to_vec(), [205, 0, 0, 255]);
+        let mut other = Surface::new(1, 1);
+        other.write(&surface.picture().unwrap(), [0, 0], [0, 0, 1, 1]);
+        near(other.read(0, 0, 1, 1), [205, 0, 0, 255]);
+        // Without anything to convert, the pixels are those of the picture.
+        assert!(Arc::ptr_eq(&red.in_space(Space::Srgb).pixels, &red.pixels));
+        assert!(Arc::ptr_eq(&other.pixels().unwrap(), other.pixels.as_ref().unwrap()));
     }
 }

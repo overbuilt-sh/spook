@@ -1,4 +1,5 @@
 use super::*;
+use spook_css::color_space::Space;
 pub(super) fn compressed(cx: &mut Cx, at: usize) -> JsResult {
     let gl = cx.state::<Gl>()?;
     for i in 0..at {
@@ -286,8 +287,11 @@ pub(super) fn image(cx: &mut Cx, sub: bool) -> JsResult {
         return gl.error(Error::InvalidOperation);
     }
     let mut unpack = gl.unpack.get();
-    let data = if let Some((w, h, bytes)) = image_data {
-        size = [w as usize, h as usize];
+    let data = if let Some(mut pixels) = image_data {
+        // <https://registry.khronos.org/webgl/specs/latest/1.0/#PIXEL_STORAGE_PARAMETERS>
+        pixels.convert(Space::Srgb);
+        let bytes = pixels.bytes;
+        size = [pixels.width as usize, pixels.height as usize];
         if size.iter().any(|&x| x > MAX_SIZE >> level) || bytes.len() != size[0] * size[1] * 4 {
             return gl.error(Error::InvalidValue);
         }
@@ -299,7 +303,7 @@ pub(super) fn image(cx: &mut Cx, sub: bool) -> JsResult {
             return gl.error(Error::InvalidValue);
         }
         unpack.alignment = 1;
-        Some(convert(src.picture.bytes(), fmt, true))
+        Some(convert(src.picture.in_space(Space::Srgb).bytes(), fmt, true))
     } else if pixels.is_nullish() {
         None
     } else {
