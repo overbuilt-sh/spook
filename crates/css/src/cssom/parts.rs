@@ -25,6 +25,7 @@ pub fn side_names(shorthand: &str) -> Option<Vec<String>> {
         }
         ("inset", "") => with(&SIDES, "", ""),
         ("gap", "") => with(&["row", "column"], "", "-gap"),
+        ("overflow", "") => with(&["x", "y"], "overflow-", ""),
         ("margin" | "padding", "") => with(&SIDES, &format!("{group}-"), ""),
         ("border", _) if is_line => with(&SIDES, "border-", &format!("-{rest}")),
         ("inset" | "margin" | "padding", "block" | "inline")
