@@ -1015,6 +1015,8 @@ struct Paragraph {
     text: String,
     /// The nodes that it is from, and where each starts in it.
     pieces: Vec<(NodeId, usize)>,
+    /// Whether something without text may come after it, such as a picture.
+    goes_on: bool,
 }
 
 impl Paragraph {
@@ -1049,11 +1051,16 @@ impl Paragraph {
                         is_found |= next == node;
                         own.pieces.push((next, own.text.len()));
                         own.text.push_str(text);
+                        own.goes_on = false;
                     }
                     false
                 }
-                _ if document.element(next).is_some_and(|e| e.is_html("br")) => true,
+                _ if document.element(next).is_some_and(|e| e.is_html("br")) => {
+                    own.goes_on = true;
+                    true
+                }
                 (_, Some(style)) if is_in_line(style) => {
+                    own.goes_on = true;
                     push(&mut work, next);
                     false
                 }
@@ -1441,7 +1448,9 @@ impl View {
         let styles = self.styles.borrow();
         let parent = document.flat_parent(from.0).and_then(|parent| styles.map().get(&parent));
         let collapses = parent.is_none_or(|style| style.white_space.collapses_spaces());
-        let to = paragraph.step(at, step == TextStep::Word, forward, collapses)?;
+        let keeps_lines = parent.is_some_and(|style| style.white_space.preserves_newlines());
+        let end = paragraph.end(keeps_lines);
+        let to = paragraph.step(at, end, step == TextStep::Word, forward, collapses)?;
         paragraph.point(document, to, forward)
     }
 
@@ -2040,12 +2049,21 @@ impl View {
 }
 
 impl Paragraph {
-    /// Where the next letter or word that way ends. `None` if that is beyond
-    /// this paragraph.
-    fn step(&self, at: usize, word: bool, forward: bool, collapses: bool) -> Option<usize> {
+    /// The last place in it that shows. No line comes after a line break at the end
+    /// of a block: <https://drafts.csswg.org/css-text-3/#white-space-phase-2>
+    fn end(&self, keeps_lines: bool) -> usize {
+        let is_shown = !keeps_lines || self.goes_on;
+        let text = if is_shown { None } else { self.text.strip_suffix('\n') };
+        text.map_or(self.text.len(), str::len)
+    }
+
+    /// Where the next letter or word that way ends, in a paragraph that shows until
+    /// `end`. `None` if that is beyond it.
+    fn step(&self, at: usize, end: usize, word: bool, forward: bool, collapses: bool) -> Option<usize> {
         let is_word = |range: &Range<usize>| self.text[range.clone()].contains(char::is_alphanumeric);
         let is_space = |c: char| c.is_ascii_whitespace() && collapses;
-        let (before, after) = self.text.split_at(at);
+        let at = at.min(end);
+        let (before, after) = self.text[..end].split_at(at);
         if (forward && after.trim_start_matches(is_space).is_empty())
             || (!forward && before.trim_end_matches(is_space).is_empty())
         {
@@ -2054,7 +2072,7 @@ impl Paragraph {
         match (word, forward) {
             (true, true) => {
                 let next = self.words(at).find(|word| word.end > at && is_word(word));
-                Some(next.map_or(self.text.len(), |word| word.end))
+                Some(next.map_or(end, |word| word.end))
             }
             (true, false) => {
                 let next = self.words(at).rev().find(|word| word.start < at && is_word(word));
@@ -2251,8 +2269,8 @@ mod tests {
 
     #[test]
     fn steps_go_by_letters_and_words() {
-        let paragraph = Paragraph { text: "  It isn’t  so ".into(), pieces: Vec::new() };
-        let step = |at, word, forward| paragraph.step(at, word, forward, true);
+        let paragraph = Paragraph { text: "  It isn’t  so ".into(), ..Paragraph::default() };
+        let step = |at, word, forward| paragraph.step(at, paragraph.text.len(), word, forward, true);
         assert_eq!(step(2, false, false), None);
         assert_eq!(step(2, false, true), Some(3));
         assert_eq!(step(4, false, true), Some(5));
@@ -2264,16 +2282,54 @@ mod tests {
 
     #[test]
     fn steps_go_by_words_without_spaces() {
-        let paragraph =
-            Paragraph { text: "a ภาษาไทยภาษาไทย b".into(), pieces: Vec::new() };
-        let step = |at, forward| paragraph.step(at, true, forward, true);
+        let paragraph = Paragraph {
+            text: "a ภาษาไทยภาษาไทย b".into(), ..Paragraph::default()
+        };
+        let step = |at, forward| paragraph.step(at, paragraph.text.len(), true, forward, true);
         assert_eq!([2, 14, 20, 23, 35].map(|at| step(at, true)), [14, 23, 23, 35, 44].map(Some));
         assert_eq!([44, 35, 23, 17, 14].map(|at| step(at, false)), [35, 23, 14, 14, 2].map(Some));
         // The same words are found in the middle of a long text.
         let text = "ภาษาไทย".repeat(200);
-        let paragraph = Paragraph { text, pieces: Vec::new() };
+        let paragraph = Paragraph { text, ..Paragraph::default() };
         let breaks = words::breaks(&paragraph.text);
         let at = breaks[breaks.len() / 2];
-        assert_eq!(paragraph.step(at, true, true, true), Some(breaks[breaks.len() / 2 + 1]));
+        let end = paragraph.text.len();
+        assert_eq!(paragraph.step(at, end, true, true, true), Some(breaks[breaks.len() / 2 + 1]));
+    }
+
+    #[test]
+    fn nothing_comes_after_a_line_break_that_ends_a_block() {
+        for (text, goes_on, keeps_lines, forward, back) in [
+            ("four\n", false, true, [Some(4), None, None], Some(3)),
+            // Something without text is on the next line.
+            ("four\n", true, true, [Some(4), Some(5), None], Some(4)),
+            ("four\n", false, false, [Some(4), Some(5), None], Some(4)),
+            ("abc\n\n", false, true, [Some(4), None, None], Some(3)),
+        ] {
+            let paragraph = Paragraph { text: text.into(), goes_on, ..Paragraph::default() };
+            let end = paragraph.end(keeps_lines);
+            let step = |at, forward| paragraph.step(at, end, false, forward, false);
+            assert_eq!([3, 4, 5].map(|at| step(at, true)), forward, "{text:?} {goes_on} {keeps_lines}");
+            assert_eq!(step(5, false), back, "{text:?} {goes_on} {keeps_lines}");
+            assert_eq!(paragraph.step(4, end, true, true, false), forward[1]);
+        }
+    }
+
+    /// The caret can be in front of a picture on its own line.
+    #[test]
+    fn carets_stop_before_what_has_no_text() {
+        for (after, expected) in [("<img width=9 height=9>", "5 true"), ("", "0 false")] {
+            let mut page = Page::new(400.0, 300.0);
+            let html = format!(
+                "<!doctype html><div contenteditable id=q><p style='white-space:pre-wrap'>four\n{after}</p><p>on</p></div>"
+            );
+            page.load_html(&html, None);
+            page.wait();
+            page.evaluate("text = q.firstChild.firstChild; q.focus(); getSelection().collapse(text, 4); 0")
+                .unwrap();
+            press(&mut page, "ArrowRight", Modifiers::default());
+            let place = "(s => s.focusOffset + ' ' + (s.focusNode == text))(getSelection())";
+            assert_eq!(page.evaluate(place).unwrap(), expected, "{after}");
+        }
     }
 }
