@@ -985,6 +985,12 @@ pub trait Embedder {
         self.boxes(node)
     }
 
+    /// The same as layout made them, without any transforms. They are somewhere
+    /// in the page.
+    fn plain_boxes(&self, node: NodeId) -> Vec<Rect> {
+        self.measured_boxes(node)
+    }
+
     /// Whether an element does not show because of where its box, or one around
     /// it, is, as `position-visibility` asks.
     fn hides(&self, _node: NodeId) -> bool {

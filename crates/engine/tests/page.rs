@@ -7742,3 +7742,51 @@ fn offset_parents_are_what_boxes_are_placed_in() {
             document.body.offsetParent === null, body.offsetParent === null].join()";
     assert_eq!(page.evaluate(html).unwrap(), "true,true,true,true");
 }
+
+/// As in `resize-observer/notify.html`, `observe-012.html` to `observe-017.html`
+/// and `calculate-depth-for-node.html`.
+#[test]
+fn sizes_leave_out_transforms_and_observers_hear_of_them_along_the_lines() {
+    let mut page = Page::new(400.0, 300.0);
+    page.load_html(
+        "<!doctype html><style>
+             #a { width: 60px; height: 20px; border: 2px solid; padding: 1px; writing-mode: vertical-rl }
+             .turned { transform: scale(2) rotate(90deg) }
+         </style>
+         <div id=around><div id=a></div></div><span id=b>text</span><p id=c hidden></p>
+         <script>
+         const log = [];
+         onerror = text => { log.push(text) };
+         const size = list => Object.isFrozen(list) && list[0].inlineSize + 'x' + list[0].blockSize;
+         const seen = new ResizeObserver(entries => log.push(...entries.map(entry => [entry.target.id,
+             entry.contentRect.width, size(entry.contentBoxSize), size(entry.borderBoxSize)].join(' '))));
+         [a, b, c].forEach(element => seen.observe(element));
+         const sizes = () => [a.offsetWidth, a.offsetHeight, a.clientWidth, a.clientHeight].join();
+         </script>",
+        None,
+    );
+    page.wait();
+    let is = |page: &mut Page, script: &str, value: &str| {
+        assert_eq!(page.evaluate(script).as_deref(), Ok(value), "{script}");
+    };
+    // Inline boxes and what does not show have no size, which is told once.
+    is(&mut page, "log.splice(0).join()", "a 60 20x60 26x66,b 0 0x0 0x0,c 0 0x0 0x0");
+    is(&mut page, "around.className = 'turned'; sizes()", "66,26,62,22");
+    is(&mut page, "a.className = 'turned'; sizes()", "66,26,62,22");
+    is(&mut page, "a.getBoundingClientRect().width", "264");
+    page.wait();
+    is(&mut page, "log.length", "0");
+    page.evaluate("a.style.writingMode = 'horizontal-tb'").unwrap();
+    page.wait();
+    is(&mut page, "log.splice(0).join()", "a 60 60x20 66x26");
+    // What is in a shadow tree is deeper than its host, so it is told as well.
+    let script = "const host = document.body.appendChild(document.createElement('div'));
+        new ResizeObserver(() => {
+            if (host.shadowRoot) return;
+            const child = host.attachShadow({ mode: 'open' }).appendChild(document.createElement('div'));
+            new ResizeObserver(() => log.push('child')).observe(child);
+        }).observe(host)";
+    page.evaluate(script).unwrap();
+    page.wait();
+    is(&mut page, "log.join()", "child");
+}
