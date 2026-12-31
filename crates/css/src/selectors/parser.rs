@@ -320,6 +320,12 @@ fn parse_compound(cursor: &mut Cursor, place: Place, highlight: &mut Option<Rc<s
                     }
                 } else {
                     let pseudo = parse_pseudo(cursor, place)?;
+                    // The select element says whether its picker is open.
+                    if compound.pseudo_element == Some(PseudoElement::Picker)
+                        && matches!(pseudo, PseudoClass::State(State::PopoverOpen))
+                    {
+                        return None;
+                    }
                     let reach = compound.reach.as_deref_mut().filter(|_| compound.pseudo_element.is_none());
                     match reach {
                         Some(Reach::Part { state, .. }) if is_about_itself(&pseudo) => state.push(pseudo),

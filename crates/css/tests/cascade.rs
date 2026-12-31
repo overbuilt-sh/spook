@@ -2647,6 +2647,7 @@ fn other_selects_and_elements_look_as_ever() {
     for selector in ["::picker(foo)", "::picker()", "::picker", "::picker-icon::before", "::checkmark()"] {
         assert!(parse_selector_list(selector).is_none(), "{selector}");
     }
+    assert!(parse_selector_list("::picker(select):popover-open").is_none());
     for selector in ["::picker(select)", "::PICKER( Select )::before", "::picker-icon", "::checkmark"] {
         assert!(parse_selector_list(selector).is_some(), "{selector}");
     }
