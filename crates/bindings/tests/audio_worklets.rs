@@ -128,6 +128,32 @@ fn options_and_messages_come_before_the_first_quantum() {
 }
 
 #[test]
+fn messages_come_first_even_if_the_page_renders_while_the_constructor_runs() {
+    let module = "registerProcessor('slow', class extends AudioWorkletProcessor {
+            value = 0;
+            constructor() {
+                super();
+                const end = Date.now() + 200;
+                while (Date.now() < end);
+                this.port.onmessage = ({data}) => this.value += data;
+            }
+            process(_, [[channel]]) { channel.fill(this.value); return true; }
+        });";
+    let said = run(
+        module,
+        "const context = offline(256);
+        await context.audioWorklet.addModule('w.js');
+        const node = new AudioWorkletNode(context, 'slow');
+        node.port.postMessage(3);
+        node.port.postMessage(4);
+        node.connect(context.destination);
+        const samples = await render(context);
+        log(samples[0], samples[128])",
+    );
+    assert_eq!(said, "7 7");
+}
+
+#[test]
 fn processors_answer_while_nothing_is_rendered() {
     let said = run(
         ECHO,

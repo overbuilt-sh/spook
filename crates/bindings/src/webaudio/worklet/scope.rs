@@ -157,6 +157,11 @@ pub fn perform(cx: &mut Cx, id: u64, mut passage: Passage, reply: Reply) {
     let world = cx.world.clone();
     let Some(scope) = world.worklet() else { return };
     let Some(processor) = scope.processors.borrow().get(&id).cloned() else { return };
+    if processor.is_new.replace(false) {
+        // The page may have asked for this while the constructor still ran, and
+        // that queued the messages it found only then. They were sent before.
+        return world.queue_for(None, Vec::new(), move |cx, _| perform(cx, id, passage, reply));
+    }
     scope.frame.set(Some(passage.frame));
     // Promises go on before the next quantum.
     let result = cx.as_script(|cx| processor.run(cx, &mut passage));
@@ -289,6 +294,8 @@ struct Processor {
     object: Value,
     /// Those of its parameters.
     names: Vec<String>,
+    /// Whether nobody asked it for a quantum yet.
+    is_new: Cell<bool>,
     inputs: RefCell<Ports>,
     outputs: RefCell<Ports>,
     params: RefCell<Params>,
@@ -299,6 +306,7 @@ impl Processor {
         Self {
             object,
             names,
+            is_new: Cell::new(true),
             inputs: RefCell::default(),
             outputs: RefCell::default(),
             params: RefCell::default(),
