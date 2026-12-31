@@ -29,9 +29,9 @@ use spook_css::{
 };
 use spook_dom::NodeId;
 use spook_text::{Contact, FontMetrics, ShapedText};
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::ops::Range;
-use std::rc::Rc;
+use std::rc::{Rc, Weak};
 use std::sync::Arc;
 use text::Steps;
 use unicode_segmentation::UnicodeSegmentation;
@@ -1072,16 +1072,16 @@ impl Layout<'_> {
         self.intrinsic_chunks(content, block, intrinsic, glues).0
     }
 
-    /// The same, and all that is needed to lay out the lines if that does not
-    /// depend on how wide the box gets.
+    /// The same for a box, which keeps all that is needed to lay out the lines if
+    /// that does not depend on how wide it gets.
     pub fn measure_inline(
         &self,
         (items, first): Content,
         block: &ComputedStyle,
         intrinsic: Intrinsic,
-    ) -> (f32, Option<Rc<ReadyText>>) {
+        known: &RefCell<Weak<ReadyText>>,
+    ) -> f32 {
         let glues = self.glues_pictures(block);
-        let (width, chunks) = self.intrinsic_chunks((items, first), block, intrinsic, glues);
         let stays = |item: &InlineItem| match item {
             InlineItem::Text { style, .. } | InlineItem::LineBreak { style, .. } => {
                 intrinsic == Intrinsic::Max || !text::cuts_smallest(style)
@@ -1094,17 +1094,28 @@ impl Layout<'_> {
             InlineItem::Close { .. } | InlineItem::OutOfFlow(_) => true,
             InlineItem::Atomic(_) | InlineItem::Float(_) => false,
         };
-        let is_ready = !chunks.is_empty()
-            && !glues
-            && first.is_none()
-            && self.ready_words.get() + chunks.len() <= MAX_READY
-            && items.iter().all(stays)
-            && !chunks.iter().any(|chunk| chunk.tabs);
-        if !is_ready {
-            return (width, None);
+        let can_stay = !glues && first.is_none() && items.iter().all(stays);
+        // Often both widths are asked for. What stays is cut the same for them.
+        if can_stay && let Some(ready) = known.borrow().upgrade() {
+            let mut chunks = ready.0.take();
+            if !chunks.is_empty() {
+                let width = self.widest_line(&mut chunks, None, block, intrinsic);
+                ready.0.set(chunks);
+                return width;
+            }
         }
-        self.ready_words.set(self.ready_words.get() + chunks.len());
-        (width, Some(ReadyText(Cell::new(chunks)).into()))
+        let (width, chunks) = self.intrinsic_chunks((items, first), block, intrinsic, glues);
+        if can_stay
+            && !chunks.is_empty()
+            && self.ready_words.get() + chunks.len() <= MAX_READY
+            && !chunks.iter().any(|chunk| chunk.tabs)
+        {
+            self.ready_words.set(self.ready_words.get() + chunks.len());
+            let ready = Rc::new(ReadyText(Cell::new(chunks)));
+            known.replace(Rc::downgrade(&ready));
+            self.readied.borrow_mut().push(ready);
+        }
+        width
     }
 
     fn intrinsic_chunks(
@@ -1114,7 +1125,6 @@ impl Layout<'_> {
         intrinsic: Intrinsic,
         glues: bool,
     ) -> (f32, Vec<Chunk>) {
-        let [first, forced, soft] = block.text_indent.starts(0.0);
         let measure = |node: &BoxNode| Atomic {
             reach: Reach::default(),
             space: 0.0,
@@ -1125,17 +1135,30 @@ impl Layout<'_> {
             level: 0,
             fragment: None,
         };
-        let (mut widest, mut line, mut trailing, mut preserved) = (0.0f32, first, 0.0, false);
-        // Whether anything is on the line, as the space before it is not enough.
-        let mut is_there = true;
         let wrapping = match intrinsic {
             Intrinsic::Min if glues => Wrapping::Glued,
             Intrinsic::Min => Wrapping::Smallest,
             Intrinsic::Max => Wrapping::Normal,
         };
         let (mut chunks, on_line) = self.chunks(content, block, 0.0, wrapping, &measure);
+        (self.widest_line(&mut chunks, on_line, block, intrinsic), chunks)
+    }
+
+    /// How wide the longest line of these is. `on_line` has those for the first
+    /// line if it looks different.
+    fn widest_line(
+        &self,
+        chunks: &mut [Chunk],
+        on_line: Option<Vec<Chunk>>,
+        block: &ComputedStyle,
+        intrinsic: Intrinsic,
+    ) -> f32 {
+        let [first, forced, soft] = block.text_indent.starts(0.0);
+        let (mut widest, mut line, mut trailing, mut preserved) = (0.0f32, first, 0.0, false);
+        // Whether anything is on the line, as the space before it is not enough.
+        let mut is_there = true;
         let mut on_line = on_line.map(Vec::into_iter);
-        for chunk in &mut chunks {
+        for chunk in chunks {
             if let Some(own) = on_line.as_mut().and_then(Iterator::next) {
                 *chunk = own;
             }
@@ -1168,7 +1191,7 @@ impl Layout<'_> {
         if preserved && intrinsic == Intrinsic::Max {
             trailing = 0.0;
         }
-        (if is_there { widest.max(line - trailing).max(0.0) } else { widest }, chunks)
+        if is_there { widest.max(line - trailing).max(0.0) } else { widest }
     }
 
     pub fn inline(

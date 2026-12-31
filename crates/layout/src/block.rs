@@ -1840,12 +1840,7 @@ impl Layout<'_> {
             }
             (BoxContent::Inlines(items), _) => {
                 let content = (&items[..], node.first_line.as_deref());
-                let (width, ready) = self.measure_inline(content, &node.style, intrinsic);
-                if let Some(ready) = ready {
-                    node.cache.ready.replace(Rc::downgrade(&ready));
-                    self.readied.borrow_mut().push(ready);
-                }
-                width
+                self.measure_inline(content, &node.style, intrinsic, &node.cache.ready)
             }
             (BoxContent::Blocks(blocks), _) => match intrinsic {
                 Intrinsic::Min if self.glues_pictures(&node.style) => {
