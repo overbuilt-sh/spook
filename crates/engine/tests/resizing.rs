@@ -194,7 +194,7 @@ fn escape_and_other_windows_end_resizing() {
         ends(&mut page);
         page.mouse_moved(150.0, 90.0, NONE);
         page.mouse_released(150.0, 90.0, 0, NONE);
-        assert_eq!(size(&mut page, "a"), "110px,,110,60");
+        assert_eq!(size(&mut page, "a"), "110px,60px,110,60");
         assert_eq!(page.evaluate("log.join()").unwrap(), "");
         page.click(20.0, 20.0);
         assert_eq!(page.evaluate("log.length").unwrap(), "5");
@@ -204,7 +204,7 @@ fn escape_and_other_windows_end_resizing() {
     start(&mut page);
     page.mouse_left();
     page.mouse_moved(120.0, 55.0, NONE);
-    assert_eq!(size(&mut page, "a"), "125px,,125,60");
+    assert_eq!(size(&mut page, "a"), "125px,60px,125,60");
     // The box can also go away.
     page.evaluate("gone = a; a.remove()").unwrap();
     page.mouse_moved(130.0, 55.0, NONE);
@@ -224,14 +224,14 @@ fn scrollbars_and_text_work_beside_the_corner() {
     page.mouse_moved(95.0, 95.0, NONE);
     assert_eq!(page.cursor_at(95.0, 95.0), MouseCursor::NorthWestSouthEastResize);
     drag(&mut page, [95.0, 95.0], [20.0, 0.0]);
-    assert_eq!(page.evaluate("size(a) + ',' + a.scrollTop").unwrap(), "120px,,120,100,10");
+    assert_eq!(page.evaluate("size(a) + ',' + a.scrollTop").unwrap(), "120px,100px,120,100,10");
     assert!(page.wheel_turned(50.0, 50.0, [0.0, 10.0], NONE));
     drag(&mut page, [115.0, 10.0], [0.0, 60.0]);
-    assert_eq!(page.evaluate("size(a) + ',' + (a.scrollTop > 100)").unwrap(), "120px,,120,100,true");
+    assert_eq!(page.evaluate("size(a) + ',' + (a.scrollTop > 100)").unwrap(), "120px,100px,120,100,true");
     page.evaluate("a.scrollTop = 0").unwrap();
     drag(&mut page, [2.0, 8.0], [60.0, 0.0]);
     assert!(page.selected_text().is_some_and(|text| text.starts_with("some")));
-    assert_eq!(size(&mut page, "a"), "120px,,120,100");
+    assert_eq!(size(&mut page, "a"), "120px,100px,120,100");
 }
 
 #[test]
