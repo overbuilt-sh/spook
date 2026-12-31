@@ -7,7 +7,7 @@ use super::functions::Facts;
 use super::rollback::{self, Cascaded, Whole};
 use crate::corners::Radii;
 use crate::cssom::color_text;
-use crate::selectors::{CueSelector, PseudoElement, speaks};
+use crate::selectors::{CueSelector, PseudoElement, speaks, work};
 use crate::syntax::{Cursor, Token, tokenize};
 use crate::values::align::{Alignment, Place};
 use crate::values::anchor::AnchorStyle;
@@ -1749,9 +1749,13 @@ impl ComputedStyle {
             }),
             _ => false,
         };
+        let is_other = |image: &Image<LengthPercentage>| match image.shown() {
+            Image::Url(address) => link::is_passed(address, &element),
+            _ => false,
+        };
         let of_layers = |layers: &Rc<BackgroundStyle>| {
-            let is_url = |image: &Image<LengthPercentage>| matches!(image.shown(), Image::Url(_));
-            layers.images.iter().any(is_url).then(|| {
+            layers.images.iter().any(is_other).then(|| {
+                work::extra();
                 let mut new = (**layers).clone();
                 let changed = new.images.iter_mut().filter_map(|image| of_image(image).then_some(())).count();
                 (changed > 0).then(|| Rc::new(new))
@@ -1761,8 +1765,7 @@ impl ComputedStyle {
         let mask = style.mask.as_ref().and_then(of_layers);
         let list_image = style.list_image.as_ref().and_then(pass);
         let shape = style.shape.as_ref().and_then(|shape| {
-            let mut picture =
-                shape.picture.clone().filter(|picture| matches!(picture.shown(), Image::Url(_)))?;
+            let mut picture = shape.picture.as_ref().filter(|picture| is_other(picture))?.clone();
             of_image(&mut picture).then(|| Rc::new(FlowShape { picture: Some(picture), ..(**shape).clone() }))
         });
         let content = style.generated.content.as_ref().and_then(|content| {

@@ -899,6 +899,17 @@ mod tests {
     }
 
     #[test]
+    fn pictures_are_only_copied_to_pass_something_on() {
+        let html = "<div><p>a</div>";
+        assert_eq!(extras("p{background:url(a.png)}", html), 0);
+        for css in
+            ["background:url(a.svg);link-parameters:param(color)", "background:url('a.svg' param(color))"]
+        {
+            assert!(extras(&format!("p{{{css}}}"), html) > 0, "{css}");
+        }
+    }
+
+    #[test]
     fn pseudo_elements_without_content_take_nothing() {
         let html = "<div><p>a</div>";
         assert_eq!(extras("*,::before,::after{box-sizing:border-box}", html), 0);

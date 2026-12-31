@@ -280,9 +280,14 @@ pub fn passed(address: &str) -> Vec<(Rc<str>, String)> {
     all
 }
 
+/// Whether an address is another one once an element passes this with it.
+pub(crate) fn is_passed(address: &str, element: &str) -> bool {
+    !element.is_empty() || address.contains([OF_URL, PASSED])
+}
+
 /// The address with what an element passes now. `None` if it stays as it is.
 pub(crate) fn pass(address: &str, element: &str, style: &ComputedStyle) -> Option<Rc<str>> {
-    if element.is_empty() && !address.contains([OF_URL, PASSED]) {
+    if !is_passed(address, element) {
         return None;
     }
     let (plain, own, _) = split(address);
