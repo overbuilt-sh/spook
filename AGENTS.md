@@ -39,4 +39,4 @@ diagnostics private. Pass these rules to every agent working on Spook.
    updater's release and startup checks enabled.
 4. The laptop has a daily data limit. Never upload the whole working tree.
    Keep logs and screenshots on the runner; bring back short summaries.
-5. Use OpenAI models only. At most five agents may run at once, including the lead.
+5. At most five agents may run at once, including the lead.
