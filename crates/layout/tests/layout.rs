@@ -740,6 +740,12 @@ fn text_indent_and_justify() {
     let words = texts("p{text-align:justify;width:190px}", "<p>aaaa bbbb cccc dddddddd eeee");
     assert_eq!(words[2], [150.0, 0.0, 40.0, 20.0]);
     assert_eq!(words[4][0], 90.0);
+    // Spaces where lines cannot end grow as well.
+    let words = texts("p{text-align:justify;width:190px}", "<p>aaaa&nbsp;bbbb cccc dddddddd eeee");
+    let lefts: Vec<f32> = words.iter().map(|word| word[0]).collect();
+    assert_eq!(lefts[..3], [0.0, 75.0, 150.0]);
+    let words = texts("p{width:190px}", "<p>aaaa&nbsp;bbbb cccc dddddddd eeee");
+    assert_eq!(words[0], [0.0, 0.0, 100.0, 20.0]);
 }
 
 #[test]

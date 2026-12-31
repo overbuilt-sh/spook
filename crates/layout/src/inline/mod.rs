@@ -75,6 +75,8 @@ enum Event<'a> {
     Float(&'a Rc<BoxNode>),
 }
 
+const NO_BREAK_SPACE: char = '\u{a0}';
+
 /// Where lines can end.
 #[derive(Clone, Copy, PartialEq)]
 enum Wrapping {
@@ -760,6 +762,15 @@ impl Layout<'_> {
                 }
             }
             add(&text[start..], start);
+        } else if matches!(style.text_align, TextAlign::Justify | TextAlign::JustifyAll)
+            && text.contains(NO_BREAK_SPACE)
+        {
+            // These grow as well, and there is only room between pieces.
+            let mut at = 0;
+            for part in text.split_inclusive(NO_BREAK_SPACE) {
+                add(part, at);
+                at += part.len();
+            }
         } else if text.contains('\t') {
             let mut at = 0;
             for part in text.split_inclusive('\t') {
@@ -2449,7 +2460,9 @@ fn hyphen(style: &ComputedStyle) -> &str {
 /// The number of spaces after a word, which can grow to justify the line.
 fn final_spaces(piece: &Piece) -> usize {
     match piece {
-        Piece::Text { text, .. } => text.len() - text.trim_end_matches(' ').len(),
+        Piece::Text { text, .. } => {
+            text.chars().rev().take_while(|c| matches!(*c, ' ' | NO_BREAK_SPACE)).count()
+        }
         _ => 0,
     }
 }
