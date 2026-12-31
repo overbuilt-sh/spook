@@ -1443,6 +1443,28 @@ fn blobs_take_what_the_standard_says() {
 }
 
 #[test]
+fn what_moves_with_a_message_is_a_list() {
+    let mut page = Page::new("", &[]);
+    let log = page.run(
+        "const name = run => { try { run(); return 'sent' } catch (e) { return e.name } };
+         const { port1, port2 } = new MessageChannel();
+         const wrong = [null, 1, 'ab', { length: 1 }, { transfer: [] }, [1]];
+         const right = [undefined, [], new Set()];
+         console.log(wrong.map(list => name(() => postMessage('', '*', list))).join());
+         console.log(right.map(list => name(() => postMessage('', '*', list))).join());
+         // Without an address there can be options too.
+         const options = [undefined, null, {}, { length: 1 }, [], { transfer: [] }];
+         for (const send of [o => port1.postMessage('', o), o => structuredClone('', o)]) {
+             console.log(options.map(o => name(() => send(o))).join());
+             console.log([1, 'ab', { transfer: null }, { transfer: 'ab' }].map(o => name(() => send(o))).join());
+         }",
+    );
+    let (wrong, right) = (["TypeError"; 6].join(","), ["sent"; 6].join(","));
+    let options = format!("{right}\n{}", ["TypeError"; 4].join(","));
+    assert_eq!(log, format!("{wrong}\nsent,sent,sent\n{options}\n{options}"));
+}
+
+#[test]
 fn copies_of_values() {
     check(&[
         (

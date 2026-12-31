@@ -453,10 +453,22 @@ pub fn deliver(
 
 /// The objects to move, from an array or an options object.
 fn transfer_list(cx: &mut Cx, index: usize) -> JsResult<Vec<Value>> {
-    let Value::Object(object) = cx.arg(index) else { return Ok(Vec::new()) };
-    let is_list = !cx.vm.iterator_method(object.into())?.is_nullish();
-    let list = if is_list { Some(object.into()) } else { cx.member(Some(object), "transfer")? };
-    let list = list.map_or(Ok(Vec::new()), |list| cx.vm.values_of(list))?;
+    let given = cx.arg(index);
+    if given.is_object() && !cx.vm.iterator_method(given)?.is_nullish() {
+        return objects_in(cx, given);
+    }
+    let options = cx.dict(index)?;
+    match cx.member(options, "transfer")? {
+        Some(list) => objects_in(cx, list),
+        None => Ok(Vec::new()),
+    }
+}
+
+fn objects_in(cx: &mut Cx, list: Value) -> JsResult<Vec<Value>> {
+    if !list.is_object() {
+        return cx.type_error("What moves is not in a list");
+    }
+    let list = cx.vm.values_of(list)?;
     if list.iter().any(|value| value.as_object().is_none()) {
         return cx.type_error("Only objects can be moved");
     }
@@ -504,7 +516,10 @@ pub fn post_to_window(cx: &mut Cx) -> JsResult {
         Value::Undefined => {}
         other => {
             target = cx.text(other)?;
-            moved = transfer_list(cx, 2)?;
+            // After an address there is only room for a list.
+            if cx.has(2) {
+                moved = objects_in(cx, cx.arg(2))?;
+            }
         }
     }
     let source = cx.world.window_of(cx.vm.caller_realm());
