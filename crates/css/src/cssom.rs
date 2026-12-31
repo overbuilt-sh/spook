@@ -435,8 +435,17 @@ fn checked(name: &str, mut value: Cursor) -> Option<String> {
         && (tokens.len() == 1 || is_list)
         && !tokens.iter().any(|t| matches!(t, Token::Function(_)))
     {
-        for token in tokens.iter_mut().filter(|t| **t == Token::Number(0.0)) {
+        let mut lengths = tokens.clone();
+        for token in lengths.iter_mut().filter(|t| **t == Token::Number(0.0)) {
             *token = Token::Dimension(0.0, "px".to_owned());
+        }
+        // Properties like `font-size-adjust` only take numbers.
+        let mut read = Vec::new();
+        if lengths != tokens {
+            parse_property(name, Cursor::new(&lengths), false, &mut read);
+        }
+        if !read.is_empty() {
+            tokens = lengths;
         }
     }
     let text = write_tokens(&tokens);
@@ -2065,6 +2074,9 @@ mod tests {
     #[test]
     fn values_are_checked() {
         assert_eq!(value_text("width", "0").as_deref(), Some("0px"));
+        for name in ["font-size-adjust", "animation-iteration-count"] {
+            assert_eq!(value_text(name, "0").as_deref(), Some("0"), "{name}");
+        }
         assert_eq!(value_text("width", "10px;"), None);
         assert_eq!(value_text("width", "red"), None);
         let reference = "calc(var(--Own-Name) + 1px)";
