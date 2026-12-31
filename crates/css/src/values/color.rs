@@ -298,7 +298,7 @@ fn component(cursor: &mut Cursor) -> Option<Component> {
         Token::Ident(word) if word.eq_ignore_ascii_case("none") => Component::None,
         Token::Number(n) => Component::Number(f64::from(*n)),
         Token::Percentage(n) => Component::Percent(f64::from(*n)),
-        Token::Dimension(n, unit) => Component::Angle(f64::from(calc::angle(*n, unit)?).to_degrees()),
+        Token::Dimension(n, unit) => Component::Angle(calc::degrees(*n, unit)?),
         _ => {
             let start = *cursor;
             if let Some(number) = calc::parse_number(cursor) {

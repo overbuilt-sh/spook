@@ -700,6 +700,18 @@ fn value(cursor: &mut Cursor, depth: usize) -> Option<Term> {
     }
 }
 
+/// An angle in degrees, as exact as it is written.
+pub fn degrees(n: f32, unit: &str) -> Option<f64> {
+    let n = f64::from(n);
+    Some(match unit {
+        "deg" => n,
+        "grad" => n * 0.9,
+        "turn" => n * 360.0,
+        "rad" => n.to_degrees(),
+        _ => return None,
+    })
+}
+
 /// An angle in radians, which is also what `sin()` makes of a plain number.
 pub fn angle(n: f32, unit: &str) -> Option<f32> {
     Some(match unit {
