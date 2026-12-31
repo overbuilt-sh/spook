@@ -1230,6 +1230,25 @@ fn draws_shadows() {
 }
 
 #[test]
+fn draws_shadows_of_rows() {
+    let with = |css: &str| {
+        let mut page = Page::new(200.0, 100.0);
+        let html = format!(
+            "<!doctype html><style>body {{ margin: 20px }} table {{ border-spacing: 0 }} td {{ padding: 0; width: 100px; height: 20px }}
+                 {css} {{ box-shadow: 10px 0 red, inset 0 0 0 5px blue }}</style>
+             <table><col><tbody><tr><td><tr id=t><td></table>"
+        );
+        page.load_html(&html, None);
+        [(125, 30), (125, 50), (22, 30), (22, 50)].map(|(x, y)| pixel(&mut page, x, y))
+    };
+    let (white, red, blue) = ([255; 4], [255, 0, 0, 255], [0, 0, 255, 255]);
+    assert_eq!(with("#t"), [white, red, white, blue]);
+    assert_eq!(with("tbody"), [red, red, blue, blue]);
+    assert_eq!(with("col"), [white; 4]);
+    assert_eq!(with("table { border-collapse: collapse } #t"), [white; 4]);
+}
+
+#[test]
 fn transforms_move_boxes_and_clicks() {
     let mut page = styled("background:red;transform:translateX(50px) scale(.5)");
     assert_eq!(pixel(&mut page, 100, 60), [255, 0, 0, 255]);
