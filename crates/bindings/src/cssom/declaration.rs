@@ -7,8 +7,7 @@ use crate::webidl::Member::{ArrayLike, Attr, Get, Method};
 use crate::webidl::{Cx, Interface, State, interface, world_of};
 use spook_css::{
     DeclarationText, current_name, declaration_texts, declared_names, find_sided, function_value_text,
-    is_property, part_names, remove_declaration, value_text, value_without_quirks, without_quirks,
-    write_declarations,
+    is_property, remove_declaration, value_text, value_without_quirks, without_quirks, write_declarations,
 };
 use spook_dom::{Document, Mode, NodeId};
 use spook_js::{FastMap, Flags, HostClass, JsResult, JsString, ObjectId, PropertyKey, Tracer, Value, Vm};
