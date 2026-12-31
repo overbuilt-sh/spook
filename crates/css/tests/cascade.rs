@@ -1752,6 +1752,8 @@ fn svg_attributes_are_weaker_than_any_rule() {
     assert_eq!(style.svg.length(SvgProperty::StrokeWidth, 0.0), Some(4.0));
     let style = style_of("* { r: 7px }", page);
     assert_eq!(style.svg.length(SvgProperty::R, 0.0), Some(7.0));
+    let adjusted = "<svg><text id=t font-size-adjust=0.5></text></svg>";
+    assert_eq!(style_of("", adjusted).value_text("font-size-adjust").as_deref(), Some("0.5"));
 }
 
 #[test]
