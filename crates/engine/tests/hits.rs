@@ -468,3 +468,10 @@ fn what_is_in_shadow_trees_at_a_point() {
         <div id=a><div id=b></div></div></template></div>";
     assert_eq!(found_at(body, "[[10, 10], [10, 10, h.shadowRoot]]"), "h body html|b a h body html");
 }
+
+#[test]
+fn the_table_is_between_its_cells() {
+    let table = "<style>table { border-spacing: 20px; pointer-events: auto } td { width: 40px; height: 30px; padding: 0 }
+        tr { background: blue }</style><table id=t><tr id=r><td id=a><td id=b></table>";
+    assert_eq!(found_at(table, "[[30, 30], [70, 30], [90, 30]]"), "a t body html|t body html|b t body html");
+}

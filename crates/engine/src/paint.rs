@@ -1483,7 +1483,9 @@ impl<'a> Painter<'a, '_> {
         // What is in an SVG element decides for itself.
         let is_svg = |node: &NodeId| fragment.is_replaced() && self.scene.svg(*node).is_some();
         let can_hit = |node: &NodeId| {
-            !style.is_inert() && (style.pointer_events != PointerEvents::None || is_svg(node))
+            // Between the cells of a table is only the table.
+            let is_row = style.display == Display::Row || style.display.is_row_group();
+            !style.is_inert() && !is_row && (style.pointer_events != PointerEvents::None || is_svg(node))
         };
         if let Some(node) = fragment.node.filter(can_hit) {
             let radii = fragment.corner_radii();
