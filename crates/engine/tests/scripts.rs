@@ -1497,6 +1497,30 @@ fn rules_of_the_page_stay_out_of_shadow_trees() {
     assert_eq!(page.title(), "1,auto");
 }
 
+#[test]
+fn slots_know_whether_anything_is_in_them() {
+    let mut page = Page::new(200.0, 100.0);
+    page.load_html(
+        "<div id=o><template shadowrootmode=open><div id=i><template shadowrootmode=open><style>
+         :host:has(:has-slotted) { z-index: 1 } b { z-index: 2 } slot:not(:has-slotted) + b { z-index: 3 }
+         </style><slot>own</slot><b style='position: relative'></b></template><slot id=s></slot></div></template></div>",
+        None,
+    );
+    let script = "outer = o.shadowRoot; inner = outer.getElementById('i'); own = inner.shadowRoot;
+        s = outer.getElementById('s'); b = own.querySelector('b'); inner.style.position = 'relative';
+        const log = [], look = () => log.push(getComputedStyle(b).zIndex + getComputedStyle(inner).zIndex[0]
+            + own.querySelectorAll(':has-slotted').length);
+        look(); o.append(' '); look(); o.replaceChildren(document.createComment('c')); look();
+        s.append(document.createElement('i')); look(); s.firstChild.replaceWith(document.createElement('slot')); look();
+        s.firstChild.append('deep'); look(); s.replaceChildren(); look();
+        o.innerHTML = '<p slot=n></p>'; look(); s.name = 'n'; look(); s.remove(); look();
+        inner.append('x'); look();
+        log.push(CSS.supports('selector(:has-slotted)'), CSS.supports('selector(:has-slotted(*))'),
+            document.querySelectorAll(':has-slotted').length); log.join()";
+    let right = "3a0,211,3a0,211,3a0,211,3a0,3a0,211,3a0,211,true,false,0";
+    assert_eq!(page.evaluate(script).as_deref(), Ok(right));
+}
+
 /// No page may use up the stack, whatever its scripts put into each other.
 #[test]
 fn deep_trees_are_shown_in_part() {

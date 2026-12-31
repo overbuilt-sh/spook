@@ -679,6 +679,7 @@ fn parse_pseudo(cursor: &mut Cursor, place: Place) -> Option<PseudoClass> {
                 "heading" => PseudoClass::Heading(Vec::new()),
                 "visited" => PseudoClass::Never,
                 "host" => PseudoClass::Host(None),
+                "has-slotted" => PseudoClass::HasSlotted,
                 "hover" => PseudoClass::State(State::Hover),
                 "active" => PseudoClass::State(State::Active),
                 "focus" => PseudoClass::State(State::Focus),

@@ -136,6 +136,29 @@ impl Document {
         self.slots().nodes.get(&slot).cloned().unwrap_or_default()
     }
 
+    /// Whether anything is in a slot, seen through slots that are in it
+    /// themselves. What those have for when they are empty counts, too, but not
+    /// what the slot itself has:
+    /// <https://drafts.csswg.org/css-shadow/#selectordef-has-slotted>
+    pub fn has_slotted(&self, slot: NodeId) -> bool {
+        let mut open = self.slotted(slot);
+        while let Some(node) = open.pop() {
+            let is_slot = self.element(node).is_some_and(|e| e.is_html("slot"));
+            if !is_slot || self.host(self.root_of(node)).is_none() {
+                return true;
+            }
+            let inside = self.slotted(node);
+            if !inside.is_empty() {
+                open.extend(inside);
+                continue;
+            }
+            open.extend(self.children(node).filter(|n| {
+                matches!(self.data(*n), Some(NodeData::Element(_) | NodeData::Text(_) | NodeData::CData(_)))
+            }));
+        }
+        false
+    }
+
     /// What shows directly in a node.
     pub fn flat_children(&self, id: NodeId) -> FlatChildren<'_> {
         if self.has_shadow_trees()

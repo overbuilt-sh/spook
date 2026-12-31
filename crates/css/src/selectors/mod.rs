@@ -133,6 +133,8 @@ pub enum PseudoClass {
     Host(Option<SelectorList>),
     /// The same, if it or something around it matches this.
     HostContext(SelectorList),
+    /// A slot that something is in.
+    HasSlotted,
     /// Valid, but never true: `:visited` tells nobody anything.
     Never,
 }

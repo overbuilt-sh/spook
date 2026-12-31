@@ -522,6 +522,7 @@ fn matches_pseudo(pseudo: &PseudoClass, document: &Tree, id: NodeId, element: &E
                 .children(id)
                 .all(|c| document.element(c).is_none() && document.text(c).is_none_or(str::is_empty))
         }
+        PseudoClass::HasSlotted => element.is_html("slot") && document.has_slotted(id),
         PseudoClass::Link => matches!(element.name.as_str(), "a" | "area") && element.link().is_some(),
         PseudoClass::OnlyChild => {
             document.note(id, mark::FIRST | mark::LAST);
