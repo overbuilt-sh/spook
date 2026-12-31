@@ -112,6 +112,10 @@ pub const XHR: Interface = interface("XMLHttpRequest")
         Method("open", 2, open),
         Method("setRequestHeader", 2, |cx| {
             let (name, value, xhr) = (cx.string(0)?, cx.string(1)?, cx.state::<Xhr>()?);
+            // These cannot be bytes: <https://webidl.spec.whatwg.org/#es-ByteString>
+            if name.chars().chain(value.chars()).any(|c| c > '\u{ff}') {
+                return cx.type_error("Headers only have characters up to U+00FF");
+            }
             if xhr.state.get() != 1 || xhr.sent.get() {
                 return wrong_state(cx);
             }
@@ -341,8 +345,34 @@ fn say_utf_8(given: &mut String) {
     }
 }
 
+/// The bytes of what is sent, and what type they have by themselves.
+fn read(cx: &mut Cx, data: Value) -> JsResult<(Vec<u8>, Option<String>)> {
+    let document = cx.node_of(data).filter(|_| cx.is(data, "Document"));
+    let Some(document) = document else {
+        if data.as_object().is_some_and(|object| cx.vm.is_shared_buffer(object)) {
+            return cx.type_error("The buffer is shared");
+        }
+        return extract(cx, data);
+    };
+    if !cx.world.document.borrow().kind(document).xml {
+        let text = parsing::serialize_children(cx, document)?;
+        return Ok((text.into_bytes(), Some("text/html;charset=UTF-8".to_owned())));
+    }
+    let markup = cx.vm.builtin("XMLSerializer")?;
+    let serializer = cx.vm.construct_object(markup, &[])?;
+    let method = cx.vm.builtin("XMLSerializer.prototype.serializeToString")?;
+    let text = cx.vm.call(method, serializer, &[data])?;
+    let is_html = *cx.world.info(document).content_type.borrow() == "text/html";
+    let kind = if is_html { "text/html" } else { "application/xml" };
+    Ok((cx.text(text)?.into_bytes(), Some(format!("{kind};charset=UTF-8"))))
+}
+
 fn send(cx: &mut Cx) -> JsResult {
     let xhr = cx.state::<Xhr>()?;
+    let data = cx.arg(0);
+    // This can run scripts, which may open or send it. What counts is how it is
+    // after that.
+    let read = if data.is_nullish() { None } else { Some(read(cx, data)?) };
     let url = xhr.url.borrow().clone();
     let Some(url) = url.filter(|_| xhr.state.get() == 1 && !xhr.sent.get() && is_active(cx)) else {
         return wrong_state(cx);
@@ -356,25 +386,9 @@ fn send(cx: &mut Cx) -> JsResult {
     request.mode = Mode::Cors;
     request.initiator = "xmlhttprequest";
     request.credentials = if xhr.credentials.get() { Credentials::Include } else { Credentials::SameOrigin };
-    let data = cx.arg(0);
-    if !data.is_nullish() && !matches!(request.method.as_str(), "GET" | "HEAD") {
-        let document = cx.node_of(data).filter(|_| cx.is(data, "Document"));
-        let is_html = document.is_some_and(|document| !cx.world.document.borrow().kind(document).xml);
-        let (bytes, kind) = if let Some(document) = document.filter(|_| is_html) {
-            let text = parsing::serialize_children(cx, document)?;
-            (text.into_bytes(), Some("text/html;charset=UTF-8".to_owned()))
-        } else if document.is_some() {
-            let markup = cx.vm.builtin("XMLSerializer")?;
-            let serializer = cx.vm.construct_object(markup, &[])?;
-            let method = cx.vm.builtin("XMLSerializer.prototype.serializeToString")?;
-            let text = cx.vm.call(method, serializer, &[data])?;
-            let node = cx.node(0)?;
-            let is_html = *cx.world.info(node).content_type.borrow() == "text/html";
-            let kind = if is_html { "text/html" } else { "application/xml" };
-            (cx.text(text)?.into_bytes(), Some(format!("{kind};charset=UTF-8")))
-        } else {
-            extract(cx, data)?
-        };
+    if let Some((bytes, kind)) = read
+        && !matches!(request.method.as_str(), "GET" | "HEAD")
+    {
         let is_text = kind.as_deref().is_some_and(|kind| kind.ends_with(";charset=UTF-8"))
             && cx.state_of::<Blob>(data).is_none();
         match request.headers.iter_mut().find(|(name, _)| name.eq_ignore_ascii_case("content-type")) {

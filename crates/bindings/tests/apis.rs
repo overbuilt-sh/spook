@@ -1385,6 +1385,29 @@ fn requests_and_bodies() {
 }
 
 #[test]
+fn requests_read_what_they_are_given_before_anything_else() {
+    let mut page = Page::new("", &[("data.json", "{}")]);
+    let log = page.run(
+        "const x = new XMLHttpRequest(), name = make => { try { make(); return 'done' } catch (e) { return e.name } };
+         x.open('POST', 'data.json');
+         console.log(name(() => x.setRequestHeader('\\u30c6', 'a')), name(() => x.setRequestHeader('a', '\\u30c6')),
+             name(() => x.setRequestHeader('a b', 'a')), name(() => x.setRequestHeader('a', '\\xe9')));
+         const shared = new WebAssembly.Memory({ shared: true, initial: 1, maximum: 1 }).buffer;
+         console.log(name(() => x.send(shared)), name(() => x.send(new Uint8Array(shared))),
+             name(() => x.send(new DataView(shared))));
+         console.log(name(() => x.send({ toString() { x.abort(); return '' } })), x.readyState);
+         x.open('POST', 'data.json');
+         console.log(name(() => x.send({ toString() { x.send(); return '' } })));
+         x.open('POST', 'broken', false);
+         console.log(name(() => x.send({ toString() { x.open('POST', 'data.json', false); return '' } })), x.status);",
+    );
+    assert_eq!(
+        log,
+        "TypeError TypeError SyntaxError done\nTypeError TypeError TypeError\ndone 1\nInvalidStateError\ndone 200"
+    );
+}
+
+#[test]
 fn blobs_are_kept_for_requests_made_before_they_lose_their_address() {
     let mut page = Page::new("", &[]);
     let log = page.run(
