@@ -1748,6 +1748,9 @@ impl ComputedStyle {
                     initial = initial.zoomed(self.scale);
                 }
                 self.copy(property, &initial);
+                if property == Longhand::JustifyItems {
+                    self.flex.justify_items = legacy(context.parent);
+                }
             }
             value => self.set(property, value, context),
         }

@@ -24,6 +24,7 @@ pub fn side_names(shorthand: &str) -> Option<Vec<String>> {
             indices.iter().map(|&i| names[usize::from(i)].to_owned()).collect()
         }
         ("inset", "") => with(&SIDES, "", ""),
+        ("gap", "") => with(&["row", "column"], "", "-gap"),
         ("margin" | "padding", "") => with(&SIDES, &format!("{group}-"), ""),
         ("border", _) if is_line => with(&SIDES, "border-", &format!("-{rest}")),
         ("inset" | "margin" | "padding", "block" | "inline")
@@ -72,6 +73,9 @@ pub fn part_names(shorthand: &str) -> Option<Vec<String>> {
         "rule-color" => &["column-rule-color", "row-rule-color"],
         "rule-break" => &["column-rule-break", "row-rule-break"],
         "rule-visibility-items" => &["column-rule-visibility-items", "row-rule-visibility-items"],
+        "place-content" => &["align-content", "justify-content"],
+        "place-items" => &["align-items", "justify-items"],
+        "place-self" => &["align-self", "justify-self"],
         "flex" => &flexes::PARTS,
         "flex-flow" => &flexes::FLOW_PARTS,
         "grid" => &grids::PARTS,
@@ -212,6 +216,49 @@ pub fn words(value: &str) -> Vec<&str> {
     found.push(&value[start..]);
     found.retain(|word| !word.is_empty());
     found
+}
+
+/// What a value of `place-content`, `place-items` or `place-self` means for
+/// each direction.
+fn placements(name: &str, value: &str) -> Option<[String; 2]> {
+    let mut found: Vec<String> = Vec::new();
+    for word in words(value) {
+        let count = found.len();
+        match found.last_mut() {
+            Some(last)
+                if matches!(last.as_str(), "first" | "last" | "safe" | "unsafe")
+                    || last.as_str() == "legacy" && matches!(word, "left" | "right" | "center") =>
+            {
+                *last = format!("{last} {word}");
+            }
+            // Only the second value can have this, also at its end.
+            Some(last) if count == 2 && word == "legacy" => *last = format!("legacy {last}"),
+            _ => found.push(word.to_owned()),
+        }
+    }
+    let mut found = found.into_iter();
+    let first = found.next()?;
+    let second = found.next().unwrap_or_else(|| match name {
+        "place-content" if first.ends_with("baseline") => "start".to_owned(),
+        _ => first.clone(),
+    });
+    Some([first, second])
+}
+
+/// Writes both parts of these as one, if there is a value for that:
+/// <https://drafts.csswg.org/cssom/#serialize-a-css-declaration-block>
+pub fn merge_pairs(list: &mut Vec<DeclarationText>) {
+    for name in ["gap", "place-content", "place-items", "place-self"] {
+        let Some(parts) = part_names(name) else { continue };
+        let Some(at) = list.iter().position(|d| parts.contains(&d.name)) else { continue };
+        let Some(whole) = find_sided(list, name) else { continue };
+        if whole.value.is_empty() || whole.value.contains("var(") {
+            continue;
+        }
+        let at = list.iter().position(|d| d.name == name).map_or(at, |own| own.min(at));
+        list.retain(|d| d.name != name && !parts.contains(&d.name));
+        list.insert(at, DeclarationText { name: name.to_owned(), ..whole });
+    }
 }
 
 /// What a value of a shorthand for sides means for each of them.
@@ -498,6 +545,13 @@ impl DeclarationText {
                 return Some(self.undivided());
             }
             return Some(self.with(&motion::part(&self.name, &self.value, name)?));
+        }
+        if matches!(self.name.as_str(), "place-content" | "place-items" | "place-self") {
+            let at = part_names(&self.name)?.iter().position(|part| part == name)?;
+            if !self.is_plain() {
+                return Some(self.undivided());
+            }
+            return Some(self.with(&placements(&self.name, &self.value)?[at]));
         }
         if matches!(self.name.as_str(), "flex" | "flex-flow") {
             let at = part_names(&self.name)?.iter().position(|part| part == name)?;
