@@ -5920,7 +5920,7 @@ mod tests {
             ask("", "i.tabIndex = 0; main.hidden = true; i.focus(); document.activeElement === i"),
             "false"
         );
-        assert_eq!(ask("", "i.remove(); getComputedStyle(i).color"), "");
+        assert_eq!(ask("", "const gone = i; gone.remove(); getComputedStyle(gone).color"), "");
     }
 
     #[test]
