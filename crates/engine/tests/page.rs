@@ -4451,6 +4451,20 @@ fn what_is_read_stays_while_the_window_is_dragged() {
         page.resize(width, height);
         assert_eq!(page.evaluate("scrollY").unwrap(), expected, "{width} {height}");
     }
+    // Rows of four cards, then three, and four again. The first card that is
+    // seen is in the middle of its row meanwhile.
+    page.load_html(
+        &format!(
+            "<style>body {{ margin: 0 }} b {{ float: left; width: 50px; height: 50px }}</style>{}",
+            "<b></b>".repeat(80)
+        ),
+        None,
+    );
+    page.evaluate("scrollTo(0, 500)").unwrap();
+    for (width, expected) in [(150.0, "650"), (200.0, "500"), (150.0, "650"), (200.0, "500")] {
+        page.resize(width, 200.0);
+        assert_eq!(page.evaluate("scrollY").unwrap(), expected, "{width}");
+    }
     // One long text, of which 20 letters fit in a line, then 15, 13 and 20.
     page.load_html(
         &format!(

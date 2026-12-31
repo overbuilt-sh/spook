@@ -72,8 +72,8 @@ use spook_dom::{Alive, Document, Element, Interaction, Namespace, NodeId};
 use spook_encoding::Encoding;
 use spook_graphics::{DisplayItem, DisplayList, Live, Shift, Surface, surface};
 use spook_layout::{
-    Boxes, FlowPicture, FragmentContent, Input as LayoutInput, Known, LayoutTree, Natural, Origin, Pending,
-    Picture, Remembered, Scrolls, Sources, layout, layout_again,
+    Boxes, FlowPicture, FragmentContent, Input as LayoutInput, Known, LayoutTree, Natural, Pending, Picture,
+    Remembered, Scrolls, Sources, layout, layout_again,
 };
 use spook_media::Sound;
 use spook_net::policies::{Cause, Destination, Policies, ReferrerPolicy};
@@ -192,7 +192,7 @@ pub enum FirstLook {
 }
 
 /// What was being read, and where in the window that was.
-type ReadPlace = (Origin, [f32; 2]);
+type ReadPlace = (anchor::Read, [f32; 2]);
 
 pub struct View {
     pub document: Rc<RefCell<Document>>,
@@ -260,8 +260,8 @@ pub struct View {
     scrolled: RefCell<[Vec<Option<NodeId>>; 2]>,
     /// What only scrolled along with what is seen since they last heard.
     stayed: RefCell<Vec<Stayed>>,
-    /// The lines that were read when the window got another size, and where that
-    /// left what scrolls them.
+    /// The lines and boxes that were read when the window got another size, and
+    /// where that left what scrolls them.
     read: RefCell<HashMap<Option<NodeId>, ReadPlace>>,
     snap_events: RefCell<crate::snaps::Events>,
     /// Scrollbars that show, if any ever do.
