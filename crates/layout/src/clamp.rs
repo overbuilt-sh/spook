@@ -149,7 +149,7 @@ impl Clamp {
             return bottom;
         }
         let (mut bottom, mut margin) = (bottom, 0.0f32);
-        for Around { limits: [least, most], inset, margin: own } in self.around.iter().rev() {
+        for Around { limits: [least, most], inset, margin: own, .. } in self.around.iter().rev() {
             // Margins stay inside of a box that has a height of its own.
             let is_open = *inset == 0.0 && bottom + margin >= *least && bottom <= *most;
             if !is_open {
