@@ -1161,7 +1161,7 @@ fn what_is_fullscreen_is_no_popover() {
     press(&mut page);
     assert_eq!(page.eval("document.fullscreenElement === a && show()"), "InvalidStateError");
     page.run("document.exitFullscreen()");
-    assert_eq!(page.eval("show() + a.matches(':popover-open')"), "undefinedtrue");
+    assert_eq!(page.eval("[String(show()), a.matches(':popover-open')].join()"), "undefined,true");
 }
 
 #[test]
