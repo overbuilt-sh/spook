@@ -387,7 +387,18 @@ fn controls_lose_their_round_corners_with_a_border_or_background_of_the_page() {
     for html in
         ["<textarea id=t></textarea>", "<input id=t>", "<button id=t></button>", "<select id=t></select>"]
     {
-        for css in ["", "color: red; padding: 0", "background: revert", "border-radius: revert"] {
+        for css in [
+            "",
+            "color: red; padding: 0",
+            "background: revert",
+            "border-radius: revert",
+            // What is taken back again does not count.
+            "background: red; border-color: red; all: revert",
+            "background: red; } #t#t { background: revert",
+            // Neither does what has nothing to do with the look.
+            "background-repeat: no-repeat",
+            "background-blend-mode: normal",
+        ] {
             // Scripts do not hear of what is only part of the native look.
             assert_eq!((is_round(css, html), radius(css, html).as_str()), (true, "0px"), "{html} {css}");
         }
@@ -400,14 +411,8 @@ fn controls_lose_their_round_corners_with_a_border_or_background_of_the_page() {
         assert_eq!(radius("background: red", html), "0px", "{html}");
         assert_eq!(radius("border-color: red !important", html), "0px", "{html}");
         assert_eq!(radius("background: red; border-radius: 6px", html), "6px", "{html}");
-        // What is taken back again does not count.
-        assert_eq!(radius("background: red; border-color: red; all: revert", html), "4px", "{html}");
-        assert_eq!(radius("background: red; } #t#t { background: revert", html), "4px", "{html}");
         assert_eq!(radius("background: red; } #t#t { background: revert-rule", html), "0px", "{html}");
         assert_eq!(radius("all: revert; background: red", html), "0px", "{html}");
-        // Neither does what has nothing to do with the look.
-        assert_eq!(radius("background-repeat: no-repeat", html), "4px", "{html}");
-        assert_eq!(radius("background-blend-mode: normal", html), "4px", "{html}");
     }
     let inline = "<textarea id=t style='background-color: red'></textarea>";
     assert_eq!((is_round("", inline), radius("", inline).as_str()), (false, "0px"));
