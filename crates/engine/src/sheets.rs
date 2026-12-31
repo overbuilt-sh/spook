@@ -216,7 +216,7 @@ impl Source {
                         return missing.map(|main| Loaded {
                             texts,
                             imports,
-                            main: Some(main),
+                            main: Some(*main),
                             is_whole: false,
                         });
                     }
@@ -1076,7 +1076,7 @@ fn load_stylesheet(
     mut request: Request,
     loading: &Loading,
     around: &[Url],
-) -> Result<Gathered, Option<Main>> {
+) -> Result<Gathered, Option<Box<Main>>> {
     let url = request.url.clone();
     request.destination = Destination::Style;
     if !around.is_empty() {
@@ -1096,7 +1096,7 @@ fn load_stylesheet(
         loading.fail::<()>();
         let (base, texts) = (Some(response.url), None);
         let main = Main { css: "".into(), base, referrer: None, is_readable, texts };
-        return Err((!is_there).then_some(main));
+        return Err((!is_there).then(|| main.into()));
     }
     let encoding = encoding(&response).unwrap_or(loading.encoding);
     let css = plain(spook_encoding::decode(&response.body, encoding), loading.has_quirks);
