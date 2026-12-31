@@ -1240,7 +1240,8 @@ impl TextShaper for Fonts {
         if is_mark(second) || second == '\u{200d}' || before.ends_with('\u{200d}') {
             return Contact::Merged;
         }
-        if first.is_whitespace() || second.is_whitespace() {
+        // Fonts can have a letter closer to the space after it.
+        if first.is_whitespace() || second.is_whitespace() && !matches!(second, ' ' | '\u{a0}') {
             return Contact::None;
         }
         if depends_on_word(first) && depends_on_word(second) {

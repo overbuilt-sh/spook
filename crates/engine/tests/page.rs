@@ -1732,9 +1732,23 @@ fn font_feature(name: &[u8; 4], lookup: &[i32]) -> Vec<u8> {
     .concat()
 }
 
+/// The same with a square for spaces as well, and none for `0`.
+fn joining_font_with_spaces() -> String {
+    font_with(vec![
+        ("GPOS", font_feature(b"kern", &[2, 0, 1, 8, 1, 18, 4, 0, 1, 12, 1, 1, -50, 1, 1, 1])),
+        (
+            "cmap",
+            words(&[
+                0, 1, 3, 1, 0, 12, 4, 40, 0, 6, 4, 1, 2, 32, 97, -1, 0, 32, 97, -1, -31, -96, 1, 0, 0, 0,
+            ]),
+        ),
+    ])
+}
+
 /// The font with these tables in front, whose names have to be in order.
 fn font_with(mut tables: Vec<(&str, Vec<u8>)>) -> String {
-    tables.extend([
+    let given: Vec<String> = tables.iter().map(|(name, _)| name.to_string()).collect();
+    let usual = [
         // Two segments, which map `0` to glyph 2 and `a` to 1, and the last one.
         (
             "cmap",
@@ -1754,7 +1768,8 @@ fn font_with(mut tables: Vec<(&str, Vec<u8>)>) -> String {
         ("hmtx", words(&[100, 0, 0, 0])),
         ("loca", words(&[0, 0, 17, 17])),
         ("maxp", words(&[1, 0, 3, 4, 1, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0])),
-    ]);
+    ];
+    tables.extend(usual.into_iter().filter(|(name, _)| !given.iter().any(|own| own == name)));
     let long = |n: usize| (n as u32).to_be_bytes();
     let mut directory = Vec::new();
     let mut data = Vec::new();
@@ -1908,6 +1923,21 @@ fn text_is_shaped_across_the_edges_of_elements() {
     let range = "p.innerHTML = 'a<span id=s>aaa</span>'; r = new Range(); r.setStart(s.firstChild, 1);\
                  r.setEnd(s.firstChild, 2); r = r.getBoundingClientRect(); r.left + '-' + r.right";
     assert_eq!(page.evaluate(range).as_deref(), Ok("40-60"));
+}
+
+#[test]
+fn letters_are_closer_to_spaces_after_the_end_of_an_element() {
+    let mut page = Page::new(400.0, 100.0);
+    let html = format!(
+        "<style>@font-face{{font-family:Joining;src:url('data:font/woff,{}')}}\
+         body{{margin:0}} p{{margin:0;font:40px/1 joining}}</style><p><b id=a>a</b> <b id=b>a</b>\
+         <p>a <b id=c>a</b><p><b id=d style='padding-right:1px'>a</b> <b id=e>a</b>",
+        joining_font_with_spaces()
+    );
+    page.load_html(&html, None);
+    page.wait();
+    let places = "[a,b,c,d,e].map(e => e.getBoundingClientRect().left).join()";
+    assert_eq!(page.evaluate(places).as_deref(), Ok("0,60,60,0,81"));
 }
 
 #[test]
