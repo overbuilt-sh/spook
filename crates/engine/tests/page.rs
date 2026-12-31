@@ -2170,6 +2170,24 @@ fn letters_are_closer_to_spaces_after_the_end_of_an_element() {
 }
 
 #[test]
+fn text_areas_scroll_to_the_padding_after_their_last_line() {
+    let mut page = Page::new(400.0, 200.0);
+    page.load_html(
+        "<style>textarea{line-height:20px;padding:3px 0 7px}</style>
+         <textarea id=a style='height:1px'></textarea><textarea id=b rows=1></textarea>
+         <textarea id=c rows=2>1\n2\n3</textarea><textarea id=d rows=2>1\n2</textarea>
+         <textarea id=e style='height:1px;font-size:30px;line-height:normal'></textarea>
+         <textarea id=f rows=1 style='font-size:30px;line-height:normal'></textarea>",
+        None,
+    );
+    page.wait();
+    let heights = "[a,b,c,d].map(e => e.scrollHeight).join()";
+    assert_eq!(page.evaluate(heights).as_deref(), Ok("30,30,70,50"));
+    assert_eq!(page.evaluate("e.scrollHeight - f.scrollHeight").as_deref(), Ok("0"));
+    assert_eq!(page.evaluate("d.scrollTop = 9; d.scrollTop").as_deref(), Ok("0"));
+}
+
+#[test]
 fn underlines_of_vertical_text_go_to_the_side_they_ask_for() {
     let draw = |mode: &str, language: &str, line: &str, more: &str| {
         let mut page = Page::new(100.0, 100.0);

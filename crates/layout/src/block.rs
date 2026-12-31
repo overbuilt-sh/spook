@@ -793,7 +793,7 @@ impl Layout<'_> {
         if style.clamp.is_some() && isolated && !flow.is_empty() && is_upright && !self.cutting.get() {
             clip_floats(&mut contents.fragments, inset.top + height, style);
         }
-        let mut scrolling = self.scrolling(style, width + horizontal, &inset, &border, &contents);
+        let mut scrolling = self.scrolling(node, width + horizontal, &inset, &border, &contents);
         if let Some(mut short) = abbreviated {
             let dy = contents.first_baseline.unwrap_or_default() - before_alignment.unwrap_or_default();
             for fragment in &mut short.fragments {
@@ -997,13 +997,14 @@ impl Layout<'_> {
     #[inline(never)]
     fn scrolling(
         &self,
-        style: &ComputedStyle,
+        node: &BoxNode,
         width: f32,
         inset: &Edges<f32>,
         border: &Edges<f32>,
         contents: &Contents,
     ) -> Option<Box<Scrolling>> {
-        if !style.overflow_x.scrolls() && !style.overflow_y.scrolls() {
+        let style = &node.style;
+        if !style.overflow_x.scrolls() && !self.scrolls_down(node) {
             return None;
         }
         let end = match contents.tracks {
