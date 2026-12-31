@@ -307,6 +307,17 @@ fn servers_can_ask_for_the_hashes_of_scripts() {
 }
 
 #[test]
+fn objects_need_permission_without_an_address_too() {
+    let markup =
+        "<object id=a type=text/html></object><embed id=b type=application/x-c><object id=c></object>";
+    assert_eq!(
+        with_policy("object-src 'none'", markup),
+        "object-src https://example.org/dir/page.html  a\nobject-src https://example.org/dir/page.html  b"
+    );
+    assert_eq!(with_policy("object-src 'self'", markup), "");
+}
+
+#[test]
 fn lines_count_from_the_start_of_the_page() {
     let markup = "\n<p>\u{e9}\n</p><script nonce=n>
         document.addEventListener('securitypolicyviolation', e =>

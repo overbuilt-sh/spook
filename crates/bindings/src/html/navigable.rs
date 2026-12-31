@@ -332,7 +332,7 @@ pub fn connected(cx: &mut Cx, node: NodeId) {
     }
     let is_object = is_object(cx, node);
     let holds_document = !is_object || is_document(cx, node);
-    if is_object && !(is_used(cx, node) && (holds_document || is_embed(cx, node))) {
+    if is_object && !is_used(cx, node) {
         return;
     }
     if is_object && !has_box(cx, node) {
@@ -343,6 +343,10 @@ pub fn connected(cx: &mut Cx, node: NodeId) {
         return;
     }
     if !holds_document {
+        let has = |name| mutation::attr(cx, node, name).is_some_and(|text| !text.trim().is_empty());
+        if has("type") && !has(if is_embed(cx, node) { "src" } else { "data" }) {
+            super::policy::check_object(cx, node);
+        }
         return loads::image_connected(cx, node);
     }
     // It keeps that name when the attribute changes later.
@@ -379,8 +383,19 @@ fn is_used(cx: &Cx, node: NodeId) -> bool {
     let tree = cx.world.document.borrow();
     let hides =
         |element: &Element| element.holds_document() || element.is_html("audio") || element.is_html("video");
-    let mut around = std::iter::successors(tree.parent(node), |around| tree.parent(*around));
-    !around.any(|around| tree.element(around).is_some_and(hides))
+    let around: Vec<NodeId> =
+        std::iter::successors(tree.parent(node), |around| tree.parent(*around)).collect();
+    if around.iter().any(|around| tree.element(*around).is_some_and(hides)) {
+        return false;
+    }
+    let is_object = |node: &NodeId| tree.element(*node).is_some_and(|element| element.is_html("object"));
+    let objects: Vec<NodeId> = around.into_iter().filter(is_object).collect();
+    drop(tree);
+    // Until a picture turns out to be none, that one is what shows.
+    let shows_picture = |node: NodeId| {
+        loads::image_source(cx, node).is_some_and(|source| !cx.view_of(node).picture_failed(&source))
+    };
+    !objects.into_iter().any(shows_picture)
 }
 
 /// Whether an `<object>` or `<embed>` is in nothing that is not displayed. Until then, it
@@ -419,16 +434,38 @@ fn set_holds_document(cx: &Cx, node: NodeId, holds: bool) {
     }
 }
 
+/// Remembers whether the server said that an `<object>` shows a picture.
+fn set_shows_picture(cx: &Cx, node: NodeId, shows: bool) {
+    let mut tree = cx.world.document.borrow_mut();
+    let known = tree.element(node).and_then(|e| e.extra.as_ref()).is_some_and(|extra| extra.shows_picture);
+    if known != shows
+        && let Some(element) = tree.element_mut(node)
+    {
+        element.extra_mut().shows_picture = shows;
+    }
+}
+
+/// There is no picture where an element said that there is one. Other objects
+/// may have waited inside of an `<object>`, which shows those now.
+pub fn picture_failed(cx: &mut Cx, node: NodeId) {
+    if super::html_name(cx, node) == "object" {
+        for inner in objects_inside(cx, node) {
+            connected(cx, inner);
+        }
+    }
+}
+
 /// What an `<object>` or `<embed>` shows changed. That is a new window every
 /// time for the first. The other goes elsewhere if it had one.
 pub fn object_changed(cx: &mut Cx, node: NodeId) {
+    set_shows_picture(cx, node, false);
     if is_embed(cx, node) {
         if let Some(navigable) = cx.world.navigable_in(node).filter(|_| is_document(cx, node)) {
             return load_attributes(cx, &navigable, node, false);
         }
-        // It may have waited for a picture.
-        loads::leaving_document(cx, node);
     }
+    // It may have waited for a picture.
+    loads::leaving_document(cx, node);
     disconnected(cx, node);
     connected(cx, node);
 }
@@ -1546,8 +1583,17 @@ pub fn send(cx: &mut Cx, navigable: &Rc<Navigable>, mut request: Request, trip: 
                 Ok(response) => response,
                 Err(_) => return fail(cx, &navigable),
             };
-            if !response.is_ok() && waiting_object(cx, &navigable).is_some() {
-                return fail(cx, &navigable);
+            if let Some(node) = waiting_object(cx, &navigable) {
+                let kind = response.mime_type();
+                if !response.is_ok() || !is_shown(&response) {
+                    return fail(cx, &navigable);
+                }
+                // Pictures have a size of their own, and no window.
+                if kind.starts_with("image/") {
+                    close(cx, &navigable);
+                    set_shows_picture(cx, node, true);
+                    return loads::image_connected(cx, node);
+                }
             }
             // What has no server of its own is held to what its creator is.
             let policies = match response.url.scheme() {

@@ -702,6 +702,7 @@ fn clone_one(cx: &mut Cx, node: NodeId, target: NodeId, registry: Option<Registr
         // <https://w3c.github.io/trusted-types/dist/spec/#enforcement-in-scripts>
         extra.trusted_text = None;
         extra.holds_document = false;
+        extra.shows_picture = false;
     }
     if let NodeData::Attribute { owner, attribute } = &mut data
         && let Some(owner) = owner.take()

@@ -413,6 +413,10 @@ impl Policies {
         self.decide(Some(cause), Policy::check_wasm)
     }
 
+    pub fn allows_object(&self, document: &Url, cause: &Cause) -> bool {
+        self.decide(Some(cause), |policy| policy.check_object(document))
+    }
+
     pub fn requires_trusted_types(&self) -> bool {
         self.state().csp.iter().any(Policy::requires_trusted_types)
     }

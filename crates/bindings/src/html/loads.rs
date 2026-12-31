@@ -183,6 +183,11 @@ pub fn is_image(element: &Element) -> bool {
     }
 }
 
+/// The attribute with the address of the picture that an element shows.
+fn address_name(cx: &Cx, node: NodeId) -> &'static str {
+    if super::html_name(cx, node) == "object" { "data" } else { "src" }
+}
+
 /// Whether an element shows part of another document, and tells once that is
 /// there: <https://svgwg.org/svg2-draft/struct.html#UseElement>
 pub fn uses_document(element: &Element) -> bool {
@@ -235,7 +240,7 @@ pub fn image_source(cx: &Cx, node: NodeId) -> Option<PictureSource> {
         let choice = cx.view_of(node).picture_choice(node)?;
         return source_of(cx, node, &choice);
     }
-    let address = mutation::attr(cx, node, "src").filter(|s| !s.trim().is_empty())?;
+    let address = mutation::attr(cx, node, address_name(cx, node)).filter(|s| !s.trim().is_empty())?;
     let is_document = |element: &Element| element.embedded_document().is_some();
     if cx.world.document.borrow().element(node).is_some_and(is_document) {
         return None;
@@ -604,7 +609,7 @@ fn plan_image(cx: &mut Cx, node: NodeId, resumed: bool) {
     if source.is_none() {
         cx.view_of(node).discard_picture_size(node);
     }
-    if source.is_some() || mutation::attr(cx, node, "src").is_some() || resumed {
+    if source.is_some() || mutation::attr(cx, node, address_name(cx, node)).is_some() || resumed {
         let Ok(target) = cx.wrap(node) else { return };
         let plan = match (is_lazy(cx, node), resumed) {
             (false, _) => Plan::Eager,
@@ -655,7 +660,7 @@ fn superseded(cx: &Cx, node: NodeId, previous: &Option<Rc<()>>) -> bool {
 
 /// Tells an element soon that it has nothing to load.
 fn fail(cx: &mut Cx, node: NodeId) {
-    if mutation::attr(cx, node, "src").is_some()
+    if mutation::attr(cx, node, address_name(cx, node)).is_some()
         && let Ok(target) = cx.wrap(node)
     {
         let previous = selection(cx, node);
@@ -1065,6 +1070,9 @@ pub fn progress(cx: &mut Cx) {
         // An `<embed>` does not tell that it has nothing to show.
         if !ok && super::html_name(cx, node) == "embed" {
             continue;
+        }
+        if !ok {
+            super::navigable::picture_failed(cx, node);
         }
         events::fire_at(cx, node, if ok { "load" } else { "error" }, false, false);
     }

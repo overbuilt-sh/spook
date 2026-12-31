@@ -56,7 +56,7 @@ fn objects_can_hold_documents() {
     );
     let mut log: Vec<_> = page.log().lines().map(str::to_owned).collect();
     log.sort();
-    assert_eq!(log, ["error b", "error d", "load a", "load instead"]);
+    assert_eq!(log, ["error b", "error d", "load a", "load c", "load instead"]);
     assert_eq!(
         page.eval("[a, inner, b, instead, c, d].map(o => o.contentDocument?.title ?? 'none').join()"),
         "Child,none,none,Child,none,none"
@@ -68,6 +68,43 @@ fn objects_can_hold_documents() {
         page.eval("[a, b].map(o => o.contentDocument?.title ?? 'none') + ',' + frames.length"),
         "none,Child,1"
     );
+}
+
+#[test]
+fn servers_say_what_objects_show() {
+    let mut page =
+        Page::new("<script>const log = e => console.log(e.type, e.target.id)</script>", &[("page", "a")]);
+    let picture = ("image/png".to_owned(), String::new());
+    page.host.resources.insert("https://example.org/dir/picture".to_owned(), picture);
+    let log = page.run(
+        "for (const [id, data, type] of [
+             ['page', 'page'], ['picture', 'picture'], ['named', 'a.png'], ['missing', 'missing'],
+             ['text', 'data:,a'], ['wrong', 'http://a:b'], ['typed', 'page', 'text/plain'], ['empty', ''],
+         ]) {
+             const object = Object.assign(document.createElement('object'), { id, onload: log, onerror: log });
+             if (type) object.type = type;
+             object.setAttribute('data', data);
+             document.body.append(object);
+         }",
+    );
+    let mut log: Vec<_> = log.lines().collect();
+    log.sort_unstable();
+    let expected = [
+        "error empty",
+        "error missing",
+        "error wrong",
+        "load named",
+        "load page",
+        "load picture",
+        "load text",
+        "load typed",
+    ];
+    assert_eq!(log, expected);
+    let shown = "[...document.querySelectorAll('object')].filter(o => o.contentWindow).map(o => o.id).join()";
+    assert_eq!(page.eval(shown), "page,text,typed");
+    // Another address may be that of a document again.
+    page.run("document.getElementById('picture').data = 'page'");
+    assert_eq!(page.eval(shown), "page,picture,text,typed");
 }
 
 #[test]
