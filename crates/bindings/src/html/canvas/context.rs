@@ -202,9 +202,6 @@ impl Context {
 
     /// Fills a path in the way of `style`.
     fn paint(&self, cx: &Cx, path: &Path, even_odd: bool, style: &Style) {
-        if !style.is_clean() {
-            self.backing.set_clean(false);
-        }
         let ink = style.ink();
         self.put(cx, path, even_odd, &self.settings.borrow().pen(&ink));
         self.backing.changed(cx);
@@ -426,12 +423,18 @@ fn parse_color(cx: &Cx, context: &Context, text: &str) -> Option<Tint> {
     Tint::from_css(text, if is_relative { text_color(cx, context) } else { Color::BLACK })
 }
 
+/// <https://html.spec.whatwg.org/multipage/canvas.html#dom-context-2d-fillstyle>
 fn set_style(cx: &mut Cx, set: fn(&mut Settings, Style)) -> JsResult {
     let value = cx.arg(0);
     let style = if let Some(gradient) = cx.state_of(value) {
         Some(Style::Gradient(value, gradient))
     } else if let Some(pattern) = cx.state_of(value) {
-        Some(Style::Pattern(value, pattern))
+        let style = Style::Pattern(value, pattern);
+        if !style.is_clean() {
+            // This counts even if nothing is ever drawn with it.
+            cx.state::<Context>()?.backing.set_clean(false);
+        }
+        Some(style)
     } else {
         let (text, context) = (cx.string(0)?, cx.state::<Context>()?);
         parse_color(cx, &context, &text).map(Style::Color)

@@ -467,10 +467,23 @@ fn feed_unseen(cx: &mut Cx, node: NodeId, change: impl FnOnce(&mut spook_html::P
         let mut stream = info.stream.borrow_mut();
         let Some(parser) = stream.as_mut() else { return false };
         change(parser);
-        let mut tree = cx.world.document.borrow_mut();
-        let outer = tree.set_current(node);
-        while !matches!(parser.run(&mut tree), Step::Done | Step::Starved) {}
-        tree.set_current(outer);
+    }
+    loop {
+        let (step, changes) = {
+            let mut stream = info.stream.borrow_mut();
+            let Some(parser) = stream.as_mut() else { break };
+            let mut tree = cx.world.document.borrow_mut();
+            let outer = tree.set_current(node);
+            let result = parser.run_unseen(&mut tree, !cx.world.observers.is_empty());
+            tree.set_current(outer);
+            result
+        };
+        script::note_changes(cx, changes);
+        match step {
+            Step::Done | Step::Starved => break,
+            Step::Moves(node) => mutation::leaving(cx, node),
+            _ => {}
+        }
     }
     settle(cx, node, node);
     true

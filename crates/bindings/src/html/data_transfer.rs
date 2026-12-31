@@ -40,9 +40,11 @@ impl Stored {
 
 /// What a script may do with it.
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Access {
+pub enum Access {
     Change,
     Read,
+    /// It only says what types there are, while something is dragged around.
+    Kinds,
     /// The event for it is over.
     None,
 }
@@ -95,7 +97,7 @@ impl Transfer {
     }
 
     fn files(&self) -> Vec<Value> {
-        if self.access.get() == Access::None {
+        if matches!(self.access.get(), Access::Kinds | Access::None) {
             return Vec::new();
         }
         self.entries
@@ -130,6 +132,29 @@ pub fn new(cx: &mut Cx, can_change: bool, items: &[(String, String)]) -> Value {
     cx.create("DataTransfer", transfer).unwrap_or_default()
 }
 
+/// The same for what is dragged, with what may happen to it and what would.
+pub fn for_drag(
+    cx: &mut Cx,
+    access: Access,
+    items: &[(String, String)],
+    allowed: &str,
+    effect: &str,
+) -> Value {
+    let object = new(cx, false, items);
+    if let Some(transfer) = cx.state_of::<Transfer>(object) {
+        transfer.access.set(access);
+        transfer.effect_allowed.replace(allowed.to_owned());
+        transfer.drop_effect.replace(effect.to_owned());
+    }
+    object
+}
+
+/// What a page says may happen to it, and what would.
+pub fn effects(cx: &Cx, transfer: Value) -> (String, String) {
+    let Some(transfer) = cx.state_of::<Transfer>(transfer) else { return Default::default() };
+    (transfer.effect_allowed.borrow().clone(), transfer.drop_effect.borrow().clone())
+}
+
 /// Ends what scripts can do with it, as its event is over.
 pub fn close(cx: &Cx, transfer: Value) {
     if let Some(transfer) = cx.state_of::<Transfer>(transfer) {
@@ -161,6 +186,9 @@ fn format(cx: &mut Cx, index: usize) -> JsResult<(String, bool)> {
 fn get_data(cx: &mut Cx) -> JsResult {
     let transfer = cx.state::<Transfer>()?;
     let (kind, is_address) = format(cx, 0)?;
+    if transfer.access.get() == Access::Kinds {
+        return cx.new_string("");
+    }
     // Preserve an explicit parameterized format. A clipboard may also
     // advertise just the underlying text format, without the charset.
     let text = transfer
@@ -290,7 +318,7 @@ pub const DATA_TRANSFER: Interface = interface("DataTransfer")
         Method("getData", 1, get_data),
         Method("setData", 2, set_data),
         Method("clearData", 0, clear_data),
-        // Nothing can be dragged out of a page yet.
+        // Nothing shows what is dragged yet.
         Method("setDragImage", 3, |_| Ok(Value::Undefined)),
     ]);
 
@@ -437,7 +465,9 @@ pub const DATA_TRANSFER_ITEM: Interface = interface("DataTransferItem").members(
     }),
     Method("getAsString", 1, |cx| {
         let (item, callback) = (cx.state::<Item>()?, cx.arg(0));
+        // Without an entry, nothing keeps the rest of it either.
         if let Some(entry) = item.entry.upgrade()
+            && cx.state_of::<Transfer>(item.transfer).is_some_and(|t| t.access.get() != Access::Kinds)
             && let Entry::Text(_, text) = &entry.data
             && callback.as_object().is_some()
         {

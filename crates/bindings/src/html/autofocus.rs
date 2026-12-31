@@ -74,7 +74,7 @@ pub fn flush(cx: &mut Cx) {
     loop {
         let Some(node) = top.autofocus.candidates.borrow().first().copied() else { return };
         let window = cx.world.window_for(node).filter(|own| super::is_shown(cx, node) && is_own(own));
-        if window.as_ref().is_some_and(|window| window.view.has_pending_sheets()) {
+        if window.as_ref().is_some_and(|window| window.view.holds_scripts()) {
             return;
         }
         top.autofocus.candidates.borrow_mut().remove(0);

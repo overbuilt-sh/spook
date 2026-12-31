@@ -557,8 +557,7 @@ fn prepare_here(cx: &mut Cx, node: NodeId) {
         rendering::script_added(cx, node, is_waited_for);
         cx.world.embedder.wake_after(std::time::Duration::ZERO);
     } else if parser_inserted
-        && (cx.view().has_pending_sheets()
-            || scripts.current.get().is_none() && gives_way(cx, &window, &script))
+        && (cx.view().holds_scripts() || scripts.current.get().is_none() && gives_way(cx, &window, &script))
     {
         *scripts.blocking.borrow_mut() = Some(script);
     } else {
@@ -1072,7 +1071,7 @@ fn parse(cx: &mut Cx) {
         let blocking = scripts.blocking.borrow().clone();
         if let Some(script) = blocking {
             let is_loading = matches!(*script.source.borrow(), Source::Loading);
-            let is_waiting = is_loading || window.view.has_pending_sheets();
+            let is_waiting = is_loading || window.view.holds_scripts();
             if is_waiting {
                 look_ahead(cx);
             }
@@ -1113,6 +1112,7 @@ fn parse(cx: &mut Cx) {
                 };
                 super::selectedcontent::parser_stopped(cx, changes);
             }
+            Some(Step::Moves(node)) => mutation::leaving(cx, node),
             Some(Step::Starved) => {
                 if !read_more(cx) {
                     return;
@@ -1325,6 +1325,12 @@ fn step(cx: &mut Cx) -> Option<Step> {
     }
     drop(document);
     drop(borrowed);
+    note_changes(cx, changes);
+    Some(step)
+}
+
+/// Says what a parser changed.
+pub fn note_changes(cx: &mut Cx, changes: spook_html::Changes) {
     if !changes.records.is_empty() {
         observer::parsed(cx, changes.records);
     }
@@ -1334,7 +1340,6 @@ fn step(cx: &mut Cx) -> Option<Step> {
             shadow::slots_moved(cx, child);
         }
     }
-    Some(step)
 }
 
 /// <https://html.spec.whatwg.org/multipage/parsing.html#the-end>
@@ -1352,7 +1357,7 @@ fn finish(cx: &mut Cx) {
         loop {
             let next = scripts.deferred.borrow().front().cloned();
             let Some(script) = next else { break };
-            if window.view.has_pending_sheets() || gives_way(cx, &window, &script) || !advance(cx, &script) {
+            if window.view.holds_scripts() || gives_way(cx, &window, &script) || !advance(cx, &script) {
                 return;
             }
             scripts.deferred.borrow_mut().pop_front();

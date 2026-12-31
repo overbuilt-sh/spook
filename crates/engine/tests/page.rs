@@ -3803,6 +3803,21 @@ fn replacing_a_local_image_with_a_foreign_image_still_taints_the_canvas() {
     assert_eq!(page.evaluate(script).unwrap(), "50,SecurityError");
 }
 
+#[test]
+fn a_foreign_pattern_taints_the_canvas_as_soon_as_it_is_its_style() {
+    let mut page = replacement_images();
+    let foreign = serve(&[("/", SVG, "<svg xmlns='http://www.w3.org/2000/svg' width='50' height='25'/>")]);
+    page.evaluate(&format!("first.src = '{foreign}'")).unwrap();
+    page.wait();
+    let script = "['fillStyle', 'strokeStyle', 'none'].map(name => {
+            const ctx = document.createElement('canvas').getContext('2d');
+            const pattern = ctx.createPattern(first, 'repeat');
+            if (name in ctx) { ctx[name] = pattern; ctx[name] = 'red' }
+            try { ctx.getImageData(0,0,1,1); return 'readable' } catch (e) { return e.name }
+        }).join()";
+    assert_eq!(page.evaluate(script).unwrap(), "SecurityError,SecurityError,readable");
+}
+
 fn replacement_images() -> Page {
     let url = serve(&[
         (

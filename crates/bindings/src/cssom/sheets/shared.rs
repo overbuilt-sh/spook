@@ -244,6 +244,11 @@ impl ScriptSheet {
         self.disabled.get()
     }
 
+    /// It does not apply until a script says so.
+    pub fn disable(&self) {
+        self.set_disabled(true);
+    }
+
     pub(super) fn set_disabled(&self, disabled: bool) {
         self.disabled.set(disabled);
     }

@@ -733,6 +733,97 @@ fn processing_instructions_have_their_style_sheets() {
     assert_eq!(page.evaluate(script).as_deref(), Ok("2,true,true,null"));
 }
 
+#[test]
+fn style_sheets_tell_of_missing_imports_and_alternates() {
+    let mut page = load(serve(&[
+        ("/", HTML, "<!doctype html><p>a</p>"),
+        ("/broken.css", "text/css", "@import 'missing.css'; p { color: rgb(1, 1, 1) }"),
+        ("/other.css", "text/css", "p { color: rgb(2, 2, 2) }"),
+    ]));
+    let script = "log = [];
+        add = (name, attributes) => {
+            const element = Object.assign(document.createElement(name), attributes);
+            element.onload = element.onerror = e => log.push((element.title || name) + ' ' + e.type);
+            document.head.append(element);
+            return element;
+        };
+        broken = add('link', { rel: 'stylesheet', href: 'broken.css' });
+        other = add('link', { rel: 'alternate stylesheet', href: 'other.css', title: 'other' });
+        add('link', { rel: 'alternate stylesheet', href: 'missing.css', title: 'none' });
+        add('link', { rel: 'stylesheet', href: '', title: 'empty' });
+        add('style', { textContent: '@import \"missing.css\"' });
+        add('style', { title: 'changed' }).textContent = '@import \"missing.css\"';
+        color = () => getComputedStyle(document.querySelector('p')).color.slice(4, -1); 0";
+    page.evaluate(script).unwrap();
+    page.run_until(Duration::from_secs(10), &mut |page| {
+        page.evaluate("log.length == 6").is_ok_and(|done| done == "true")
+    });
+    let expected = "changed error,changed load,link error,none error,other load,style error";
+    assert_eq!(page.evaluate("log.sort().join()").as_deref(), Ok(expected));
+    let choose = "[color(), other.sheet.disabled, document.styleSheets.length,
+        (other.sheet.disabled = false, color())].join('; ')";
+    assert_eq!(page.evaluate(choose).as_deref(), Ok("1, 1, 1; true; 4; 2, 2, 2"));
+    // The same address again is no reason to load it again.
+    page.evaluate("broken.href = broken.href; broken.type = ''; broken.type = ''; 0").unwrap();
+    page.run_until(Duration::from_millis(200), &mut |_| false);
+    assert_eq!(page.evaluate("log.length").as_deref(), Ok("7"));
+}
+
+#[test]
+fn links_keep_their_style_sheet_until_the_next_one_is_there() {
+    let mut page = load(serve(&[
+        ("/", HTML, "<!doctype html><link rel=stylesheet href=a.css><style></style><p>a</p>"),
+        ("/a.css", "text/css", "p { color: rgb(1, 1, 1) }"),
+        ("/slow.css", "text/css", "p { color: rgb(2, 2, 2) }"),
+    ]));
+    let script = "log = []; link = document.querySelector('link'); before = link.sheet;
+        look = () => getComputedStyle(document.querySelector('p')).color.slice(4, -1) + '; ' +
+            [link.sheet === before, document.styleSheets.length].join('; ');
+        link.onload = () => log.push(look()); link.href = 'slow.css'; look()";
+    assert_eq!(page.evaluate(script).as_deref(), Ok("1, 1, 1; true; 2"));
+    page.run_until(Duration::from_secs(10), &mut |page| {
+        page.evaluate("log.length == 1").is_ok_and(|done| done == "true")
+    });
+    assert_eq!(page.evaluate("log[0]").as_deref(), Ok("2, 2, 2; false; 2"));
+    assert_eq!(page.evaluate("link.removeAttribute('href'); look()").as_deref(), Ok("0, 0, 0; false; 1"));
+}
+
+#[test]
+fn changed_style_elements_have_another_sheet() {
+    let mut page = Page::new(200.0, 100.0);
+    page.load_html("<style id=s>p { color: red }</style>", None);
+    let script = "let sheet = s.sheet;
+        const is_new = change => { change(); const old = sheet; sheet = s.sheet; return sheet !== old };
+        const comment = new Comment('a');
+        [() => s.append(comment), () => comment.appendData('b'), () => comment.remove(),
+         () => s.append(new DocumentFragment()), () => s.normalize(), () => s.media = 'all',
+         () => s.textContent = s.textContent].map(is_new).join()";
+    assert_eq!(page.evaluate(script).as_deref(), Ok("true,true,true,false,false,false,true"));
+}
+
+#[test]
+fn only_style_sheets_of_the_parser_hold_up_scripts() {
+    const LOOK: &str = "<p>a</p><script>look = getComputedStyle(document.querySelector('p')).color</script>";
+    let made = "<!doctype html><script>for (const name of ['link', 'style']) {
+            const element = document.createElement(name);
+            Object.assign(element, { rel: 'stylesheet', href: 'slow.css', textContent: '@import \"slow.css\"' });
+            document.head.append(element);
+        }</script>";
+    for (start, color) in
+        [(made, "rgb(0, 0, 0)"), ("<!doctype html><link rel=stylesheet href=slow.css>", "rgb(1, 1, 1)")]
+    {
+        let source = Box::leak(format!("{start}{LOOK}").into_boxed_str());
+        let mut page = load(serve(Box::leak(Box::new([
+            ("/", HTML, &*source),
+            ("/slow.css", "text/css", "p { color: rgb(1, 1, 1) }"),
+        ]))));
+        assert_eq!(page.evaluate("look").as_deref(), Ok(color));
+        let later = "getComputedStyle(document.querySelector('p')).color == 'rgb(1, 1, 1)'";
+        page.run_until(Duration::from_secs(10), &mut |page| page.evaluate(later).as_deref() == Ok("true"));
+        assert_eq!(page.evaluate(later).as_deref(), Ok("true"));
+    }
+}
+
 /// Many pages have most of their style from scripts, and change their address
 /// without loading anything.
 #[test]

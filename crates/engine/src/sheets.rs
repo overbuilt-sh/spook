@@ -14,8 +14,8 @@ use spook_net::{Credentials, Mode, Request, Response, ResponseKind, Url};
 use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::Arc;
-use std::sync::atomic::AtomicIsize;
 use std::sync::atomic::Ordering::Relaxed;
+use std::sync::atomic::{AtomicBool, AtomicIsize};
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
 use std::thread;
 
@@ -49,6 +49,9 @@ struct Source {
     referrer_policy: ReferrerPolicy,
     /// Whether the document is in quirks mode.
     is_lax: bool,
+    /// Whether it is another look for the page, which only applies once a
+    /// script chooses it.
+    is_alternate: bool,
 }
 
 #[derive(Clone, PartialEq)]
@@ -72,6 +75,8 @@ struct Loaded {
     texts: Vec<StyleText>,
     /// Set for what came from elsewhere.
     main: Option<Main>,
+    /// Whether all that it imports could be loaded, too.
+    is_whole: bool,
 }
 
 /// A sheet as a server sent it, for scripts to look into.
@@ -97,6 +102,15 @@ struct Loading {
     blocks_for: Option<Viewport>,
     /// How many more may be loaded for the same element.
     budget: Arc<AtomicIsize>,
+    /// Whether one of them could not be loaded.
+    has_failed: Arc<AtomicBool>,
+}
+
+impl Loading {
+    fn fail<T>(&self) -> Option<T> {
+        self.has_failed.store(true, Relaxed);
+        None
+    }
 }
 
 impl Source {
@@ -109,13 +123,13 @@ impl Source {
             (Content::External(_), Content::External(_)) => self.href == now.href,
             _ => false,
         };
-        let rest = |s: &Self| (s.cors, s.referrer_policy, s.is_lax);
+        let rest = |s: &Self| (s.cors, s.referrer_policy, s.is_lax, s.is_alternate);
         let is_same = self.nonce == now.nonce && self.integrity == now.integrity;
         content && is_same && rest(self) == rest(now)
     }
 
     fn load(self, loading: &Loading) -> Option<Loaded> {
-        let loading = &Loading { budget: budget(), ..loading.clone() };
+        let loading = &Loading { budget: budget(), has_failed: Arc::default(), ..loading.clone() };
         let mut main = None;
         let texts = match &self.content {
             Content::Inline(css) => {
@@ -139,6 +153,7 @@ impl Source {
                     integrity: self.integrity.clone(),
                     referrer_policy: self.referrer_policy,
                     blocks_rendering: loading.blocks_for.is_some(),
+                    can_wait: self.is_alternate,
                     ..loading.network.request(url.clone())
                 };
                 let loading = &Loading { is_lax: self.is_lax, ..loading.clone() };
@@ -150,7 +165,8 @@ impl Source {
                 texts
             }
         };
-        Some(Loaded { texts: wrap(texts, &[media_rule(&self.media)]), main })
+        let is_whole = !loading.has_failed.load(Relaxed);
+        Some(Loaded { texts: wrap(texts, &[media_rule(&self.media)]), main, is_whole })
     }
 }
 
@@ -169,8 +185,9 @@ fn find(document: &Document, root: NodeId, base: Option<&Url>, encoding: Encodin
         let is_style = matches!(element.namespace, Namespace::Html | Namespace::Svg) && is_css(element);
         let content = match element.name.as_str() {
             "style" if is_style => Some(Content::Inline(document.text_content(node))),
-            "link" if is_external(element) => {
-                element.attr("href").and_then(|href| resolve_in(encoding, base, href)).map(Content::External)
+            "link" if is_external(element) || is_alternate(element) => {
+                let href = element.attr("href").filter(|href| !href.is_empty());
+                href.and_then(|href| resolve_in(encoding, base, href)).map(Content::External)
             }
             _ => None,
         };
@@ -191,6 +208,7 @@ fn find(document: &Document, root: NodeId, base: Option<&Url>, encoding: Encodin
                 cors: element.attr("crossorigin").map(spook_bindings::credentials),
                 referrer_policy: ReferrerPolicy::from_name(&attr("referrerpolicy")).unwrap_or_default(),
                 is_lax,
+                is_alternate: element.name == "link" && !is_external(element),
             };
             found.push((node, source));
         }
@@ -221,6 +239,7 @@ fn instruction(document: &Document, node: NodeId, base: Option<&Url>, encoding: 
         cors: None,
         referrer_policy: ReferrerPolicy::Unset,
         is_lax: false,
+        is_alternate: false,
     })
 }
 
@@ -244,9 +263,10 @@ pub fn gather(
     encoding: Encoding,
     network: &Network,
 ) -> Vec<LoadedSheet> {
-    let loading =
-        Loading { network: network.clone(), encoding, is_lax: false, blocks_for: None, budget: budget() };
-    let sources = find(document, document.root(), base, encoding);
+    let loading = loading(network.clone(), encoding);
+    let mut sources = find(document, document.root(), base, encoding);
+    // Without scripts, nobody chooses them.
+    sources.retain(|(_, source)| !source.is_alternate);
     thread::scope(|scope| {
         let tasks: Vec<_> = sources
             .into_iter()
@@ -273,12 +293,18 @@ pub fn gather(
 
 /// Whether a `<link>` asks for a style sheet.
 pub fn is_external(element: &spook_dom::Element) -> bool {
-    is_stylesheet(element) && is_css(element)
+    is_stylesheet(element) && !has_rel(element, "alternate")
+}
+
+/// Whether it asks for one that the page can also look like. That needs a name.
+fn is_alternate(element: &spook_dom::Element) -> bool {
+    let has_name = element.attr("title").is_some_and(|title| !title.is_empty());
+    has_name && is_stylesheet(element) && has_rel(element, "alternate")
 }
 
 enum State {
     Loading(Receiver<Option<Loaded>>),
-    Ready(Rc<[Rc<Stylesheet>]>, Option<Main>),
+    Ready { rules: Rc<[Rc<Stylesheet>]>, main: Option<Main>, is_whole: bool },
     Failed,
 }
 
@@ -291,14 +317,36 @@ struct Sheet {
     state: State,
     /// Once a script has asked for it.
     script: Option<Rc<ScriptSheet>>,
+    /// What the same link asked for before, which applies until this is there.
+    former: Option<Box<Sheet>>,
+    /// Whether what is in the element changed, even if it says the same.
+    is_stale: bool,
+    /// Whether the parser made the element. Its scripts wait for such sheets.
+    is_parsed: bool,
 }
 
 impl Sheet {
+    fn new(node: NodeId, around: Option<NodeId>, shadow: Option<NodeId>, source: Source) -> Self {
+        let (state, script, former) = (State::Failed, None, None);
+        Self { node, around, shadow, source, state, script, former, is_stale: false, is_parsed: true }
+    }
+
+    fn is_loading(&self) -> bool {
+        matches!(self.state, State::Loading(_))
+    }
+
+    /// The one that the page has now.
+    fn shown(&self) -> &Self {
+        self.former.as_deref().filter(|_| self.is_loading()).unwrap_or(self)
+    }
+
     /// What applies, if it is there.
     fn rules(&self) -> Option<Rc<[Rc<Stylesheet>]>> {
-        let State::Ready(rules, _) = &self.state else { return None };
-        match &self.script {
+        let sheet = self.shown();
+        let State::Ready { rules, .. } = &sheet.state else { return None };
+        match &sheet.script {
             Some(script) if script.is_changed() => Some(script.parsed()),
+            _ if sheet.source.is_alternate => None,
             _ => Some(rules.clone()),
         }
     }
@@ -340,19 +388,15 @@ impl Sheets {
         let sheets = loaded
             .into_iter()
             .map(|LoadedSheet { node, around, shadow, source, loaded }| Sheet {
-                node,
-                around,
-                shadow,
-                source,
                 state: ready(loaded, &network, &parsed),
-                script: None,
+                ..Sheet::new(node, around, shadow, source)
             })
             .collect();
         Self {
             sheets,
             adopted: Vec::new(),
             registrations: Vec::new(),
-            loading: Loading { network, encoding, is_lax: false, blocks_for: None, budget: budget() },
+            loading: loading(network, encoding),
             signal,
             parsed,
             engine: None,
@@ -381,9 +425,12 @@ impl Sheets {
         for (node, source) in find(document, root, base, self.loading.encoding) {
             let shadow = shadow_of(document, node);
             let is_still = |sheet: &Sheet| {
-                (sheet.node, sheet.shadow) == (node, shadow) && sheet.source.is_still(&source)
+                let is_it = (sheet.node, sheet.shadow) == (node, shadow) && !sheet.is_stale;
+                is_it && sheet.source.is_still(&source)
             };
             let around = around(document, node);
+            let extra = document.element(node).map(|element| element.extra.as_deref());
+            let is_parsed = extra.is_none_or(|extra| extra.is_some_and(|extra| extra.parser_inserted));
             let known = old.iter().position(is_still);
             // For other media it is the same sheet, with all that scripts did.
             let script = known.and_then(|known| old[known].script.clone());
@@ -395,21 +442,22 @@ impl Sheets {
             }
             // Many shadow trees have the same style sheet.
             let twin = self.sheets.iter().filter(|_| shadow.is_some()).find_map(|sheet| match &sheet.state {
-                State::Ready(rules, main) if sheet.source == source => {
-                    Some(State::Ready(rules.clone(), main.clone()))
+                State::Ready { rules, main, is_whole } if sheet.source == source => {
+                    let (rules, main) = (rules.clone(), main.clone());
+                    Some(State::Ready { rules, main, is_whole: *is_whole })
                 }
                 _ => None,
             });
             if let Some(state) = twin {
                 changed = true;
-                self.sheets.push(Sheet { node, around, shadow, source, state, script: None });
+                self.sheets.push(Sheet { state, is_parsed, ..Sheet::new(node, around, shadow, source) });
                 continue;
             }
             // Nor does it load again if it is only for other media now.
             let known = old.iter().find_map(|sheet| match &sheet.state {
-                State::Ready(_, Some(main)) if is_still(sheet) => {
+                State::Ready { main: Some(main), is_whole, .. } if is_still(sheet) => {
                     let texts = wrap(main.texts.as_ref()?.to_vec(), &[media_rule(&source.media)]);
-                    Some(Loaded { texts, main: Some(main.clone()) })
+                    Some(Loaded { texts, main: Some(main.clone()), is_whole: *is_whole })
                 }
                 _ => None,
             });
@@ -417,11 +465,31 @@ impl Sheets {
                 changed = true;
                 let state = ready(Some(loaded), &self.loading.network, &self.parsed);
                 script.iter().for_each(|script| script.follow(&source.media));
-                self.sheets.push(Sheet { node, around, shadow, source, state, script });
+                self.sheets.push(Sheet {
+                    state,
+                    script,
+                    is_parsed,
+                    ..Sheet::new(node, around, shadow, source)
+                });
                 continue;
             }
             let is_quick = matches!(&source.content, Content::Inline(css) if imports(css).is_empty());
             let script = script.filter(|_| is_quick);
+            // Pages must not lose their look while a link loads something else.
+            let is_link = matches!(source.content, Content::External(_));
+            let is_former = |sheet: &Sheet| is_link && (sheet.node, sheet.shadow) == (node, shadow);
+            let former = match old.iter().position(|sheet| is_former(sheet) && !is_still(sheet)) {
+                Some(at) => {
+                    changed |= at != 0;
+                    let sheet = old.remove(at);
+                    match sheet.state {
+                        State::Loading(_) => sheet.former.map(|former| *former),
+                        State::Ready { .. } => Some(sheet),
+                        State::Failed => None,
+                    }
+                }
+                None => None,
+            };
             let state = if is_quick {
                 changed = true;
                 script.iter().for_each(|script| script.follow(&source.media));
@@ -431,7 +499,7 @@ impl Sheets {
                 let (source, signal) = (source.clone(), self.signal.clone());
                 let blocks_for = spook_bindings::blocks_rendering(document, node)
                     .then(&viewport)
-                    .filter(|viewport| media_matches(&source.media, *viewport));
+                    .filter(|viewport| !source.is_alternate && media_matches(&source.media, *viewport));
                 let loading = Loading { blocks_for, ..self.loading.clone() };
                 let task = move || {
                     if sender.send(source.load(&loading)).is_ok() {
@@ -443,7 +511,14 @@ impl Sheets {
                     Err(_) => State::Failed,
                 }
             };
-            self.sheets.push(Sheet { node, around, shadow, source, state, script });
+            let former = former.map(Box::new);
+            self.sheets.push(Sheet {
+                state,
+                script,
+                former,
+                is_parsed,
+                ..Sheet::new(node, around, shadow, source)
+            });
         }
         self.adopted.retain(|(root, _)| document.contains(*root));
         if changed || !old.is_empty() {
@@ -466,6 +541,7 @@ impl Sheets {
                     Err(TryRecvError::Empty) => continue,
                     Err(TryRecvError::Disconnected) => State::Failed,
                 };
+                sheet.former = None;
                 changed = true;
             }
         }
@@ -476,7 +552,18 @@ impl Sheets {
 
     /// Whether any sheet that applies is on its way.
     pub fn is_pending(&self, viewport: impl FnOnce() -> Viewport) -> bool {
-        let mut loading = self.sheets.iter().filter(|s| matches!(s.state, State::Loading(_))).peekable();
+        self.has_loading(viewport, |_| true)
+    }
+
+    /// Whether one is that scripts of the parser wait for:
+    /// <https://html.spec.whatwg.org/multipage/semantics.html#contributes-a-script-blocking-style-sheet>
+    pub fn holds_scripts(&self, viewport: impl FnOnce() -> Viewport) -> bool {
+        self.has_loading(viewport, |sheet| sheet.is_parsed)
+    }
+
+    fn has_loading(&self, viewport: impl FnOnce() -> Viewport, counts: impl Fn(&Sheet) -> bool) -> bool {
+        let is_loading = |s: &&Sheet| s.is_loading() && !s.source.is_alternate && counts(s);
+        let mut loading = self.sheets.iter().filter(is_loading).peekable();
         if loading.peek().is_none() {
             return false;
         }
@@ -488,15 +575,17 @@ impl Sheets {
         match self.sheets.iter().find(|sheet| sheet.node == node).map(|sheet| &sheet.state) {
             Some(State::Loading(_)) => None,
             Some(State::Failed) => Some(false),
+            Some(State::Ready { is_whole, .. }) => Some(*is_whole),
             // Those that are of another kind have nothing to wait for.
-            Some(State::Ready(..)) | None => Some(true),
+            None => Some(true),
         }
     }
 
     /// A sheet for scripts to look into and change.
     pub fn script(&mut self, node: NodeId) -> Option<Rc<ScriptSheet>> {
         let sheet = self.sheets.iter_mut().find(|sheet| sheet.node == node)?;
-        let State::Ready(rules, main) = &sheet.state else { return None };
+        let sheet = if sheet.is_loading() { sheet.former.as_deref_mut()? } else { sheet };
+        let State::Ready { rules, main, .. } = &sheet.state else { return None };
         let make = || {
             let source = &sheet.source;
             let (text, base, address) = match &source.content {
@@ -510,15 +599,26 @@ impl Sheets {
             let is_readable = main.as_ref().is_none_or(|main| main.is_readable);
             // The last is the sheet itself.
             let imported = rules.split_last().map_or(&[][..], |(_, imported)| imported).into();
-            ScriptSheet::loaded(text.into(), source.media.clone(), base, address, is_readable, imported)
+            let media = source.media.clone();
+            let script = ScriptSheet::loaded(text.into(), media, base, address, is_readable, imported);
+            if source.is_alternate {
+                script.disable();
+            }
+            script
         };
         Some(sheet.script.get_or_insert_with(make).clone())
     }
 
     /// The elements in a tree that have a sheet.
     pub fn nodes(&self, shadow: Option<NodeId>) -> Vec<NodeId> {
-        let has_sheet = |sheet: &&Sheet| sheet.shadow == shadow && matches!(sheet.state, State::Ready(..));
+        let has_sheet =
+            |sheet: &&Sheet| sheet.shadow == shadow && matches!(sheet.shown().state, State::Ready { .. });
         self.sheets.iter().filter(has_sheet).map(|sheet| sheet.node).collect()
+    }
+
+    /// What is in a `<style>` changed, so it gets another sheet.
+    pub fn renew(&mut self, node: NodeId) {
+        self.sheets.iter_mut().filter(|sheet| sheet.node == node).for_each(|sheet| sheet.is_stale = true);
     }
 
     pub fn rules_changed(&mut self, script: &Rc<ScriptSheet>) {
@@ -624,8 +724,9 @@ fn shadow_of(document: &Document, node: NodeId) -> Option<NodeId> {
 }
 
 fn ready(loaded: Option<Loaded>, network: &Network, parsed: &ParsedSheets) -> State {
-    let Some(Loaded { texts, main }) = loaded else { return State::Failed };
-    State::Ready(texts.iter().map(|text| parsed.parse(text, network)).collect(), main)
+    let Some(Loaded { texts, main, is_whole }) = loaded else { return State::Failed };
+    let rules = texts.iter().map(|text| parsed.parse(text, network)).collect();
+    State::Ready { rules, main, is_whole }
 }
 
 /// What a style sheet says about its own encoding:
@@ -654,13 +755,15 @@ fn load_stylesheet(mut request: Request, loading: &Loading, around: &[Url]) -> O
     if around.contains(&url) || loading.budget.fetch_sub(1, Relaxed) <= 0 {
         return None;
     }
-    let response = loading.network.fetch_and_tell(request).ok()?;
+    let Ok(response) = loading.network.fetch_and_tell(request) else { return loading.fail() };
     let is_readable = response.kind != ResponseKind::Opaque;
     let is_own = is_readable && response.kind != ResponseKind::Cors && url.scheme() != "data";
     // Old pages may call their own sheets anything.
     let is_css = matches!(response.mime_type().as_str(), "" | "text/css") || loading.is_lax && is_own;
-    if response.status >= 400 || !is_css {
-        return None;
+    // Service workers do not tell pages how another site answered.
+    let is_there = response.is_ok() || response.status == 0;
+    if !is_there || !is_css {
+        return loading.fail();
     }
     let encoding = encoding(&response).unwrap_or(loading.encoding);
     let css = spook_encoding::decode(&response.body, encoding);
@@ -686,7 +789,7 @@ fn with_imports(style: StyleText, loading: &Loading, around: &[Url]) -> Vec<Styl
             .filter_map(|import| {
                 // An empty address would be that of the style sheet itself.
                 let address = Some(&import.url).filter(|address| !address.is_empty())?;
-                let target = resolve(style.base.as_ref(), address)?;
+                let Some(target) = resolve(style.base.as_ref(), address) else { return loading.fail() };
                 // Sheets that others import come from those.
                 let mut request = loading.network.request(target);
                 if let Some((referrer, policy)) = &style.referrer {
@@ -709,6 +812,11 @@ fn with_imports(style: StyleText, loading: &Loading, around: &[Url]) -> Vec<Styl
     });
     sheets.push(style);
     sheets
+}
+
+fn loading(network: Network, encoding: Encoding) -> Loading {
+    let (budget, has_failed) = (budget(), Arc::default());
+    Loading { network, encoding, is_lax: false, blocks_for: None, budget, has_failed }
 }
 
 fn budget() -> Arc<AtomicIsize> {
@@ -735,9 +843,10 @@ fn is_css(element: &spook_dom::Element) -> bool {
     element.attr("type").is_none_or(|kind| kind.is_empty() || kind.eq_ignore_ascii_case("text/css"))
 }
 
+fn has_rel(element: &spook_dom::Element, word: &str) -> bool {
+    element.attr("rel").unwrap_or("").split_ascii_whitespace().any(|own| own.eq_ignore_ascii_case(word))
+}
+
 fn is_stylesheet(element: &spook_dom::Element) -> bool {
-    let has = |word: &str| {
-        element.attr("rel").unwrap_or("").split_ascii_whitespace().any(|w| w.eq_ignore_ascii_case(word))
-    };
-    has("stylesheet") && !has("alternate") && element.attr("disabled").is_none()
+    has_rel(element, "stylesheet") && is_css(element) && element.attr("disabled").is_none()
 }

@@ -5,6 +5,7 @@
 //! does by default, such as scrolling.
 
 pub(super) mod date;
+mod dragging;
 mod slider;
 mod steps;
 pub(crate) mod undo;
@@ -115,6 +116,7 @@ pub struct Input {
     is_final: Cell<bool>,
     /// What the mouse selects in a page while its button is pressed.
     selecting: Cell<Option<Selecting>>,
+    dragging: RefCell<Option<dragging::Drag>>,
     field_drag: Cell<Option<FieldDrag>>,
     slider: Cell<Option<slider::Drag>>,
     /// The document that the user selected something in.
@@ -460,6 +462,10 @@ pub fn mouse_moved(vm: &mut Vm, world: &Rc<World>, mouse: Mouse) -> bool {
     if world.input.pointer.get().target().is_some() {
         return false;
     }
+    if dragging::is_started(world) {
+        world.task(vm, |cx| dragging::follow(cx, mouse, false));
+        return false;
+    }
     world.task(vm, |cx| {
         let target = target_of(cx, mouse);
         hover(cx, mouse, target);
@@ -479,6 +485,9 @@ pub fn mouse_moved(vm: &mut Vm, world: &Rc<World>, mouse: Mouse) -> bool {
             }
         }
         cx.world.input.pointer.get().update(&cx.world, mouse);
+        if moved {
+            dragging::start(cx, mouse);
+        }
         moved
     })
 }
@@ -518,6 +527,13 @@ fn is_on_default_summary(cx: &Cx, target: NodeId, mouse: Mouse) -> bool {
 pub fn mouse_pressed(vm: &mut Vm, world: &Rc<World>, mouse: Mouse, offset: Option<u32>) -> bool {
     world.task(vm, |cx| {
         let input = &cx.world.clone().input;
+        if dragging::is_started(&cx.world) {
+            if mouse.button != 0 {
+                return false;
+            }
+            // Nobody said that the button was released before.
+            dragging::end(cx, mouse, false);
+        }
         let locked = locked_target(cx, mouse);
         let (target, mouse) = match locked {
             Some((target, mouse)) => (Some(target), mouse),
@@ -537,6 +553,7 @@ pub fn mouse_pressed(vm: &mut Vm, world: &Rc<World>, mouse: Mouse, offset: Optio
         if mouse.button == 0 {
             input.slider.set(None);
             input.field_drag.set(None);
+            input.dragging.take();
         }
         input.pressed.borrow_mut().retain(|click| click.mouse.button != mouse.button);
         let Some(target) = target else { return true };
@@ -549,6 +566,9 @@ pub fn mouse_pressed(vm: &mut Vm, world: &Rc<World>, mouse: Mouse, offset: Optio
             let now = cx.world.document.borrow().interaction();
             cx.world.document.borrow_mut().set_interaction(Interaction { active: Some(target), ..now });
         }
+        // Listeners can move or hide what was pressed, which is dragged still.
+        let is_plain = mouse.button == 0 && others == 0 && count == 1 && !mouse.modifiers.shift;
+        let source = if is_plain { dragging::source_of(cx, target) } else { None };
         let which = (u32::from(mouse.button) + 1).into();
         let button = [("button", u32::from(mouse.button).into()), ("which", which)];
         user_acts(cx, target);
@@ -572,6 +592,10 @@ pub fn mouse_pressed(vm: &mut Vm, world: &Rc<World>, mouse: Mouse, offset: Optio
             press(cx, target, mouse, count, offset);
             if offset.is_none() && input.slider.get().is_none() {
                 start_selecting(cx, target, mouse, count);
+            }
+            if let Some(source) = source {
+                input.selecting.set(None);
+                dragging::arm(cx, source, mouse);
             }
         } else if goes_on && others == 0 && mouse.button != 0 {
             press_aside(cx, target, mouse, offset);
@@ -1010,6 +1034,14 @@ pub fn text_dragged(vm: &mut Vm, world: &Rc<World>, offset: u32) {
 pub fn mouse_released(vm: &mut Vm, world: &Rc<World>, mouse: Mouse) -> bool {
     world.task(vm, |cx| {
         let input = &cx.world.clone().input;
+        if dragging::is_started(&cx.world) {
+            if mouse.button == 0 {
+                dragging::end(cx, mouse, true);
+            } else {
+                input.buttons.set(input.buttons.get() & !button_bit(mouse.button));
+            }
+            return false;
+        }
         let captured = capture::settle(cx, mouse);
         let under = cx.world.embedder.target_at(mouse.x, mouse.y);
         let locked = locked_target(cx, mouse);
@@ -1021,6 +1053,7 @@ pub fn mouse_released(vm: &mut Vm, world: &Rc<World>, mouse: Mouse) -> bool {
         input.buttons.set(input.buttons.get() & !button_bit(mouse.button));
         if mouse.button == 0 {
             input.selecting.set(None);
+            input.dragging.take();
         }
         let press = {
             let mut pressed = input.pressed.borrow_mut();
@@ -1254,6 +1287,12 @@ pub fn key_pressed(vm: &mut Vm, world: &Rc<World>, key: &Key) -> bool {
     // the word that was just entered.
     world.input.last_click.set(None);
     world.input.pastes_plainly.set(false);
+    if key.key == "Escape" && dragging::is_started(world) {
+        let (x, y) = world.input.pointer.get().position().unwrap_or_default();
+        let mouse = Mouse { x, y, modifiers: key.modifiers, ..Mouse::default() };
+        world.task(vm, |cx| dragging::end(cx, mouse, false));
+        return false;
+    }
     world.task(vm, |cx| {
         let window = window_in_use(cx);
         if key.key != "Escape" {

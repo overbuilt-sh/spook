@@ -3837,9 +3837,19 @@ impl Embedder for View {
         self.sheets_changed.set(true);
     }
 
+    fn sheet_renewed(&self, node: NodeId) {
+        self.sheets.borrow_mut().renew(node);
+        self.sheets_changed();
+    }
+
     fn has_pending_sheets(&self) -> bool {
         self.update_sheets();
         self.sheets.borrow().is_pending(|| self.current_viewport())
+    }
+
+    fn holds_scripts(&self) -> bool {
+        self.update_sheets();
+        self.sheets.borrow().holds_scripts(|| self.current_viewport())
     }
 
     fn waits_to_show(&self) -> bool {

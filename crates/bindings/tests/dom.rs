@@ -961,6 +961,54 @@ fn template_content_adoption_and_import_preserve_identity_and_nested_ownership()
     assert_eq!(log, "true true true true\ntrue true true true\ntrue true true\nHierarchyRequestError");
 }
 
+/// Scripts can have moved what is open before the parser does.
+#[test]
+fn the_parser_takes_nodes_from_where_scripts_put_them() {
+    let mut page = page("");
+    let log = page.run(
+        "const start = markup => {
+             const made = document.implementation.createHTMLDocument('');
+             made.open(); made.write(markup); return made;
+         };
+         const find = (made, name) => made.querySelector(name);
+         const show = node => [...node.childNodes].map(n =>
+             n.localName ? `${n.localName}(${show(n)})` : n.data).join(' ');
+
+         let made = start('<div><b><section>hello');
+         let block = find(made, 'section'), other = made.createElement('p'), range = made.createRange();
+         made.body.append(other); other.append(block); range.selectNodeContents(block);
+         made.write('</b>');
+         console.log(show(made.body), range.startContainer === other, range.collapsed);
+
+         made = start('<div><b><section><i>a</i>'); block = find(made, 'section');
+         const walker = made.createNodeIterator(made.body, NodeFilter.SHOW_ELEMENT);
+         made.body.append(block); block.append(find(made, 'div'));
+         while (walker.nextNode() !== find(made, 'i'));
+         made.write('</b>');
+         console.log(show(made.body) === '', block.parentNode, walker.referenceNode === made.body);
+
+         made = start('<div><b><section>'); block = find(made, 'section'); const outer = find(made, 'div');
+         made.body.append(block);
+         block.appendChild(made.createElement('span')).attachShadow({ mode: 'open' }).append(outer);
+         made.write('</b>');
+         console.log(block.parentNode, outer.contains(block));
+
+         made = start('<div><b><section>a'); block = find(made, 'section');
+         document.adoptNode(block); made.write('</b>c');
+         console.log(show(made.body), block.ownerDocument === made, block.lastChild.ownerDocument === made);
+
+         made = start('<table><tr>'); const second = document.implementation.createHTMLDocument('');
+         second.documentElement.remove(); second.append(find(made, 'table')); made.write('<b>x</b>y');
+         console.log(second.childNodes.length, second.documentElement.localName, show(made.body));
+
+         made = start(''); made.append(made.createElement('x')); made.write('<!doctype html><body>a');
+         console.log(made.childNodes.length, made.documentElement.localName, made.body)",
+    );
+    let expected = "div(b() section(b(hello))) p() true true\ntrue null true\nnull false\n\
+                    div(b() section(b(a) c)) true true\n2 table \n1 x null";
+    assert_eq!(log, expected);
+}
+
 #[test]
 fn template_content_in_a_document_copy_belongs_to_the_new_inactive_document() {
     let mut page = page("<template id=tpl><x-panel></x-panel></template>");

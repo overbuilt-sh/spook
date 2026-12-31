@@ -179,7 +179,7 @@ pub fn sheet_added(cx: &Cx, node: NodeId, is_new: bool) {
         if is_link && has("expect") {
             asks(element).then_some(Blocker::Expected)
         } else {
-            let is_sheet = !is_link || has("stylesheet");
+            let is_sheet = !is_link || has("stylesheet") && !has("alternate");
             (is_sheet && (asks(element) || is_from_parser(element))).then_some(Blocker::Sheet)
         }
     };

@@ -1594,6 +1594,69 @@ fn the_mouse_enters_what_captures_it() {
 }
 
 #[test]
+fn elements_are_dragged_to_others() {
+    let mut page = Page::new(
+        "<body><div id=card draggable=true><button id=b>x</button><input id=field></div><p id=to>y</p>",
+        &[],
+    );
+    page.run(
+        "const log = [], told = () => log.splice(0).join(' ');
+         for (const type of ['dragstart', 'drag', 'dragenter', 'dragleave', 'dragover', 'drop', 'dragend',
+                 'pointercancel', 'mouseup', 'click'])
+             document.addEventListener(type, e => {
+                 const data = e.dataTransfer;
+                 log.push(type + ':' + e.target.id + (data ? ':' + data.dropEffect + data.getData('text') : ''));
+             });
+         stops = e => e.preventDefault();
+         card.addEventListener('dragstart', e => {
+             e.dataTransfer.setData('text', '!'); e.dataTransfer.effectAllowed = 'move';
+         });",
+    );
+    let world = page.world.clone();
+    let point = |page: &Page, id: &str| {
+        let document = page.world.document.borrow();
+        page.host.under_mouse.set(document.element_by_id(document.root(), id));
+    };
+    let at = |x: f64| Mouse { x, ..Mouse::default() };
+    let drag = |page: &mut Page, from: &str, to: &str| {
+        point(page, from);
+        input::mouse_pressed(&mut page.vm, &world, at(1.0), None);
+        input::mouse_moved(&mut page.vm, &world, at(2.0));
+        point(page, to);
+        input::mouse_moved(&mut page.vm, &world, at(20.0));
+    };
+    let start = "dragstart:card:none! pointercancel:card drag:card:none dragenter:to:move dragover:to:move";
+
+    // Nobody wants it.
+    drag(&mut page, "b", "to");
+    assert_eq!(page.eval("told()"), start);
+    input::mouse_released(&mut page.vm, &world, at(20.0));
+    assert_eq!(page.eval("told()"), "dragleave:to:none dragend:card:none");
+
+    page.run("to.addEventListener('dragover', stops)");
+    drag(&mut page, "card", "to");
+    assert_eq!(page.eval("told()"), start);
+    input::mouse_released(&mut page.vm, &world, at(20.0));
+    assert_eq!(page.eval("told()"), "drop:to:move! dragend:card:move");
+
+    drag(&mut page, "card", "to");
+    let escape = input::Key { key: "Escape".to_owned(), ..input::Key::default() };
+    input::key_pressed(&mut page.vm, &world, &escape);
+    assert_eq!(page.eval("told()"), format!("{start} dragleave:to:none dragend:card:none"));
+    input::mouse_released(&mut page.vm, &world, at(20.0));
+    page.eval("told()");
+
+    // Text fields use the mouse themselves, and pages can say no.
+    drag(&mut page, "field", "to");
+    input::mouse_released(&mut page.vm, &world, at(20.0));
+    assert_eq!(page.eval("told()"), "mouseup:to click:");
+    page.run("card.addEventListener('dragstart', stops)");
+    drag(&mut page, "card", "to");
+    input::mouse_released(&mut page.vm, &world, at(20.0));
+    assert_eq!(page.eval("told()"), "dragstart:card:none! mouseup:to click:");
+}
+
+#[test]
 fn files_are_read() {
     let source =
         "const said = [], blob = new Blob(['h\\u00e9'], { type: 'text/plain' }), r = new FileReader();
