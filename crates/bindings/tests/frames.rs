@@ -485,6 +485,39 @@ fn nested_open_during_entry_change_supersedes_the_parent_write() {
 }
 
 #[test]
+fn addresses_are_relative_to_the_page_whose_script_started() {
+    let says =
+        "<script>parent.console.log(name, location.pathname, new URL(document.referrer).pathname)</script>";
+    let mut page = Page::new(
+        "<iframe id=a src=in/a.html></iframe><iframe name=b></iframe><iframe name=c></iframe>",
+        &[
+            (
+                "in/a.html",
+                "<script>go = w => { w.location = 'x.html' }; again = () => { document.open() }</script>",
+            ),
+            ("x.html", says),
+            ("in/x.html", says),
+        ],
+    );
+    let inner = "/dir/in/a.html";
+    assert_eq!(page.run("a.contentWindow.go(b)"), format!("b /dir/x.html {inner}"));
+    // One that opens it for another counts as the one that it comes from as well.
+    assert_eq!(page.run("a.contentWindow.open('x.html', 'c'); 0"), "c /dir/x.html /dir/page.html");
+    assert_eq!(
+        page.run("Promise.resolve().then(() => a.contentWindow.go(b)); 0"),
+        format!("b /dir/x.html {inner}")
+    );
+    // These start with a function of the frame.
+    assert_eq!(
+        page.run("Promise.resolve(b).then(a.contentWindow.go); 0"),
+        format!("b /dir/in/x.html {inner}")
+    );
+    assert_eq!(page.run("setTimeout(a.contentWindow.go, 0, c); 0"), format!("c /dir/in/x.html {inner}"));
+    page.run("a.contentWindow.again(); a.contentDocument.close()");
+    assert_eq!(page.eval("a.contentDocument.URL === document.URL"), "true");
+}
+
+#[test]
 fn documents_that_are_opened_take_the_address_of_who_did_it() {
     let mut page = Page::new(LOG, &[]);
     let source = "location.hash = 'x'; const f = document.body.appendChild(document.createElement('iframe'));

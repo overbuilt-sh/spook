@@ -1728,10 +1728,11 @@ pub fn open(cx: &mut Cx) -> JsResult {
     if cx.world.leaving.get() > 0 {
         return Ok(Value::Null);
     }
+    let source = cx.entry();
     let url = if address.is_empty() {
         None
     } else {
-        match cx.world.resolve(cx.window().document.get(), &address) {
+        match cx.world.resolve(source.document.get(), &address) {
             Some(url) => Some(url),
             None => return cx.throw("SyntaxError", &format!("'{address}' is not a valid address")),
         }
@@ -1762,12 +1763,8 @@ pub fn open(cx: &mut Cx) -> JsResult {
         Some(url) if !(is_new && is_blank(&url)) => {
             let policy = if has("noreferrer") { ReferrerPolicy::NoReferrer } else { ReferrerPolicy::Unset };
             let finds_text = is_new && is_by_user && !has_opener;
-            navigate_with(
-                cx,
-                &target,
-                url,
-                Trip { referrer_policy: policy, finds_text, ..Trip::new(is_new) },
-            );
+            let trip = Trip { referrer_policy: policy, finds_text, ..Trip::new(is_new) };
+            cx.in_realm(source.realm, |cx| navigate_with(cx, &target, url, trip));
         }
         _ => {}
     }

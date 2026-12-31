@@ -65,7 +65,7 @@ impl Vm {
             // Keeps the code's names and constants alive.
             let function = vm.bare_closure(Rc::clone(&code), None);
             vm.declare_globals(&code, false)?;
-            vm.call(function, this, &[])
+            vm.as_entry(Some(vm.realm), |vm| vm.call(function, this, &[]))
         })
     }
 

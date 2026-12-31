@@ -1533,6 +1533,14 @@ impl Cx<'_> {
         self.world.window(self.vm)
     }
 
+    /// The window whose script or callback the browser runs, while it is there.
+    /// Addresses that go somewhere are relative to its document, even if that
+    /// calls functions of other windows.
+    pub fn entry(&self) -> Rc<Window> {
+        let window = self.world.window_in(self.vm.entry_realm()).filter(|window| !window.is_closed.get());
+        window.unwrap_or_else(|| self.world.window_of(self.vm.caller_realm()))
+    }
+
     /// How that window's document is shown.
     pub fn view(&self) -> Rc<dyn Embedder> {
         self.window().view.clone()
@@ -1585,7 +1593,7 @@ impl Cx<'_> {
     pub fn call_back(&mut self, callback: Value, this: Value, arguments: &[Value]) -> Option<Value> {
         let realm = self.vm.realm_of(callback).unwrap_or(self.vm.current_realm());
         let result = self.in_realm(realm, |cx| {
-            let result = cx.vm.call(callback, this, arguments);
+            let result = cx.vm.as_entry(Some(realm), |vm| vm.call(callback, this, arguments));
             cx.check(result)
         });
         self.checkpoint_if_done();
