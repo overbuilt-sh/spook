@@ -1416,6 +1416,10 @@ pub trait Embedder {
         self.picture(source)
     }
 
+    /// Hands on the answer to a request that turned out to be for a picture, so
+    /// that nothing asks for it again.
+    fn give_picture(&self, _source: &PictureSource, _response: Response) {}
+
     // Canvases.
 
     fn fonts(&self) -> Rc<spook_text::Fonts>;

@@ -5264,6 +5264,10 @@ impl Embedder for View {
         self.picture(source)
     }
 
+    fn give_picture(&self, source: &PictureSource, response: Response) {
+        self.images.borrow_mut().give(source, response);
+    }
+
     fn fonts(&self) -> Rc<Fonts> {
         self.web_fonts.borrow().activate();
         self.fonts.clone()

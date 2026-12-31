@@ -12,6 +12,7 @@ use spook_css::imports;
 use spook_dom::{Document, Element, Namespace, NodeId};
 use spook_js::{JsResult, ObjectId, Tracer, Value};
 use spook_net::policies::{Cause, Inline};
+use spook_net::{Response, ResponseKind};
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -648,6 +649,19 @@ pub fn image_connected(cx: &mut Cx, node: NodeId) {
     if !is_known {
         image_changed(cx, node);
     }
+}
+
+/// An `<object>` shows a picture, as the answer to its request says.
+pub fn picture_came(cx: &mut Cx, node: NodeId, mut response: Response) {
+    if let (Some(source), Some(window)) = (image_source(cx, node), cx.world.window_for(node)) {
+        // Navigations may have any answer, but the page may not read those of others.
+        let before = response.before.iter().map(|(url, _)| url);
+        if before.chain([&response.url]).any(|url| url.origin() != window.origin) {
+            response.kind = ResponseKind::Opaque;
+        }
+        cx.view_of(node).give_picture(&source, response);
+    }
+    image_connected(cx, node);
 }
 
 fn selection(cx: &Cx, node: NodeId) -> Option<Rc<()>> {

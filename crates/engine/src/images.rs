@@ -476,8 +476,7 @@ impl Images {
             if source.is_from_style { self.network.request_of_style(url) } else { self.network.request(url) };
         let request = Request { cause, ..source.request(from) };
         let source = source.clone();
-        let (workers, signal, sender) = (self.workers.clone(), self.signal.clone(), self.sender.clone());
-        let is_named_vector = source.url.path().ends_with(".svg");
+        let (signal, sender) = (self.signal.clone(), self.sender.clone());
         let observe = source.initiator == "img"
             && !source.is_document
             && !source.is_from_style
@@ -494,7 +493,33 @@ impl Images {
         } else {
             None
         };
-        let done = move |result: Result<Response, spook_net::Error>| {
+        let done = self.reader(source);
+        let loading = self.network.observe_and_tell(request, header, done);
+        self.loading.insert(key, InFlight { id, size: None, _handle: loading });
+        Status::Loading
+    }
+
+    /// Takes an answer that is there already, if nothing asked for the picture.
+    pub fn give(&mut self, source: &PictureSource, response: Response) {
+        let is_known = matches!(self.known.get(source), Some(Status::Loading | Status::Loaded(..)));
+        if is_known || self.known.len() >= MAX_IMAGES {
+            return;
+        }
+        self.known.insert(source.clone(), Status::Loading);
+        let id = self.next_request;
+        self.next_request += 1;
+        self.loading.insert(source.clone(), InFlight { id, size: None, _handle: None });
+        self.reader(source.clone())(Ok(response));
+    }
+
+    /// Reads the answer to a request for a picture once it is there.
+    fn reader(
+        &self,
+        source: PictureSource,
+    ) -> impl FnOnce(Result<Response, spook_net::Error>) + Send + use<> {
+        let (workers, signal, sender) = (self.workers.clone(), self.signal.clone(), self.sender.clone());
+        let is_named_vector = source.url.path().ends_with(".svg");
+        move |result: Result<Response, spook_net::Error>| {
             // A failed transfer has nothing to decode. Retire its dimensions
             // without waiting behind unrelated images in the worker queue.
             let Ok(response) = result else {
@@ -514,10 +539,7 @@ impl Images {
                     signal.wake();
                 }
             });
-        };
-        let loading = self.network.observe_and_tell(request, header, done);
-        self.loading.insert(key, InFlight { id, size: None, _handle: loading });
-        Status::Loading
+        }
     }
 
     /// The same picture with values from the page.

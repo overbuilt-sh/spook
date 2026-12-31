@@ -1592,7 +1592,7 @@ pub fn send(cx: &mut Cx, navigable: &Rc<Navigable>, mut request: Request, trip: 
                 if kind.starts_with("image/") {
                     close(cx, &navigable);
                     set_shows_picture(cx, node, true);
-                    return loads::image_connected(cx, node);
+                    return loads::picture_came(cx, node, response);
                 }
             }
             // What has no server of its own is held to what its creator is.

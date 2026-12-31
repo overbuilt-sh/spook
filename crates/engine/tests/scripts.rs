@@ -1637,6 +1637,23 @@ fn documents_in_embeds_and_objects_say_what_asked_for_them() {
 }
 
 #[test]
+fn objects_ask_once_for_pictures_that_only_the_server_knows() {
+    let source = "<style>body { margin: 0 } object { display: block }</style>
+        <script>const log = [], hear = e => log.push(e.type + ' ' + e.target.id)</script>
+        <object id=a data=/reports onload=hear(event) onerror=hear(event)></object>
+        <object id=b data=/missing.bmp onload=hear(event) onerror=hear(event)></object>";
+    let routes = [("/", HTML, source), ("/reports", "image/bmp", PICTURE)];
+    let (url, heard) = serve_and_hear(Box::leak(Box::new(routes)));
+    let mut page = load(url);
+    let state = "[...log.sort(), a.offsetWidth, a.offsetHeight, a.contentWindow].join()";
+    let expected = "error b,load a,1,1,";
+    page.run_until(Duration::from_secs(10), &mut |page| page.evaluate(state).as_deref() == Ok(expected));
+    assert_eq!(page.evaluate(state).as_deref(), Ok(expected));
+    assert_eq!(page.evaluate("performance.getEntriesByType('resource').length").as_deref(), Ok("2"));
+    assert_eq!(heard.try_iter().count(), 1);
+}
+
+#[test]
 fn pages_hear_how_long_things_took() {
     // The script comes first, as what is shown before it loads before it.
     let source = "<script>
