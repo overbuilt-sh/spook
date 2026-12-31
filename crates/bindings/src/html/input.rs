@@ -503,9 +503,11 @@ pub fn mouse_moved(vm: &mut Vm, world: &Rc<World>, mouse: Mouse) -> bool {
         }
         let input = &cx.world.input;
         input.pointer.get().update(&cx.world, mouse);
-        // Who moves the mouse while it is pressed is not clicking twice, even if
-        // the next press is where this one was.
-        if input.is_pressed() && input.last_click.get().is_some_and(|click| !click.is_near(mouse)) {
+        // Who moves the mouse during a first press is not clicking twice, even if
+        // the next press is where this one was. Later ones select words or lines
+        // while it moves, and go on counting.
+        let is_drag = |click: Click| click.count == 1 && !click.is_near(mouse);
+        if input.is_pressed() && input.last_click.get().is_some_and(is_drag) {
             input.last_click.set(None);
         }
         if moved {
