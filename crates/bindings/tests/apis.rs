@@ -1722,6 +1722,23 @@ fn observers_hear_of_changes() {
 }
 
 #[test]
+fn scrolling_measures_no_sizes() {
+    let mut page = Page::new("<body><p id=p>", &[]);
+    page.run("new ResizeObserver(e => console.log('resize', e[0].contentRect.width)).observe(p)");
+    let before = page.world.watchers.measured.get();
+    for _ in 0..5 {
+        page.host.scrolls.set(page.host.scrolls.get() + 1);
+        assert_eq!(page.run("requestAnimationFrame(() => console.log('frame'))"), "frame");
+    }
+    assert_eq!(page.world.watchers.measured.get(), before);
+    page.host.log.borrow_mut().clear();
+    page.host.width.set(600.0);
+    page.settle();
+    assert_eq!(page.log(), "resize 298");
+    assert!(page.world.watchers.measured.get() > before);
+}
+
+#[test]
 fn transient_observers_expire_even_when_the_removal_was_filtered_out() {
     let mut page = Page::new("<body><div id=box><p id=child></p></div>", &[]);
     let log = page.run(
