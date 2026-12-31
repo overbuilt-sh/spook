@@ -50,6 +50,10 @@ const MAX_SELECTIONS: usize = 2000;
 /// and setting is one, and animations go through many.
 const MAX_FACES: usize = 500;
 
+/// The same by how many bytes their files have, as those with all Chinese letters
+/// are huge.
+pub(crate) const MAX_FILE_BYTES: usize = 64 << 20;
+
 /// How many sizes there are to a pixel, of fonts with shapes for each.
 const OPTICAL_STEPS: f32 = 4.0;
 /// Ways to shape text that each font remembers, for its features, scripts and
@@ -115,6 +119,11 @@ pub(crate) struct Cache {
     /// how many had one then.
     new_faces: usize,
     used_faces: usize,
+    /// How large the files of all that are set up are, those together, and how
+    /// much of it was in use when the others were forgotten.
+    files: HashMap<Source, usize>,
+    pub(crate) file_bytes: usize,
+    used_bytes: usize,
     pub(crate) face_ids: HashMap<FaceKey, Option<FaceId>>,
     /// Those with palettes by names that stand for others now. There can still be
     /// text in them.
@@ -391,6 +400,9 @@ impl Fonts {
         };
         face_ids.retain(|key, id| is_kept(key.source, *id));
         renamed.retain(|(source, id)| is_kept(*source, Some(*id)));
+        for face in faces {
+            cache.file_bytes -= cache.files.remove(&Source::Web(face.id)).unwrap_or(0);
+        }
         if !faces.is_empty() {
             cache.forget_selections(&faces.iter().map(|face| face.id).collect());
         }
@@ -407,6 +419,10 @@ impl Cache {
             return *id;
         }
         let id = load(&key, &self.palettes).map(|face| {
+            let size = face.drawn.data.size();
+            if self.files.insert(key.source, size).is_none() {
+                self.file_bytes += size;
+            }
             let id = self.glyphs.add(face.drawn.clone());
             if self.faces.len() <= id.slot() {
                 self.faces.resize_with(id.slot() + 1, || None);
@@ -495,7 +511,8 @@ impl Cache {
     /// page animates their weight.
     fn make_room(&mut self) {
         // If many are in use, the next time is only worth it after as many more.
-        let has_many = self.new_faces > MAX_FACES.max(self.used_faces);
+        let has_many = self.new_faces > MAX_FACES.max(self.used_faces)
+            || self.file_bytes > MAX_FILE_BYTES.max(2 * self.used_bytes);
         if has_many || self.selections.len() > MAX_SELECTIONS {
             self.selections.clear();
             self.known.clear();
@@ -524,6 +541,12 @@ impl Cache {
         }
         self.face_ids.retain(|_, id| id.is_some_and(|id| used.contains(&id)));
         self.renamed.retain(|(_, id)| used.contains(id));
+        let sources = self.face_ids.keys().map(|key| key.source);
+        let sources: HashSet<Source> =
+            sources.chain(self.renamed.iter().map(|(source, _)| *source)).collect();
+        self.files.retain(|source, _| sources.contains(source));
+        self.file_bytes = self.files.values().sum();
+        self.used_bytes = self.file_bytes;
         self.sized.clear();
         (self.new_faces, self.used_faces) = (0, used.len());
     }

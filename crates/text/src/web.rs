@@ -442,6 +442,38 @@ mod tests {
     }
 
     #[test]
+    fn large_fonts_go_before_there_are_many() {
+        const MOST: usize = crate::fonts::MAX_FILE_BYTES;
+        let fonts = Fonts::new();
+        let engine = StyleEngine::new([parse_stylesheet(
+            "@font-face { font-family: other; src: url(data:,) }",
+        )
+        .into()]);
+        let request = FontRequest {
+            families: [FontFamily::Named("other".into())].into(),
+            ..ComputedStyle::default().font()
+        };
+        let font = usual(&fonts).unwrap();
+        // As many as are too much twice. All of them are the same here, but
+        // nobody knows that.
+        let count = 2 * MOST / font.size() + 2;
+        let (mut most, mut all) = (0, Vec::new());
+        for _ in 0..count {
+            let rules = engine.font_faces(Viewport::screen(100.0, 100.0));
+            let faces: Vec<_> = rules.map(|rule| fonts.web_face(rule.clone())).collect();
+            faces[0].finish(Some(font.clone()));
+            fonts.use_web_faces(&faces, &[]);
+            assert!(!fonts.shape(&request, "word").runs.is_empty());
+            most = most.max(fonts.cache.borrow().file_bytes);
+            all.extend(faces);
+        }
+        // Each choice can add its own font and those that every page has.
+        assert!(most < MOST + 2 * font.size() + (16 << 20), "{most}");
+        fonts.forget(&all);
+        assert!(fonts.cache.borrow().file_bytes < MOST);
+    }
+
+    #[test]
     fn numbers_of_fonts_that_are_gone_find_no_others() {
         let fonts = Fonts::new();
         let css = "@font-face { font-family: other; src: url(data:,) }";

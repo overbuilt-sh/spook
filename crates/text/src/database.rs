@@ -8,9 +8,10 @@ use skrifa::raw::{FontRef, TableProvider};
 use skrifa::{Font, Tag};
 use spook_css::{FontFamily, FontStyle, Language};
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex, OnceLock, PoisonError};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError, Weak};
 
-pub type SharedData = Arc<dyn AsRef<[u8]> + Send + Sync>;
+type Bytes = dyn AsRef<[u8]> + Send + Sync;
+pub type SharedData = Arc<Bytes>;
 
 /// A font in memory, ready to use on any thread.
 #[derive(Clone)]
@@ -31,6 +32,11 @@ impl FontData {
 
     pub fn font(&self) -> Option<Font> {
         Font::new(self.data.clone(), self.index)
+    }
+
+    /// How many bytes it takes.
+    pub(crate) fn size(&self) -> usize {
+        (*self.data).as_ref().len()
     }
 
     /// The file, and which font in it this is.
@@ -65,11 +71,17 @@ impl FontData {
     }
 }
 
+/// What was read from a file, for as long as anyone uses it.
+struct Loaded {
+    data: Weak<Bytes>,
+    pictures: Option<Pictures>,
+}
+
 pub struct FontDatabase {
     faces: Vec<fontdb::FaceInfo>,
     /// Lowercase family name to indices into `faces`.
     families: HashMap<String, Vec<usize>>,
-    loaded: Mutex<HashMap<usize, FontData>>,
+    loaded: Mutex<HashMap<usize, Loaded>>,
     characters: Mutex<HashMap<usize, Option<Characters>>>,
 }
 
@@ -143,19 +155,21 @@ impl FontDatabase {
     /// Scans the system's fonts the first time it is called.
     pub fn global() -> &'static Self {
         static DATABASE: OnceLock<FontDatabase> = OnceLock::new();
-        DATABASE.get_or_init(|| {
-            let faces = installed::faces();
-            let mut families: HashMap<String, Vec<usize>> = HashMap::new();
-            for (index, face) in faces.iter().enumerate() {
-                for (name, _) in &face.families {
-                    let indices = families.entry(name.to_lowercase()).or_default();
-                    if indices.last() != Some(&index) {
-                        indices.push(index);
-                    }
+        DATABASE.get_or_init(Self::scan)
+    }
+
+    fn scan() -> Self {
+        let faces = installed::faces();
+        let mut families: HashMap<String, Vec<usize>> = HashMap::new();
+        for (index, face) in faces.iter().enumerate() {
+            for (name, _) in &face.families {
+                let indices = families.entry(name.to_lowercase()).or_default();
+                if indices.last() != Some(&index) {
+                    indices.push(index);
                 }
             }
-            Self { faces, families, loaded: Mutex::default(), characters: Mutex::default() }
-        })
+        }
+        Self { faces, families, loaded: Mutex::default(), characters: Mutex::default() }
     }
 
     /// The best face of a family, or of the first of the candidates for a
@@ -246,13 +260,15 @@ impl FontDatabase {
             fontdb::Source::File(path) => path,
         };
         let mut loaded = self.loaded.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Some(font) = loaded.get(&face) {
-            return Some(font.clone());
+        if let Some(known) = loaded.get(&face)
+            && let Some(data) = known.data.upgrade()
+        {
+            return Some(FontData { data, index: 0, pictures: known.pictures.clone() });
         }
         let (data, pictures) = files::load(path, info.index)?;
-        let font = FontData { data: Arc::new(data), index: 0, pictures };
-        loaded.insert(face, font.clone());
-        Some(font)
+        let data: SharedData = Arc::new(data);
+        loaded.insert(face, Loaded { data: Arc::downgrade(&data), pictures: pictures.clone() });
+        Some(FontData { data, index: 0, pictures })
     }
 
     /// The name of a face's family, to test with.
@@ -348,7 +364,26 @@ pub fn weight_distance(face: u16, wanted: u16) -> (u8, u16) {
 
 #[cfg(test)]
 mod tests {
-    use super::weight_distance;
+    use super::{FontDatabase, weight_distance};
+    use std::sync::Arc;
+
+    #[test]
+    fn files_stay_only_while_someone_uses_them() {
+        // Other tests use the fonts of the one that all share.
+        let database = FontDatabase::scan();
+        let is_file = |face: &usize| matches!(database.faces[*face].source, fontdb::Source::File(_));
+        for face in (0..database.faces.len()).filter(is_file).take(3) {
+            let Some(font) = database.data(face) else { continue };
+            let (size, data) = (font.size(), Arc::downgrade(&font.data));
+            let other = database.data(face).unwrap();
+            assert!(size > 0 && Arc::ptr_eq(&font.data, &other.data));
+            drop(font);
+            assert_eq!(data.strong_count(), 1);
+            drop(other);
+            assert_eq!(data.strong_count(), 0);
+            assert_eq!(database.data(face).unwrap().size(), size);
+        }
+    }
 
     #[test]
     fn weight_matching_follows_the_spec() {
