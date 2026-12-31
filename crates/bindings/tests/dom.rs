@@ -332,6 +332,7 @@ fn selectors_know_namespaces_and_the_host_of_a_shadow_tree() {
          console.log(ids('[*|href]'), ids('[*|href=a]'), ids('[href]') === '', ids('[*|title]'), ids('*|svg'));
          const own = document.createElementNS('urn:a', 'x:item'), none = document.createElementNS(null, 'item');
          box.append(own, none);
+         // Without a default namespace, a name alone is for elements in any.
          own.setAttributeNS('urn:b', 'y:lang', 'en');
          console.log(box.querySelectorAll('item').length, box.querySelectorAll('*|item').length,
              box.querySelector('|item') === none, own.matches('[lang]'), own.matches('[*|lang|=en]'));
@@ -346,7 +347,7 @@ fn selectors_know_namespaces_and_the_host_of_a_shadow_tree() {
     );
     assert_eq!(
         log,
-        "pic pic true pic pic\n1 2 true false true\n\
+        "pic pic true pic pic\n2 2 true false true\n\
          SyntaxError,SyntaxError,SyntaxError,SyntaxError,SyntaxError,SyntaxError null undefined\n\
          true null true false true false null"
     );
