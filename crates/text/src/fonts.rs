@@ -704,9 +704,16 @@ impl Cache {
         })
     }
 
-    /// Which runs of a text only stand in for a font that would come first and
-    /// still has time to arrive. The list is empty if none does.
-    fn hidden(&mut self, database: &FontDatabase, selection: usize, runs: &[Run], text: &str) -> Vec<bool> {
+    /// Which parts of a text only stand in for a font that would come first and
+    /// still has time to arrive, in their order. Families often have a font for
+    /// each script, so letters next to each other can wait for others or none.
+    fn hidden(
+        &mut self,
+        database: &FontDatabase,
+        selection: usize,
+        runs: &[Run],
+        text: &str,
+    ) -> Vec<Range<usize>> {
         let Some(Selection { faces, waits, .. }) = self.selections.get_mut(&selection) else {
             return Vec::new();
         };
@@ -714,18 +721,18 @@ impl Cache {
         if !faces.iter().any(is_hiding) {
             return Vec::new();
         }
-        let is_hidden = |(index, run): (usize, &Run)| {
-            let end = runs.get(index + 1).map_or(text.len(), |next| next.start);
-            let letters = || text[run.start..end].chars().filter(|c| !c.is_whitespace());
+        let mut is_hidden = |own: FaceId, letter: &str| {
             for face in &*faces {
                 match face {
-                    Candidate::Ready(face) | Candidate::Web(_, Some(face)) if *face == run.face => {
+                    Candidate::Ready(face) | Candidate::Web(_, Some(face)) if *face == own => {
                         return false;
                     }
-                    Candidate::System(index) if letters().all(|c| database.covers(*index, c)) => {
+                    Candidate::System(index) if letter.chars().all(|c| database.covers(*index, c)) => {
                         return false;
                     }
-                    Candidate::Web(web, None) if web.is_hiding() && letters().any(|c| web.rule.is_for(c)) => {
+                    Candidate::Web(web, None)
+                        if web.is_hiding() && letter.chars().any(|c| web.rule.is_for(c)) =>
+                    {
                         // Its time has to run, or this would never end.
                         web.need();
                         if !waits.contains(&web.id) {
@@ -738,7 +745,29 @@ impl Cache {
             }
             false
         };
-        runs.iter().enumerate().map(is_hidden).collect()
+        let mut hidden: Vec<Range<usize>> = Vec::new();
+        for (index, run) in runs.iter().enumerate() {
+            let end = runs.get(index + 1).map_or(text.len(), |next| next.start);
+            let mut letters = text[run.start..end].grapheme_indices(true).peekable();
+            // Spaces go with what is before them, or after them at the start.
+            let mut start = run.start;
+            let mut was_hidden = false;
+            while let Some((at, letter)) = letters.next() {
+                if !letter.trim().is_empty() {
+                    was_hidden = is_hidden(run.face, letter);
+                } else if letters.peek().is_some() && text[run.start..run.start + at].trim().is_empty() {
+                    continue;
+                }
+                let end = run.start + at + letter.len();
+                match hidden.last_mut().filter(|last| last.end == start) {
+                    _ if !was_hidden => {}
+                    Some(last) => last.end = end,
+                    None => hidden.push(start..end),
+                }
+                start = end;
+            }
+        }
+        hidden
     }
 
     fn shape(
@@ -824,8 +853,9 @@ impl Cache {
                     }
                 }
             }
-            if hidden.get(index) == Some(&true) {
-                shaped.runs[first..].iter_mut().for_each(|run| run.hidden = true);
+            if !hidden.is_empty() {
+                let runs = shaped.runs.split_off(first);
+                shaped.runs.extend(runs.into_iter().flat_map(|run| apart(run, &hidden)));
             }
             if request.vertical.is_some() {
                 let sink = if upright { 0.0 } else { sink(self.get(primary), request) };
@@ -906,6 +936,28 @@ fn face_key(source: Source, look: Look, options: &Options) -> FaceKey {
         optical: None,
         same_at_sizes: options.is_some_and(|options| options.same_at_sizes),
     }
+}
+
+/// Has the glyphs in runs of their own whose letters are in the parts of a text
+/// that are hidden.
+fn apart(run: GlyphRun, hidden: &[Range<usize>]) -> Vec<GlyphRun> {
+    let mut starts: Vec<usize> = run.glyphs.iter().map(|glyph| glyph.start as usize).collect();
+    starts.sort_unstable();
+    let is_hidden = |glyph: &Glyph| {
+        let start = glyph.start as usize;
+        // A glyph can stand for several letters.
+        let next = starts.get(starts.partition_point(|other| *other <= start));
+        let part = hidden.get(hidden.partition_point(|part| part.end <= start));
+        part.is_some_and(|part| part.start < next.copied().unwrap_or(start + 1))
+    };
+    let parts = run.glyphs.chunk_by(|a, b| is_hidden(a) == is_hidden(b));
+    let parts = parts.map(|glyphs| GlyphRun {
+        hidden: is_hidden(&glyphs[0]),
+        glyphs: glyphs.to_vec(),
+        held: run.held.clone(),
+        ..run
+    });
+    parts.collect()
 }
 
 /// Changes whenever a font arrives, or no longer keeps text from showing.

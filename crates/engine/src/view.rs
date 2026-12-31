@@ -64,16 +64,16 @@ use spook_css::registered::Registration;
 use spook_css::scroll::Overscroll;
 use spook_css::svg::SvgProperty;
 use spook_css::{
-    Changes, Color, ComputedStyle, CounterStyles, Display, Edges, FontRequest, LengthPercentage, MouseCursor,
-    PointerEvents, Position, PseudoElement, Size, StyleInput, StyleMap, Styles, Viewport, is_in_corners,
-    join_values, media_matches, side_names,
+    Changes, Color, ComputedStyle, CounterStyles, Display, Edges, FontFamily, FontRequest, LengthPercentage,
+    MouseCursor, PointerEvents, Position, PseudoElement, Size, StyleInput, StyleMap, Styles, Viewport,
+    is_in_corners, join_values, media_matches, side_names,
 };
 use spook_dom::{Alive, Document, Element, Interaction, Namespace, NodeId};
 use spook_encoding::Encoding;
 use spook_graphics::{DisplayItem, DisplayList, Live, Shift, Surface, surface};
 use spook_layout::{
-    Boxes, FlowPicture, FragmentContent, Input as LayoutInput, Known, LayoutTree, Natural, Origin, Pending,
-    Picture, Remembered, Scrolls, Sources, layout, layout_again,
+    Boxes, FlowPicture, FragmentContent, Input as LayoutInput, Known, LayoutTree, Natural, Pending, Picture,
+    Remembered, Scrolls, Sources, layout, layout_again,
 };
 use spook_media::Sound;
 use spook_net::policies::{Cause, Destination, Policies, ReferrerPolicy};
@@ -192,7 +192,7 @@ pub enum FirstLook {
 }
 
 /// What was being read, and where in the window that was.
-type ReadPlace = (Origin, [f32; 2]);
+type ReadPlace = (anchor::Read, [f32; 2]);
 
 pub struct View {
     pub document: Rc<RefCell<Document>>,
@@ -260,8 +260,8 @@ pub struct View {
     scrolled: RefCell<[Vec<Option<NodeId>>; 2]>,
     /// What only scrolled along with what is seen since they last heard.
     stayed: RefCell<Vec<Stayed>>,
-    /// The lines that were read when the window got another size, and where that
-    /// left what scrolls them.
+    /// The lines and boxes that were read when the window got another size, and
+    /// where that left what scrolls them.
     read: RefCell<HashMap<Option<NodeId>, ReadPlace>>,
     snap_events: RefCell<crate::snaps::Events>,
     /// Scrollbars that show, if any ever do.
@@ -1134,7 +1134,15 @@ impl View {
         let engine = sheets.engine(self.root);
         let is_other = before.is_none_or(|b| (b.sheets, b.viewport) != (basis.sheets, viewport));
         if is_other || web_fonts.is_stale() {
-            web_fonts.select(&engine, viewport);
+            // These are still the styles from before.
+            let map = styles.map();
+            let has_shown = self.painted.get()[1].is_some();
+            web_fonts.select(&engine, viewport, |name| {
+                let is_it = |family: &FontFamily| {
+                    matches!(family, FontFamily::Named(own) if own.to_lowercase() == name)
+                };
+                has_shown && map.iter().any(|(_, style)| style.font_family.iter().any(is_it))
+            });
         }
         if is_other {
             let counter_styles = engine.counter_styles(viewport);

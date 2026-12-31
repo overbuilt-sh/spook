@@ -13,21 +13,29 @@ use std::rc::Rc;
 /// from the outside in.
 type Path = Vec<(NodeId, Rc<ComputedStyle>)>;
 
+/// What was read: a box, or the line of a text that has some byte of it.
+#[derive(Clone, Copy)]
+pub struct Read {
+    node: NodeId,
+    at: Option<u32>,
+}
+
 /// How far what one box scrolls has moved since the layout before, along its
 /// blocks. `None` stands for the page, and `offset` is where it is scrolled to.
 ///
 /// If the window has another size, lines break elsewhere, and what counts is the
 /// line that was read and not where its text starts. This returns what that line
-/// started with. As it may be in the middle of a line then, the next size has to
-/// go on with it as `read`, or the page would creep back with each.
+/// started with. As it may be in the middle of a line then, or a box in the
+/// middle of a row, the next size has to go on with it as `read`, or the page
+/// would creep back with each.
 pub fn moved(
     [old, new]: [&Laid; 2],
     document: &Document,
     node: Option<NodeId>,
     offset: [f32; 2],
-    read: Option<Origin>,
+    read: Option<Read>,
     style_of: &dyn Fn(NodeId) -> Option<Rc<ComputedStyle>>,
-) -> Option<([f32; 2], Option<Origin>)> {
+) -> Option<([f32; 2], Option<Read>)> {
     let window = new.movers.window();
     let is_resized = old.movers.window() != window;
     let (scroller, port) = match node {
@@ -102,20 +110,25 @@ pub fn moved(
     let between = |[x, y]: [f32; 2], [to_x, to_y]: [f32; 2]| [to_x - x, to_y - y];
     let by =
         |node: NodeId| Some(between(start(old.locate(document, node)?), start(new.locate(document, node)?)));
-    let read = if is_resized { read.or(text) } else { None };
-    let text = read.or(text).and_then(|Origin { node, at }| {
-        let at = is_resized.then_some(at);
-        Some(between(
-            start(old.locate_text(document, node, at)?),
-            start(new.locate_text(document, node, at)?),
-        ))
-    });
-    // If the text is gone, what it was in may still be there.
-    let inside = text.or_else(|| by(path.last()?.0))?;
+    let moved_by = |Read { node, at }: Read| match at {
+        Some(at) => {
+            let at = is_resized.then_some(at);
+            Some(between(
+                start(old.locate_text(document, node, at)?),
+                start(new.locate_text(document, node, at)?),
+            ))
+        }
+        None => by(node),
+    };
+    // If a text is gone, what it was in may still be there.
+    let text = text.map(|Origin { node, at }| Read { node, at: Some(at) });
+    let last = path.last().map(|(node, _)| Read { node: *node, at: None });
+    let known = [read.filter(|_| is_resized), text, last];
+    let (inside, read) = known.into_iter().flatten().find_map(|read| Some((moved_by(read)?, read)))?;
     let around = node.map_or(Some([0.0; 2]), by)?;
     let mut moved = [0.0; 2];
     moved[axis] = inside[axis] - around[axis];
-    Some((moved, read))
+    Some((moved, is_resized.then_some(read)))
 }
 
 /// Whether a new style can only move a box together with what is around it.

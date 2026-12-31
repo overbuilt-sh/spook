@@ -110,6 +110,25 @@ impl WebFace {
         was_hiding && !self.is_hiding()
     }
 
+    /// Whether there was text for it.
+    pub fn is_needed(&self) -> bool {
+        self.needed.get().is_some()
+    }
+
+    /// Whether text that needed it shows in another font instead.
+    pub fn is_replaced(&self) -> bool {
+        self.needed.get().is_some() && !self.is_hiding() && (self.is_late() || !self.is_usable())
+    }
+
+    /// Does not hide text that will need it, as others of its family were too
+    /// late already. What shows would disappear when it gets bold, for example.
+    pub fn skip_hiding(&self) {
+        if self.needed.get().is_none() && self.is_hiding() {
+            let is_optional = self.rule.display == FontDisplay::Optional;
+            self.period.set(if is_optional { Period::Failure } else { Period::Swap });
+        }
+    }
+
     /// Whether text waits for it unseen.
     pub fn is_hiding(&self) -> bool {
         self.period.get() == Period::Block && !self.is_done()
@@ -131,6 +150,10 @@ impl WebFace {
     }
 
     pub fn finish(&self, data: Option<FontData>) {
+        // It cannot be late for text that is not there yet.
+        if self.needed.get().is_none() && self.is_late() {
+            self.period.set(Period::Block);
+        }
         *self.state.borrow_mut() = State::Done(data);
     }
 
@@ -328,6 +351,46 @@ mod tests {
         assert_eq!(["b", "a", "b a"].map(hides), [false, true, true]);
         faces[0].finish(None);
         assert_eq!(["b", "a", "b a"].map(hides), [false; 3]);
+    }
+
+    #[test]
+    fn letters_wait_only_for_the_font_that_is_for_them() {
+        // As from services that cut fonts into one for each script.
+        let css = "@font-face { font-family: other; src: url(data:,); unicode-range: u+0-ff }
+                   @font-face { font-family: other; src: url(data:,); unicode-range: u+100-17f }";
+        let engine = StyleEngine::new([parse_stylesheet(css).into()]);
+        let viewport = Viewport::screen(100.0, 100.0);
+        let families = [FontFamily::Named("other".into()), FontFamily::SansSerif].into();
+        let request = FontRequest { families, ..ComputedStyle::default().font() };
+        // The places of the letters that show.
+        let shown = |fonts: &Fonts, faces: &[_], text: &str| {
+            fonts.use_web_faces(faces, &[]);
+            let shaped = fonts.shape(&request, text);
+            let all = shaped.runs.iter().flat_map(|run| &run.glyphs).count();
+            assert_eq!(all, text.chars().count(), "{text}");
+            let shown = shaped.shown();
+            let glyphs = shown.runs.iter().flat_map(|run| &run.glyphs);
+            glyphs.map(|glyph| glyph.start as usize).collect::<Vec<_>>()
+        };
+        // The first one takes too long, and that for other letters starts.
+        let fonts = Fonts::new();
+        let faces: Vec<_> = engine.font_faces(viewport).map(|rule| fonts.web_face(rule.clone())).collect();
+        assert!(shown(&fonts, &faces, "ab").is_empty());
+        assert!(faces[1].is_unused());
+        let late = faces[0].due().unwrap();
+        assert!(faces[0].turn(late));
+        assert_eq!(shown(&fonts, &faces, "ab"), [0, 1]);
+        assert_eq!(shown(&fonts, &faces, "a\u{142}b"), [0, 3]);
+        assert_eq!(shown(&fonts, &faces, "a \u{142} b"), [0, 1, 5]);
+        assert!(shown(&fonts, &faces, " \u{142}").is_empty());
+        assert!(faces[1].is_loading());
+        faces[1].finish(None);
+        assert_eq!(shown(&fonts, &faces, "a\u{142}b"), [0, 1, 3]);
+        // The same if it is there.
+        let fonts = Fonts::new();
+        let faces: Vec<_> = engine.font_faces(viewport).map(|rule| fonts.web_face(rule.clone())).collect();
+        faces[0].finish(usual(&fonts));
+        assert_eq!(shown(&fonts, &faces, "a\u{142}b"), [0, 3]);
     }
 
     #[test]

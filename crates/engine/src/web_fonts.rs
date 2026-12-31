@@ -15,6 +15,9 @@ use std::time::Instant;
 
 /// Fonts loaded per page. More are left out.
 const MAX_FONTS: usize = 128;
+/// Rules for fonts per page. Services have one for every hundred letters of
+/// Chinese or Japanese in each weight, and text needs few of them.
+const MAX_RULES: usize = 2048;
 
 pub struct WebFonts {
     fonts: Rc<Fonts>,
@@ -26,6 +29,10 @@ pub struct WebFonts {
     added: Vec<Rc<FontFace>>,
     /// All that scripts made.
     given: HashMap<*const FontFace, Rc<FontFace>>,
+    /// Which of the faces a rule has, by the rule that it keeps.
+    of_rule: HashMap<*const FontFace, usize>,
+    /// How many were asked for.
+    loads: usize,
     palettes: Vec<Rc<FontPalette>>,
     feature_values: Vec<Rc<FontFeatureValues>>,
     pending: usize,
@@ -36,6 +43,8 @@ pub struct WebFonts {
     finished: Receiver<(usize, Option<FontData>)>,
     /// Counts fonts that can be used, and those that text no longer waits for.
     pub generation: u64,
+    /// Families that text did without, so that it shows in other fonts.
+    replaced: BTreeSet<String>,
     /// Whether scripts made other fonts since the last selection.
     is_stale: bool,
     news: News,
@@ -67,6 +76,8 @@ impl WebFonts {
             current: Vec::new(),
             added: Vec::new(),
             given: HashMap::new(),
+            of_rule: HashMap::new(),
+            loads: 0,
             palettes: Vec::new(),
             feature_values: Vec::new(),
             pending: 0,
@@ -76,13 +87,15 @@ impl WebFonts {
             sender,
             finished,
             generation: 0,
+            replaced: BTreeSet::new(),
             is_stale: false,
             news: News::default(),
         }
     }
 
     /// Makes those of a style sheet the only web fonts that text can use.
-    pub fn select(&mut self, styles: &StyleEngine, viewport: Viewport) {
+    /// `shows` tells whether text was seen that asks for a family.
+    pub fn select(&mut self, styles: &StyleEngine, viewport: Viewport, shows: impl Fn(&str) -> bool) {
         self.is_stale = false;
         let rules: Vec<Rc<FontFace>> =
             styles.font_faces(viewport).chain(self.added.iter()).cloned().collect();
@@ -106,8 +119,16 @@ impl WebFonts {
                 };
                 of(&faces) != of(&self.current)
             };
-            self.news.families.extend(names.into_iter().filter(is_other).cloned());
+            let others: Vec<String> = names.into_iter().filter(is_other).cloned().collect();
+            for name in &others {
+                let is_new = self.faces.iter().all(|face| face.rule.family != *name || !face.is_needed());
+                if is_new && !self.replaced.contains(name) && shows(name) {
+                    self.replaced.insert(name.clone());
+                }
+            }
+            self.news.families.extend(others);
         }
+        self.keep_shown();
         (self.current, self.palettes, self.feature_values) = (faces, palettes, values);
         self.activate();
     }
@@ -133,8 +154,7 @@ impl WebFonts {
     }
 
     fn face(&mut self, rule: &Rc<FontFace>) -> Option<Rc<WebFace>> {
-        let is_it = |face: &&Rc<WebFace>| Rc::ptr_eq(&face.rule, rule);
-        let known = self.faces.iter().find(is_it).or_else(|| {
+        let known = self.of_rule.get(&Rc::as_ptr(rule)).map(|index| &self.faces[*index]).or_else(|| {
             // The same description means the same, unless a script made it.
             let mut own = self.faces.iter().filter(|face| !self.given.contains_key(&Rc::as_ptr(&face.rule)));
             own.find(|face| face.rule == *rule).filter(|_| !self.given.contains_key(&Rc::as_ptr(rule)))
@@ -142,16 +162,17 @@ impl WebFonts {
         if let Some(face) = known {
             return Some(face.clone());
         }
-        if self.faces.len() >= MAX_FONTS {
+        if self.faces.len() >= MAX_RULES {
             return None;
         }
         let face = self.fonts.web_face(rule.clone());
+        self.of_rule.insert(Rc::as_ptr(rule), self.faces.len());
         self.faces.push(face.clone());
         Some(face)
     }
 
     fn give(&mut self, rule: &Rc<FontFace>) {
-        if self.faces.len() < MAX_FONTS && self.given.len() < MAX_FONTS {
+        if self.faces.len() < MAX_RULES && self.given.len() < MAX_RULES {
             self.given.insert(Rc::as_ptr(rule), rule.clone());
         }
     }
@@ -210,10 +231,33 @@ impl WebFonts {
         self.fonts.use_feature_values(&self.feature_values);
     }
 
+    /// Makes sure that text which shows in another font than it asks for does
+    /// not disappear to wait for one that it did not need before.
+    fn keep_shown(&mut self) {
+        for face in &self.faces {
+            if face.is_replaced() && !self.replaced.contains(&face.rule.family) {
+                self.replaced.insert(face.rule.family.clone());
+            }
+        }
+        if !self.replaced.is_empty() {
+            let own = self.faces.iter().filter(|face| self.replaced.contains(&face.rule.family));
+            own.for_each(|face| face.skip_hiding());
+        }
+    }
+
     /// Starts to load what text needed so far.
     pub fn start(&mut self) {
+        self.keep_shown();
         for (index, face) in self.faces.iter().enumerate().filter(|(_, face)| face.start()) {
             self.pending += 1;
+            self.loads += 1;
+            if self.loads > MAX_FONTS {
+                // Text must not wait for it.
+                if self.sender.send((index, None)).is_ok() {
+                    self.signal.wake();
+                }
+                continue;
+            }
             let sources = face.rule.sources.clone();
             let (network, signal, sender) = (self.network.clone(), self.signal.clone(), self.sender.clone());
             self.workers.run(move || {
@@ -248,6 +292,7 @@ impl WebFonts {
             self.generation += 1;
             self.news.faces.push(face.clone());
         }
+        self.keep_shown();
     }
 
     /// When text stops to wait for a font, or to accept it.
