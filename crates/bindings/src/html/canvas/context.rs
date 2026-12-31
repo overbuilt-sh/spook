@@ -568,20 +568,27 @@ fn is_rtl(cx: &Cx, context: &Context) -> bool {
     if direction != "inherit" {
         return direction == "rtl";
     }
-    styled_element(cx, context).is_some_and(|node| {
-        cx.view_of(node).computed_value(node, None, "direction").is_some_and(|value| value == "rtl")
-    })
+    if let Some(inherited) = &context.backing.inherited {
+        return inherited.is_rtl;
+    }
+    styled_element(cx, context).is_some_and(|node| has_rtl_style(cx, node))
+}
+
+pub fn has_rtl_style(cx: &Cx, node: NodeId) -> bool {
+    cx.view_of(node).computed_value(node, None, "direction").is_some_and(|value| value == "rtl")
 }
 
 /// What text is drawn with now, in the language that it has.
 fn font_request(cx: &Cx, context: &Context) -> Rc<FontRequest> {
     let settings = context.settings.borrow();
-    let language = if *settings.language == *"inherit" {
+    let language = if *settings.language != *"inherit" {
+        Language::new(&settings.language)
+    } else if let Some(inherited) = &context.backing.inherited {
+        Language::new(&inherited.language)
+    } else {
         let node = styled_element(cx, context);
         let document = cx.world.document.borrow();
         node.and_then(|node| document.language(node)).map(Language::new).unwrap_or_default()
-    } else {
-        Language::new(&settings.language)
     };
     if settings.request.language == language {
         return settings.request.clone();

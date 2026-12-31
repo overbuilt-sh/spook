@@ -1102,6 +1102,20 @@ fn styles_of_modules_apply_from_where_they_are() {
 }
 
 #[test]
+fn canvases_keep_the_direction_of_the_element_that_gave_them_away() {
+    let mut page = Page::new(300.0, 200.0);
+    page.load_html("<canvas id=a dir=rtl></canvas><canvas id=b></canvas>", None);
+    let mut run = |script: &str| page.evaluate(script).unwrap();
+    // Text that starts on the right is on the left of where it was put.
+    let source = "[a, b].map(canvas => { const x = canvas.transferControlToOffscreen().getContext('2d');
+        canvas.dir = canvas.dir ? '' : 'rtl'; const is = [];
+        for (const direction of ['inherit', 'ltr', 'rtl', 'inherit']) {
+            x.direction = direction; const { actualBoundingBoxLeft: left, width } = x.measureText('abc');
+            is.push(left > width / 2) } return is.join() }).join(' ')";
+    assert_eq!(run(source), "true,false,true,true false,false,true,false");
+}
+
+#[test]
 fn windows_look_like_scripts_ask_for() {
     let mut page = Page::new(300.0, 200.0);
     page.set_opens_windows(true);

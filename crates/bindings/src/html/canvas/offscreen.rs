@@ -2,7 +2,9 @@
 
 use super::bitmap::{self, Bitmap};
 use super::context::{self, Context};
-use super::{Backing, backing_of, is_kind, kept, make_context, png_blob, refuse_placeholder, size};
+use super::{
+    Backing, Inherited, backing_of, is_kind, kept, make_context, png_blob, refuse_placeholder, size,
+};
 use crate::webidl::Member::{Async, Attr, Handler, Method};
 use crate::webidl::{Cx, Interface, State, interface};
 use spook_js::{JsResult, Tracer, Value};
@@ -56,7 +58,10 @@ pub fn take_control(cx: &mut Cx) -> JsResult {
     if kept(cx, cx.this, "context").is_some() {
         return cx.throw("InvalidStateError", "The canvas has a context");
     }
-    let backing = Backing::new(cx, size(cx, node), true);
+    let mut backing = Backing::new(cx, size(cx, node), true);
+    let language = cx.world.document.borrow().language(node).unwrap_or_default().to_owned();
+    let is_rtl = context::has_rtl_style(cx, node);
+    backing.inherited = Some(std::sync::Arc::new(Inherited { language, is_rtl }));
     cx.view_of(node).show_surface(node, &backing.surface);
     let placeholder = cx.create("OffscreenCanvas", Placeholder(backing.clone()))?;
     cx.set_cached("placeholder", placeholder);

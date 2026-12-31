@@ -53,13 +53,23 @@ pub struct Backing {
     is_clean: Arc<AtomicBool>,
     /// Whether an element shows it.
     is_shown: bool,
+    /// What that element had when it gave control away.
+    inherited: Option<Arc<Inherited>>,
+}
+
+/// What text has from the element that a canvas was made from, whatever happens
+/// to that later:
+/// <https://html.spec.whatwg.org/multipage/canvas.html#offscreencanvas-inherited-lang>
+struct Inherited {
+    language: String,
+    is_rtl: bool,
 }
 
 impl Backing {
     fn new(cx: &Cx, size: [u32; 2], is_shown: bool) -> Self {
         let surface = Arc::new(Mutex::new(blank(cx, size)));
         cx.world.surfaces.borrow_mut().push(Arc::downgrade(&surface));
-        Self { surface, is_clean: Arc::new(AtomicBool::new(true)), is_shown }
+        Self { surface, is_clean: Arc::new(AtomicBool::new(true)), is_shown, inherited: None }
     }
 
     pub fn surface(&self) -> MutexGuard<'_, Surface> {
