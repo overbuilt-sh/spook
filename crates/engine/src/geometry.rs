@@ -146,9 +146,18 @@ fn title(fragment: &Fragment) -> [f32; 2] {
     [0, 1].map(|axis| (used[axis] - own[axis]).max(0.0))
 }
 
-/// Whether a fragment is part of the box of its element.
+/// Whether a fragment is part of the box of its element. A `<br>` is one as
+/// tall as its text, but the break in an empty block that the user can write
+/// in, which has the style of the block, is none.
 fn is_own_box(fragment: &Fragment) -> bool {
-    !matches!(fragment.content, FragmentContent::Text { .. }) && !fragment.style.is_part
+    let is_box = match &fragment.content {
+        FragmentContent::Text { origin, .. } => {
+            fragment.style.display == Display::Inline
+                && origin.as_ref().is_some_and(|origin| fragment.node == Some(origin.node))
+        }
+        _ => true,
+    };
+    is_box && !fragment.style.is_part
 }
 
 /// How the box of an element or of a part of it was placed next to another.
