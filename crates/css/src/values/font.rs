@@ -12,7 +12,7 @@ pub use alternates::{
 
 use super::calc;
 use super::property::{keyword, non_negative_number, number};
-use super::{Color, FontStyle, WIDE_KEYWORDS, link};
+use super::{Color, FontFamily, FontStyle, WIDE_KEYWORDS, link};
 use crate::syntax::{Cursor, Token};
 use std::rc::Rc;
 
@@ -443,6 +443,35 @@ impl FontPalette {
 
 fn index(cursor: &mut Cursor) -> Option<u32> {
     number(cursor).filter(|n| *n >= 0.0 && n.fract() == 0.0).map(|n| n as u32)
+}
+
+/// The family that a word stands for in any language.
+pub(crate) fn generic(word: &str) -> Option<FontFamily> {
+    Some(match word.to_ascii_lowercase().as_str() {
+        "serif" => FontFamily::Serif,
+        "sans-serif" => FontFamily::SansSerif,
+        "monospace" => FontFamily::Monospace,
+        "ui-serif" => FontFamily::UiSerif,
+        "ui-sans-serif" => FontFamily::UiSansSerif,
+        "ui-monospace" => FontFamily::UiMonospace,
+        "ui-rounded" => FontFamily::UiRounded,
+        "cursive" => FontFamily::Cursive,
+        "fantasy" => FontFamily::Fantasy,
+        "math" => FontFamily::Math,
+        "system-ui" | "-apple-system" | "blinkmacsystemfont" => FontFamily::SystemUi,
+        _ => return None,
+    })
+}
+
+/// Whether a name has to be in quotes to be read as the same again.
+pub(crate) fn needs_quotes(name: &str) -> bool {
+    let is_word = |word: &str| {
+        let is_start = |c: char| c.is_ascii_alphabetic() || c == '_' || !c.is_ascii();
+        word.trim_start_matches('-').starts_with(is_start)
+            && word.chars().all(|c| is_start(c) || c.is_ascii_digit() || c == '-')
+    };
+    let first = name.split(' ').next().unwrap_or_default();
+    !name.split(' ').all(is_word) || is_reserved(name) || generic(first).is_some()
 }
 
 /// Whether a word is no name, as it means something for every property.

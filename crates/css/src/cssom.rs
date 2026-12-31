@@ -41,7 +41,7 @@ use crate::values::contain;
 use crate::values::container::ContainerType;
 use crate::values::decoration::{self, Inset, LineStyle, Thickness};
 use crate::values::emphasis::{self, Style as EmphasisStyle};
-use crate::values::font::{Alternate, FeatureGroup, Smoothing, Synthesis};
+use crate::values::font::{self, Alternate, FeatureGroup, Smoothing, Synthesis};
 use crate::values::grid::GridLine;
 use crate::values::image::{Image, ImageSet, ObjectFit};
 use crate::values::inline::write as inline;
@@ -441,6 +441,21 @@ fn checked(name: &str, mut value: Cursor) -> Option<String> {
     }
     if let Some(Declaration { value: Value::ScrollMarkerGroup(group), .. }) = declarations.first() {
         return Some(group.text());
+    }
+    if let Some(Declaration { value: Value::FontFamily(families), .. }) = declarations.first()
+        && name == "font-family"
+    {
+        let one = |(own, mut written): (&FontFamily, Cursor)| {
+            written.trim();
+            match written.tokens() {
+                // Some systems have a word of their own for this.
+                [Token::Ident(word)] if *own == FontFamily::SystemUi && word.starts_with(['-', 'B', 'b']) => {
+                    word.clone()
+                }
+                _ => family(own),
+            }
+        };
+        return Some(list(families.iter().zip(value.split_commas()), one));
     }
     if name == "paint-order"
         && let Some(Declaration { value: Value::Svg(SvgValue::Word(order)), .. }) = declarations.first()
@@ -1129,7 +1144,7 @@ fn text_align(align: TextAlign) -> &'static str {
 
 fn family(family: &FontFamily) -> String {
     match family {
-        FontFamily::Named(name) if name.contains(|c: char| !c.is_alphanumeric() && c != '-') => quoted(name),
+        FontFamily::Named(name) if font::needs_quotes(name) => quoted(name),
         FontFamily::Named(name) => name.clone(),
         FontFamily::Serif => "serif".to_owned(),
         FontFamily::SansSerif => "sans-serif".to_owned(),
@@ -2184,6 +2199,21 @@ mod tests {
         let reference = "calc(var(--Own-Name) + 1px)";
         assert_eq!(value_text("width", reference).as_deref(), Some(reference));
         assert_eq!(value_text("font-family", "Own Font, serif").as_deref(), Some("Own Font, serif"));
+        for (value, right) in [
+            ("Serif,  'New  Font', \"Own Font\"", Some("serif, \"New  Font\", Own Font")),
+            (
+                "'21st', 'serif', 'Initial', 'a.b', '-x'",
+                Some("\"21st\", \"serif\", \"Initial\", \"a.b\", -x"),
+            ),
+            (
+                "-apple-system, BlinkMacSystemFont, System-UI",
+                Some("-apple-system, BlinkMacSystemFont, system-ui"),
+            ),
+            ("cursive serif", None),
+            ("a, default", None),
+        ] {
+            assert_eq!(value_text("font-family", value).as_deref(), right, "{value}");
+        }
         assert_eq!(value_text("font-language-override", "' en '").as_deref(), Some("\" en\""));
         assert!(is_property("margin-top") && !is_property("margin-middle"));
     }

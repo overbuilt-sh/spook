@@ -3104,22 +3104,13 @@ fn font_family(cursor: Cursor) -> Option<Value> {
             return None;
         }
         let name = words.join(" ");
-        families.push(match name.to_ascii_lowercase().as_str() {
+        families.push(match font::generic(&name) {
             _ if quoted => FontFamily::Named(name),
-            "default" => return None,
-            _ if WIDE_KEYWORDS.contains(&&*name.to_ascii_lowercase()) => return None,
-            "serif" => FontFamily::Serif,
-            "sans-serif" => FontFamily::SansSerif,
-            "monospace" => FontFamily::Monospace,
-            "ui-serif" => FontFamily::UiSerif,
-            "ui-sans-serif" => FontFamily::UiSansSerif,
-            "ui-monospace" => FontFamily::UiMonospace,
-            "ui-rounded" => FontFamily::UiRounded,
-            "cursive" => FontFamily::Cursive,
-            "fantasy" => FontFamily::Fantasy,
-            "math" => FontFamily::Math,
-            "system-ui" | "-apple-system" | "blinkmacsystemfont" => FontFamily::SystemUi,
-            _ => FontFamily::Named(name),
+            Some(generic) => generic,
+            None if font::is_reserved(&name) => return None,
+            // Nothing can come after a word that is a whole family.
+            None if font::generic(words[0]).is_some() => return None,
+            None => FontFamily::Named(name),
         });
     }
     Some(Value::FontFamily(families.into()))

@@ -2596,3 +2596,17 @@ fn axes_of_fonts_are_in_order_and_the_last_of_each_wins() {
         assert_eq!(style.value_text("font-variation-settings").as_deref(), Some(expected));
     }
 }
+
+#[test]
+fn names_of_fonts_have_quotes_only_if_they_need_them() {
+    for (value, expected) in [
+        ("'New Century Schoolbook', Serif", "New Century Schoolbook, serif"),
+        ("'21st Century', 'inherit', 'serif'", "\"21st Century\", \"inherit\", \"serif\""),
+        ("'Serif Gothic', a\\+b", "\"Serif Gothic\", \"a+b\""),
+        // This is not valid.
+        ("cursive serif", "x"),
+    ] {
+        let style = style_of(&format!("p {{ font-family: x; font-family: {value} }}"), "<p id=t>");
+        assert_eq!(style.value_text("font-family").as_deref(), Some(expected), "{value}");
+    }
+}

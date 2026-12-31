@@ -2,8 +2,7 @@
 //! <https://drafts.csswg.org/cssom/#css-rules>
 
 use super::{
-    DeclarationText, checked, declarations_in, family, list, media_text, write_ident, write_string,
-    write_tokens,
+    DeclarationText, declarations_in, list, media_text, quoted, write_ident, write_string, write_tokens,
 };
 use crate::cascade::CounterStyles;
 use crate::selectors::{
@@ -18,9 +17,9 @@ use crate::values::container::is_container_name;
 use crate::values::counter_style;
 use crate::values::font::{self, FontFeatureValues, NamedValues, font_feature_values};
 use crate::values::page::{MarginBox, PageSelector, page_orientation, page_selectors, page_size};
+use crate::values::position_try;
 use crate::values::registered::{PropertyRule, Syntax, short_property};
 use crate::values::timeline::{keyframe_point, keyframe_point_text};
-use crate::values::{FontFamily, position_try};
 use spook_dom::Namespace;
 use std::fmt::Write;
 use std::rc::Rc;
@@ -515,7 +514,8 @@ fn feature_values_rule(values: FontFeatureValues) -> RuleText {
 }
 
 fn write_families(names: &[String]) -> String {
-    list(names, |name| family(&FontFamily::Named(name.clone())))
+    let is_plain = |name: &str| name.chars().all(|c| c.is_alphanumeric() || c == '-');
+    list(names, |name| if is_plain(name) { name.clone() } else { quoted(name) })
 }
 
 /// The fonts of a `@font-feature-values` rule as they are written, if they are
@@ -898,9 +898,6 @@ fn read_descriptors(kind: RuleKind, mut cursor: Cursor) -> Vec<DeclarationText> 
         let name = name.to_ascii_lowercase();
         let value = match kind {
             RuleKind::CounterStyle => counter_style::descriptor_text(&name, item).unwrap_or_default(),
-            _ if name.starts_with("font-family") => {
-                checked(&name, item).unwrap_or_else(|| write_tokens(item.tokens()))
-            }
             RuleKind::FontFace if !font::is_descriptor(&name, item) => String::new(),
             _ => write_tokens(item.tokens()),
         };
