@@ -807,7 +807,7 @@ impl Texts {
             let is_after = document.text(node).is_some_and(|text| {
                 text.ends_with('\n') && offset == units(text, text.len()) && self.keeps_lines(node)
             });
-            let index = self.order.iter().position(|own| *own == node).filter(|_| is_after);
+            let index = if is_after { self.order.iter().position(|own| *own == node) } else { None };
             let next = index.and_then(|index| self.order.get(index + 1)).filter(|next| self.is_break(**next));
             return Some(next.map_or((node, offset), |next| (*next, 0)));
         }
