@@ -149,6 +149,11 @@ impl Painting {
         self.parts.copied
     }
 
+    #[cfg(test)]
+    pub fn count_drawings(&self) -> usize {
+        self.drawings.len()
+    }
+
     /// Whether this looks the same as another one, to check one that has parts of
     /// an older one.
     pub fn is_like(&self, other: &Self) -> bool {
@@ -161,6 +166,7 @@ impl Painting {
     /// Draws some `<svg>` elements again, or all, and the controls of films. Returns whether that could be
     /// done without the rest of the page.
     pub fn redraw(&mut self, scene: &Scene, nodes: Option<&[NodeId]>, decks: &Decks, fonts: &Fonts) -> bool {
+        self.parts.animated = scene.document.animation_version();
         // Another thread can still be drawing the old list.
         let list = Arc::make_mut(&mut self.list);
         let mut moved = 0;
@@ -288,7 +294,7 @@ pub fn paint(
         canvas: source.and_then(|source| source.node),
         editing: editing.as_ref().map(|editing| editing.node),
     };
-    let parts = Parts::new(keeps.then_some(setting), loaded.0);
+    let parts = Parts::new(keeps.then_some(setting), [loaded.0, document.animation_version()]);
     let old = old.filter(|old| keeps && old.parts.setting == parts.setting);
     let (odd, waiting) = (Cell::new(0), Cell::new(0));
     let pictures = |picture: Picture| {
@@ -324,7 +330,6 @@ pub fn paint(
         parts,
         old: old.map(|old| (old, old.parts.places())),
         marked: selected.map(|selected| holders(root, &selected.shown())).unwrap_or_default(),
-        loaded: loaded.0,
         odd: &odd,
         waiting: &waiting,
         linked: 0,
@@ -510,7 +515,6 @@ struct Painter<'a, 's> {
     odd: &'a Cell<u32>,
     /// Counts pictures that are missing, or may become others once more load.
     waiting: &'a Cell<u32>,
-    loaded: u64,
     /// How many items there were after the last change of the links in effect.
     linked: usize,
     /// Links made so far, by the address of their fragment.
@@ -673,21 +677,28 @@ impl<'a> Painter<'a, '_> {
         let (at, Around { flow: link, .. }) = self.inside(parent);
         if let Some((old, places)) = &self.old
             && let Some(index) = places.get(&(address, pass)).copied()
-            && let Some([items, areas]) = old.parts.find(index, at, self.loaded)
+            && let Some([items, areas, drawings]) = old.parts.find(index, at, &self.parts)
             && !self.marked.contains(&address)
         {
             let old = *old;
             if !items.is_empty() {
                 self.use_link(link);
             }
-            self.parts.copy(&old.parts, index, [self.list.items.len(), self.hits.count()]);
+            let start = self.list.items.len();
+            self.parts.copy(&old.parts, index, [start, self.hits.count(), self.drawings.len()]);
+            self.drawings.extend(old.drawings[drawings].iter().map(|old| {
+                let moved = |at: usize| at - items.start + start;
+                let own = moved(old.items.start)..moved(old.items.end);
+                // Films are not kept.
+                Drawing { node: old.node, deck: None, area: old.area, items: own }
+            }));
             self.list.items.extend_from_slice(&old.list.items[items]);
             self.hits.copy(&old.hits, areas, link, self.space);
             return;
         }
         let open = self.parts.open(
             at,
-            [self.list.items.len(), self.hits.count()],
+            [self.list.items.len(), self.hits.count(), self.drawings.len()],
             [self.odd.get(), self.waiting.get()],
         );
         let is_linked = self.used == link;
@@ -696,8 +707,8 @@ impl<'a> Painter<'a, '_> {
             let end = self.list.items.len();
             // The links that the first item needed are not part of this.
             let start = if is_linked || end == open.items { open.items } else { self.linked };
-            let areas = self.hits.count();
-            self.parts.close(&open, (children, pass), start..end, areas, self.waiting.get());
+            let counts = [self.hits.count(), self.drawings.len()];
+            self.parts.close(&open, (children, pass), start..end, counts, self.waiting.get());
         }
     }
 
@@ -1404,8 +1415,11 @@ impl<'a> Painter<'a, '_> {
     fn picture(&mut self, placed: Placed<'a>, content: Rect, address: Option<&str>) {
         let Placed { fragment, around, .. } = placed;
         let Some(node) = fragment.node.filter(|_| !fragment.style.skips_picture()) else { return };
+        let is_svg = address.is_none() && self.scene.svg(node).is_some_and(|element| element.name == "svg");
         if address.is_none() {
             match self.document.element(node) {
+                // Drawing it shows whether that can stay.
+                _ if is_svg => {}
                 Some(element) if element.is_html("img") => {
                     if responsive::has_choice(self.document, node, element) {
                         self.waiting.set(self.waiting.get() + 1);
@@ -1418,9 +1432,12 @@ impl<'a> Painter<'a, '_> {
         let mut film = None;
         self.use_link(around.flow);
         let items = &mut self.list.items;
-        if let Some(image) = (self.pictures)(address.map_or(Picture::Element(node), |address| {
+        let picture = address.map_or(Picture::Element(node), |address| {
             Picture::of_style(address, fragment.style.turns_pictures())
-        })) {
+        });
+        // Nobody waits for one in there.
+        let image = (!is_svg).then(|| (self.pictures)(picture)).flatten();
+        if let Some(image) = image {
             let object = {
                 let natural = image.natural_size().zoomed(fragment.style.scale);
                 backgrounds::object_area(&fragment.style, natural, content)
@@ -1468,7 +1485,8 @@ impl<'a> Painter<'a, '_> {
             items.extend([clip, DisplayItem::Embedded(node.to_bits(), area), DisplayItem::Pop]);
         } else if self.document.element(node).is_some_and(|e| e.name == "svg") {
             // Nothing shows around one that is a whole document.
-            let clip = match self.scene.is_whole(node) {
+            let is_whole = self.scene.is_whole(node);
+            let clip = match is_whole {
                 true => Some((area, Radii::default())),
                 false => {
                     fragment.clip().map(|clip| (sides(clip.rect.translate(placed.x, placed.y)), clip.radii))
@@ -1476,10 +1494,18 @@ impl<'a> Painter<'a, '_> {
             };
             items.extend(clip.map(|(rect, radii)| DisplayItem::PushClip { rect, radii }));
             let start = items.len();
+            self.scene.reached_out();
             spook_svg::draw(self.scene, node, area, [spook_svg::IDENTITY; 2], items);
+            let depends = is_whole || !is_svg || self.scene.reached_out();
             // Blending reaches out of this unless it is a group by itself.
-            self.blends |= blends(&items[start..]);
-            self.backdrops |= items[start..].iter().any(|item| matches!(item, DisplayItem::Backdrop { .. }));
+            let has_blends = blends(&items[start..]);
+            let has_backdrops =
+                items[start..].iter().any(|item| matches!(item, DisplayItem::Backdrop { .. }));
+            self.blends |= has_blends;
+            self.backdrops |= has_backdrops;
+            if depends || has_blends || has_backdrops || !fragment.children.is_empty() {
+                self.odd.set(self.odd.get() + 1);
+            }
             if fragment.children.is_empty() {
                 self.drawings.push(Drawing { node, deck: None, area, items: start..items.len() });
             } else {
@@ -1558,7 +1584,11 @@ impl<'a> Painter<'a, '_> {
             }
         }
         if fragment.style.appearance || fragment.style.gauge != Gauge::None {
-            self.note_odd();
+            // Whatever else changes how it looks gives it another box.
+            let is_set = |node| self.document.element(node).is_some_and(|e| e.is_html("fieldset"));
+            if self.document.ancestors(node).any(is_set) {
+                self.note_odd();
+            }
             self.use_link(around.flow);
             controls::draw(self.document, node, rect, fragment, &mut self.list.items);
         }
