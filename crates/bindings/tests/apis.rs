@@ -1452,6 +1452,147 @@ fn elements_capture_the_mouse() {
 }
 
 #[test]
+fn the_mouse_is_in_what_was_around_a_removed_element() {
+    let mut page = Page::new("<body><div id=a><div id=b><p id=c>x</p></div></div>", &[]);
+    page.run(
+        "for (const type of ['down', 'move', 'up', 'over', 'out', 'enter', 'leave']
+                .flatMap(k => ['pointer' + k, 'mouse' + k]))
+            for (const node of [a, b, c]) node.addEventListener(type, e => {
+                if (e.target === node) log.push(type + ':' + node.id)
+            });
+        const log = [], told = () => log.splice(0).join(' ')",
+    );
+    let world = page.world.clone();
+    let point = |page: &Page, id: &str| {
+        let document = page.world.document.borrow();
+        page.host.under_mouse.set(document.element_by_id(document.root(), id));
+    };
+    let at = |x: f64| Mouse { x, ..Mouse::default() };
+    point(&page, "c");
+    input::mouse_moved(&mut page.vm, &world, at(1.0));
+    page.eval("told()");
+    // The mouse events go to what is left, which was entered before.
+    page.run("c.onpointerdown = () => c.remove()");
+    input::mouse_pressed(&mut page.vm, &world, at(1.0), None);
+    assert_eq!(page.eval("told()"), "pointerdown:c mousedown:b");
+    point(&page, "b");
+    input::mouse_released(&mut page.vm, &world, at(1.0));
+    assert_eq!(page.eval("told()"), "pointerover:b mouseover:b pointerup:b mouseup:b");
+    // This goes on if that is removed as well.
+    page.run("b.remove()");
+    point(&page, "a");
+    input::mouse_moved(&mut page.vm, &world, at(1.0));
+    assert_eq!(page.eval("told()"), "pointerover:a mouseover:a");
+    page.run("a.append(b, c)");
+    point(&page, "c");
+    input::mouse_moved(&mut page.vm, &world, at(2.0));
+    assert_eq!(
+        page.eval("told()"),
+        "pointerout:a pointerover:c pointerenter:c mouseout:a mouseover:c mouseenter:c pointermove:c mousemove:c"
+    );
+    // It leaves what is around it even if it never comes back to it.
+    page.run("a.remove()");
+    page.host.under_mouse.set(None);
+    input::mouse_moved(&mut page.vm, &world, at(3.0));
+    assert_eq!(page.eval("told()"), "");
+}
+
+#[test]
+fn pointer_events_tell_all_about_the_pointer() {
+    let mut page = Page::new("<body><p id=a>x</p>", &[]);
+    page.run(
+        "const angles = o => { const e = new PointerEvent('x', o);
+            return [e.tiltX, e.tiltY, e.azimuthAngle / Math.PI, e.altitudeAngle / Math.PI].join() };
+        const name = f => { try { f(); return 'none' } catch (e) { return e.name } };",
+    );
+    let cases = [
+        ("{}", "0,0,0,0.5"),
+        // Either of them gives the other.
+        ("{ tiltX: 45 }", "45,0,0,0.25"),
+        ("{ tiltX: -45 }", "-45,0,1,0.25"),
+        ("{ tiltY: -90 }", "0,-90,1.5,0"),
+        ("{ tiltX: 90, tiltY: 90 }", "90,90,0,0"),
+        ("{ altitudeAngle: 0, azimuthAngle: Math.PI / 2 }", "0,90,0.5,0"),
+        ("{ altitudeAngle: Math.PI / 4, azimuthAngle: Math.PI }", "-45,0,1,0.25"),
+        // Both of them are what the script says.
+        ("{ tiltX: 45, azimuthAngle: Math.PI }", "45,0,1,0.5"),
+    ];
+    for (options, expected) in cases {
+        assert_eq!(page.eval(&format!("angles({options})")), expected, "{options}");
+    }
+    page.run(
+        "const [p, q] = [1, 2].map(clientX => new PointerEvent('pointermove', { clientX }));
+        const e = new PointerEvent('pointermove', { coalescedEvents: [p, q], predictedEvents: new Set([q]) })",
+    );
+    assert_eq!(
+        page.eval("e.getCoalescedEvents()[1] === q && e.getPredictedEvents()[0] === q && e.coalescedEvents"),
+        "undefined"
+    );
+    assert_eq!(page.eval("e.getCoalescedEvents().length + '' + p.getCoalescedEvents().length"), "20");
+    assert_eq!(
+        page.eval("name(() => new PointerEvent('x', { coalescedEvents: [new Event('x')] }))"),
+        "TypeError"
+    );
+
+    page.run(
+        "const log = [], told = () => log.splice(0).join(' ');
+        for (const type of ['over', 'enter', 'rawupdate', 'move', 'down', 'up'])
+            a.addEventListener('pointer' + type, e => {
+                const [part, ...others] = e.getCoalescedEvents();
+                log.push([type, e.button, e.cancelable, part && [part !== e, part.type, part.target === a, part.bubbles,
+                    part.isTrusted, part.clientX, part.getCoalescedEvents().length, others.length]].join())
+            })",
+    );
+    let world = page.world.clone();
+    let node = page.world.document.borrow().element_by_id(page.world.document.borrow().root(), "a");
+    page.host.under_mouse.set(node);
+    let at = Mouse { x: 3.0, ..Mouse::default() };
+    input::mouse_moved(&mut page.vm, &world, at);
+    input::mouse_pressed(&mut page.vm, &world, at, None);
+    input::mouse_released(&mut page.vm, &world, at);
+    assert_eq!(
+        page.eval("told()"),
+        "over,-1,true, enter,-1,false, \
+         rawupdate,-1,false,true,pointerrawupdate,true,false,true,3,0,0 \
+         move,-1,true,true,pointermove,true,false,true,3,0,0 down,0,true, up,0,true,"
+    );
+}
+
+#[test]
+fn the_mouse_enters_what_captures_it() {
+    let mut page = Page::new("<body><p id=a>x</p><p id=b>y</p>", &[]);
+    page.run(
+        "const log = [], told = () => log.splice(0).join(' '), all = ['gotpointercapture', 'lostpointercapture'];
+        for (const type of [...all, 'pointerover', 'pointerout', 'pointermove', 'pointerup'])
+            document.addEventListener(type, e => log.push(type.slice(0, 11) + ':' + (e.target.id || 'document')));
+        a.onpointerdown = e => b.setPointerCapture(e.pointerId)",
+    );
+    let world = page.world.clone();
+    let node = page.world.document.borrow().element_by_id(page.world.document.borrow().root(), "a");
+    page.host.under_mouse.set(node);
+    let at = |x: f64| Mouse { x, ..Mouse::default() };
+    input::mouse_moved(&mut page.vm, &world, at(1.0));
+    input::mouse_pressed(&mut page.vm, &world, at(1.0), None);
+    page.eval("told()");
+    input::mouse_moved(&mut page.vm, &world, at(2.0));
+    assert_eq!(page.eval("told()"), "pointerout:a pointerover:b gotpointerc:b pointermove:b");
+    // What wants it again once it is lost has to wait for the next press.
+    page.run("b.releasePointerCapture(1); b.onlostpointercapture = () => b.setPointerCapture(1)");
+    input::mouse_released(&mut page.vm, &world, at(2.0));
+    assert_eq!(page.eval("told()"), "lostpointer:b pointerout:b pointerover:a pointerup:a");
+    assert_eq!(page.eval("b.hasPointerCapture(1)"), "false");
+
+    // One that goes as soon as it has the mouse loses it before anything else.
+    page.run("b.ongotpointercapture = () => b.remove()");
+    input::mouse_pressed(&mut page.vm, &world, at(2.0), None);
+    input::mouse_moved(&mut page.vm, &world, at(3.0));
+    assert_eq!(
+        page.eval("told()"),
+        "pointerout:a pointerover:b gotpointerc:b lostpointer:document pointerover:a pointermove:a"
+    );
+}
+
+#[test]
 fn files_are_read() {
     let source =
         "const said = [], blob = new Blob(['h\\u00e9'], { type: 'text/plain' }), r = new FileReader();

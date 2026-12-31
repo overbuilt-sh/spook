@@ -6,6 +6,7 @@ use crate::dom::mutation;
 use crate::dom::range::{self, Point};
 use crate::dom::text;
 use icu_properties::{CodePointSetData, props::Emoji};
+use spook_css::Longhand;
 use spook_dom::NodeId;
 use std::collections::HashSet;
 use unicode_segmentation::UnicodeSegmentation;
@@ -472,7 +473,7 @@ impl Editor<'_, '_> {
         }
         self.restore_values(&values);
         if !is_default {
-            self.restore_spaces(&looks);
+            self.restore_spaces(&looks, first);
         }
         if self.first(first).is_none() {
             let line_break = self.create("br");
@@ -604,7 +605,12 @@ impl Editor<'_, '_> {
         source.is_some_and(|source| {
             self.is(source, &["pre", "listing", "xmp", "plaintext"])
                 && self.own_style(source, "white-space").is_none()
+                && !self.page_sets_spaces(source)
         })
+    }
+
+    fn page_sets_spaces(&self, element: NodeId) -> bool {
+        self.cx.view_of(element).is_set_by_page(element, Longhand::WhiteSpaceCollapse)
     }
 
     fn spaces_of(&self, node: NodeId) -> Option<String> {
@@ -617,12 +623,23 @@ impl Editor<'_, '_> {
         nodes.iter().filter_map(|node| Some((*node, self.spaces_of(*node)?))).collect()
     }
 
-    /// Makes white space in nodes that moved do what it did before.
-    fn restore_spaces(&mut self, spaces: &[(NodeId, String)]) {
+    /// Makes white space in nodes that moved into a block do what it did before.
+    /// Those with a style from a rule of the page get their own as well, as in
+    /// other browsers, for that may not apply once the text is somewhere else.
+    fn restore_spaces(&mut self, spaces: &[(NodeId, String)], block: NodeId) {
         let (start, end) = self.ends();
+        let around = self.spaces_of(block);
         for (node, old) in spaces {
             let has_text = self.is_text(*node) || self.first(*node).is_some();
-            if !has_text || self.is_object(*node) || self.spaces_of(*node).as_ref() == Some(old) {
+            if !has_text || self.is_object(*node) {
+                continue;
+            }
+            let is_same = self.spaces_of(*node).as_ref() == Some(old);
+            let is_from_page = around.as_ref() != Some(old)
+                && self.is_element(*node)
+                && self.own_style(*node, "white-space").is_none()
+                && self.page_sets_spaces(*node);
+            if is_same && !is_from_page {
                 continue;
             }
             let mut styled = *node;

@@ -185,6 +185,8 @@ pub struct World {
     wheel_blockers: RefCell<Vec<(Option<NodeId>, Weak<Listener>)>>,
     /// Whether anything listens for events of animations from styles.
     pub hears_styles: Cell<bool>,
+    /// Whether anything listens for `pointerrawupdate`.
+    pub hears_raw_moves: Cell<bool>,
     pub(crate) view_names: RefCell<crate::animations::ViewNames>,
     /// The time of the last frame, which all in it agree on.
     frame_time: Cell<Instant>,
@@ -386,6 +388,7 @@ impl World {
             patience: Cell::default(),
             wheel_blockers: RefCell::default(),
             hears_styles: Cell::new(false),
+            hears_raw_moves: Cell::new(false),
             view_names: RefCell::default(),
             frame_time: Cell::new(Instant::now()),
             observers: Observers::default(),
@@ -1394,6 +1397,9 @@ impl World {
         }
         if crate::animations::is_about_styles(kind) {
             self.hears_styles.set(true);
+        }
+        if kind == "pointerrawupdate" {
+            self.hears_raw_moves.set(true);
         }
     }
 

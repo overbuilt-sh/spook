@@ -2,11 +2,12 @@
 //! <https://w3c.github.io/uievents/>, <https://w3c.github.io/pointerevents/>
 //! and the events of HTML.
 
-use super::events::{Event, event};
+use super::events::{self, COALESCED, Event, PREDICTED, event};
 use crate::webidl::Field::{Any, Bool, Double, Long, Object, OneOf, Required, Str, Time, Undefined};
 use crate::webidl::Member::{self, Const, Field, Get, Method};
 use crate::webidl::{Cx, Interface};
 use spook_js::{JsResult, Value};
+use std::f64::consts::{FRAC_PI_2, PI};
 
 fn field_number(cx: &mut Cx, name: &str) -> JsResult<f64> {
     Ok(cx.state::<Event>()?.field(name).as_number().unwrap_or(0.0))
@@ -118,22 +119,104 @@ pub const POINTER_EVENT: Interface = event(
         Field("tiltX", Long(0)),
         Field("tiltY", Long(0)),
         Field("twist", Long(0)),
-        Field("altitudeAngle", Double(std::f64::consts::FRAC_PI_2)),
+        Field("altitudeAngle", Double(FRAC_PI_2)),
         Field("azimuthAngle", Double(0.0)),
         Field("pointerType", Str("")),
         Field("isPrimary", Bool),
         Field("persistentDeviceId", Long(0)),
-        // Each move is told by itself, so it stands for no others.
-        Method("getCoalescedEvents", 0, |cx| {
+        Member::Secure(&Method("getCoalescedEvents", 0, |cx| {
             let event = cx.state::<Event>()?;
-            let is_move = event.trusted.get() && *event.kind.borrow() == "pointermove";
-            let events = if is_move { vec![cx.this] } else { Vec::new() };
-            Ok(cx.vm.new_array(events).into())
+            // Each move is told by itself, so it only stands for one like it.
+            // Those in lists do not bubble, and stand for nothing.
+            let is_move = matches!(event.kind.borrow().as_str(), "pointermove" | "pointerrawupdate");
+            if is_move && event.trusted.get() && event.bubbles.get() {
+                if event.field(COALESCED) == Value::Null {
+                    let part = events::coalesced(cx, &event);
+                    event.set_field(COALESCED, part);
+                }
+                if let Some(part) = cx.state_of::<Event>(event.field(COALESCED)) {
+                    part.target.set(event.target.get());
+                }
+            }
+            Ok(listed(cx, &event, COALESCED))
+        })),
+        Method("getPredictedEvents", 0, |cx| {
+            let event = cx.state::<Event>()?;
+            Ok(listed(cx, &event, PREDICTED))
         }),
-        Method("getPredictedEvents", 0, |cx| Ok(cx.vm.new_array(Vec::new()).into())),
     ],
 )
 .extends("MouseEvent");
+
+fn listed(cx: &mut Cx, event: &Event, list: &str) -> Value {
+    let all = event.fields.borrow().iter().filter(|(name, _)| *name == list).map(|(_, v)| *v).collect();
+    cx.vm.new_array(all).into()
+}
+
+/// Finds the angles of a pen from its tilt, or the other way around, if a script
+/// only gave one of them:
+/// <https://w3c.github.io/pointerevents/#converting-between-tiltx-tilty-and-altitudeangle-azimuthangle>
+pub fn complete_angles(fields: &mut [(&'static str, Value)], has_tilt: bool) {
+    let get = |name: &str| {
+        let value = fields.iter().find(|(known, _)| *known == name).and_then(|(_, v)| v.as_number());
+        value.unwrap_or(0.0)
+    };
+    let found = if has_tilt {
+        let [azimuth, altitude] = angles_of(get("tiltX"), get("tiltY"));
+        [("azimuthAngle", azimuth), ("altitudeAngle", altitude)]
+    } else {
+        let [x, y] = tilt_of(get("azimuthAngle"), get("altitudeAngle"));
+        [("tiltX", x), ("tiltY", y)]
+    };
+    for (name, value) in found {
+        if let Some((_, field)) = fields.iter_mut().find(|(known, _)| *known == name) {
+            *field = value.into();
+        }
+    }
+}
+
+fn angles_of(x: f64, y: f64) -> [f64; 2] {
+    let (is_flat, along) = (x.abs() == 90.0 || y.abs() == 90.0, [x.to_radians(), y.to_radians()]);
+    let azimuth = match (x, y) {
+        (0.0, 0.0) => 0.0,
+        (0.0, _) => {
+            if y > 0.0 {
+                FRAC_PI_2
+            } else {
+                3.0 * PI / 2.0
+            }
+        }
+        (_, 0.0) => {
+            if x < 0.0 {
+                PI
+            } else {
+                0.0
+            }
+        }
+        // A pen that lies on the surface does not tell more.
+        _ if is_flat => 0.0,
+        _ => along[1].tan().atan2(along[0].tan()).rem_euclid(2.0 * PI),
+    };
+    let altitude = match (x, y) {
+        _ if is_flat => 0.0,
+        (0.0, _) => FRAC_PI_2 - along[1].abs(),
+        (_, 0.0) => FRAC_PI_2 - along[0].abs(),
+        _ => (1.0 / along[0].tan().hypot(along[1].tan())).atan(),
+    };
+    [azimuth, altitude]
+}
+
+fn tilt_of(azimuth: f64, altitude: f64) -> [f64; 2] {
+    let (sin, cos) = azimuth.sin_cos();
+    // Without the noise of numbers that stand for right angles.
+    let [cos, sin] = [cos, sin].map(|part| if part.abs() < 1e-12 { 0.0 } else { part });
+    let tilt = |part: f64| {
+        let angle = if part == 0.0 { 0.0 } else { (part / altitude.tan()).atan() };
+        // There is no negative zero.
+        angle.to_degrees().round() + 0.0
+    };
+    [tilt(cos), tilt(sin)]
+}
 
 pub const WHEEL_EVENT: Interface = event(
     "WheelEvent",

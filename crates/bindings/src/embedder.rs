@@ -14,7 +14,7 @@ use crate::service_workers::ServiceWorkers;
 pub use crate::svg::Side;
 use spook_animation::{Animations, Handle, Line, Target};
 use spook_css::font::FontFace;
-use spook_css::{ComputedStyle, CueClasses, Declaration};
+use spook_css::{ComputedStyle, CueClasses, Declaration, Longhand};
 use spook_dom::{Element, Namespace, NodeId};
 use spook_net::policies::Cause;
 pub use spook_net::policies::{Destination, Policies, ReferrerPolicy};
@@ -806,6 +806,11 @@ pub trait Embedder {
     /// without what animates it.
     fn style_with(&self, _target: Target, _more: &[Declaration]) -> Option<Rc<ComputedStyle>> {
         None
+    }
+
+    /// Whether a rule in a style sheet of the page sets a property of an element.
+    fn is_set_by_page(&self, _node: NodeId, _property: Longhand) -> bool {
+        false
     }
 
     /// The style of an element with an animation and those that it is on top of.

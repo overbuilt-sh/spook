@@ -248,6 +248,7 @@ pub enum Longhand {
     ContainIntrinsicHeight,
     WillChange,
     PointerEvents,
+    TouchAction,
     Interactivity,
     UserSelect,
     Appearance,
@@ -1245,6 +1246,7 @@ pub fn longhands(name: &str) -> Option<Vec<Longhand>> {
         "view-timeline" => MotionPart::VIEW_TIMELINE.map(Longhand::Motion).to_vec(),
         _ if let Some(part) = MotionPart::from_name(name) => vec![Longhand::Motion(part)],
         "pointer-events" => vec![Longhand::PointerEvents],
+        "touch-action" => vec![Longhand::TouchAction],
         "interactivity" => vec![Longhand::Interactivity],
         "user-select" | "-webkit-user-select" => vec![Longhand::UserSelect],
         "color-scheme" => vec![Longhand::ColorScheme],
@@ -1503,6 +1505,7 @@ pub(super) fn single(mut cursor: Cursor, property: Longhand) -> Option<Value> {
             keyword(&mut cursor, &values)?
         }
         Longhand::PointerEvents => keyword(&mut cursor, &PointerEvents::NAMES).map(Value::PointerEvents)?,
+        Longhand::TouchAction => Value::RuleKeyword(touch_action(&mut cursor)?),
         Longhand::Interactivity => Value::Flag(keyword(&mut cursor, &[("auto", false), ("inert", true)])?),
         Longhand::UserSelect => keyword(&mut cursor, &UserSelect::NAMES).map(Value::UserSelect)?,
         // Only whether controls look like the system's.
@@ -2357,6 +2360,38 @@ fn ident_words(cursor: Cursor) -> Option<Vec<String>> {
         }
     }
     Some(words)
+}
+
+/// What fingers do on something without scripts, which only pages hear of here:
+/// <https://w3c.github.io/pointerevents/#the-touch-action-css-property>
+fn touch_action(cursor: &mut Cursor) -> Option<&'static str> {
+    const PARTS: [&str; 3] = ["pan-x", "pan-y", "pinch-zoom"];
+    let words = ident_words(*cursor)?;
+    *cursor = Cursor::new(&[]);
+    if let [word] = words.as_slice()
+        && let Some(alone) = ["auto", "none", "manipulation"].into_iter().find(|known| known == word)
+    {
+        return Some(alone);
+    }
+    let mut found = 0;
+    for word in &words {
+        let part = 1 << PARTS.iter().position(|known| known == word)?;
+        if found & part != 0 {
+            return None;
+        }
+        found |= part;
+    }
+    // In canonical order, by what is in them.
+    let all = [
+        "pan-x",
+        "pan-y",
+        "pan-x pan-y",
+        "pinch-zoom",
+        "pan-x pinch-zoom",
+        "pan-y pinch-zoom",
+        "pan-x pan-y pinch-zoom",
+    ];
+    all.get(usize::checked_sub(found, 1)?).copied()
 }
 
 /// <https://drafts.csswg.org/css-text-4/#white-space-trim>

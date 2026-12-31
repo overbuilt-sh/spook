@@ -210,6 +210,11 @@ pub fn field(cx: &mut Cx, name: &'static str) -> JsResult {
     }
 }
 
+/// The events that a pointer event stands for, and those that may come next, are
+/// kept with its fields, each with one of these names.
+pub const COALESCED: &str = "coalescedEvent";
+pub const PREDICTED: &str = "predictedEvent";
+
 pub type Fields = Rc<[(&'static str, Field)]>;
 
 /// The fields of an interface and those it inherits, the oldest first.
@@ -281,6 +286,17 @@ pub fn create(
     object
 }
 
+/// A pointer event for one of the moves that another one stands for.
+pub fn coalesced(cx: &mut Cx, event: &Event) -> Value {
+    let mut part = Event::new(event.kind.borrow().clone(), event.time);
+    part.trusted.set(true);
+    part.fields = RefCell::new(event.fields.borrow().clone());
+    let id = cx.world.interface_id("PointerEvent");
+    let object = cx.world.clone().create(cx.vm, id, None, Rc::new(part), None).into();
+    add_is_trusted(cx, object);
+    object
+}
+
 /// `isTrusted` is an accessor of each event itself, which scripts cannot replace.
 fn add_is_trusted(cx: &mut Cx, object: Value) {
     let Value::Object(object) = object else { return };
@@ -312,8 +328,15 @@ pub fn construct(cx: &mut Cx) -> JsResult {
     event.composed.set(cx.member_bool(options, "composed")?);
     let fields = fields_of(cx, cx.constructed_interface());
     let mut values = Vec::with_capacity(fields.len());
+    let (mut has_tilt, mut has_angles) = (false, false);
     for (name, field) in fields.iter().copied() {
-        let value = match (cx.member(options, name)?, field) {
+        let given = cx.member(options, name)?;
+        match name {
+            "tiltX" | "tiltY" => has_tilt |= given.is_some(),
+            "altitudeAngle" | "azimuthAngle" => has_angles |= given.is_some(),
+            _ => {}
+        }
+        let value = match (given, field) {
             (None, Field::Required | Field::RequiredOneOf(_)) => {
                 return cx.type_error(&format!("The option {name} is missing"));
             }
@@ -369,6 +392,25 @@ pub fn construct(cx: &mut Cx) -> JsResult {
             }
             Ok(("scriptTargetRange", range))
         })?);
+    }
+    if cx.constructed_interface() == cx.world.interface_id("PointerEvent") {
+        if has_tilt != has_angles {
+            super::ui_events::complete_angles(&mut values, has_tilt);
+        }
+        for (list, name) in [("coalescedEvents", COALESCED), ("predictedEvents", PREDICTED)] {
+            let Some(sequence) = cx.member(options, list)? else { continue };
+            if !sequence.is_object() {
+                return cx.type_error("Expected a sequence of PointerEvent objects");
+            }
+            let world = cx.world.clone();
+            let interface = world.interface_id("PointerEvent");
+            values.extend(cx.vm.convert_sequence(sequence, |vm, event| {
+                if !world.is_a(vm, event, interface) {
+                    return vm.throw_type("Expected a PointerEvent");
+                }
+                Ok((name, event))
+            })?);
+        }
     }
     event.fields = RefCell::new(values);
     let object = cx.construct(event)?;

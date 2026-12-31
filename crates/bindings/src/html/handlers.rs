@@ -80,7 +80,7 @@ pub const GLOBAL_HANDLERS: &[Member] = &[
     Handler("onpointermove"),
     Handler("onpointerout"),
     Handler("onpointerover"),
-    Handler("onpointerrawupdate"),
+    Member::Secure(&Handler("onpointerrawupdate")),
     Handler("onpointerup"),
     Handler("onprogress"),
     Handler("onratechange"),
@@ -144,7 +144,8 @@ pub fn is_handler(kind: &str) -> bool {
 }
 
 fn is_known(kind: &str, list: &[Member]) -> bool {
-    list.iter().any(|member| matches!(member, Handler(name) if name[2..] == *kind))
+    list.iter()
+        .any(|member| matches!(member, Handler(name) | Member::Secure(Handler(name)) if name[2..] == *kind))
 }
 
 /// Handlers of the body that are those of the window.

@@ -133,6 +133,7 @@ pub struct ComputedStyle {
     pub together: TogetherLines,
     pub table: TableStyle,
     pub pointer_events: PointerEvents,
+    pub touch_action: &'static str,
     /// `None` defers inheritance on ::scroll-marker to its generated group.
     pub interactivity_inert: Option<bool>,
     /// The computed value stays `auto` even when a parent prevents selection.
@@ -528,6 +529,7 @@ impl Default for ComputedStyle {
             text_indent: TextIndent::default(),
             table: TableStyle::default(),
             pointer_events: PointerEvents::Auto,
+            touch_action: "auto",
             interactivity_inert: Some(false),
             user_select: UserSelect::Auto,
             used_user_select: UserSelect::Text,
@@ -991,6 +993,7 @@ impl ComputedStyle {
             like.gauge = other.gauge;
         }
         like.pointer_events = other.pointer_events;
+        like.touch_action = other.touch_action;
         like.user_select = other.user_select;
         like.used_user_select = other.used_user_select;
         like.in_editor = other.in_editor;
@@ -2434,6 +2437,7 @@ impl ComputedStyle {
             (Longhand::ForcedColorAdjust, Value::RuleKeyword(mode)) => self.forced_color_adjust = mode,
             (Longhand::ColorScheme | Longhand::Zoom, _) => {}
             (Longhand::PointerEvents, Value::PointerEvents(events)) => self.pointer_events = *events,
+            (Longhand::TouchAction, Value::RuleKeyword(action)) => self.touch_action = action,
             (Longhand::Interactivity, Value::Flag(inert)) => self.interactivity_inert = Some(*inert),
             (Longhand::UserSelect, Value::UserSelect(value)) => self.user_select = *value,
             (Longhand::Appearance, Value::Flag(on)) => self.appearance = *on,
@@ -3034,6 +3038,7 @@ impl ComputedStyle {
                 self.will_change_text.clone_from(&from.will_change_text);
             }
             Longhand::PointerEvents => self.pointer_events = from.pointer_events,
+            Longhand::TouchAction => self.touch_action = from.touch_action,
             Longhand::Interactivity => self.interactivity_inert = from.interactivity_inert,
             Longhand::UserSelect => self.user_select = from.user_select,
             // This was the first thing to do.

@@ -4427,6 +4427,11 @@ impl Embedder for View {
             .map(ComputedStyle::without_zoom)
     }
 
+    fn is_set_by_page(&self, node: NodeId, property: spook_css::Longhand) -> bool {
+        self.update_styles();
+        self.styles.borrow().is_set_by_page(node, property)
+    }
+
     fn style_up_to(&self, node: NodeId, animation: &Handle) -> Option<Rc<ComputedStyle>> {
         self.update_styles();
         let units = |font: &_, unit| self.fonts.unit(font, unit);
