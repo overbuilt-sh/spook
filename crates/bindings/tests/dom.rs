@@ -40,6 +40,22 @@ fn lists_of_nodes_have_them_by_index_and_nobody_can_change_that() {
 }
 
 #[test]
+fn lists_of_nodes_that_change_while_they_are_read() {
+    let mut page = page("<div id=box><i id=a></i><i id=b></i><i id=c></i></div>");
+    let script = "(() => {
+        const live = box.childNodes, still = box.querySelectorAll('i'), out = [];
+        for (let i = 0; i < live.length; i++) { out.push(live[i].id); if (i == 0) live[1].remove() }
+        for (let i = 0; i < still.length; i++) { out.push(still[i].id); still[i].remove() }
+        out.push(live.length, live[0] === undefined);
+        // What is beyond the end can come from the prototype.
+        Object.setPrototypeOf(still, { get 5() { return this === still }, length: 9 });
+        out.push(still[5], still[6] === undefined, 5 in still, [].indexOf.call(still, true), still[2].id);
+        return out.join();
+    })()";
+    assert_eq!(page.eval(script), "a,c,a,b,c,0,true,true,true,true,5,c");
+}
+
+#[test]
 fn interactive_label_descendants_do_not_click_the_first_control() {
     let mut page = page("<label id=wrap><button id=first>First</button></label>");
     let log = page.run(

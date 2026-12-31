@@ -3,7 +3,7 @@
 use super::sites::SharedSites;
 use super::*;
 use crate::compiler::{Cache, Op, RESUME_NEXT, RESUME_THROW, Site, Switch};
-use crate::heap::{ArrayIterator, Elements, IterationKind, PropertyKey, Slots};
+use crate::heap::{ArrayIterator, Elements, Host, IterationKind, PropertyKey, Slots};
 use crate::numeric::to_int32;
 use crate::syntax::ast::{BinaryOp, MethodKind};
 use crate::value::unpack;
@@ -1085,13 +1085,17 @@ impl Vm {
             (Kind::Array { .. } | Kind::Ordinary, Elements::Dense(values, _)) => {
                 values.get(index as usize).copied().filter(|v| !v.is_empty())
             }
-            (Kind::Host(host), Elements::Dense(values, _))
-                if host.class.as_ref().is_some_and(|class| class.holds_elements()) =>
-            {
-                values.get(index as usize).copied()
-            }
+            (Kind::Host(host), elements) => Self::host_element(host, elements, index),
             _ => None,
         }
+    }
+
+    /// Not a part of the above, which is copied to wherever elements are read.
+    #[inline(never)]
+    fn host_element(host: &Host, elements: &Elements, index: u32) -> Option<Packed> {
+        let Elements::Dense(values, _) = elements else { return None };
+        let value = values.get(index as usize)?;
+        host.class.as_ref().is_some_and(|class| class.holds_elements()).then_some(*value)
     }
 
     pub(super) fn get_index(&mut self, object: Value, key: Value) -> JsResult {
