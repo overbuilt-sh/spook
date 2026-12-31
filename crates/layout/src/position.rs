@@ -12,7 +12,8 @@ use crate::anchors::Frame;
 use crate::block::{Intrinsic, Layout, Settling, Sizing, Space, content_size, inset, is_by_content};
 use crate::boxes::BoxNode;
 use crate::breaks::{MovedRow, moved_edge};
-use crate::fragment::OutOfFlow;
+use crate::counts::{Work, count};
+use crate::fragment::{Holder, OutOfFlow};
 use crate::grid::{GridLines, keep_basis};
 use crate::replaced::Proportion;
 use crate::turn::turn;
@@ -90,6 +91,8 @@ pub struct Containing<'a> {
     writing: WritingMode,
     /// Whether all this is known yet.
     is_known: bool,
+    /// How many others are around it, itself included. 0 if no box makes it.
+    depth: u32,
     /// Whether breaks can still move its parts away from each other.
     is_split: bool,
     /// Set if it is a grid with lines that boxes deeper inside can ask for.
@@ -144,6 +147,8 @@ pub struct Surroundings<'a> {
     writing: WritingMode,
     /// The whole page, if it is known where that is.
     page: Option<Rect>,
+    /// How many containing blocks there are around this.
+    depth: u32,
 }
 
 impl<'a> Surroundings<'a> {
@@ -158,10 +163,11 @@ impl<'a> Surroundings<'a> {
             scrolls: [false; 2],
             writing,
             is_known: true,
+            depth: 0,
             is_split: false,
             grid: None,
         };
-        Self { absolute: block, fixed: block, window: block, writing, page: Some(window) }
+        Self { absolute: block, fixed: block, window: block, writing, page: Some(window), depth: 0 }
     }
 
     /// For the root, which goes into the window.
@@ -216,6 +222,7 @@ impl<'a> Surroundings<'a> {
         let scrolls = [style.overflow_x.scrolls(), style.overflow_y.scrolls()];
         let flow = Flow { writing: style.writing, rtl: style.rtl };
         let node = fragment.node;
+        self.depth += 1;
         self.absolute = Containing {
             node,
             area,
@@ -225,6 +232,7 @@ impl<'a> Surroundings<'a> {
             scrolls,
             writing,
             is_known: true,
+            depth: self.depth,
             is_split: false,
             grid: None,
         };
@@ -256,6 +264,7 @@ impl<'a> Surroundings<'a> {
             window: turned(self.window),
             writing,
             page,
+            depth: self.depth,
         }
     }
 }
@@ -434,6 +443,10 @@ impl Layout<'_> {
                 true => around.fixed,
                 false => around.absolute,
             };
+            let is_placed = node.style.anchor.as_ref().is_some_and(|anchor| anchor.is_placed());
+            // Anchors can be anywhere.
+            let depth = if is_placed { 0 } else { containing.depth };
+            self.reached.set(self.reached.get().min(depth));
             if !containing.is_known {
                 let style = &node.style;
                 let insets = [&style.inset.top, &style.inset.bottom];
@@ -486,7 +499,6 @@ impl Layout<'_> {
                 containing.area = grid.area(&node.style.grid, containing.area, around.writing);
             }
             let is_in_area = containing.grid.is_some() || area.is_some() && !is_on_top;
-            let is_placed = node.style.anchor.as_ref().is_some_and(|anchor| anchor.is_placed());
             let mut laid = match around.frame() {
                 Some(frame) if is_placed => {
                     let Some(laid) = self.anchored(node, (&containing, frame), place, align) else { return };
@@ -504,12 +516,14 @@ impl Layout<'_> {
             }
             *fragment = laid;
             self.placed.set(self.placed.get() + 1);
+            count(Work::Place);
         }
         // Nothing around what is on top holds the fixed boxes in it.
         if fragment.is_box() && fragment.style.is_on_top {
             around.fixed = around.window;
         }
         let rect = fragment.rect.translate(x, y);
+        let (is_free, writing) = (split.is_empty(), around.writing);
         let mut is_part = false;
         let mut whole = None;
         let mut can_spread = false;
@@ -541,6 +555,7 @@ impl Layout<'_> {
                 around.fixed.is_split = can_spread;
             }
         }
+        let area = around.absolute.area;
         let mut corner = [rect.x, rect.y];
         if fragment.style.writing != around.writing && !fragment.children.is_empty() {
             around = around.turned(rect, fragment.style.writing);
@@ -549,6 +564,35 @@ impl Layout<'_> {
         }
         if fragment.children.summary().is_open {
             let contains = fragment.is_box() && fragment.style.contains_absolute();
+            // Most layouts share nearly all with the one before. Placeholders of which
+            // nothing outside of here knows are replaced by the same boxes then.
+            let can_stay = contains
+                && is_free
+                && fragment.cut.is_none()
+                && fragment.breaking.is_none()
+                && !self.anchors.is_known()
+                && !self.cutting.get()
+                && self.settling.get() == Settling::All;
+            let holder = can_stay.then(|| Holder {
+                style: fragment.style.clone(),
+                rect,
+                area,
+                ends: fragment.ends,
+                writing,
+                window: self.window,
+                room: self.room.get(),
+                retries: self.retries.get(),
+            });
+            if let Some((settled, count)) =
+                holder.as_ref().and_then(|holder| fragment.children.settled(holder))
+            {
+                fragment.children = settled;
+                self.placed.set(self.placed.get() + count);
+                return;
+            }
+            let before = holder.map(|holder| (holder, fragment.children.clone()));
+            let (reached, placed) = (self.reached.replace(u32::MAX), self.placed.get());
+            let depth = around.depth;
             let lines = fragment.children.grid_lines().filter(|_| contains);
             let own = lines.as_ref().map(|(lines, [x, y])| {
                 let Rect { x: left, y: top, width, height } = around.absolute.area;
@@ -582,6 +626,14 @@ impl Layout<'_> {
                     self.settle_in(child, corner, around, split);
                 }
             });
+            if !contains || self.reached.get() < depth {
+                self.reached.set(self.reached.get().min(reached));
+                return;
+            }
+            self.reached.set(reached);
+            if let Some((holder, before)) = before {
+                before.keep_settled(holder, fragment.children.clone(), self.placed.get() - placed);
+            }
         }
     }
 

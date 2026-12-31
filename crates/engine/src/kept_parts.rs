@@ -669,7 +669,8 @@ pub mod tests {
         let html = format!(
             "<!doctype html><style>li, b {{ position: relative }} b {{ overflow: hidden }}
                 svg {{ position: relative; z-index: 1 }} li:nth-child(3n) svg {{ transform: rotate(90deg) }}
-                path {{ fill: currentColor }}</style>
+                path {{ fill: currentColor }}
+                a::before {{ content: ''; position: absolute; inset: 1px; background: #eee }}</style>
             <p id=field>first</p><ul id=rows style='isolation: isolate'>{}</ul>",
             row.repeat(30)
         );

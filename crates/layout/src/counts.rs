@@ -30,6 +30,8 @@ pub enum Work {
     Turn,
     /// Shaping text of several elements as a whole.
     Join,
+    /// Finding the place of an absolutely positioned box.
+    Place,
 }
 
 #[cfg(not(test))]
@@ -38,7 +40,7 @@ pub fn count(_: Work) {}
 
 #[cfg(test)]
 thread_local! {
-    static COUNTS: [std::cell::Cell<usize>; 11] = Default::default();
+    static COUNTS: [std::cell::Cell<usize>; 12] = Default::default();
 }
 
 #[cfg(test)]
@@ -50,8 +52,9 @@ pub fn count(work: Work) {
 mod tests {
     use super::fonts::FixedFont;
     use super::{COUNTS, Work};
-    use crate::{Input, Sources, layout};
+    use crate::{Boxes, Input, Pending, Sources, layout, layout_again};
     use spook_css::{StyleEngine, Viewport, parse_stylesheet};
+    use spook_dom::{Document, NodeData, NodeId};
     use spook_text::{Contact, FontMetrics, FontRequest, ShapedText, TextShaper};
     use std::sync::Arc;
 
@@ -278,5 +281,68 @@ mod tests {
         // There would be millions.
         let many = pieces("1e9px");
         assert!(many <= few * 1000, "{many} instead of {few}");
+    }
+
+    /// Positioned boxes are only looked at again if their containing block changed.
+    #[test]
+    fn positioned_boxes_keep_their_places() {
+        // The last ones ask for boxes around all of the rows.
+        let row = "<p><i>a</i><b><i>b</i></b></p>";
+        let html = format!("<!doctype html><h1>a</h1><div>{}</div><u>c</u>", row.repeat(10));
+        let css = "h1,p,div{margin:0} h1{font-size:20px} p,b{position:relative} b{display:block}
+            i{position:absolute;right:0;top:50%} u{position:fixed;bottom:0}";
+        let mut document = spook_html::parse(&html);
+        let viewport = Viewport::screen(200.0, 100.0);
+        let root = document.root();
+        let all = |document: &Document, name: &str| {
+            let is_it = |node: &NodeId| document.element(*node).is_some_and(|e| e.name == name);
+            document.descendants(root).filter(is_it).collect::<Vec<_>>()
+        };
+        let (title, rows) = (all(&document, "h1")[0], all(&document, "p"));
+        let styles = StyleEngine::new([parse_stylesheet(css).into()]).style(
+            &document,
+            (root, None),
+            viewport,
+            &|font, unit| FixedFont.unit(font, unit),
+        );
+        let mut boxes = Boxes::default();
+        let mut lay_out = |document: &Document, pending: &Pending| {
+            let input = Input {
+                document,
+                root,
+                styles: &styles,
+                counter_styles: &Default::default(),
+                viewport,
+                sources: Sources {
+                    shaper: &FixedFont,
+                    pictures: &|_| None,
+                    foreign: &|_, _| None,
+                    draw: &|_| None,
+                },
+                scrolls: None,
+            };
+            COUNTS.with(|counts| counts.iter().for_each(|count| count.set(0)));
+            let tree = layout_again(&input, &mut boxes, pending);
+            let count = COUNTS.with(|counts| counts[Work::Place as usize].get());
+            assert_eq!(tree.difference(&layout(&input)), None);
+            count
+        };
+        let first = Pending { all: true, ..Pending::default() };
+        assert_eq!(lay_out(&document, &first), 21);
+        let mut change = |document: &mut Document, node: NodeId, text: &str| {
+            let child = document.children(node).next().unwrap();
+            let Some(NodeData::Text(own)) = document.data_mut(child) else { panic!("no text") };
+            *own = text.into();
+            let nodes = [node].into_iter().collect();
+            lay_out(document, &Pending { nodes, moves: true, ..Pending::default() })
+        };
+        // Only the one that is fixed to the window.
+        assert_eq!(change(&mut document, title, "b"), 1);
+        assert_eq!(change(&mut document, title, "c"), 1);
+        // A row with another box gets places for its own again, but `b` does not.
+        let inside = document.children(rows[3]).next().unwrap();
+        assert_eq!(change(&mut document, inside, "d"), 2);
+        // All rows are somewhere else once the title has more lines.
+        assert_eq!(change(&mut document, title, &"long ".repeat(9)), 21);
     }
 }

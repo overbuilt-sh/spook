@@ -329,6 +329,9 @@ pub struct Layout<'a> {
     pub fills: Cell<u32>,
     /// How many absolutely positioned boxes have found their place.
     pub placed: Cell<usize>,
+    /// The outermost containing block that any of these asked for lately, by how
+    /// many are around it.
+    pub reached: Cell<u32>,
     pub root_font_size: f32,
     pub foreign: Foreign<'a>,
     pub draw: Drawing<'a>,
