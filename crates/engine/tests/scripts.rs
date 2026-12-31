@@ -932,6 +932,12 @@ fn imports_that_scripts_insert_load_while_the_page_stays() {
         ("empty.sheet.insertRule('@import \"deep/outer.css\"')", "1,2,0,0", "1,2,0,4"),
         // The address is relative to the sheet that has the rule.
         ("empty.sheet.cssRules[0].styleSheet.insertRule('@import \"slow.css\"')", "1,2,0,4", "1,2,3,4"),
+        // This one lacks its end, but those behind it still count.
+        (
+            "s = empty.sheet.cssRules[0].styleSheet; s.insertRule('p { color: red', s.cssRules.length - 1)",
+            "1,2,3,4",
+            "1,2,3,4",
+        ),
         ("sheet.media.mediaText = 'print'", "16,0,3,4", "16,0,3,4"),
         ("sheet.media.mediaText = ''", "1,2,3,4", "1,2,3,4"),
     ] {

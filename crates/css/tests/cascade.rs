@@ -1482,6 +1482,20 @@ fn layers_come_in_the_order_they_are_named() {
 }
 
 #[test]
+fn only_rules_that_end_by_themselves_keep_their_text() {
+    use spook_css::{rule_text, rule_texts};
+    let source = |css: &str| rule_text(css).unwrap().source;
+    for css in ["@import 'a.css';", "p { margin: calc(1px) }", "@media print { p { color: red } }"] {
+        assert_eq!(source(css), css);
+        assert_eq!(rule_texts(css)[0].source, css);
+    }
+    for css in ["@import 'a.css'", "@layer a", "p { color: red", "@media print { p { color: red }"] {
+        assert_eq!(source(css), "", "{css}");
+        assert_eq!(rule_texts(css)[0].source, "", "{css}");
+    }
+}
+
+#[test]
 fn imports_come_first() {
     let found =
         imports("@charset 'a'; @import 'a.css' layer(b) print; @import url(c.css); p{} @import 'd.css';");
