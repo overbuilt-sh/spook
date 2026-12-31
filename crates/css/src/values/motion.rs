@@ -376,7 +376,7 @@ impl MotionStyle {
 }
 
 /// A time in milliseconds.
-fn time(cursor: &mut Cursor) -> Option<f64> {
+pub(crate) fn time(cursor: &mut Cursor) -> Option<f64> {
     let scale = |unit: &str| match unit {
         "s" => Some(1000.0),
         "ms" => Some(1.0),

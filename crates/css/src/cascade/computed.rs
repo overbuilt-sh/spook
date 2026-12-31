@@ -1894,10 +1894,11 @@ impl ComputedStyle {
     }
 
     /// The pixels of a length in the rules for a page or a container, whose
-    /// style this is.
+    /// style this is. `root` is `None` for the root element itself.
     pub(super) fn own_length(
         &self,
         length: &Length,
+        root: Option<&Self>,
         root_font_size: f32,
         viewport: Viewport,
         units: FontUnits,
@@ -1910,7 +1911,7 @@ impl ComputedStyle {
             units,
             root_font_size,
             zoom: self.scale,
-            root: None,
+            root,
             viewport,
             is_vertical: self.writing.is_vertical(),
             containers,

@@ -1762,6 +1762,9 @@ impl Styles {
         if !names.is_empty() && self.map.get(&id).is_some_and(|style| style.asks_attributes) {
             events.tasks.push((id, Task::Style));
         }
+        if !names.is_empty() && self.containers.shows_attributes(id) {
+            events.whole.push(id);
+        }
         let shown_class = |element: &Element| element.shown_attr("class").map(str::to_owned);
         if !names.contains(&"class") && shown_class(old) != shown_class(new) {
             names.push("class");

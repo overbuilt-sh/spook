@@ -7,7 +7,7 @@ use crate::cascade::{has_counts, with_counts};
 use crate::values::container::is_container_name;
 use crate::values::position_try::Try;
 use crate::values::registered::is_custom_name;
-use crate::values::{Length, number};
+use crate::values::{Length, calc, image, motion, number};
 use std::cmp::Ordering;
 use std::rc::Rc;
 
@@ -38,21 +38,63 @@ pub trait OwnStyle {
 }
 
 /// Keep the dimension so that a length never compares equal to a number.
+#[derive(Clone, Copy)]
 pub enum Numeric {
+    /// A plain `0`, which is a length as well.
+    Zero,
     Number(f32),
     Pixels(f32),
+    Share(f32),
+    Radians(f32),
+    Milliseconds(f64),
+    /// Dots for each pixel.
+    Density(f32),
 }
 
 impl Numeric {
     pub fn read(tokens: &[Token], pixels: impl FnOnce(&Length) -> f32) -> Option<Self> {
         let mut value = Cursor::new(tokens);
         value.trim();
+        if matches!(value.tokens(), [Token::Number(n)] if *n == 0.0) {
+            return Some(Self::Zero);
+        }
         let mut ahead = value;
         if let Some(n) = number(&mut ahead) {
             return ahead.is_empty().then_some(Self::Number(n));
         }
+        let readers: [fn(&mut Cursor) -> Option<Self>; 4] = [
+            |value| image::angle(value).map(Self::Radians),
+            |value| motion::time(value).map(Self::Milliseconds),
+            |value| calc::parse_resolution(value).map(Self::Density),
+            |value| calc::share(value).map(Self::Share),
+        ];
+        for read in readers {
+            let mut ahead = value;
+            if let Some(found) = read(&mut ahead).filter(|_| ahead.is_empty()) {
+                return Some(found);
+            }
+        }
         let length = Length::without_percentages(&mut value)?;
         (value.is_empty() && !length.has_anchor()).then(|| Self::Pixels(pixels(&length)))
+    }
+
+    /// `None` if these are not the same kind of thing.
+    fn compare(self, other: Self) -> Option<Ordering> {
+        use Numeric::{Density, Milliseconds, Number, Pixels, Radians, Share, Zero};
+        // Different units of the same value do not come to quite the same.
+        let close = |a: f64, b: f64| {
+            let is_same = (a - b).abs() <= 1e-6 * a.abs().max(b.abs());
+            if is_same { Some(Ordering::Equal) } else { a.partial_cmp(&b) }
+        };
+        match (self, other) {
+            (Zero, Zero) => Some(Ordering::Equal),
+            (Zero, Number(b) | Pixels(b)) => 0.0_f32.partial_cmp(&b),
+            (Number(a) | Pixels(a), Zero) => a.partial_cmp(&0.0),
+            (Number(a), Number(b)) | (Pixels(a), Pixels(b)) | (Share(a), Share(b)) => a.partial_cmp(&b),
+            (Radians(a), Radians(b)) | (Density(a), Density(b)) => close(a.into(), b.into()),
+            (Milliseconds(a), Milliseconds(b)) => close(a, b),
+            _ => None,
+        }
     }
 }
 
@@ -180,19 +222,14 @@ impl Feature {
         match self {
             Self::Style { property, value } => Some(own.is_set(property, value.as_deref())),
             Self::StyleRange(first, rest) => {
-                use Numeric::{Number, Pixels};
-                let mut left = own.numeric(first)?;
-                let mut matches = true;
-                for (comparison, tokens) in rest {
-                    let right = own.numeric(tokens)?;
-                    let order = match (&left, &right) {
-                        (Number(a), Number(b)) | (Pixels(a), Pixels(b)) => a.partial_cmp(b),
-                        _ => return None,
-                    };
-                    matches &= comparison.accepts(order);
+                // What cannot be compared does not match, but that is an answer.
+                let mut left = own.numeric(first);
+                Some(rest.iter().all(|(comparison, tokens)| {
+                    let right = own.numeric(tokens);
+                    let order = left.zip(right).and_then(|(left, right)| left.compare(right));
                     left = right;
-                }
-                Some(matches)
+                    comparison.accepts(order)
+                }))
             }
             Self::Styles(condition) => condition.decide(&|feature| feature.decide(own)),
             _ => None,
@@ -354,7 +391,13 @@ fn style_feature(function: Option<&str>, mut cursor: Cursor) -> Option<Feature> 
         false if cursor.eat(&Token::Colon) => {
             cursor.trim();
             // Importance does not matter here.
-            let mut value = cursor.take_until(|token| *token == Token::Delim('!'));
+            let mut value = cursor.take_until(|token| matches!(token, Token::Delim('!') | Token::Semicolon));
+            let has_mark = cursor.eat(&Token::Delim('!'));
+            cursor.trim();
+            let is_important = has_mark && eat_word(&mut cursor, "important");
+            if !cursor.is_empty() || has_mark && !is_important {
+                return None;
+            }
             value.trim();
             Some(value.tokens().into())
         }
@@ -369,8 +412,8 @@ fn style_range(mut cursor: Cursor) -> Option<Feature> {
         value.trim();
         let tokens = value.tokens();
         match value.next()? {
-            Token::Ident(name) if is_custom_name(name) => {}
-            Token::Number(_) | Token::Dimension(..) => {}
+            // Other words than names of properties are valid, but no numbers.
+            Token::Ident(_) | Token::Number(_) | Token::Percentage(_) | Token::Dimension(..) => {}
             Token::Function(_) => _ = value.block(&Token::CloseParen),
             _ => return None,
         }
@@ -609,6 +652,38 @@ mod tests {
         assert!(is("style(--a: 1)") && is("style(--a)") && is("not style(--a: 2)") && is("style(--a:1 )"));
         assert!(is("style((--a: 2) or (--a: 1))") && is("style(not (--b))"));
         assert!(!is("style(--b)") && !is("style(color: red)") && !is("style(--a) and (width > 0px)"));
+        assert!(is("style(--a: 1 ! important)"));
+        for query in ["style(--a: 1;)", "style(--a: 1 !)", "style(--a: 1 !other)", "style(1px < 2px !)"] {
+            assert!(!is(query) && !is(&format!("not {query}")), "{query}");
+        }
+    }
+
+    #[test]
+    fn ranges_of_styles() {
+        let is = |query: &str| asks(query, [false; 2], false);
+        for query in [
+            "style(0 = 0px)",
+            "style(0 < 3px)",
+            "style(3px > 0)",
+            "style(3turn > 3deg)",
+            "style(1turn = 360deg)",
+            "style(3% >= 3%)",
+            "style(1s = 1000ms)",
+            "style(1dppx = 96dpi)",
+            "style(1px < 1em <= 10px)",
+        ] {
+            assert!(is(query), "{query}");
+        }
+        for query in [
+            "style(0 = 0deg)",
+            "style(3px > 3)",
+            "style(1px >= 1%)",
+            "style(3em > 3deg)",
+            "style(1px < initial)",
+            "style(--b >= --b)",
+        ] {
+            assert!(!is(query) && is(&format!("not {query}")), "{query}");
+        }
     }
 
     #[test]
