@@ -877,11 +877,16 @@ fn load_stylesheet(mut request: Request, loading: &Loading, around: &[Url]) -> O
 /// Puts the style sheets that `style` imports before it.
 fn with_imports(style: StyleText, loading: &Loading, around: &[Url]) -> Vec<StyleText> {
     let imports = if around.len() < MAX_IMPORT_DEPTH { imports(&style.css) } else { Vec::new() };
-    let mut sheets: Vec<StyleText> = thread::scope(|scope| {
+    let budget = loading.budget.load(Relaxed).max(0) as usize;
+    let mut sheets = Vec::new();
+    thread::scope(|scope| {
         let tasks: Vec<_> = imports
             .iter()
-            .take(loading.budget.load(Relaxed).max(0) as usize)
-            .filter_map(|import| {
+            .enumerate()
+            .map(|(index, import)| {
+                if index >= budget {
+                    return None;
+                }
                 // An empty address would be that of the style sheet itself.
                 let address = Some(&import.url).filter(|address| !address.is_empty())?;
                 let Some(target) = resolve(style.base.as_ref(), address) else { return loading.fail() };
@@ -897,13 +902,22 @@ fn with_imports(style: StyleText, loading: &Loading, around: &[Url]) -> Vec<Styl
                 let blocks_for = loading.blocks_for.filter(fits);
                 request.blocks_rendering = blocks_for.is_some();
                 let loading = Loading { blocks_for, ..loading.clone() };
-                let task = move || {
-                    wrap(load_stylesheet(request, &loading, around).unwrap_or_default(), &import.wrappers)
-                };
+                let task = move || load_stylesheet(request, &loading, around);
                 thread::Builder::new().spawn_scoped(scope, task).ok()
             })
             .collect();
-        tasks.into_iter().flat_map(|task| task.join().unwrap_or_default()).collect()
+        let of_layers =
+            |css: &str| StyleText { css: css.to_owned(), base: None, referrer: None, is_readable: true };
+        for (import, task) in imports.iter().zip(tasks) {
+            if !import.before.is_empty() {
+                sheets.push(of_layers(&import.before));
+            }
+            let loaded = task.and_then(|task| task.join().ok()?);
+            // Its layer is there even if nothing is in it.
+            let has_layer = || import.wrappers.iter().any(|rule| rule.starts_with("layer"));
+            let texts = loaded.or_else(|| has_layer().then(|| vec![of_layers("")]));
+            sheets.extend(wrap(texts.unwrap_or_default(), &import.wrappers));
+        }
     });
     sheets.push(style);
     sheets

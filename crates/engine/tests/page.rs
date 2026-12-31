@@ -887,6 +887,44 @@ fn style_sheets_import_others() {
     assert_eq!(pixel(&mut page, 5, 20), [0, 0, 255, 255]);
 }
 
+#[test]
+fn layers_that_are_named_before_imports_keep_their_order() {
+    const NESTED: &str = "@layer b, a; @import url(green.css) layer(a); @import url(red.css) layer(b);";
+    let url = serve(&[
+        ("/red.css", CSS, "p{color:red}"),
+        ("/green.css", CSS, "p{color:green}"),
+        ("/nested.css", CSS, NESTED),
+        ("/0", HTML, "<link rel=stylesheet href=nested.css><p>a"),
+        ("/1", HTML, "<style>@layer b; @import url(green.css) layer(a); @layer b{p{color:red}}</style><p>a"),
+        (
+            "/2",
+            HTML,
+            "<style>@layer c.b, c.a; @import url(green.css) layer(c.a); @import url(red.css) layer(c.b);</style><p>a",
+        ),
+        ("/3", HTML, "<style>@import url(nested.css) layer(x);</style><p>a"),
+        ("/4", HTML, "<style>@import url(nested.css); @layer b{p{color:red}}</style><p>a"),
+        // A layer is there even if its sheet is not.
+        (
+            "/5",
+            HTML,
+            "<style>@import url(none.css) layer(b); @import url(green.css) layer(a); @layer b{p{color:red}}</style><p>a",
+        ),
+        // Those that are named later change nothing.
+        (
+            "/6",
+            HTML,
+            "<style>@import url(red.css) layer(a); @import url(green.css) layer(b); @layer b, a;</style><p>a",
+        ),
+    ]);
+    for path in ["0", "1", "2", "3", "4", "5", "6"] {
+        let mut page = Page::new(200.0, 100.0);
+        page.navigate(url.join(path).unwrap());
+        page.wait();
+        let color = page.evaluate("getComputedStyle(document.querySelector('p')).color");
+        assert_eq!(color.as_deref(), Ok("rgb(0, 128, 0)"), "{path}");
+    }
+}
+
 /// Draws a 100px box with a style at 20, 20.
 fn styled(css: &str) -> Page {
     let mut page = Page::new(200.0, 100.0);

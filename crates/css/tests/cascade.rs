@@ -1478,6 +1478,10 @@ fn imports_come_first() {
     let urls: Vec<_> = found.iter().map(|import| import.url.as_str()).collect();
     assert_eq!(urls, ["a.css", "c.css"]);
     assert_eq!(found[0].wrappers, ["layer b", "media print"]);
+    let found =
+        imports("@layer a, b.c; @import 'x.css'; @import 'y.css'; @layer d; @layer e; @import 'z.css';");
+    let before: Vec<&str> = found.iter().map(|import| import.before.as_str()).collect();
+    assert_eq!(before, ["@layer a, b.c;", "", "@layer d;@layer e;"]);
 }
 
 #[test]

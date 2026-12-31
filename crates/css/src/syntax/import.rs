@@ -2,11 +2,14 @@
 
 use super::{Cursor, Token, tokenize};
 use std::fmt::Write;
+use std::mem::take;
 
 /// A style sheet that another one asks for.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Import {
     pub url: String,
+    /// The `@layer` statements between it and the one before.
+    pub before: String,
     /// At-rules to put the style sheet in, innermost first.
     pub wrappers: Vec<String>,
 }
@@ -19,6 +22,7 @@ pub fn imports(css: &str) -> Vec<Import> {
         return found;
     }
     let tokens = tokenize(css);
+    let mut before = String::new();
     let mut cursor = Cursor::new(&tokens);
     loop {
         while matches!(cursor.peek(), Some(Token::Whitespace | Token::HtmlComment)) {
@@ -31,8 +35,11 @@ pub fn imports(css: &str) -> Vec<Import> {
         }
         prelude.trim();
         match name.to_ascii_lowercase().as_str() {
-            "import" => found.extend(import(prelude)),
-            "charset" | "layer" => {}
+            "import" => {
+                found.extend(import(prelude).map(|found| Import { before: take(&mut before), ..found }))
+            }
+            "layer" => _ = write!(before, "@layer {};", write(prelude)),
+            "charset" => {}
             _ => return found,
         }
     }
@@ -81,7 +88,7 @@ fn import(mut cursor: Cursor) -> Option<Import> {
     if !cursor.is_empty() {
         wrappers.push(format!("media {}", write(cursor)));
     }
-    Some(Import { url, wrappers })
+    Some(Import { url, before: String::new(), wrappers })
 }
 
 /// Turns tokens back into text.
