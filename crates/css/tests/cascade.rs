@@ -271,11 +271,15 @@ fn only_shapes_with_an_inside_say_how_to_fill_it() {
 }
 
 #[test]
-fn scroll_markers_have_their_side_in_front_of_their_mode() {
+fn scroll_markers_have_a_side_and_a_mode_in_any_order() {
     for text in ["none", "before", "after links", "before tabs"] {
         assert_eq!(value_text("scroll-marker-group", text).as_deref(), Some(text));
     }
-    for wrong in ["links after", "tabs before", "after before", "after links tabs", "after, tabs"] {
+    // <https://drafts.csswg.org/css-overflow-5/#scroll-marker-group-property>
+    for (text, right) in [("links after", "after links"), ("tabs before", "before tabs"), ("tabs", "tabs")] {
+        assert_eq!(value_text("scroll-marker-group", text).as_deref(), Some(right));
+    }
+    for wrong in ["after before", "after links tabs", "links after tabs", "after, tabs"] {
         assert_eq!(value_text("scroll-marker-group", wrong), None, "{wrong}");
     }
 }
