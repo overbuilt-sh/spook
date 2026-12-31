@@ -168,7 +168,7 @@ fn uploads_wait_for_the_whole_stream() {
         fetch('data.json', { method: 'POST', body, duplex: 'half' })",
     );
     let bodies: Vec<_> = page.host.resources.1.lock().unwrap().iter().map(|r| r.body.clone()).collect();
-    assert_eq!(bodies.last().unwrap().as_deref(), Some(&b"ABC"[..]));
+    assert_eq!(bodies.last().unwrap().as_ref().unwrap().read().unwrap(), b"ABC");
 }
 
 #[test]

@@ -1,7 +1,7 @@
 //! Files that the user gives to pages.
 
 use spook_engine::{ChosenFile, FILE_KINDS, Modifiers};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 /// Files that the user drops on a page, and where.
 #[derive(Clone, Debug, PartialEq)]
