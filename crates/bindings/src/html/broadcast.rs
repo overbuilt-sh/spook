@@ -10,6 +10,7 @@ use crate::world::World;
 use spook_js::{JsResult, ObjectId, Value};
 use std::cell::Cell;
 use std::collections::HashMap;
+use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 
 type Name = (Owner, String);
@@ -36,6 +37,7 @@ impl Air {
 struct Channel {
     name: Name,
     id: u64,
+    realm: u32,
     is_closed: Cell<bool>,
 }
 
@@ -74,8 +76,25 @@ impl World {
     }
 }
 
+impl Channel {
+    /// Whether it is of a worker that goes on or of a page that is there:
+    /// <https://html.spec.whatwg.org/multipage/web-messaging.html#eligible-for-messaging>
+    fn may_talk(&self, world: &World) -> bool {
+        if world.is_worker() {
+            return !world.is_closing();
+        }
+        world.window_in(self.realm).is_some_and(|window| {
+            let is_current = window.navigable.window().is_some_and(|now| Rc::ptr_eq(&now, &window));
+            is_current && !window.navigable.is_gone()
+        })
+    }
+}
+
 fn post(cx: &mut Cx) -> JsResult {
     let channel = cx.state::<Channel>()?;
+    if !channel.may_talk(&cx.world) {
+        return Ok(Value::Undefined);
+    }
     if channel.is_closed.get() {
         return cx.throw("InvalidStateError", "The channel is closed");
     }
@@ -100,7 +119,9 @@ pub const BROADCAST_CHANNEL: Interface = interface("BroadcastChannel")
         let window = cx.window();
         let name = (window.owner(), cx.string(0)?);
         let id = cx.world.next_id();
-        let object = cx.construct(Channel { name: name.clone(), id, is_closed: Cell::new(false) })?;
+        let state =
+            Channel { name: name.clone(), id, realm: cx.vm.current_realm(), is_closed: Cell::new(false) };
+        let object = cx.construct(state)?;
         if let Value::Object(object) = object {
             let listening = Listening { name: name.clone(), object, realm: window.realm };
             cx.world.channels.borrow_mut().insert(id, listening);

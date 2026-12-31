@@ -232,6 +232,22 @@ fn broadcasts_reach_all_threads() {
 }
 
 #[test]
+fn nobody_hears_broadcasts_of_those_who_are_gone() {
+    let source = "const channel = new BroadcastChannel('c'), f = document.createElement('iframe');
+        channel.onmessage = e => console.log(e.data);
+        document.body.append(f);
+        const Inner = f.contentWindow.BroadcastChannel, before = new Inner('c');
+        before.postMessage('there');
+        f.remove();
+        const after = new Inner('c');
+        before.postMessage('removed'); after.postMessage('removed');
+        inside(() => { const c = new BroadcastChannel('c'); c.postMessage('works'); close();
+            c.postMessage('closing'); new BroadcastChannel('c').postMessage('closing'); postMessage(0) })
+            .onmessage = () => setTimeout(() => console.log('end'), 50)";
+    assert_eq!(run(source), "there\nworks\nend");
+}
+
+#[test]
 fn workers_survive_collection() {
     STRESS.set(7);
     let source = "const w = inside(() => { onmessage = e => { const c = new MessageChannel();
