@@ -814,6 +814,31 @@ fn columns() {
 }
 
 #[test]
+fn boxes_across_all_columns_go_below_what_is_before_them() {
+    let place = |body: &str| {
+        let css = "#m{columns:2;column-gap:0;width:200px} s{display:block;column-span:all;height:10px}";
+        boxes(css, &format!("<div id=m>{body}</div>"), "t")
+    };
+    // Only the margins of two in a row collapse.
+    let two = "<s style=margin-bottom:20px></s><s id=t style=margin-top:30px></s>";
+    assert_eq!(place(two), [[0.0, 40.0, 200.0, 10.0]]);
+    // The first one takes nothing from the height of the box around it.
+    let two =
+        "<div style=height:80px><s style=margin-bottom:20px></s></div><s id=t style=margin-top:20px></s>";
+    assert_eq!(place(two), [[0.0, 90.0, 200.0, 10.0]]);
+    assert_eq!(place("<p style=float:left;width:50px;height:180px></p><div><s id=t></s></div>")[0][1], 90.0);
+    // Content that is too tall for its box counts too, and the next box is below.
+    let after = "<div style=height:0><p style=height:60px></p><s></s></div><p id=t style=height:40px></p>";
+    assert_eq!(place(after), [[0.0, 40.0, 100.0, 20.0], [100.0, 40.0, 100.0, 20.0]]);
+    // What is after it starts in the columns below even if it is higher up.
+    let after = "<p style=height:60px></p><s></s><p id=t style=margin-top:-40px;height:100px></p>";
+    assert_eq!(place(after), [[0.0, 0.0, 100.0, 70.0], [100.0, 40.0, 100.0, 30.0]]);
+    // What contains fixed boxes keeps it in the columns.
+    let inside = "<div style=transform:scale(1)><s id=t style=height:80px></s></div>";
+    assert_eq!(place(inside), [[0.0, 0.0, 100.0, 40.0], [100.0, 0.0, 100.0, 40.0]]);
+}
+
+#[test]
 fn rows_in_columns_know_what_was_taken_out() {
     let css = "#a{columns:2} #b{display:flex;break-inside:avoid} p{position:absolute;top:0}";
     for display in ["flex", "grid"] {
@@ -3151,6 +3176,22 @@ fn tables_start_where_their_first_row_fits() {
 }
 
 #[test]
+fn lines_are_cut_below_the_padding_of_their_box() {
+    let css = format!("{COLUMNS} #m{{orphans:1;widows:1}} #t{{padding-top:50px}}");
+    let places = |css: &str, body: &str| -> Vec<[f32; 2]> {
+        texts(css, &format!("<div id=m>{body}</div>")).iter().map(|[x, y, ..]| [*x, *y]).collect()
+    };
+    let lines = "a<br>b<br>c<br>d";
+    // Two lines fit below the padding, and there is none in the next column.
+    let second = [[0.0, 50.0], [0.0, 70.0], [100.0, 0.0], [100.0, 20.0]];
+    assert_eq!(places(&css, &format!("<div id=t>{lines}</div>")), second);
+    // Padding counts for how high columns have to be.
+    let balanced = format!("{css} #m{{column-fill:balance;height:auto}}");
+    let later = [[0.0, 50.0], [100.0, 0.0], [100.0, 20.0], [100.0, 40.0]];
+    assert_eq!(places(&balanced, &format!("<div id=t>{lines}</div>")), later);
+}
+
+#[test]
 fn lines_of_flex_containers_go_along_with_what_must_follow_them() {
     let css = format!(
         "{COLUMNS} #a{{height:50px}} #f{{display:flex;flex-wrap:wrap}} #f>*{{width:100%;height:25px}}\
@@ -3291,7 +3332,7 @@ fn orphans_and_widows_matter_less_than_avoided_breaks() {
 fn floats_stay_below_earlier_ones_in_other_columns() {
     let css = format!(
         "{COLUMNS} #m{{columns:3;width:300px}} #a{{height:50px}} #b,#c{{float:left;width:100%;break-inside:avoid}}\
-         #b{{height:70px}} #c{{height:30px}} #t{{display:flow-root;height:50px}}"
+         #b{{height:70px}} #c{{height:30px}} #t{{display:flow-root;width:100%;height:50px}}"
     );
     let body = "<div id=m><div id=a></div><div id=b></div><div id=c></div><div id=t></div></div>";
     assert_eq!(boxes(&css, body, "c"), [[100.0, 70.0, 100.0, 30.0]]);
@@ -3437,7 +3478,7 @@ fn boxes_can_break_in_the_gap_above_their_content() {
 #[test]
 fn boxes_go_around_floats_that_moved_to_another_column() {
     let css = format!(
-        "{COLUMNS} #m{{columns:4;width:400px}} #a{{height:70px}} #t{{display:flow-root;height:230px}}\
+        "{COLUMNS} #m{{columns:4;width:400px}} #a{{height:70px}} #t{{display:flow-root;width:100%;height:230px}}\
          #f{{float:left;break-inside:avoid;width:100%;height:100px}}"
     );
     let body = "<div id=m><div id=a></div><div id=f></div><div id=t></div></div>";
@@ -3485,6 +3526,14 @@ fn breaks_are_avoided_around_nested_boxes() {
     assert_eq!(boxes(&css, html, "t"), [[100.0, 0.0, 100.0, 40.0]]);
     let html = "<div id=m><div><b></b><b id=t></b></div><div><b></b></div></div>";
     assert_eq!(boxes(&css, html, "t"), [[0.0, 40.0, 100.0, 40.0]]);
+    // Even if all of the first one would fit in the next column with that.
+    let html = "<div id=m><p style=height:40px></p><div><p style=height:20px></p><p id=t style=height:20px></p>\
+                </div><b class=a></b></div>";
+    assert_eq!(boxes(&css, html, "t"), [[100.0, 0.0, 100.0, 20.0]]);
+    // What goes past the end of a box is not above what follows.
+    let html = "<div id=m><p style=height:50px></p><div style=height:10px><p style=height:20px></p>\
+                <p id=t style=height:20px></p></div><b class=a style=height:60px></b></div>";
+    assert_eq!(boxes(&css, html, "t"), [[100.0, 20.0, 100.0, 20.0]]);
     // It could be cut anywhere, but would only begin where the column ends.
     let html = "<div id=m><b></b><b id=t style='height:60px'></b><p class=a style='height:9px'></p></div>";
     assert_eq!(boxes(&css, html, "t")[0], [100.0, 0.0, 100.0, 60.0]);
@@ -3516,6 +3565,20 @@ fn positioned_boxes_are_cut_wherever_their_containing_block_is() {
     let html = "<div id=m><div class=f><div class=r><p id=t style='position:fixed;width:9px;height:80px'>\
                 </p></div></div></div>";
     assert_eq!(boxes(&css, html, "t"), [[0.0, 50.0, 9.0, 50.0], [100.0, 0.0, 9.0, 30.0]]);
+}
+
+#[test]
+fn absolute_boxes_in_split_inline_boxes_right_in_columns() {
+    let css = format!("{COLUMNS}#m{{height:60px}}s{{position:relative}}#t{{position:absolute;inset:0}}");
+    let place = |css: &str, html: &str| boxes(css, &format!("<div id=m>{html}</div>"), "t");
+    let whole = [[30.0, 0.0, 20.0, 60.0], [130.0, 0.0, 20.0, 40.0]];
+    assert_eq!(place(&css, "aa <s>bb<br>cccc<br>cccc<br>cccc<br>ddddd<i id=t></i></s>"), whole);
+    assert_eq!(place(&css, "aa <s>bb<p>c</p>cccc<br>cccc<br>ddddd<i id=t></i></s>"), whole);
+    let rtl = format!("{css}#m{{direction:rtl}}");
+    assert_eq!(
+        place(&rtl, "aa <s>bb<br>cccc<br>cccc<br>cccc<br>ddddd<i id=t></i></s>"),
+        [[150.0, 0.0, 50.0, 60.0], [50.0, 0.0, 50.0, 40.0]]
+    );
 }
 
 #[test]

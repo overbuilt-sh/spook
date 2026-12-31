@@ -793,9 +793,9 @@ impl Rasterizer {
     }
 
     /// Makes the letters of a text the clip for what follows. They have the same
-    /// outlines as letters that are drawn.
+    /// outlines as letters that are drawn, and stay apart as those do.
     fn clip_text(&mut self, canvas: &mut Canvas, runs: &[TextRun]) {
-        let mut builder = PathBuilder::new();
+        let mut letters = Vec::new();
         for TextRun { shaped, origin, size } in runs {
             let t = canvas.transform;
             for run in &shaped.runs {
@@ -815,16 +815,11 @@ impl Rasterizer {
                             path(&thick::grown(self.source.outline_for(run.face, glyph.id, pixels)?, growth))
                         });
                     let place = Transform { tx: x, ty: y, ..em };
-                    if let Some(outline) = outline.clone().and_then(|outline| outline.transform(place)) {
-                        builder.push_path(&outline);
-                    }
+                    letters.extend(outline.clone().and_then(|outline| outline.transform(place)));
                 }
             }
         }
-        match builder.finish() {
-            Some(path) => canvas.push_clip_path(path, FillRule::Winding),
-            None => canvas.push_clip_all(),
-        }
+        canvas.push_clip_paths(letters, FillRule::Winding);
     }
 
     fn colored(&mut self, face: FaceId, glyph: u32) -> Option<Arc<Colored>> {

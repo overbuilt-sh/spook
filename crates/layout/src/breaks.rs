@@ -215,6 +215,13 @@ impl Groups {
     }
 }
 
+/// Moves lines along with what is in them.
+pub fn move_lines(lines: &mut [LineSpan], by: f32) {
+    for line in lines {
+        (line.top, line.bottom) = (line.top + by, line.bottom + by);
+    }
+}
+
 /// Lines side by side, or what else stays together, relative to the box they
 /// are in.
 #[derive(Clone, Debug)]
@@ -978,8 +985,54 @@ impl<'a> Planner<'a> {
         is_solid(fragment) || !has_content(fragment) || self.lead(fragment) >= fragment.rect.height - SLACK
     }
 
-    /// The same, with what follows a child and should stay with it. `follower`
-    /// is what follows the last one.
+    /// Whether a box can be cut before the last part of it, so that only that has
+    /// to go along with what follows. What starts below `end` does not count, as
+    /// it is beside what follows and not above.
+    fn can_split(&self, fragment: &Fragment, end: f32) -> bool {
+        let end = end.min(fragment.rect.height) - SLACK;
+        let display = fragment.style.display;
+        let is_avoided = (self.rules.is_avoided)(fragment.style.breaks.inside);
+        if is_avoided || is_solid(fragment) || display == Display::Row || display.is_grid_lanes() {
+            return false;
+        }
+        let children = &fragment.children;
+        let order: Vec<usize> = match fragment.breaking.as_deref() {
+            Some(breaking) if breaking.columns.is_some() || breaking.has_rows => return false,
+            Some(Breaking { lines, .. }) if !lines.is_empty() => {
+                let [orphans, widows] = together(&fragment.style);
+                return orphans + widows <= lines.len() && lines[lines.len() - widows].top < end;
+            }
+            Some(Breaking { groups: Groups::Rows(rows), .. }) => {
+                return rows.windows(2).any(|pair| {
+                    let [first, second] = [&pair[0], &pair[1]].map(|row| &row.children);
+                    let mut first = first.iter().map(|index| &children[*index]);
+                    let mut second = second.iter().map(|index| &children[*index]);
+                    pair[1].top < end
+                        && !first.any(|child| after_any(child, self.rules.is_avoided))
+                        && !second.any(|child| before_any(child, self.rules.is_avoided))
+                });
+            }
+            Some(Breaking { groups: Groups::Lanes(lanes), .. }) => match &lanes[..] {
+                [lane] => lane.clone(),
+                _ => return false,
+            },
+            Some(Breaking { groups: Groups::Spans(_), .. }) => return false,
+            _ => (0..children.len()).collect(),
+        };
+        let is_column =
+            |child: &Fragment| matches!(child.style.display, Display::Column | Display::ColumnGroup);
+        let own = order.iter().map(|index| &children[*index]);
+        let own = own.filter(|child| goes_on(child) && !is_column(child) && child.rect.y < end);
+        let own: Vec<&Fragment> = own.collect();
+        (0..own.len()).rev().any(|at| {
+            self.can_split(own[at], end - own[at].rect.y)
+                || at > 0 && !self.rules.is_avoided_between(own[at - 1], own[at])
+        })
+    }
+
+    /// How much at the top of a child cannot be cut off from the rest, with what
+    /// follows it and should stay with it. `follower` is what follows the last
+    /// one.
     fn need(&self, children: &[Fragment], order: &[usize], follower: f32) -> Need {
         let start = children[order[0]].rect.y;
         let mut last = &children[order[0]];
@@ -988,6 +1041,11 @@ impl<'a> Planner<'a> {
         let mut is_end = true;
         for next in order[1..].iter().map(|index| &children[*index]).filter(|child| goes_on(child)) {
             if self.changes_name(last, next) || !self.rules.is_avoided_between(last, next) {
+                is_end = false;
+                break;
+            }
+            if self.can_split(last, f32::INFINITY) {
+                // The end of it goes along with what follows.
                 is_end = false;
                 break;
             }
@@ -2161,7 +2219,7 @@ pub fn hoist(fragment: &mut Fragment, is_whole: bool, is_moved: bool) -> Vec<Fra
 }
 
 /// Whether a box has a place of its own, which does not depend on the flow.
-fn is_placed(fragment: &Fragment) -> bool {
+pub fn is_placed(fragment: &Fragment) -> bool {
     let inset = &fragment.style.inset;
     fragment.breaking.as_ref().is_some_and(|breaking| breaking.is_title)
         || fragment.style.position.leaves_flow()

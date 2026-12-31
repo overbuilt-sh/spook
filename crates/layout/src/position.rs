@@ -323,6 +323,16 @@ impl Layout<'_> {
         self.settle_in(fragment, [x, y], around, &[]);
     }
 
+    /// The same for all that is in a strip of columns, which starts at the origin.
+    pub fn settle_strip(&self, strip: &mut Fragment, around: Surroundings) {
+        // The lines of the box with the columns are right in the strip.
+        let mut found = Vec::new();
+        Self::find_split(&strip.children, [0.0; 2], strip.style.rtl, &mut found);
+        strip.children.edit(|children| {
+            children.iter_mut().for_each(|child| self.settle_in(child, [0.0; 2], around, &found));
+        });
+    }
+
     /// The same in a block with the inline boxes of `split`.
     fn settle_in(
         &self,
@@ -360,19 +370,13 @@ impl Layout<'_> {
                 }
                 return;
             }
-            // Without insets, what is on top of the page starts where that does:
-            // <https://drafts.csswg.org/css-position/#staticpos-rect>
-            let align = match is_on_top {
-                true => containing.ends.map(f32::from),
-                false => *align,
-            };
             // Rows of grids move at breaks, and what is aligned to the end of a
             // box moves with that.
             let can_move = containing.grid.is_some() || area.is_some() || align[1] != 0.0;
             if can_move && self.settling.get() == Settling::Early {
                 return;
             }
-            let mut place = if is_on_top { containing.area } else { fragment.rect.translate(x, y) };
+            let mut place = fragment.rect.translate(x, y);
             if let Some([across, down]) = area.as_deref().filter(|_| !is_on_top) {
                 let edges = |origin: f32, [start, end]: [Option<f32>; 2], from: f32, length: f32| {
                     let start = start.map_or(from, |at| origin + at);
@@ -390,11 +394,11 @@ impl Layout<'_> {
             let is_placed = node.style.anchor.as_ref().is_some_and(|anchor| anchor.is_placed());
             let mut laid = match around.frame() {
                 Some(frame) if is_placed => {
-                    let Some(laid) = self.anchored(node, (&containing, frame), place, align) else { return };
+                    let Some(laid) = self.anchored(node, (&containing, frame), place, *align) else { return };
                     laid
                 }
                 None if is_placed => return self.anchors.wait(),
-                _ => self.absolute(node, (&containing, around.writing), place, align, &Hold::default()),
+                _ => self.absolute(node, (&containing, around.writing), place, *align, &Hold::default()),
             };
             if is_in_area {
                 keep_basis(&mut laid, &node.style, containing.area.width);

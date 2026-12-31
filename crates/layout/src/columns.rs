@@ -5,19 +5,18 @@
 //! only takes more plans. The strips of columns inside columns wait until it is
 //! known where those are, as that decides how tall they can be.
 //!
-//! Known gaps: margins between boxes that go across all columns do not
-//! collapse, such boxes lose the opacity and the like of what they are in, and
-//! `contain: size` ignores columns.
+//! Known gaps: boxes that go across all columns lose the opacity and the like of
+//! what they are in, and `contain: size` ignores columns.
 
 use crate::block::{Contents, Intrinsic, Layout, Settling};
 use crate::boxes::{BoxContent, BoxNode};
-use crate::breaks::{Breaking, Cuts, LineSpan, Planner, SLACK, apply, goes_on, hoist, is_solid};
+use crate::breaks::{Breaking, Cuts, LineSpan, Planner, SLACK, apply, goes_on, hoist, is_placed, is_solid};
 use crate::cut::Cutter;
 use crate::floats::Flow;
 use crate::position::Surroundings;
 use crate::{Fragment, Rect};
 use spook_css::columns::{ColumnFill, ColumnStyle};
-use spook_css::{Clear, ComputedStyle, Display, Overflow};
+use spook_css::{Clear, ComputedStyle, Display, Float, Overflow};
 use std::rc::Rc;
 
 /// More columns than this are not told apart.
@@ -35,43 +34,100 @@ const MAX_HEIGHT: f32 = 33_554_432.0;
 pub const MAX_FILLS: u32 = 500;
 const MAX_MEASURES: u32 = 8;
 
-/// Takes boxes that go across all columns out of the strip, each with where it
-/// starts and ends there, margins included. Returns how much taller the box got
-/// because its height does not count them.
-fn lift(fragment: &mut Fragment, [left, top]: [f32; 2], out: &mut Vec<(f32, f32, Fragment)>) -> f32 {
-    if is_solid(fragment) {
-        return 0.0;
-    }
-    let [left, top] = [left + fragment.rect.x, top + fragment.rect.y];
-    let height = fragment.rect.height;
-    let is_fixed = fragment.breaking.as_ref().is_some_and(|breaking| !breaking.grows);
-    let mut index = 0;
-    let mut more = 0.0;
-    let breaking = &mut fragment.breaking;
-    fragment.children.edit(|children| {
-        while index < children.len() {
-            let child = &mut children[index];
-            if let Some([above, below]) = child.breaking.as_ref().and_then(|breaking| breaking.spans) {
-                let start = top + child.rect.y - above;
-                let end = (top + child.rect.y + child.rect.height + below).max(start);
-                if start < top + height + SLACK {
-                    more += end - start;
-                }
-                let mut child = children.remove(index);
-                breaking.iter_mut().for_each(|breaking| breaking.groups.removed(index));
-                child.rect.x += left;
-                out.push((start, end, child));
-                continue;
-            }
-            more += lift(child, [left, top], out);
-            index += 1;
+/// Takes boxes that go across all columns out of a strip. What is before each of
+/// them in the document ends up above it, and what is after it below.
+struct Lift {
+    /// Each box with where it starts and ends in the strip, margins included.
+    out: Vec<(f32, f32, Fragment)>,
+    /// How far each box around it reached before it.
+    before: Vec<f32>,
+    /// How far down anything goes so far.
+    low: f32,
+    /// Where the last of the boxes ends.
+    end: f32,
+}
+
+impl Lift {
+    /// Goes through a box whose parent starts at `left` and `top`. Returns how
+    /// much taller it got.
+    fn lift(&mut self, fragment: &mut Fragment, [left, top]: [f32; 2]) -> f32 {
+        let [left, top] = [left + fragment.rect.x, top + fragment.rect.y];
+        let height = fragment.rect.height;
+        if is_solid(fragment) || fragment.style.overflow_y != Overflow::Visible {
+            self.low = self.low.max(top + height);
+            return 0.0;
         }
-    });
-    if !is_fixed {
-        return 0.0;
+        let is_fixed = fragment.breaking.as_ref().is_some_and(|breaking| !breaking.grows);
+        let has_lines = fragment.breaking.as_ref().is_some_and(|breaking| !breaking.lines.is_empty());
+        let first = self.out.len();
+        // How far what is next moves, and how much of the height is left from
+        // where.
+        let mut shift = 0.0;
+        let (mut from, mut rest) = (top, if is_fixed { height } else { f32::INFINITY });
+        let (mut over, mut floors) = (Vec::new(), Vec::new());
+        let breaking = &mut fragment.breaking;
+        fragment.children.edit(|children| {
+            let mut index = 0;
+            while index < children.len() {
+                let child = &mut children[index];
+                if !is_placed(child) {
+                    child.rect.y += shift;
+                }
+                let is_float = child.style.float != Float::None;
+                if !goes_on(child) && !is_float || has_lines && !is_float {
+                    index += 1;
+                    continue;
+                }
+                let seen = self.out.len();
+                if let Some([above, below]) = child.breaking.as_ref().and_then(|breaking| breaking.spans) {
+                    let old = top + child.rect.y - above;
+                    let start = old.max(self.low).max(self.end);
+                    self.end = start + (above + child.rect.height + below).max(0.0);
+                    self.before.push(old);
+                    shift += start - old;
+                    let mut child = children.remove(index);
+                    breaking.iter_mut().for_each(|breaking| breaking.groups.removed(index));
+                    child.rect.x += left;
+                    self.out.push((start, self.end, child));
+                } else {
+                    if first < seen && top + child.rect.y < self.end - SLACK {
+                        // It can still start above, as with a negative margin.
+                        floors.push((index, self.end));
+                    }
+                    shift += self.lift(child, [left, top]);
+                    index += 1;
+                }
+                for at in seen..self.out.len() {
+                    let used = (self.before[at] - from).clamp(0.0, rest.max(0.0));
+                    let (start, end, _) = &self.out[at];
+                    let gap = start - from - used;
+                    if gap > SLACK {
+                        // The box does not go on until there.
+                        over.push([*start, -gap]);
+                    }
+                    self.before[at] = from + used;
+                    (from, rest) = (*end, rest - used);
+                }
+            }
+        });
+        if first < self.out.len() {
+            fragment.set_height(if is_fixed { from + rest - top } else { height + shift });
+        }
+        if let Some(breaking) = &mut fragment.breaking {
+            if let Some(line) = breaking.lines.last() {
+                self.low = self.low.max(top + line.bottom);
+            }
+            breaking.floors.extend(floors);
+            breaking.over.extend(over);
+        }
+        self.low = self.low.max(top + fragment.rect.height);
+        fragment.rect.height - height
     }
-    fragment.set_height(height + more);
-    more
+}
+
+/// How much of a margin is left next to that of another box that goes across.
+fn collapsed(last: f32, next: f32) -> f32 {
+    last.max(next).max(0.0) + last.min(next).min(0.0) - last
 }
 
 /// Content that is yet to be cut into columns.
@@ -184,8 +240,7 @@ fn piece_baseline(piece: &Fragment, last: bool) -> Option<f32> {
         original
     } else if !breaking.lines.is_empty() {
         let mut lines = breaking.lines.iter().filter_map(|line| Some(line.top + line.ascent?));
-        let at = if last { lines.next_back() } else { lines.next() };
-        at.map(|b| b + breaking.edges[0])
+        if last { lines.next_back() } else { lines.next() }
     } else {
         let mut blocks = piece
             .children
@@ -369,14 +424,15 @@ impl Layout<'_> {
         };
         let around = Surroundings::unknown(style.writing);
         let settling = self.settling.replace(Settling::Early);
-        strip.children.edit(|children| {
-            children.iter_mut().for_each(|child| self.settle(child, 0.0, 0.0, around));
-        });
+        self.settle_strip(&mut strip, around);
         self.settling.set(settling);
 
         hoist(&mut strip, false, false);
-        let mut spanners = Vec::new();
-        lift(&mut strip, [0.0; 2], &mut spanners);
+        let mut lifted = Lift { out: Vec::new(), before: Vec::new(), low: 0.0, end: 0.0 };
+        lifted.lift(&mut strip, [0.0; 2]);
+        // The strip itself has no end of its own.
+        strip.breaking.iter_mut().for_each(|breaking| breaking.over.clear());
+        let spanners = lifted.out;
         let mut strips = Strips {
             parts: Vec::new(),
             style: style.clone(),
@@ -488,16 +544,20 @@ impl Layout<'_> {
         let rows = own.and_then(|own| own.height.or(strips.height)).map(|height| [height, gap]);
         let mut room = Room { outer, rows, start: 0.0 };
         let count = strips.parts.len();
+        // The margin of the last box, if that went across.
+        let mut last: Option<f32> = None;
         for (index, part) in strips.parts.iter().enumerate() {
             self.add(part.size());
             match part {
                 Strip::Flow(strip) => {
+                    last = None;
                     let is_last = index + 1 == count;
                     self.fill_columns(strip.clone(), strips, is_last, &mut room, &mut filled);
                 }
                 Strip::Across { fragment, margins: [above, below], height } => {
                     let mut fragment = fragment.clone();
-                    let mut y = filled.height + above;
+                    let mut y = filled.height + last.map_or(*above, |last| collapsed(last, *above));
+                    last = Some(*below);
                     let mut height = *height;
                     let lead = match &room.outer {
                         Some((planner, _)) => planner.lead(&fragment),
@@ -622,9 +682,7 @@ impl Layout<'_> {
         let (was_cutting, left) = (self.cutting.replace(true), self.fills.get());
         let around = Surroundings::unknown(style.writing);
         let settling = self.settling.replace(Settling::Late);
-        strip.children.edit(|children| {
-            children.iter_mut().for_each(|child| self.settle(child, 0.0, 0.0, around));
-        });
+        self.settle_strip(&mut strip, around);
         self.settling.set(settling);
         self.cutting.set(was_cutting);
         self.fills.set(left);

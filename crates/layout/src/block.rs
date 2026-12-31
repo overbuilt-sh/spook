@@ -3,7 +3,7 @@
 use crate::align::{block_space, clamp_baseline, legend_space, static_part};
 use crate::anchors::{Anchors, Scrolls};
 use crate::boxes::{BoxContent, BoxNode, InlineItem, Marker, makes_line};
-use crate::breaks::{Breaking, Groups, LineSpan, room_for_repeats};
+use crate::breaks::{Breaking, Groups, LineSpan, move_lines, room_for_repeats};
 use crate::clamp::{Clamp, Escaped, Held, clip_floats};
 use crate::columns::{Strips, columns_of};
 use crate::flex::is_collapsed;
@@ -661,7 +661,10 @@ impl Layout<'_> {
             contents.fragments.push(self.marker(marker, first_baseline, side));
         }
         let breaking = self.cutting.get().then(|| Breaking {
-            lines: std::mem::take(&mut contents.lines),
+            lines: {
+                move_lines(&mut contents.lines, inset.top);
+                std::mem::take(&mut contents.lines)
+            },
             baselines: [first_baseline, last_baseline],
             stacks: node.is_plain(),
             groups: {
@@ -1250,10 +1253,18 @@ impl Layout<'_> {
             if let Some(end) = flow.end(style.clear, top) {
                 (top, y, pending, at_top) = (end, end, MarginStrut::default(), false);
             }
+            let across = flow.span.filter(|_| style.breaks.spans);
+            if across.is_some() {
+                // The floats before it are in the columns above it.
+                let above = style.margin.top.resolve(width).unwrap_or(0.0);
+                if let Some(end) = flow.end(Clear { left: true, right: true }, top - above) {
+                    (top, at_top) = (end + above, false);
+                }
+            }
             let mut laid;
             let [first, last_line] = trimmed.map(|which| which == Some(index));
             self.trims.set([first, last_line, drops_bottom]);
-            if let Some(span) = flow.span.filter(|_| style.breaks.spans) {
+            if let Some(span) = across {
                 laid = self.block(block, block_space(block, parent, (span, height), true));
                 laid.fragment.rect.x = laid.margin.left;
                 if let Some(breaking) = &mut laid.fragment.breaking {
@@ -1269,12 +1280,25 @@ impl Layout<'_> {
                 let before = flow.enter(0.0, top);
                 let mut space = block_space(block, parent, (width, height), false);
                 (space.is_borrowed, space.open) = (is_borrowed, open);
+                // Nothing in what contains fixed boxes goes across:
+                // <https://drafts.csswg.org/css-multicol/#column-span>
+                let span = flow.span;
+                flow.span = span.filter(|_| !style.contains_fixed());
                 laid = self.block_in(block, space, Some(flow));
+                flow.span = span;
                 flow.leave(before);
                 laid.fragment.rect.x = laid.margin.left;
             }
             laid.fragment.rect.y = top;
-            if margins.through {
+            if across.is_some() {
+                // Its margins only collapse with those of others that go across.
+                at_top = false;
+                contents.first_baseline = contents.first_baseline.or(laid.first_baseline.map(|b| b + top));
+                contents.last_baseline = laid.last_baseline.map(|b| b + top).or(contents.last_baseline);
+                y = top + laid.fragment.rect.height + laid.margin.bottom;
+                pending = MarginStrut::default();
+                flow.block(y, progress);
+            } else if margins.through {
                 pending = pending.join(margins.bottom);
                 flow.empty(if at_top { y } else { y + pending.resolve() });
             } else {
@@ -1780,6 +1804,8 @@ pub fn spare_before(how: Alignment, room: f32) -> f32 {
 
 fn move_down(contents: &mut Contents, offset: f32) {
     contents.fragments.iter_mut().for_each(|fragment| fragment.shift([0.0, offset]));
+    move_lines(&mut contents.lines, offset);
+    contents.groups.move_down(offset);
     if let Some((_, [_, y])) = &mut contents.grid_lines {
         *y += offset;
     }
