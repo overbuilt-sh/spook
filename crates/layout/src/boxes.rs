@@ -478,9 +478,12 @@ impl Builder<'_> {
         // Without a placeholder there is still the line where the text begins.
         let is_line = text.chars().eq([EMPTY]);
         let style = match part.filter(|_| is_placeholder && !is_line) {
-            Some(part) if part.opacity < 1.0 => {
+            // How high its line is does not apply to a placeholder:
+            // <https://github.com/w3c/csswg-drafts/issues/5379>
+            Some(part) if part.opacity < 1.0 || part.line_height != style.line_height => {
                 let mut part = (**part).clone();
-                part.color.a = (f32::from(part.color.a) * part.opacity).round() as u8;
+                part.line_height = style.line_height;
+                part.color.a = (f32::from(part.color.a) * part.opacity.min(1.0)).round() as u8;
                 part.into()
             }
             part => part.unwrap_or(style).clone(),
