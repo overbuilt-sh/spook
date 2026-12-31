@@ -113,6 +113,30 @@ impl Document {
         }
     }
 
+    /// Drops the links between forms and their fields where either is about to
+    /// go. Those of closed documents would make each removal walk its tree.
+    pub(crate) fn forget_parser_links(&mut self, gone: &[NodeId]) {
+        // Some may have come since anyone asked.
+        self.with_names(|_| ());
+        if self.names.get_mut().unwrap_or_else(PoisonError::into_inner).by_parser.is_empty() {
+            return;
+        }
+        let form_of = |id: &NodeId| self.element(*id)?.extra.as_ref()?.form;
+        let links: Vec<_> = gone.iter().filter_map(|id| Some((form_of(id)?, *id))).collect();
+        let names = self.names.get_mut().unwrap_or_else(PoisonError::into_inner);
+        for (form, field) in links {
+            if let Some(fields) = names.by_parser.get_mut(&form) {
+                names.references -= usize::from(fields.remove(&field));
+                if fields.is_empty() {
+                    names.by_parser.remove(&form);
+                }
+            }
+        }
+        for form in gone {
+            names.references -= names.by_parser.remove(form).map_or(0, |fields| fields.len());
+        }
+    }
+
     /// A subtree can change a selection by moving a checked radio or an
     /// element with an ID used as its form target (including duplicate IDs).
     /// For large candidate sets just walk the subtree, in tree order.
@@ -145,9 +169,15 @@ impl Document {
     /// cheaper to check their roots than to visit every node in the subtree.
     /// Many links or a stale candidate can fall back to the tree walk.
     pub fn may_split_parser_form(&self, subtree: NodeId) -> bool {
+        let owner = self.owner(subtree);
         self.with_names(|names| {
             let mut count = 0;
             names.by_parser.iter().any(|(&form, controls)| {
+                // The parser only links what is in one tree, and a link does not
+                // outlast being taken apart. So other documents do not matter.
+                if self.contains(form) && self.owner(form) != owner {
+                    return false;
+                }
                 count += controls.len();
                 if count > FEW {
                     return true;
@@ -270,6 +300,35 @@ mod tests {
         assert_eq!(other.index(), field.index());
         doc.append(cell, other);
         assert!(!doc.may_split_parser_form(cell));
+    }
+
+    #[test]
+    fn forms_of_other_documents_do_not_make_removals_slow() {
+        use crate::{DocumentKind, NodeData};
+
+        let mut doc = Document::new();
+        let root = doc.root();
+        let row = doc.create_element("p", vec![]);
+        doc.append(root, row);
+        let mut frames = Vec::new();
+        for _ in 0..50 {
+            let frame = doc.create(NodeData::Document(DocumentKind::default()));
+            let before = doc.set_current(frame);
+            let form = doc.create_element("form", vec![]);
+            doc.append(frame, form);
+            for _ in 0..2 * FEW {
+                let field = doc.create_element("input", vec![]);
+                doc.element_mut(field).unwrap().extra_mut().form = Some(form);
+                doc.append(form, field);
+            }
+            doc.set_current(before);
+            frames.push(frame);
+        }
+        doc.detach(row);
+        assert!(!doc.may_split_parser_form(row));
+        assert_eq!(doc.with_names(|names| names.by_parser.len()), frames.len());
+        frames.into_iter().for_each(|frame| doc.remove(frame));
+        doc.with_names(|names| assert_eq!((names.by_parser.len(), names.references), (0, 0)));
     }
 
     #[test]

@@ -1199,6 +1199,7 @@ impl Document {
         if self.has_radios {
             self.forget_radios(&doomed);
         }
+        self.forget_parser_links(&doomed);
         for id in doomed {
             // What was attached may be gone already, and its place taken.
             if !self.contains(id) {
