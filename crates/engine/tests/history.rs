@@ -487,6 +487,22 @@ fn a_traversal_that_another_one_leads_to_comes_after_all_of_its_events() {
 }
 
 #[test]
+fn documents_that_refresh_themselves_are_reloaded() {
+    let mut visits = 0;
+    let mut page = at(serve(move |path| {
+        visits += 1;
+        let refresh = "<meta http-equiv=refresh content=0><script>";
+        html(
+            path,
+            &format!("{}window.visits = {visits}</script>", if visits == 1 { refresh } else { "<script>" }),
+        )
+    }));
+    expect(&mut page, "visits", "2");
+    let state = "[navigation.activation.navigationType, history.length].join()";
+    assert_eq!(page.evaluate(state).unwrap(), "reload,1");
+}
+
+#[test]
 fn intercepted_fragments_fire_neither_popstate_nor_hashchange() {
     let mut page = load("/start");
     let script = "history.replaceState({n:1}, '');
