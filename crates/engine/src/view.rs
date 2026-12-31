@@ -1729,9 +1729,18 @@ impl View {
             // A change of selector can also affect only highlight rules.
             let document = self.document.borrow();
             let mut hash = DefaultHasher::new();
-            let Interaction { hovered, active, keyboard_active, focused, focus_visible, target, .. } =
+            let Interaction { hovered, active, keyboard_active, focused, focus_visible, target_changes } =
                 document.interaction();
-            (stamp, document.version(), hovered, active, keyboard_active, focused, focus_visible, target)
+            (
+                stamp,
+                document.version(),
+                hovered,
+                active,
+                keyboard_active,
+                focused,
+                focus_visible,
+                target_changes,
+            )
                 .hash(&mut hash);
             (self.sheets.borrow().generation, self.container_changes.get()).hash(&mut hash);
             hash.finish()
@@ -2312,14 +2321,14 @@ impl View {
     }
 
     fn snap_rank(document: &Document) -> impl Fn(NodeId) -> u8 + '_ {
-        let (focused, target) = (document.interaction().focused, document.target());
+        let (focused, targets) = (document.interaction().focused, document.targets().collect::<Vec<_>>());
         let holds = move |node: NodeId, inner: Option<NodeId>| {
             inner.is_some_and(|inner| document.is_inclusive_descendant(inner, node))
         };
         // What the user is at matters more than other things in the same place.
         move |node: NodeId| match () {
             () if holds(node, focused) => 2,
-            () if holds(node, target) => 1,
+            () if targets.iter().any(|target| holds(node, Some(*target))) => 1,
             () => 0,
         }
     }
@@ -3139,15 +3148,7 @@ impl View {
                 // Initial loads can find the element only after parsing. Apply
                 // :target before measuring: it can reveal a hidden destination.
                 if self.around.is_none() {
-                    let mut document = self.document.borrow_mut();
-                    let interaction = document.interaction();
-                    if interaction.target != Some(node) {
-                        document.set_interaction(Interaction {
-                            target: Some(node),
-                            target_in: Some(self.root),
-                            ..interaction
-                        });
-                    }
+                    self.document.borrow_mut().set_target(self.root, Some(node));
                 }
                 self.scroll_into_view(node, [Alignment::Nearest, Alignment::Start], behavior);
             }

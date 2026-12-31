@@ -32,11 +32,9 @@ pub struct Interaction {
     pub focused: Option<NodeId>,
     /// Whether to show where the focus is, as when it was moved with the keyboard.
     pub focus_visible: bool,
-    /// The element that the address points at. It stays that while it is not in
-    /// the document, or in another one. See [`Document::target`].
-    pub target: Option<NodeId>,
-    /// The document whose address that is, if there can be others.
-    pub target_in: Option<NodeId>,
+    /// How often addresses began to point at other elements. See
+    /// [`Document::target`].
+    pub target_changes: u32,
 }
 
 #[derive(Debug)]
@@ -99,6 +97,9 @@ pub struct Document {
     /// The `<base>` elements, wherever they are.
     pub(crate) bases: Vec<NodeId>,
     interaction: Interaction,
+    /// What the addresses of documents point at. It stays that while it is not
+    /// in the document, or in another one.
+    targets: HashMap<NodeId, NodeId>,
     top_layer: Vec<NodeId>,
     /// Popovers and what opened them.
     anchors: Vec<(NodeId, NodeId)>,
@@ -156,6 +157,7 @@ impl Document {
             animations: Vec::new(),
             bases: Vec::new(),
             interaction: Interaction::default(),
+            targets: HashMap::new(),
             top_layer: Vec::new(),
             anchors: Vec::new(),
             shadow_roots: Vec::new(),
@@ -204,6 +206,7 @@ impl Document {
             animated: self.animated.clone(),
             animations: self.animations.clone(),
             top_layer: self.top_layer.clone(),
+            targets: self.targets.clone(),
             anchors: self.anchors.clone(),
             shadow_roots: self.shadow_roots.clone(),
             manual_slots: self.manual_slots.clone(),
@@ -279,11 +282,33 @@ impl Document {
         self.interaction
     }
 
-    /// The element that `:target` stands for:
+    /// The element that `:target` stands for in a document:
     /// <https://html.spec.whatwg.org/multipage/browsing-the-web.html#target-element>
-    pub fn target(&self) -> Option<NodeId> {
-        let Interaction { target, target_in, .. } = self.interaction;
-        target.filter(|id| self.contains(*id) && target_in.is_none_or(|document| self.owner(*id) == document))
+    pub fn target(&self, document: NodeId) -> Option<NodeId> {
+        self.targets.get(&document).copied().filter(|id| self.is_target(*id))
+    }
+
+    pub fn is_target(&self, id: NodeId) -> bool {
+        self.contains(id) && self.targets.get(&self.owner(id)) == Some(&id)
+    }
+
+    /// Those of all documents.
+    pub fn targets(&self) -> impl Iterator<Item = NodeId> + '_ {
+        self.targets.values().copied().filter(|id| self.is_target(*id))
+    }
+
+    pub fn set_target(&mut self, document: NodeId, target: Option<NodeId>) {
+        if self.targets.get(&document).copied() == target {
+            return;
+        }
+        let mut targets = std::mem::take(&mut self.targets);
+        targets.retain(|document, _| self.contains(*document));
+        match target {
+            Some(target) => _ = targets.insert(document, target),
+            None => _ = targets.remove(&document),
+        }
+        self.targets = targets;
+        self.interaction.target_changes = self.interaction.target_changes.wrapping_add(1);
     }
 
     pub fn set_interaction(&mut self, interaction: Interaction) {

@@ -11,7 +11,7 @@ use crate::web_fonts::OwnFonts;
 use spook_css::background::Layer;
 use spook_css::link;
 use spook_css::{ComputedStyle, CounterStyles, StyleEngine, StyleInput, StyleMap, Styles, Viewport};
-use spook_dom::{Attribute, Document, Interaction, NodeId};
+use spook_dom::{Attribute, Document, NodeId};
 use spook_graphics::{DisplayItem, DisplayList, Rasterizer, surface};
 use spook_layout::{Input, Natural, Picture, Rect, Sources, layout, svg_size};
 use spook_net::Url;
@@ -291,7 +291,7 @@ impl Vector {
         pictures: HashMap<String, Image>,
     ) -> Self {
         let fragment = Fragment::parse(fragment, &document, document.root());
-        document.set_interaction(Interaction { target: fragment.target, ..document.interaction() });
+        document.set_target(document.root(), fragment.target);
         if let Some(element) = document.element_mut(root) {
             let mut set =
                 |name: &str, value: String| match element.attributes.iter_mut().find(|a| a.name == name) {
@@ -494,9 +494,15 @@ impl Vector {
             let target = |scene: &Scene| scene.target(self.root, &format!("#{id}"));
             styled.styles.uses_target().then(|| self.with_scene(styled, None, target))
         });
-        let known = self.document.borrow().interaction();
-        if let Some(target) = target.filter(|target| known.target != *target) {
-            self.document.borrow_mut().set_interaction(Interaction { target, ..known });
+        let known = {
+            let document = self.document.borrow();
+            document.target(document.root())
+        };
+        if let Some(target) = target.filter(|target| known != *target) {
+            let mut document = self.document.borrow_mut();
+            let root = document.root();
+            document.set_target(root, target);
+            drop(document);
             self.styled.borrow_mut().clear();
             index = self.style(size);
         }

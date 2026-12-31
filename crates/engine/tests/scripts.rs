@@ -1061,6 +1061,27 @@ fn scripts_load_fonts() {
 }
 
 #[test]
+fn every_document_has_its_own_target_before_it_is_loaded() {
+    const INSIDE: &str = "<style>:target { width: 7px }</style><script>onload = () => parent.log.push(
+        document.querySelectorAll(':target').length + document.querySelector(':target')?.id)</script>
+        <div id=a></div><div id=b></div>";
+    const SOURCE: &str = "<script>const log = []; onload = () => log.push(document.querySelector(':target')?.id)</script>
+        <p id=own></p><iframe src=/inside#a></iframe><iframe src=/inside#b></iframe><iframe src=/inside></iframe>";
+    let server = serve(&[("/", HTML, SOURCE), ("/inside", HTML, INSIDE)]);
+    let mut page = load(server.join("#own").unwrap());
+    page.run_until(std::time::Duration::from_secs(10), &mut |page| page.is_at_rest());
+    let all = "log.sort().join() + ' ' + [document, ...[...frames].map(f => f.document)]
+        .map(d => [...d.querySelectorAll(':target')].map(e => e.id + (getComputedStyle(e).width === '7px'))).join('|')";
+    assert_eq!(page.evaluate(all).unwrap(), "0undefined,1a,1b,own ownfalse|atrue|btrue|");
+    // Going elsewhere in one of them leaves the others alone.
+    let moved = page.evaluate(
+        "frames[0].location.hash = 'b'; location.hash = 'none';
+        [document, ...[...frames].map(f => f.document)].map(d => d.querySelector(':target')?.id).join('|')",
+    );
+    assert_eq!(moved.unwrap(), "|b|b|");
+}
+
+#[test]
 fn requests_have_no_document_for_broken_xml() {
     let mut page = load(serve(&[
         ("/", HTML, ""),

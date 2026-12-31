@@ -1390,6 +1390,11 @@ fn finish(cx: &mut Cx) {
     if window.document.get() != document {
         return;
     }
+    // What the address points at is there by now, if it ever will be.
+    let url = Some(info.url.borrow().clone()).filter(|url| url.fragment().is_some());
+    if let Some(url) = url.filter(|_| !info.policies().starts_at_top()) {
+        super::location::set_target(cx, document, &url);
+    }
     window.timeline.reached(performance::Step::Complete, window.now());
     set_ready(cx, document, ReadyState::Complete);
     crate::svg::smil::start(&cx.world, document);
