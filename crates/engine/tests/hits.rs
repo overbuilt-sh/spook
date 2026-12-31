@@ -197,7 +197,9 @@ fn boxes_in_a_shared_space() {
     let base = "div { width: 90px; height: 60px; transform-style: preserve-3d }";
     let all = [
         ".a { perspective: 200px; margin: 30px } #t { transform: translateZ(40px) }",
-        ".a { perspective: 200px; perspective-origin: 0 0 } .b { transform: translateZ(-90px) } #t { translate: 10px 20px 60px }",
+        // This is behind `.a`, which would be hit first even though nothing
+        // of it shows.
+        ".a { perspective: 200px; perspective-origin: 0 0; pointer-events: none } .b { transform: translateZ(-90px) } #t { translate: 10px 20px 60px; pointer-events: auto }",
         // One undoes the other.
         ".a { margin: 30px } .b { transform: rotateY(90deg) } #t { transform: rotateY(-90deg) }",
         ".a { margin: 30px } .b { transform: rotateX(180deg) } #t { transform: rotateX(180deg); backface-visibility: hidden }",
@@ -206,6 +208,22 @@ fn boxes_in_a_shared_space() {
     ];
     let css = all.map(|css| format!("{base} {css}"));
     check(&css.each_ref().map(|css| (css.as_str(), nested)));
+}
+
+#[test]
+fn what_is_behind_its_parent_is_not_hit() {
+    // A box that starts a 3D space is in it as well, at a depth of zero.
+    let mut page = Page::new(200.0, 160.0);
+    page.load_html(
+        "<!doctype html><style>body { margin: 0 } #a { width: 90px; height: 90px; transform-style: preserve-3d }
+         #a > div { width: 60px; height: 30px } #back { transform: translateZ(-10px) }
+         #front { transform: translateZ(10px) }</style>
+         <div id=a><div id=back></div><div id=front></div></div>",
+        None,
+    );
+    page.wait();
+    let hits = [15.0, 45.0, 75.0].map(|y| page.element_id_at(20.5, y).unwrap_or_default());
+    assert_eq!(hits, ["a", "front", "a"]);
 }
 
 #[test]
