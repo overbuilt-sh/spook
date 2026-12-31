@@ -1221,8 +1221,7 @@ impl<'a> Cx<'a> {
 
     /// <https://webidl.spec.whatwg.org/#dfn-create-frozen-array>
     pub fn freeze(&mut self, array: ObjectId) -> JsResult<()> {
-        let freeze = self.vm.builtin("Object.freeze")?;
-        self.vm.call(freeze, Value::Undefined, &[array.into()]).map(|_| ())
+        self.vm.freeze(array)
     }
 
     // Results.

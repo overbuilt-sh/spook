@@ -1788,6 +1788,17 @@ fn objects_of_one_document_find_their_realm_at_once() {
 }
 
 #[test]
+fn frozen_lists_need_nothing_that_scripts_can_replace() {
+    let mut page = page("<p id=a></p>");
+    let log = page.run(
+        "Object.freeze = () => { throw 1 };
+         a.ariaLabelledByElements = [a];
+         console.log(Object.isFrozen(a.ariaLabelledByElements), Object.isFrozen(navigator.languages))",
+    );
+    assert_eq!(log, "true true");
+}
+
+#[test]
 fn one_constructor_can_be_in_two_registries() {
     let mut page = page("<div id=host></div><div id=light></div>");
     let log = page.run(
