@@ -300,6 +300,11 @@ fn choices(value: Cursor) -> usize {
     value.tokens().iter().filter(is_choice).count()
 }
 
+/// Whether there are any.
+pub fn has_choices(value: &[Token]) -> bool {
+    choices(Cursor::new(value)) > 0
+}
+
 /// The conditions in an `if()` and what they lead to. `None` for something
 /// that is not one.
 fn branches(mut body: Cursor) -> impl Iterator<Item = Option<(Cursor, Cursor)>> {

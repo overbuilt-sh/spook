@@ -3,7 +3,7 @@
 
 use super::custom::Known;
 use super::engine::Context;
-use super::functions::{Facts, has_references, substitute};
+use super::functions::{Facts, has_choices, has_references, substitute};
 use super::styles::StyleMap;
 use super::{ComputedStyle, FontUnits};
 use crate::hash::{FastMap, FastSet};
@@ -227,7 +227,12 @@ impl Container for Found<'_> {
 }
 
 impl Found<'_> {
+    /// What a value in a condition comes to. No element makes random choices
+    /// there, so there is nothing for one with these.
     fn substituted(&self, property: &str, value: &[Token], typed: bool) -> Option<Vec<Token>> {
+        if has_choices(value) {
+            return None;
+        }
         let place = || self.sibling_counts();
         let facts = Facts {
             viewport: Some(self.lookup.context.viewport),
@@ -268,7 +273,7 @@ impl OwnStyle for Found<'_> {
                 let mut value = value;
                 if has_references(value) {
                     let Some(known) = self.substituted(property, value, typed.is_some()) else {
-                        return own.is_none();
+                        return own.is_none() && !has_choices(value);
                     };
                     replaced = known;
                     value = trimmed(&replaced);
