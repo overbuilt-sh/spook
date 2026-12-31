@@ -329,7 +329,7 @@ pub struct Tree {
     /// What moves by itself, and not what is in it.
     single: FastMap<usize, u32>,
     /// What moves the boxes that others are placed next to.
-    anchors: Vec<(NodeId, Option<Link>)>,
+    anchors: FastMap<NodeId, Option<Link>>,
     nodes: FastMap<NodeId, u32>,
     /// The size of the window and how far the page scrolls in it.
     window: [f32; 2],
@@ -428,10 +428,15 @@ impl Tree {
         tree
     }
 
+    /// The size of the window that this is for.
+    pub fn window(&self) -> [f32; 2] {
+        self.window
+    }
+
     /// Whether a box is next to something in an element, which then may not move
     /// without another layout.
     pub fn holds_anchors(&self, document: &Document, node: NodeId) -> bool {
-        self.anchors.iter().any(|(anchor, _)| document.flat_ancestors(*anchor).any(|around| around == node))
+        self.anchors.keys().any(|anchor| document.flat_ancestors(*anchor).any(|around| around == node))
     }
 
     /// Gives a fragment another transform.
@@ -634,7 +639,7 @@ impl Tree {
     }
 
     fn note_anchor(&mut self, fragment: &Fragment, link: Link) {
-        if let Some((_, known)) = self.anchors.iter_mut().find(|(node, _)| fragment.node == Some(*node)) {
+        if let Some(known) = fragment.node.and_then(|node| self.anchors.get_mut(&node)) {
             known.get_or_insert(link);
         }
     }
@@ -907,8 +912,7 @@ impl Tree {
                 _ => None,
             });
             let Some((anchor, axes)) = anchor else { break };
-            let known = self.anchors.iter().find(|(node, _)| *node == anchor);
-            let Some((_, Some(next))) = known else { break };
+            let Some(Some(next)) = self.anchors.get(&anchor) else { break };
             (0..2).for_each(|axis| follows[axis] &= axes[axis]);
             link = *next;
         }
@@ -923,8 +927,7 @@ impl Tree {
         page: [f32; 2],
         shifts: &[[f32; 2]],
     ) -> [f32; 2] {
-        let known = self.anchors.iter().find(|(node, _)| *node == anchor);
-        let Some((_, Some(anchor))) = known else { return [0.0; 2] };
+        let Some(Some(anchor)) = self.anchors.get(&anchor) else { return [0.0; 2] };
         let on_window = |link: Link| {
             let [x, y] = self.total(link, false, |index| shifts[index as usize]);
             if link.is_pinned { [x, y] } else { [x - page[0], y - page[1]] }

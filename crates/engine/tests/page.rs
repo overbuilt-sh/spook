@@ -4334,6 +4334,40 @@ fn what_is_seen_stays_in_its_place() {
 }
 
 #[test]
+fn what_is_read_stays_while_the_window_is_dragged() {
+    // Boxes as high as the window, and a rule for narrow ones.
+    let mut page = Page::new(200.0, 200.0);
+    page.load_html(
+        "<style>body { margin: 0 } p { margin: 0; height: 100px } #all { min-height: 100vh }
+        header { height: 50vh } nav { height: 40px }
+        @media (max-width: 150px) { nav { position: fixed; top: 0 } #all { padding-top: 10px } }</style>
+        <div id=all><header></header><nav></nav><p></p><p></p><p></p><p></p><p></p><p></p><p></p></div>",
+        None,
+    );
+    page.evaluate("scrollTo(0, 340)").unwrap();
+    for (width, height, expected) in [(200.0, 300.0, "390"), (100.0, 300.0, "360"), (200.0, 200.0, "340")] {
+        page.resize(width, height);
+        assert_eq!(page.evaluate("scrollY").unwrap(), expected, "{width} {height}");
+    }
+    // One long text, of which 20 letters fit in a line, then 15, 13 and 20.
+    page.load_html(
+        &format!(
+            "<style>@font-face{{font-family:Square;src:url('data:font/woff,{}')}}
+            body {{ margin: 0; font: 10px/1 square; word-break: break-all }}</style>{}",
+            square_font(),
+            "a".repeat(2000)
+        ),
+        None,
+    );
+    page.wait();
+    page.evaluate("scrollTo(0, 500)").unwrap();
+    for (width, expected) in [(150.0, "660"), (130.0, "760"), (200.0, "500")] {
+        page.resize(width, 200.0);
+        assert_eq!(page.evaluate("scrollY").unwrap(), expected, "{width}");
+    }
+}
+
+#[test]
 fn a_parser_inserted_cached_image_keeps_both_decodes_across_a_same_source_write() {
     let mut page = replacement_images();
     page.evaluate(

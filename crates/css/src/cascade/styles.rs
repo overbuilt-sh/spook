@@ -461,6 +461,29 @@ struct Events {
     selects: Selects,
     /// Those with other children, if that may matter to the styles of these.
     counted: FastSet<NodeId>,
+    /// Elements that were found along with all siblings after them.
+    later: FastSet<NodeId>,
+    /// The same for those before.
+    earlier: FastSet<NodeId>,
+}
+
+impl Events {
+    /// Finds an element and its siblings in one direction, but only up to where
+    /// that happened before: many of them may come or go at once.
+    fn find_all(
+        seen: &mut FastSet<NodeId>,
+        first: Option<NodeId>,
+        next: impl Fn(NodeId) -> Option<NodeId>,
+        found: &mut Vec<NodeId>,
+    ) {
+        for id in std::iter::successors(first, |id| next(*id)) {
+            work::extra();
+            if !seen.insert(id) {
+                break;
+            }
+            found.push(id);
+        }
+    }
 }
 
 /// Where a `:has()` was asked again already, by its number.
@@ -533,8 +556,13 @@ impl Styles {
         self.shared.trim();
         self.substitutions.trim();
         (self.viewport, self.fonts, self.margins) = (Some(viewport), fonts, margins);
+        // The window only matters to which rules match by way of media queries and
+        // containers, which rarely say anything else after a step of a drag.
+        let mut may_match = has_properties;
         if is_new || is_moved || has_news {
-            (self.active, self.starting) = (engine.active(viewport), engine.starting(viewport));
+            let active = engine.active(viewport);
+            may_match |= is_moved && (active != self.active || self.containers.is_used());
+            (self.active, self.starting) = (active, engine.starting(viewport));
         }
         let mut result = Changes::default();
         match changes {
@@ -550,11 +578,7 @@ impl Styles {
                     events.whole.extend(trees.iter().filter_map(|tree| document.host(*tree)));
                 }
                 if is_moved || is_other {
-                    self.ask_all(
-                        document,
-                        root,
-                        if is_moved || has_properties { Task::Rules } else { Task::Style },
-                    );
+                    self.ask_all(document, root, if may_match { Task::Rules } else { Task::Style });
                 }
                 self.run(input, events, has_news, &mut result);
                 if has_news && engine.news.has_keyframes {
@@ -1348,6 +1372,9 @@ impl Styles {
         // Parts of what left may have left it before or since, so what is gone
         // may be gone from any of these.
         let gone = Rc::new(gone);
+        // A list that is emptied loses all of them in one place.
+        losers.sort_unstable();
+        losers.dedup();
         events.places.extend(losers.into_iter().map(|id| (id, gone.clone())));
         for change in &changes {
             if let Change::Added { parent, child } = change
@@ -1701,16 +1728,15 @@ impl Styles {
     fn sibling_came(&self, document: &Document, parent: NodeId, child: NodeId, events: &mut Events) {
         let marks = self.marks.of(parent);
         let mut found = Vec::new();
-        let after = std::iter::successors(document.next_element(child), |id| document.next_element(*id));
         if marks & mark::PREVIOUS != 0 {
-            found.extend(after);
+            let after = document.next_element(child);
+            Events::find_all(&mut events.later, after, |id| document.next_element(id), &mut found);
         } else if marks & (mark::ADJACENT | mark::FIRST) != 0 {
             found.extend(document.next_element(child));
         }
-        let before =
-            std::iter::successors(document.previous_element(child), |id| document.previous_element(*id));
         if marks & mark::NEXT != 0 {
-            found.extend(before);
+            let before = document.previous_element(child);
+            Events::find_all(&mut events.earlier, before, |id| document.previous_element(id), &mut found);
         } else if marks & mark::LAST != 0 {
             found.extend(document.previous_element(child));
         }
@@ -1726,7 +1752,7 @@ impl Styles {
             next.and_then(|next| if is_element(&next) { Some(next) } else { document.next_element(next) });
         let mut found = Vec::new();
         if marks & mark::PREVIOUS != 0 {
-            found.extend(std::iter::successors(first, |id| document.next_element(*id)));
+            Events::find_all(&mut events.later, first, |id| document.next_element(id), &mut found);
         } else if marks & (mark::ADJACENT | mark::FIRST) != 0 {
             found.extend(first);
         }
@@ -1737,8 +1763,11 @@ impl Styles {
                     if is_element(&last) { Some(last) } else { document.previous_element(last) }
                 }),
             };
-            let before = std::iter::successors(last, |id| document.previous_element(*id));
-            found.extend(before.take(if marks & mark::NEXT != 0 { usize::MAX } else { 1 }));
+            if marks & mark::NEXT != 0 {
+                Events::find_all(&mut events.earlier, last, |id| document.previous_element(id), &mut found);
+            } else {
+                found.extend(last);
+            }
         }
         Self::siblings_changed(document, parent, marks, found, events);
     }
@@ -2101,7 +2130,8 @@ impl Styles {
                 if !self.is_known(document, place) {
                     continue;
                 }
-                let named = names.iter().flat_map(|name| dependencies.having(Feature::Name(*name), &[]));
+                let named = names.iter().inspect(|_| work::extra());
+                let named = named.flat_map(|name| dependencies.having(Feature::Name(*name), &[]));
                 let found: FastSet<usize> = named.chain(open.iter().copied()).collect();
                 for index in found {
                     let place = if dependencies.having[index].is_far { root } else { place };

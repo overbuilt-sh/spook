@@ -5,6 +5,7 @@ use spook_bindings::Rect;
 use spook_css::{ComputedStyle, Display, Edges, Position, WritingMode};
 use spook_dom::NodeId;
 use spook_layout::{Anchored, Fragment, FragmentContent};
+use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
@@ -307,17 +308,33 @@ pub fn path<'a>(
     path_to(root, movers, ancestors, &is_it)
 }
 
-/// The first piece of a text, which `ancestors` have to be around.
+/// The piece of a text that has the byte `at`, or the first one. `ancestors`
+/// have to be around it.
 pub fn locate_text<'a>(
     root: &'a Fragment,
     movers: &Tree,
     ancestors: &HashSet<NodeId>,
     node: NodeId,
+    at: Option<u32>,
 ) -> Option<Located<'a>> {
-    let is_it = |fragment: &Fragment| match &fragment.content {
-        FragmentContent::Text { origin: Some(origin), .. } => origin.node == node,
-        _ => false,
+    let start = |fragment: &Fragment| match &fragment.content {
+        FragmentContent::Text { origin: Some(origin), .. } => (origin.node == node).then_some(origin.at),
+        _ => None,
     };
+    // The last piece that starts before it, unless one starts right there.
+    let last: Cell<Option<u32>> = Cell::new(None);
+    if let Some(at) = at {
+        let is_it = |fragment: &Fragment| {
+            let start = start(fragment).filter(|start| *start <= at);
+            last.set(last.get().max(start));
+            start == Some(at)
+        };
+        if let Some(mut path) = path_to(root, movers, ancestors, &is_it) {
+            return path.pop();
+        }
+    }
+    let is_it =
+        |fragment: &Fragment| start(fragment).is_some_and(|at| last.get().is_none_or(|last| last == at));
     path_to(root, movers, ancestors, &is_it)?.pop()
 }
 
