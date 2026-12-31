@@ -55,6 +55,49 @@ fn arrays() {
 }
 
 #[test]
+fn elements_are_read_from_wherever_they_are() {
+    check(&[
+        // The list changes while it is read.
+        (
+            "const a = [1, 2, 3], out = [];
+             for (let i = 0; i < a.length; i++) { out.push(a[i]); if (i == 0) a.pop(); if (i == 1) a[3] = 9 }
+             [out.length, String(out[2]), out[3]]",
+            "4,undefined,9",
+        ),
+        // Holes show what the prototype has there.
+        (
+            "const a = [1, , 3];
+             Object.setPrototypeOf(a, Object.create(Array.prototype, { 1: { get() { return this.length * 10 } } }));
+             [a[1], 1 in a, a.indexOf(3), a.indexOf(30), a[7] === undefined]",
+            "30,true,2,1,true",
+        ),
+        (
+            "const o = { 0: 'a', 2: 'c', __proto__: { 1: 'b', get 3() { return this[0] + 'd' } } };
+             [o[0], o[1], o[2], o[3], o[4] === undefined, o[-1] === undefined]",
+            "a,b,c,ad,true,true",
+        ),
+        ("const a = [1, 2]; Object.defineProperty(a, 0, { get: () => 5 }); [a[0], a[1]]", "5,2"),
+        // Typed arrays never look further.
+        (
+            "const t = new Uint8Array([1, 2]);
+             Object.setPrototypeOf(t, new Proxy({}, { get() { throw new Error('asked') } }));
+             [t[1], t[5] === undefined, t[-1] === undefined]",
+            "2,true,true",
+        ),
+        (
+            "const b = new ArrayBuffer(4, { maxByteLength: 8 }), t = new Uint8Array(b);
+             t[3] = 7; const before = t[3]; b.resize(2); [before, t[3] === undefined, t.length]",
+            "7,true,2",
+        ),
+        (
+            "const a = [1]; [a[1] === undefined, a[2 ** 32 - 2] === undefined, a[2 ** 32 - 1] === undefined,
+             a['0'], a['00'] === undefined]",
+            "true,true,true,1,true",
+        ),
+    ]);
+}
+
+#[test]
 fn sparse_array_mutations() {
     check(&[
         (

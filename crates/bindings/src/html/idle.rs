@@ -56,6 +56,10 @@ impl Idle {
         let first = callbacks.iter().map(|own| own.from).min_by(f64::total_cmp)?;
         // A frame that is about to be made comes first.
         let frame = next_frame(world).filter(|frame| frame - now < 1.0).map(|frame| frame.max(now) + 1.0);
+        // There is none before somebody sees the page.
+        if frame.is_some() && world.embedder.is_hidden() {
+            return expires.map(|expires| (expires - now).max(0.0));
+        }
         let first = first.max(frame.unwrap_or(0.0));
         Some((expires.map_or(first, |expires| expires.min(first)) - now).max(0.0))
     }

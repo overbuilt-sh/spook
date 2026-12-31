@@ -179,9 +179,17 @@ impl View {
 
     /// Whether something here went on without the page since its last frame.
     pub fn is_behind(&self) -> bool {
-        let plays = self.playing.borrow().0.values().any(|play| play.known.is_some());
-        (plays || self.motion.waits.get()) && self.motion.last().0.elapsed() > FRAME
+        self.goes_on_here() && self.motion.last().0.elapsed() > FRAME
             || self.children().iter().any(|child| child.is_behind())
+    }
+
+    /// Whether anything goes on without the page.
+    pub fn goes_on(&self) -> bool {
+        self.goes_on_here() || self.children().iter().any(|child| child.goes_on())
+    }
+
+    fn goes_on_here(&self) -> bool {
+        self.motion.waits.get() || self.playing.borrow().0.values().any(|play| play.known.is_some())
     }
 }
 
@@ -297,6 +305,59 @@ mod tests {
             assert_eq!(is_there, time >= 1000.0, "{time}");
             show(&mut page, 430);
         }
+    }
+
+    /// How often a page is woken in some time.
+    fn wakes(page: &mut Page, millis: u64) -> usize {
+        let is_woken = Arc::new(AtomicBool::new(true));
+        let waker = is_woken.clone();
+        page.set_waker(Arc::new(move || waker.store(true, Ordering::Release)));
+        let (start, mut count) = (Instant::now(), 0);
+        while start.elapsed() < Duration::from_millis(millis) {
+            if is_woken.swap(false, Ordering::AcqRel) {
+                count += 1;
+                page.poll();
+            }
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        count
+    }
+
+    #[test]
+    fn hidden_pages_sleep_while_something_moves() {
+        for html in [
+            "<div id=t style='animation: paint 2s infinite'></div>",
+            "<script></script><div id=t style='animation: paint 2s infinite'></div>",
+            "<script></script><div id=t class=pulse></div>",
+            "<script></script><iframe srcdoc=\"<style>@keyframes a { to { color: red } } p { animation: a 1s infinite }
+                </style><p>text\"></iframe>",
+        ] {
+            let mut page = open(html);
+            show(&mut page, 200);
+            page.set_hidden(true);
+            wakes(&mut page, 300);
+            // It is asked once in any case, and a few can be left from before.
+            let count = wakes(&mut page, 600);
+            assert!(count <= 5, "{count} times for {html}");
+            if html.contains("paint") {
+                page.set_hidden(false);
+                let count = wakes(&mut page, 600);
+                assert!(count > 9, "only {count} times for {html}");
+            }
+        }
+    }
+
+    #[test]
+    fn hidden_pages_hear_of_the_end_of_what_moved() {
+        let mut page = open(
+            "<script>ended = 0; onanimationend = () => ended++</script>
+            <div id=t style='animation: fade 1.5s'></div>",
+        );
+        show(&mut page, 300);
+        page.set_hidden(true);
+        wakes(&mut page, 2000);
+        assert_eq!(page.evaluate("ended").as_deref(), Ok("1"));
+        assert!(wakes(&mut page, 600) <= 5);
     }
 
     /// The dot next to a button of Wikipedia, which moves for as long as a page

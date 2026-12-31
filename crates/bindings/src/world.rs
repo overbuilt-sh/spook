@@ -43,6 +43,7 @@ use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::rc::{Rc, Weak};
 use std::sync::{Arc, LazyLock};
+use std::thread::Thread;
 use std::time::{Duration, Instant};
 use url::Url;
 
@@ -262,6 +263,12 @@ impl spook_js::Hooks for Hooks {
 
     fn should_interrupt(&mut self) -> bool {
         self.0.post.is_stopped() || self.0.is_late()
+    }
+
+    fn will_block(&mut self, thread: Option<Thread>) -> bool {
+        // Being late is about time that a thread computes, which it does not then.
+        self.0.post.set_blocked(thread);
+        true
     }
 
     fn resolve_module(&mut self, realm: u32, specifier: &str, referrer: &str) -> Result<String, String> {

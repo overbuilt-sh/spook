@@ -5,6 +5,9 @@ mod common;
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+use std::thread::Thread;
 use std::time::{Duration, Instant};
 
 use common::{new_vm, run_in, text};
@@ -379,6 +382,64 @@ fn long_loops_are_interrupted() {
         vm.run_jobs();
         assert!(deadline.elapsed() < Duration::from_secs(5), "{source} went on: {result:?}");
     }
+}
+
+/// Tells a thread that it has to stop, and counts how often it asks.
+#[derive(Clone, Default)]
+struct Teller {
+    is_over: Arc<AtomicBool>,
+    asked: Arc<AtomicUsize>,
+    blocked: Arc<Mutex<Option<Thread>>>,
+}
+
+impl Hooks for Teller {
+    fn should_interrupt(&mut self) -> bool {
+        self.asked.fetch_add(1, Ordering::Relaxed);
+        self.is_over.load(Ordering::Acquire)
+    }
+
+    fn will_block(&mut self, thread: Option<Thread>) -> bool {
+        *self.blocked.lock().unwrap() = thread;
+        true
+    }
+}
+
+#[test]
+fn blocked_threads_sleep_until_something_happens() {
+    let limits = Limits { can_block: true, ..Limits::default() };
+    let wait = |time: &str| format!("Atomics.wait(new Int32Array(new SharedArrayBuffer(8)), 0, 0, {time})");
+    let teller = Teller::default();
+    let mut vm = Vm::new(Box::new(teller.clone()), limits);
+    let start = Instant::now();
+    assert_eq!(run_in(&mut vm, &wait("300")), "timed-out");
+    assert!(start.elapsed() >= Duration::from_millis(300));
+    let asked = teller.asked.load(Ordering::Relaxed);
+    assert!(asked < 20, "it asked {asked} times");
+    assert!(teller.blocked.lock().unwrap().is_none());
+
+    // The host can stop it at any time.
+    let teller = Teller::default();
+    let host = teller.clone();
+    let stop = std::thread::spawn(move || {
+        while host.blocked.lock().unwrap().is_none() {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        std::thread::sleep(Duration::from_millis(100));
+        host.is_over.store(true, Ordering::Release);
+        host.blocked.lock().unwrap().as_ref().unwrap().unpark();
+    });
+    let mut vm = Vm::new(Box::new(teller.clone()), limits);
+    // It only ends by itself if nobody stops it.
+    assert!(matches!(vm.run_script(&wait("20000"), "test.js"), Err(Error::Terminated)));
+    stop.join().unwrap();
+    let asked = teller.asked.load(Ordering::Relaxed);
+    assert!(asked < 20, "it asked {asked} times");
+
+    // Others are asked.
+    let deadline = Instant::now() + Duration::from_millis(50);
+    let mut vm = Vm::new(Box::new(Deadline(deadline)), limits);
+    assert!(matches!(vm.run_script(&wait("20000"), "test.js"), Err(Error::Terminated)));
+    assert!(deadline.elapsed() < Duration::from_secs(10));
 }
 
 #[test]

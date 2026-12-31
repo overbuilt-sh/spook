@@ -1262,6 +1262,15 @@ impl View {
         self.children().iter().filter_map(|child| child.next_motion()).chain(self.next_step()).min()
     }
 
+    /// The same for a page that nobody sees. What only looks different has time
+    /// there, but scripts hear of what starts and ends, as far as anything goes on
+    /// without frames.
+    pub fn next_unseen_motion(&self) -> Option<Instant> {
+        // Looking for the next step shows what waits.
+        let next = self.next_unseen_step();
+        next.filter(|_| self.goes_on())
+    }
+
     /// Moves what is animated in a page without scripts.
     pub fn play_alone(&self) {
         // Nobody else looks at what is scrolled here.

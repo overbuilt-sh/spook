@@ -856,8 +856,13 @@ impl Page {
             first_look.set(FirstLook::Wanted(None));
         }
         let stamp = self.shown.stamp();
+        // What nobody sees has no frames, but may have to become ready first.
+        let is_unseen = self.tabs.is_hidden.get() && self.previous.is_none();
         let Shown { id, scripts, view, last_frame, .. } = &mut self.shown;
         let Some(Scripts { vm, world }) = scripts else {
+            if is_unseen {
+                return;
+            }
             view.play_alone();
             if let Some(next) = view.next_motion() {
                 view.wake_at(next);
@@ -867,7 +872,8 @@ impl Page {
         if world.is_stopped() {
             view.play_alone();
         }
-        if let Some(next) = view.next_motion() {
+        let next = if is_unseen { view.next_unseen_motion() } else { view.next_motion() };
+        if let Some(next) = next {
             view.wake_at(next);
         }
         let limit = || {
@@ -907,8 +913,7 @@ impl Page {
             view.wake_at(Instant::now() + delay);
         }
         let is_new = last_frame.as_ref().is_none_or(|(_, last)| *last != stamp);
-        // What nobody sees has no frames, but may have to become ready first.
-        if self.tabs.is_hidden.get() && self.previous.is_none() {
+        if is_unseen {
             return;
         }
         if view.wants_frame.get()
