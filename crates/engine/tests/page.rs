@@ -4828,6 +4828,24 @@ fn what_is_hidden_beside_a_page_leaves_nothing_to_scroll_to() {
 }
 
 #[test]
+fn boxes_are_not_wider_for_what_is_relative_to_others() {
+    // As tooltips in labels, which scripts measure to see if they are cut off.
+    let size = |label: &str| {
+        let mut page = Page::new(200.0, 200.0);
+        let html = format!(
+            "<!DOCTYPE html><style>#a {{ width: 50px; height: 10px }} i {{ position: absolute; left: 0; top: 0;
+            width: 90px; height: 30px }} b {{ display: block; width: 60px }}</style>{label}"
+        );
+        page.load_html(&html, None);
+        page.evaluate("[a.scrollWidth, a.scrollHeight].join()").unwrap()
+    };
+    assert_eq!(size("<div id=a><i></i></div>"), "50,10");
+    assert_eq!(size("<div id=a><b><i></i></b></div>"), "60,10");
+    assert_eq!(size("<div id=a style='position: relative'><b><i></i></b></div>"), "90,30");
+    assert_eq!(size("<div id=a><b style='position: relative'><i></i></b></div>"), "90,30");
+}
+
+#[test]
 fn pages_from_right_to_left_hide_things_on_the_right() {
     let tall = |side: &str| format!("<div class=a style='{side}: -999px; width: 99px; height: 300px'></div>");
     assert_eq!(page_room("dir=rtl", &tall("right")), "0,0");
