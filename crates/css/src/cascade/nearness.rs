@@ -15,7 +15,8 @@ pub(super) struct Nearness {
     autos: FastMap<NodeId, Option<bool>>,
     /// Those that became far or near, and what was last told about them.
     news: FastMap<NodeId, Option<bool>>,
-    /// The elements with an `auto` in `contain-intrinsic-size`.
+    /// The elements with an `auto` in `contain-intrinsic-size`, which all of `autos`
+    /// have.
     remembering: FastSet<NodeId>,
     sizes: FastMap<NodeId, [f32; 2]>,
 }
@@ -33,6 +34,11 @@ impl Nearness {
             }
             None
         };
+        if is_auto && style.remembers != [true; 2] {
+            // The page would jump each time that one shows and is far away again.
+            // <https://drafts.csswg.org/css-sizing-4/#intrinsic-size-override>
+            Rc::make_mut(style).remembers = [true; 2];
+        }
         let remembers = style.remembers_size();
         if remembers {
             self.remembering.insert(id);

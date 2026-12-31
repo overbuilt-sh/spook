@@ -277,3 +277,20 @@ fn tables_and_their_rows_and_cells_hide_nothing() {
     assert_eq!(page.evaluate("[title, cell].map(p => p.checkVisibility()).join()").unwrap(), "false,true");
     assert_eq!([page.find("title").count, page.find("cell").count], [0, 1]);
 }
+
+#[test]
+fn far_boxes_stay_as_large_as_they_were_when_they_showed() {
+    // <https://wpt.live/css/css-contain/content-visibility/content-visibility-070.html>
+    let mut page = long("");
+    assert_eq!(page.evaluate("getComputedStyle(s15).containIntrinsicHeight").unwrap(), "auto 100px");
+    page.evaluate("getSelection().selectAllChildren(p15)").unwrap();
+    page.wait();
+    assert_eq!(page.evaluate("s15.offsetHeight").unwrap(), "1000");
+    page.evaluate("getSelection().removeAllRanges()").unwrap();
+    for _ in 0..2 {
+        page.wait();
+        assert_eq!(page.evaluate("[s15.offsetHeight, s16.offsetHeight].join()").unwrap(), "1000,100");
+    }
+    let skipped = page.evaluate("s15.innerText").unwrap();
+    assert_eq!(skipped, "");
+}
