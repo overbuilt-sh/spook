@@ -57,7 +57,8 @@ const SHEETS: [&str; 14] = [
     "@layer three.inner, one { p { left: 1px } } @layer three { .c { bottom: 6px } } @layer one { .c { bottom: 7px } }",
     "div:has(.e) { right: 9px } .e:not(:has(p)) { right: 8px } [lang] .e { right: 7px } #y ~ * { right: 6px }",
     "@scope (.a) to (.c) { p { right: 5px } :scope { right: 4px } } p:empty { bottom: 9px }",
-    "@media (width > 1px) { .d { right: 3px } } @media (width < 1px) { .d { right: 2px } } html { font-size: 20px }",
+    "@media (width > 500px) { .d { right: 3px } } @media (width < 500px) { .d { right: 2px } p { width: 9vw } }
+    html { font-size: 20px } @media (width > 500px) { .a { width: 5vw } .b::before { content: 'wide' } }",
     ".d { --a: 9px } :root { --b: green } .d::after { content: 'new' } [slot] { bottom: 8px }",
     "x-a::part(p) { bottom: 4px } input:checked { bottom: 3px } .e + .d ~ .a { bottom: 2px } :lang(ar) { bottom: 1px }",
     ".a { .b & { min-height: 5px } &:has(+ .c) { min-height: 6px } } .b:first-child { min-height: 7px }",
@@ -87,6 +88,7 @@ fn run(seed: u64) -> Result<(), (usize, String)> {
     let mut sheets: Vec<Owned> = vec![(first, None)];
     let mut engine = Rc::new(StyleEngine::new([sheets[0].0.clone()]));
     let (mut roots, mut loose, mut log) = (Vec::new(), Vec::new(), Vec::new());
+    let mut viewport = VIEWPORT;
     for _ in 0..60 {
         for _ in 0..random.below(4) {
             log.push(change(&mut document, &mut random, top, &mut loose));
@@ -109,6 +111,11 @@ fn run(seed: u64) -> Result<(), (usize, String)> {
             sheets.swap(from, to);
             log.push(format!("sheets {from} and {to} change places"));
         }
+        // The window can change along with everything else.
+        if log.len() % 5 == 4 {
+            viewport.width = [300.0, 400.0, 800.0, 900.0][log.len() / 5 % 4];
+            log.push(format!("the window is {} wide", viewport.width));
+        }
         if is_other || step < 9 {
             roots = now;
             let own = |index: usize| match index % 3 {
@@ -125,7 +132,7 @@ fn run(seed: u64) -> Result<(), (usize, String)> {
             document: &document,
             root: document.root(),
             container: None,
-            viewport: VIEWPORT,
+            viewport,
             units: &|font, _| font.size / 2.0,
             fonts: 0,
         };

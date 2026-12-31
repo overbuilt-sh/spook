@@ -561,7 +561,8 @@ impl Styles {
         let mut may_match = has_properties;
         if is_new || is_moved || has_news {
             let active = engine.active(viewport);
-            may_match |= is_moved && (active != self.active || self.containers.is_used());
+            // With other style sheets, the same places can be those of other rules.
+            may_match |= is_moved && (has_news || active != self.active || self.containers.is_used());
             (self.active, self.starting) = (active, engine.starting(viewport));
         }
         let mut result = Changes::default();
