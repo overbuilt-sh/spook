@@ -2998,6 +2998,20 @@ fn table_columns() {
 }
 
 #[test]
+fn cells_wider_than_their_limit_are_cut_to_it() {
+    let width = |css: &str| table(&format!("table{{width:100px}} #a{{{css}}}"), ONE_ROW)[0][2];
+    assert_eq!(width("width:50px;max-width:1px"), 1.0);
+    assert_eq!(width("width:50px;max-width:60px"), 50.0);
+    // Without a width, or with one within the limit, the content fits.
+    assert!(width("max-width:1px") >= 20.0);
+    assert!(width("width:1px;max-width:5px") >= 20.0);
+    assert_eq!(width("width:50px;max-width:1px;min-width:7px"), 7.0);
+}
+
+/// One row with a word in each cell.
+const ONE_ROW: &str = "<tr><td id=a>aa<td id=b>b";
+
+#[test]
 fn percentages_of_columns_do_not_widen_items_and_cells_around_tables() {
     let css = "table{border-spacing:0} td{padding:0} #f{display:flex;width:90px}";
     let inner = "<table><tr><td style='width:100%'>aa<td>b</table>";
