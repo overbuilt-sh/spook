@@ -295,6 +295,40 @@ pub fn filled(commands: &[OutlineCommand]) -> Option<Path> {
     path(commands)
 }
 
+/// A part of a picture in a rectangle, as a path in pixels and what fills it. `transform` is for the rectangle
+/// and for the ink.
+pub fn image_shape(
+    picture: &Picture,
+    [x, y, width, height]: [f32; 4],
+    to: [f32; 4],
+    transform: Matrix,
+) -> Option<(Path, Ink)> {
+    let (sx, sy) = (to[2] / width, to[3] / height);
+    let place = [sx, 0.0, 0.0, sy, to[0] - x * sx, to[1] - y * sy];
+    let rect = Rect::from_xywh(to[0], to[1], to[2], to[3])?;
+    let path = tiny_skia::PathBuilder::from_rect(rect).transform(matrix(transform))?;
+    Some((path, Ink::Picture { picture: picture.clone(), transform: place }))
+}
+
+/// Fills a path on a surface of its own, which shows `[left, top, right, bottom]` of the pixels that the path is
+/// given in. How it goes together with what is there, its shadow and the clip are left for later.
+pub fn apart(
+    path: &Path,
+    even_odd: bool,
+    pen: &Pen,
+    [left, top, right, bottom]: [i32; 4],
+) -> Option<Surface> {
+    let side = |from: i32, to: i32| u32::try_from(to.saturating_sub(from)).ok();
+    let mut surface = Surface::new(side(left, right)?, side(top, bottom)?);
+    surface.pixels.as_ref()?;
+    let (left, top) = (left as f32, top as f32);
+    let path = path.clone().transform(Transform::from_translate(-left, -top))?;
+    let [a, b, c, d, e, f] = pen.transform;
+    let transform = [a, b, c, d, e - left, f - top];
+    surface.fill(&path, even_odd, &Pen { transform, blend: Blend::OVER, shadow: None, clip: None, ..*pen });
+    Some(surface)
+}
+
 impl Clip {
     /// A clip by a path, inside of another one.
     pub fn new(
@@ -433,17 +467,9 @@ impl Surface {
     /// Draws a part of a picture into a rectangle. The pen's ink does not
     /// matter, and its transform is for the rectangle.
     pub fn draw(&mut self, picture: &Picture, from: [f32; 4], to: [f32; 4], pen: &Pen) {
-        let [x, y, width, height] = from;
-        let (sx, sy) = (to[2] / width, to[3] / height);
-        let place = [sx, 0.0, 0.0, sy, to[0] - x * sx, to[1] - y * sy];
-        let Some(rect) = Rect::from_xywh(to[0], to[1], to[2], to[3]) else { return };
-        let mut path = tiny_skia::PathBuilder::from_rect(rect);
-        match path.transform(matrix(pen.transform)) {
-            Some(placed) => path = placed,
-            None => return,
+        if let Some((path, ink)) = image_shape(picture, from, to, pen.transform) {
+            self.fill(&path, false, &Pen { ink: &ink, ..*pen });
         }
-        let ink = Ink::Picture { picture: picture.clone(), transform: place };
-        self.fill(&path, false, &Pen { ink: &ink, ..*pen });
     }
 
     /// Colors that are not multiplied with their alpha. What is outside is transparent.

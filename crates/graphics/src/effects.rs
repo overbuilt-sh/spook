@@ -26,6 +26,8 @@ pub struct Effects {
     /// Nothing outside of this, `[x, y, width, height]`, shows.
     pub region: [f32; 4],
     pub steps: Vec<Step>,
+    /// Whether this may show what scripts must not know, such as the color of a link.
+    pub is_private: bool,
 }
 
 pub struct Step {

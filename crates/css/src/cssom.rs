@@ -166,6 +166,13 @@ pub fn font_style_with(font: &str, others: &str, size: f32, units: FontUnits) ->
     Some(ComputedStyle::compute(all[..].into(), &parent, Some(&parent), viewport, &none, units, None))
 }
 
+/// Whether a canvas can have a filter: <https://html.spec.whatwg.org/multipage/canvas.html#dom-context-2d-filter>
+pub fn is_canvas_filter(text: &str) -> bool {
+    value_text("filter", text).is_some()
+        && !WIDE_KEYWORDS.iter().any(|word| text.trim().eq_ignore_ascii_case(word))
+        && !crate::cascade::has_references(&tokenize(text))
+}
+
 /// What declarations make of an element that is nowhere.
 pub fn lone_style(declarations: &[Declaration]) -> ComputedStyle {
     let parent = ComputedStyle::default();
