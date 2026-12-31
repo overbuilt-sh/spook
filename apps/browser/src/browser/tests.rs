@@ -706,7 +706,9 @@ fn input_methods_type_in_fields_and_pages() {
 
 #[test]
 fn tabs_are_saved_before_their_pages_have_time() {
-    let busy = "<title>busy</title><script>onclick = () => { const end = Date.now() + 1500; while (Date.now() < end); }</script>";
+    let busy = "<title>wait</title><script>
+        onclick = () => { const end = Date.now() + 1500; while (Date.now() < end); };
+        document.title = 'busy'</script>";
     let mut browser = browser();
     browser.navigate(parse_address(&page("busy.html", busy)).unwrap());
     until(&mut browser, |b| b.tabs.active().title() == "busy");
@@ -1332,8 +1334,9 @@ fn pages_know_whether_their_window_has_the_focus() {
     let html = "<script>
         const note = event => document.title = event.type + document.hasFocus();
         onblur = onfocus = note;
+        document.title = 'ready';
     </script>";
-    open_page(&mut browser, "focused.html", html);
+    go(&mut browser, &page("focused.html", html), "ready");
     let title = |title: &'static str| move |browser: &Browser| browser.tabs.active().title() == title;
     browser.set_focused(false);
     until(&mut browser, title("blurfalse"));
@@ -1760,7 +1763,8 @@ fn settings_are_chosen_on_their_page() {
 #[test]
 fn data_of_sites_can_be_removed() {
     let mut browser = browser();
-    const TEXT: &str = "<title>Keeps</title><script>localStorage.name = 'Ann'</script>";
+    const TEXT: &str =
+        "<title>wait</title><script>localStorage.name = 'Ann'; document.title = 'Keeps'</script>";
     let url = server(|_| answer("200 OK", TEXT));
     go(&mut browser, url.as_str(), "Keeps");
     browser.run(Command::Screen(Screen::Settings));
@@ -2488,8 +2492,9 @@ fn what_a_page_opens_stays_in_its_space() {
         true => answer("200 OK", "<title>opened</title><script>document.title += document.cookie</script>"),
         false => answer(
             "200 OK",
-            "<title>opener</title><body><script>document.cookie = 'own=1';
-             onclick = () => setTimeout(() => open('/opened'), 600)</script>",
+            "<title>wait</title><body><script>document.cookie = 'own=1';
+             onclick = () => setTimeout(() => open('/opened'), 600);
+             document.title = 'opener'</script>",
         ),
     });
     let mut browser = browser();
