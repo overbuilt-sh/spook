@@ -1,3 +1,4 @@
+use crate::profile::{self, Profile};
 use crate::surface::Picture;
 use crate::{gamut, partial};
 use image::metadata::Orientation;
@@ -110,7 +111,7 @@ impl Bitmap {
 
     /// Decodes PNG, JPEG, GIF, WebP, BMP or ICO, going by the content. Of an
     /// animation, only the first frame is kept. Photos are turned the way that
-    /// the camera says.
+    /// the camera says, and have the colors that their profile says.
     pub fn decode(bytes: &[u8]) -> Option<Self> {
         let mut reader = ImageReader::new(Cursor::new(bytes)).with_guessed_format().ok()?;
         let mut limits = Limits::default();
@@ -118,9 +119,12 @@ impl Bitmap {
         limits.max_image_height = Some(MAX_SIDE);
         limits.max_alloc = Some(MAX_BYTES);
         reader.limits(limits);
+        let format = reader.format()?;
         let mut decoder = reader.into_decoder().ok()?;
         let orientation = decoder.orientation().unwrap_or(Orientation::NoTransforms);
-        Self::finish(DynamicImage::from_decoder(decoder).ok()?, orientation, gamut::png_space(bytes))
+        let space = gamut::png_space(bytes);
+        let profile = if space.is_none() { profile::find(bytes, format, &mut decoder) } else { None };
+        Self::finish(DynamicImage::from_decoder(decoder).ok()?, orientation, space, profile)
     }
 
     /// The same, but of a PNG file that is cut off or damaged this has what
@@ -128,16 +132,28 @@ impl Bitmap {
     pub fn decode_partial(bytes: &[u8]) -> Option<Self> {
         Self::decode(bytes).or_else(|| {
             Self::png_size(bytes)?;
-            let picture = partial::read(bytes, MAX_BYTES as usize)?;
-            Self::finish(picture.into(), Orientation::NoTransforms, gamut::png_space(bytes))
+            let (picture, profile) = partial::read(bytes, MAX_BYTES as usize)?;
+            let space = gamut::png_space(bytes);
+            let profile = profile.filter(|_| space.is_none());
+            Self::finish(picture.into(), Orientation::NoTransforms, space, profile)
         })
     }
 
-    fn finish(mut picture: DynamicImage, orientation: Orientation, space: Space) -> Option<Self> {
+    /// Canvases can show what is in one of these spaces as it is. With a profile
+    /// the colors only are what is shown.
+    fn finish(
+        mut picture: DynamicImage,
+        orientation: Orientation,
+        space: Option<Space>,
+        profile: Option<Profile>,
+    ) -> Option<Self> {
         picture.apply_orientation(orientation);
         let picture = picture.into_rgba8();
         let size = IntSize::from_wh(picture.width(), picture.height())?;
         let mut pixels = picture.into_raw();
+        if let Some(profile) = profile {
+            profile.convert(&mut pixels);
+        }
         premultiply(&mut pixels);
         let back = match orientation {
             Orientation::Rotate90 => Orientation::Rotate270,
@@ -146,7 +162,7 @@ impl Bitmap {
             other => other,
         };
         let mut bitmap = Self { back, ..Self::of(Pixmap::from_vec(pixels, size)?) };
-        if space != Space::Srgb {
+        if let Some(space) = space.filter(|space| *space != Space::Srgb) {
             let wide = Picture::of(&bitmap).meant_in(space);
             bitmap.full = wide.in_space(Space::Srgb).pixels;
             bitmap.wide = Some(wide);
@@ -524,12 +540,12 @@ mod tests {
         let red = Bitmap::decode(&file).unwrap().pixels().2[0];
         assert!(red.abs_diff(205) <= 1, "{red}");
         // Files that end early, and a space that nobody knows.
-        assert_eq!(gamut::png_space(&file[..45]), Space::DisplayP3);
+        assert_eq!(gamut::png_space(&file[..45]), Some(Space::DisplayP3));
         for end in 0..45 {
-            assert_eq!(gamut::png_space(&file[..end]), Space::Srgb);
+            assert_eq!(gamut::png_space(&file[..end]), None);
         }
         file[33 + 8] = 200;
-        assert_eq!(gamut::png_space(&file), Space::Srgb);
+        assert_eq!(gamut::png_space(&file), None);
     }
 
     #[test]

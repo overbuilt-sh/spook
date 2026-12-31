@@ -1,14 +1,15 @@
 //! What there is to see in a PNG file that is cut off or damaged:
 //! <https://www.w3.org/TR/png-3/#13Decoders.Errors>
 
+use crate::profile::Profile;
 use image::RgbaImage;
 use png::{BitDepth, ColorType, DecodeOptions, Decoder, InterlaceInfo, Limits, Transformations};
 use std::io::Cursor;
 
 /// The rows before the end or the damage, or nothing if there are none. Rows
 /// that are missing are transparent. What later passes of an interlaced picture
-/// would have made finer stays coarse.
-pub fn read(bytes: &[u8], most: usize) -> Option<RgbaImage> {
+/// would have made finer stays coarse. The colors may have a profile.
+pub fn read(bytes: &[u8], most: usize) -> Option<(RgbaImage, Option<Profile>)> {
     let mut options = DecodeOptions::default();
     options.set_ignore_checksums(true);
     let mut decoder = Decoder::new_with_options(Cursor::new(bytes), options);
@@ -19,6 +20,8 @@ pub fn read(bytes: &[u8], most: usize) -> Option<RgbaImage> {
     let (color, depth) = reader.output_color_type();
     let line = reader.output_line_size(width).filter(|line| *line > 0)?;
     let size = reader.output_buffer_size().filter(|size| *size <= most)?;
+    let is_gray = matches!(color, ColorType::Grayscale | ColorType::GrayscaleAlpha);
+    let profile = reader.info().icc_profile.as_deref().filter(|_| !is_gray).and_then(Profile::read);
     let bits = color.samples() as u8 * depth as u8;
     let (mut samples, mut count) = (vec![0; size], 0);
     // An error is where it ends.
@@ -41,7 +44,7 @@ pub fn read(bytes: &[u8], most: usize) -> Option<RgbaImage> {
     }
     let mut pixels = rgba(samples, color, depth)?;
     pixels.chunks_exact_mut(width as usize * 4).skip(count).for_each(|row| row.fill(0));
-    RgbaImage::from_raw(width, height, pixels)
+    Some((RgbaImage::from_raw(width, height, pixels)?, profile))
 }
 
 /// Turns rows of samples that were made whole bytes into pixels.

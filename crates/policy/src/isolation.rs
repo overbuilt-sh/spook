@@ -1,7 +1,7 @@
 //! What keeps documents of different origins apart.
 
 use crate::Destination;
-use crate::fields::{self, Item};
+use crate::fields::{self, Field, Item};
 use serde::{Deserialize, Serialize};
 use url::Url;
 
@@ -37,7 +37,12 @@ pub fn embedder(header: Option<&str>) -> (Embedder, Option<String>) {
         Some("credentialless") => Embedder::Credentialless,
         _ => return Default::default(),
     };
-    (policy, field.parameter("report-to").and_then(Item::string).map(str::to_owned))
+    (policy, reports_to(&field))
+}
+
+/// The name of a place to send reports to.
+fn reports_to(field: &Field) -> Option<String> {
+    field.parameter("report-to").and_then(Item::string).map(str::to_owned)
 }
 
 /// <https://html.spec.whatwg.org/multipage/browsers.html#cross-origin-opener-policy-value>
@@ -50,6 +55,42 @@ pub enum Opener {
     NoopenerAllowPopups,
     /// Together with a strict embedder policy, which isolates a page.
     SameOriginPlusCoep,
+}
+
+impl Opener {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::UnsafeNone => "unsafe-none",
+            Self::SameOriginAllowPopups => "same-origin-allow-popups",
+            Self::SameOrigin => "same-origin",
+            Self::NoopenerAllowPopups => "noopener-allow-popups",
+            Self::SameOriginPlusCoep => "same-origin-plus-coep",
+        }
+    }
+}
+
+/// All that a page says about windows that know each other, each with the name
+/// of a place to send reports to:
+/// <https://html.spec.whatwg.org/multipage/browsers.html#cross-origin-opener-policy>
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Openers {
+    /// What counts.
+    pub enforced: (Opener, Option<String>),
+    /// What it would only like to hear about.
+    pub reported: (Opener, Option<String>),
+}
+
+impl Openers {
+    /// Of `Cross-Origin-Opener-Policy`, the one for reports only, and both
+    /// embedder policies: <https://html.spec.whatwg.org/multipage/browsers.html#obtain-coop>
+    pub fn from_headers(headers: [Option<&str>; 2], [embedder, reported]: [Embedder; 2]) -> Self {
+        let read = |header: Option<&str>, embedder| {
+            let endpoint = header.and_then(fields::item).and_then(|field| reports_to(&field));
+            (opener(header, embedder), endpoint)
+        };
+        let either = if embedder.is_strict() { embedder } else { reported };
+        Self { enforced: read(headers[0], embedder), reported: read(headers[1], either) }
+    }
 }
 
 pub fn opener(header: Option<&str>, embedder: Embedder) -> Opener {
@@ -84,6 +125,19 @@ pub fn separates(old: (Opener, &url::Origin), new: (Opener, &url::Origin), is_in
     !(is_initial
         && matches!(old.0, Opener::SameOriginAllowPopups | Opener::NoopenerAllowPopups)
         && new.0 == Opener::UnsafeNone)
+}
+
+/// The same if what is only for reports counted. Pages that all ask for the same
+/// in that way hear nothing of each other:
+/// <https://html.spec.whatwg.org/multipage/browsers.html#check-bcg-switch-navigation-report-only>
+pub fn would_separate(
+    old: (&Openers, &url::Origin),
+    new: (&Openers, &url::Origin),
+    is_initial: bool,
+) -> bool {
+    let check = |a: &(Opener, _), b: &(Opener, _)| separates((a.0, old.1), (b.0, new.1), is_initial);
+    check(&old.0.reported, &new.0.reported)
+        && (check(&old.0.reported, &new.0.enforced) || check(&old.0.enforced, &new.0.reported))
 }
 
 /// An answer that a page may use without being able to read it.
@@ -148,6 +202,27 @@ mod tests {
         assert!(separates((Opener::SameOrigin, &a), (Opener::SameOrigin, &b), false));
         assert!(!separates((Opener::SameOriginAllowPopups, &a), (none, &b), true));
         assert!(separates((Opener::SameOriginAllowPopups, &a), (none, &b), false));
+    }
+
+    #[test]
+    fn pages_can_ask_what_a_policy_would_do() {
+        let [a, b] = ["https://a.example", "https://b.example"].map(|u| Url::parse(u).unwrap().origin());
+        let none = [Embedder::UnsafeNone; 2];
+        let says = |enforced, reported| Openers::from_headers([enforced, reported], none);
+        let asked = says(Some("unsafe-none; report-to=\"x\""), Some("same-origin; report-to=y"));
+        // Only text is a name.
+        assert_eq!(asked.enforced, (Opener::UnsafeNone, Some("x".into())));
+        assert_eq!(asked.reported, (Opener::SameOrigin, None));
+        let strict = [Embedder::UnsafeNone, Embedder::RequireCorp];
+        let both = Openers::from_headers([Some("same-origin"); 2], strict);
+        assert_eq!((both.enforced.0, both.reported.0), (Opener::SameOrigin, Opener::SameOriginPlusCoep));
+        let (plain, alone) = (Openers::default(), says(Some("same-origin"), None));
+        assert!(would_separate((&plain, &a), (&asked, &a), true));
+        assert!(!would_separate((&asked, &a), (&asked, &a), true));
+        assert!(would_separate((&asked, &a), (&asked, &b), true));
+        // It is what the other one has already.
+        assert!(!would_separate((&alone, &a), (&asked, &a), true));
+        assert!(!would_separate((&plain, &a), (&alone, &a), true));
     }
 
     #[test]

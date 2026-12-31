@@ -4,7 +4,7 @@
 use super::containers::{self, Containers, Lookup};
 use super::custom::Substitutions;
 use super::effects::{Effect, Effects};
-use super::engine::{Context, HighlightDecoration, Matches, PARTS, Samples, Shared};
+use super::engine::{Context, HighlightDecoration, Matches, PARTS, Samples, Shared, may_be_base};
 use super::nearness::Nearness;
 use super::{ComputedStyle, FontUnits, StyleEngine, Viewport};
 use crate::hash::{FastMap, FastSet};
@@ -386,6 +386,8 @@ pub struct Styles {
     engine: Option<Rc<StyleEngine>>,
     /// Which engine it was the last time, and which version of it.
     seen: Option<(u64, u64)>,
+    /// Whether elements know our rules for lists that pages can style.
+    has_base: bool,
     pub(super) map: StyleMap,
     /// By the index of the node.
     facts: Vec<Option<Facts>>,
@@ -506,6 +508,7 @@ impl Styles {
         // Whether it has other style sheets than the last time.
         let has_news = seen == Some((now.0, now.1.wrapping_sub(1)));
         let is_new = seen != Some(now) && !has_news;
+        self.has_base &= !is_new;
         let is_moved = self.viewport != Some(viewport) || self.margins != margins;
         let has_properties = has_news && engine.news.has_properties;
         let is_other = self.fonts != fonts
@@ -1237,8 +1240,13 @@ impl Styles {
         self.uses(Feature::State(State::Target))
     }
 
+    /// Whether any `<select>` ever was one that pages can style.
+    pub fn uses_base_select(&self) -> bool {
+        self.engine.as_ref().is_some_and(|engine| engine.uses_base())
+    }
+
     fn uses(&self, feature: Feature) -> bool {
-        self.engine.as_ref().is_some_and(|engine| engine.dependencies.contains(feature))
+        self.engine.as_ref().is_some_and(|engine| engine.asks_for(feature))
     }
 
     /// Returns what is different for which elements.
@@ -2037,11 +2045,11 @@ impl Styles {
             let tree = Tree::sharing(document, known, &self.having);
             for (id, feature) in features {
                 let names = self.facts_of(id).map_or(&[][..], |facts| &facts.names);
-                if !dependencies.concerns(feature, names) {
+                if !engine.concerns(feature, names) {
                     continue;
                 }
                 work::extra();
-                for (place, key) in dependencies.targets(feature, names) {
+                for (place, key) in engine.targets(feature, names) {
                     asked.entry(id).or_default()[place as usize].add(key);
                 }
                 for index in dependencies.having(feature, names) {
@@ -2119,6 +2127,17 @@ impl Styles {
         }
     }
 
+    /// Asks for all that our rules for lists which pages can style may be about.
+    fn ask_base(queue: &mut Queue, facts: &[Option<Facts>], document: &Document, root: NodeId) {
+        for id in facts.iter().flatten().map(|facts| facts.node) {
+            if document.element(id).is_some_and(|element| may_be_base(document, id, element))
+                && let Some(depth) = Self::depth(document, root, id)
+            {
+                queue.add(id, depth, Task::Rules);
+            }
+        }
+    }
+
     // Styles.
 
     /// Works out what is in the queue. `old` has styles from before this
@@ -2143,6 +2162,11 @@ impl Styles {
         let initial = engine.outermost(viewport);
         self.top = document.children(root).find(|id| document.element(*id).is_some());
         let mut depth = 0;
+        // Something else may have found the first list that pages can style.
+        if engine.uses_base() && !std::mem::replace(&mut self.has_base, true) {
+            Self::ask_base(&mut self.queue, &self.facts, document, root);
+        }
+        let mut starts_over = false;
         while depth < self.queue.levels.len() {
             for id in std::mem::take(&mut self.queue.levels[depth]) {
                 let task = self.queue.take(id);
@@ -2184,6 +2208,12 @@ impl Styles {
                 }
                 let (mut style, base) =
                     engine.compute((&context, &self.map), id, &matches, parent, top.as_deref());
+                if engine.uses_base() && !std::mem::replace(&mut self.has_base, true) {
+                    // What is in it comes later. Those before it only have to
+                    // know the rules, in case they become one too.
+                    Self::ask_base(&mut self.queue, &self.facts, document, root);
+                    starts_over = true;
+                }
                 self.nearness.apply(id, &mut style, viewport.paper.is_some());
                 self.counts_siblings |= style.counts_siblings;
                 let before =
@@ -2258,6 +2288,9 @@ impl Styles {
                 }
             }
             depth += 1;
+            if depth == self.queue.levels.len() && std::mem::take(&mut starts_over) {
+                depth = 0;
+            }
         }
         self.queue.levels.clear();
         self.containers.settle();

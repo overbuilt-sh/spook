@@ -5,7 +5,7 @@ mod changes;
 
 use changes::{Random, change, element};
 use spook_css::{Owned, StyleEngine, StyleInput, Styles, Stylesheet, Viewport, parse_stylesheet};
-use spook_dom::{Document, NodeId};
+use spook_dom::{Attribute, Document, Interaction, NodeId};
 use std::rc::Rc;
 
 const CSS: &str = "
@@ -218,6 +218,61 @@ fn pages_turn_dark() {
     assert!(!is_dark(&document));
     document.append(top, head);
     assert!(is_dark(&document));
+}
+
+/// Our rules for lists that pages can style only count from the first one on,
+/// wherever that comes from.
+#[test]
+fn selects_can_opt_in_at_any_time() {
+    let mut document = spook_html::parse(
+        "<select><option>a</select><p><select><option>b<option>c</select></p><select size=2><option>d</select>",
+    );
+    let all = |document: &Document, name: &str| -> Vec<NodeId> {
+        let is_one = |id: &NodeId| document.element(*id).is_some_and(|element| element.name == name);
+        document.descendants(document.root()).filter(is_one).collect()
+    };
+    let (selects, options) = (all(&document, "select"), all(&document, "option"));
+    let engine = Rc::new(StyleEngine::new([]));
+    let mut styles = Styles::default();
+    let update = |styles: &mut Styles, document: &Document| {
+        let input = StyleInput {
+            engine: &engine,
+            document,
+            root: document.root(),
+            container: None,
+            viewport: VIEWPORT,
+            units: &|font, _| font.size / 2.0,
+            fonts: 0,
+        };
+        styles.update(&input);
+        styles.check(&input).unwrap();
+    };
+    update(&mut styles, &document);
+    assert!(!styles.uses_base_select());
+    let hover = |document: &mut Document, id: NodeId| {
+        document.set_interaction(Interaction { hovered: Some(id), ..Interaction::default() });
+    };
+    // The second one is first, so others before and after it have to learn of
+    // the rules as well.
+    for index in [1, 0, 2] {
+        let select = selects[index];
+        let style = Attribute::new("style", "appearance: base-select");
+        document.element_mut(select).unwrap().attributes.push(style);
+        update(&mut styles, &document);
+        assert!(styles.uses_base_select() && styles.map()[&select].is_base_select(), "{index}");
+        for id in selects.iter().chain(&options) {
+            let before = styles.map()[id].background_color;
+            hover(&mut document, *id);
+            update(&mut styles, &document);
+            let is_other = styles.map()[id].background_color != before;
+            // Lists do not show it, but their options do.
+            let shows = *id == select && index != 2 || index == 2 && *id == options[3];
+            assert!(is_other || !shows, "{index} {id:?}");
+        }
+    }
+    document.element_mut(selects[1]).unwrap().attributes.clear();
+    update(&mut styles, &document);
+    assert!(!styles.map()[&selects[1]].is_base_select());
 }
 
 /// Pages that replaced most of their style sheets get a new engine, which may

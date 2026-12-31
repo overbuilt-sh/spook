@@ -19,7 +19,7 @@ use super::rollback::{self, Cascaded, Whole};
 use super::styles::HighlightLayer;
 use crate::decoration::{LineStyle, Lines, Thickness};
 use crate::hash::{FastHasher, FastMap, FastSet};
-use crate::selectors::dependencies::Dependencies;
+use crate::selectors::dependencies::{Dependencies, Feature, Target};
 use crate::selectors::names::{Filter, Name, Names};
 use crate::selectors::scope::ScopeRule;
 use crate::selectors::{
@@ -210,6 +210,11 @@ pub struct StyleEngine {
     /// that an element is one or is in one.
     base: Scope,
     base_rules: Range<u32>,
+    /// What those depend on, which is only the state and names of elements.
+    base_dependencies: Dependencies,
+    /// Whether any `<select>` ever was such a list. Nobody looks at these rules
+    /// before, so that they cost nothing in most documents.
+    is_base_used: Cell<bool>,
     page: Scope,
     /// The style sheets of the document's own tree.
     blocks: Vec<Block>,
@@ -426,6 +431,8 @@ impl StyleEngine {
             quirks: Scope::default(),
             base: Scope::default(),
             base_rules: 0..0,
+            base_dependencies: Dependencies::default(),
+            is_base_used: Cell::new(false),
             page: Scope::default(),
             blocks: Vec::new(),
             cue_layers: Rc::default(),
@@ -468,8 +475,10 @@ impl StyleEngine {
         let first = engine.rules.len() as u32;
         engine.base = engine.own(BASE.with(Rc::clone));
         engine.base_rules = first..engine.rules.len() as u32;
-        for rule in &engine.rules {
-            engine.dependencies.add(&engine.names, &rule.selector);
+        for (index, rule) in engine.rules.iter().enumerate() {
+            let is_base = engine.base_rules.contains(&(index as u32));
+            let dependencies = if is_base { &mut engine.base_dependencies } else { &mut engine.dependencies };
+            dependencies.add(&engine.names, &rule.selector);
         }
         engine.update(author.into_iter().collect(), shadows.into_iter().collect());
         engine
@@ -480,6 +489,31 @@ impl StyleEngine {
         let mut scope = Scope::default();
         self.block(&(sheet, None), Origin::UserAgent, &mut scope);
         scope
+    }
+
+    /// Whether any `<select>` ever was one that pages can style.
+    pub(super) fn uses_base(&self) -> bool {
+        self.is_base_used.get()
+    }
+
+    /// What the rules that count depend on.
+    fn all_dependencies(&self) -> impl Iterator<Item = &Dependencies> {
+        std::iter::once(&self.dependencies).chain(self.uses_base().then_some(&self.base_dependencies))
+    }
+
+    /// Whether any rule asks for this.
+    pub(super) fn asks_for(&self, feature: Feature) -> bool {
+        self.all_dependencies().any(|dependencies| dependencies.contains(feature))
+    }
+
+    /// Whether it may matter that an element with these names has another feature.
+    pub(super) fn concerns(&self, feature: Feature, names: &[Name]) -> bool {
+        self.all_dependencies().any(|dependencies| dependencies.concerns(feature, names))
+    }
+
+    /// What it means that an element with these names has another feature.
+    pub(super) fn targets(&self, feature: Feature, names: &[Name]) -> impl Iterator<Item = Target> {
+        self.all_dependencies().flat_map(move |dependencies| dependencies.targets(feature, names))
     }
 
     /// Whether a new rule matches an element, or may do so.
@@ -767,7 +801,7 @@ impl StyleEngine {
         if std::ptr::eq(own, &self.user_agent) && document.kind(id).mode == Mode::Quirks {
             look(Looks { scope: &self.quirks, host: None, depth: 0 });
         }
-        if may_be_base(document, id, element) {
+        if self.uses_base() && may_be_base(document, id, element) {
             look(Looks { scope: &self.base, host: None, depth: 0 });
         }
         if self.trees.is_empty() && !document.has_shadow_roots() {
@@ -1194,6 +1228,15 @@ impl StyleEngine {
         let own_effects = effects.map_or(&[][..], |effects| &effects.own);
         let (mut style, mut base) = compute(&mut matched, None, around, root, own_effects, None);
         let is_base_select = is_select && style.appearance_name == "base-select";
+        // Nobody looked for the rules before the first of them.
+        let found: Option<Rc<Matches>>;
+        let matches = if is_base_select && !matches.own.iter().any(|rule| is_base(&rule)) {
+            self.is_base_used.set(true);
+            found = document.facts(id).map(|facts| self.find((context, styles), id, element, facts).into());
+            found.as_ref().unwrap_or(matches)
+        } else {
+            matches
+        };
         if is_base_select {
             // The size that attributes give to a list is among the rules.
             let is_size = |property: Longhand| {
@@ -1724,7 +1767,7 @@ fn has_functions(declaration: &Declaration) -> bool {
 
 /// Whether the rules for lists that pages can style may be about an element. Few
 /// are looked up for others.
-fn may_be_base(document: &Document, id: NodeId, element: &Element) -> bool {
+pub(super) fn may_be_base(document: &Document, id: NodeId, element: &Element) -> bool {
     let is_in = |name: &str| {
         document.parent(id).and_then(|parent| document.element(parent)).is_some_and(|e| e.is_html(name))
     };

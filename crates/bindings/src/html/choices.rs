@@ -263,6 +263,9 @@ pub(super) fn press_styled(
     target: NodeId,
     is_outside: impl FnOnce(&Cx, NodeId) -> bool,
 ) -> bool {
+    if !cx.view_of(target).uses_base_select() {
+        return false;
+    }
     let (mut inside, select) = {
         let document = cx.world.document.borrow();
         let mut inside: Vec<NodeId> = document.flat_ancestors(target).collect();

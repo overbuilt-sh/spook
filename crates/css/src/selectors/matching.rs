@@ -122,7 +122,7 @@ impl<'a> Tree<'a> {
         Self { having: having.clone(), ..Self::with(document, known) }
     }
 
-    fn facts(&self, id: NodeId) -> Option<&'a Facts> {
+    pub(crate) fn facts(&self, id: NodeId) -> Option<&'a Facts> {
         self.known?.facts.get(id.index())?.as_ref().filter(|facts| facts.node == id)
     }
 
@@ -858,12 +858,18 @@ mod tests {
     /// which is in a list with many other elements, to the second.
     fn steps_of_a_move(css: &str) -> u64 {
         let html = format!("<div>{}<p class=a></div><p class=a>", "<i class=b><b></b></i>".repeat(1000));
-        let mut document = spook_html::parse(&html);
+        steps_between(css, &html, "p")
+    }
+
+    /// How many steps it takes when the mouse moves to the last of the elements
+    /// with a name from the one before.
+    fn steps_between(css: &str, html: &str, name: &str) -> u64 {
+        let mut document = spook_html::parse(html);
         let engine = Rc::new(StyleEngine::new([parse_stylesheet(css).into()]));
         let mut styles = Styles::default();
         let texts: Vec<_> = document
             .descendants(document.root())
-            .filter(|id| document.element(*id).is_some_and(|element| element.name == "p"))
+            .filter(|id| document.element(*id).is_some_and(|element| element.name == name))
             .collect();
         for text in texts {
             document.set_interaction(Interaction { hovered: Some(text), ..Interaction::default() });
@@ -943,5 +949,19 @@ mod tests {
         for css in ["p:hover{color:red}", ":hover{color:red}", "div:has(:hover){color:red}"] {
             assert!(extras(css) > 0, "{css}");
         }
+    }
+
+    /// Our rules for lists that pages can style cost nothing in other documents.
+    #[test]
+    fn plain_selects_do_not_care_about_the_mouse() {
+        let html = "<select><option>a<option>b</select><select><option>c</select>";
+        let styled = "select{appearance:base-select}";
+        for name in ["select", "option"] {
+            for css in ["", "::picker(select){appearance:base-select}", "p{appearance:base-select}"] {
+                assert_eq!(steps_between(css, html, name), 0, "{name} {css}");
+            }
+            assert!(steps_between(styled, html, name) > 0, "{name}");
+        }
+        assert!(steps("", html) < steps(styled, html));
     }
 }
