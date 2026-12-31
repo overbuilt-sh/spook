@@ -213,6 +213,9 @@ impl Member {
 #[derive(Clone, Copy)]
 pub enum Reflect {
     Str,
+    /// Takes null as nothing, not as a word:
+    /// <https://webidl.spec.whatwg.org/#LegacyNullToEmptyString>
+    EmptyStr,
     /// Null without the attribute.
     NullableStr,
     Bool,

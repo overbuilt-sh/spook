@@ -27,6 +27,7 @@ input[type="hidden" i] { display: none !important }
 [hidden="until-found" i] { content-visibility: hidden }
 /* Some pages have it cover everything, as it only shows without scripts. */
 noscript { display: none !important }
+marquee { overflow: hidden !important }
 
 body { margin: 8px }
 p, blockquote, figure, dl, ul, ol, menu, pre, listing, plaintext, xmp { margin-block: 1em }

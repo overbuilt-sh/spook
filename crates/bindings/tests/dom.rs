@@ -2883,3 +2883,38 @@ fn scripts_see_the_functions_of_a_style_sheet() {
          true true --x,result\ntrue 3\n4 2 --x: 1; result: 4;\n--z: 1; result: 6;\n3 7\nSyntaxError"
     );
 }
+
+#[test]
+fn documents_and_old_elements_have_their_obsolete_members() {
+    let mut page = page("<body text=red><marquee id=m loop=x scrollamount=-1></marquee><link id=l as=FONT>");
+    page.run(
+        "const body = document.body; const said = [document.fgColor, document.bgColor];
+         document.bgColor = 'blue'; document.linkColor = undefined; document.fgColor = null;
+         said.push(body.bgColor, body.link, `[${body.getAttribute('text')}]`);
+         body.remove(); document.vlinkColor = 'red'; said.push(document.bgColor, body.hasAttribute('vlink'));
+         document.documentElement.append(body);
+         said.push(document.clear(), document.captureEvents(), document.releaseEvents());
+         said.push(external.AddSearchProvider(), external.IsSearchProviderInstalled());
+         globalThis.said = said.map(String).join();",
+    );
+    let nothing = ["undefined"; 5].join(",");
+    assert_eq!(page.eval("globalThis.said"), format!("red,,blue,undefined,[],,false,{nothing}"));
+    assert_eq!(page.eval("[m.loop, m.scrollAmount, m.scrollDelay]"), "-1,6,85");
+    let set = "[0, 3, -5, -1].map(n => { m.loop = n; return m.getAttribute('loop') })";
+    assert_eq!(page.eval(set), "x,3,3,-1");
+    let null = "['bgColor', 'cellPadding', 'width'].map(name => {
+        const table = document.createElement('table'); table[name] = null; return table[name] })";
+    assert_eq!(page.eval(null), ",,null");
+    assert_eq!(page.eval("[l.as, (l.as = 'nothing', l.as), l.getAttribute('as')]"), "font,,nothing");
+}
+
+#[test]
+fn the_default_tab_index_goes_by_the_kind_of_element() {
+    let mut page = page("");
+    let index = "['object', 'frame', 'iframe', 'input', 'a', 'embed', 'div'].map(name =>
+        document.createElement(name).tabIndex)";
+    assert_eq!(page.eval(index), "0,0,0,0,0,-1,-1");
+    let editable = "(() => { const e = document.createElement('div'); e.contentEditable = 'true';
+        const before = e.tabIndex; e.tabIndex = 0; return [before, e.tabIndex] })()";
+    assert_eq!(page.eval(editable), "-1,0");
+}

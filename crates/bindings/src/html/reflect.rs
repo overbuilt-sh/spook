@@ -133,7 +133,7 @@ pub fn get(cx: &mut Cx, attribute: &'static str, kind: Reflect) -> JsResult {
     let value = document.element(node).and_then(|element| element.attr(attribute));
     let number = |n: f64| Ok(n.into());
     match kind {
-        Reflect::Str => cx.new_string(value.unwrap_or("")),
+        Reflect::Str | Reflect::EmptyStr => cx.new_string(value.unwrap_or("")),
         Reflect::NullableStr => cx.nullable(value),
         Reflect::Bool => Ok(value.is_some().into()),
         Reflect::Long(default) => {
@@ -187,7 +187,8 @@ pub fn elements_from(cx: &mut Cx, kind: Reflect) -> JsResult<Option<Vec<NodeId>>
 pub fn set(cx: &mut Cx, attribute: &'static str, kind: Reflect) -> JsResult {
     let Some(node) = cx.node_of(cx.this) else { return aria::set(cx, attribute, kind) };
     let text = match kind {
-        Reflect::Str | Reflect::Url | Reflect::Enum(..) => cx.string(0)?,
+        Reflect::EmptyStr if matches!(cx.arg(0), Value::Null) => String::new(),
+        Reflect::Str | Reflect::EmptyStr | Reflect::Url | Reflect::Enum(..) => cx.string(0)?,
         Reflect::NullableStr | Reflect::NullableEnum(..) => match cx.nullable_string(0)? {
             Some(text) => text,
             None => {
