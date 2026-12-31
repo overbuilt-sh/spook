@@ -84,6 +84,10 @@ pub struct Viewport {
     /// one is that of the first page, without its margins.
     pub paper: Option<[f32; 2]>,
     pub needs: Needs,
+    /// How many pixels of the screen there are for each CSS pixel.
+    pub density: f32,
+    /// Set in frames: the size of the window that they are in.
+    pub window: Option<[f32; 2]>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -409,6 +413,8 @@ impl Viewport {
             dark: false,
             paper: None,
             needs: Needs { less_motion: false, more_contrast: false, forced_colors: false },
+            density: 1.0,
+            window: None,
         }
     }
 }
@@ -1020,6 +1026,16 @@ impl StyleEngine {
             is_gauge || element.is_html("input") && matches!(element.input_type(), "range" | "color");
         if is_restyled && !is_gauge {
             matched.retain(|(key, d)| key.0 != 0 || !matches!(d.property, Longhand::BorderRadius(_)));
+        }
+        // Neither is the least height that they have if the page gives them one.
+        if is_control && !parent.writing.is_vertical() {
+            let is_given = |(key, d): &&(Key, &Declaration)| {
+                d.property == Longhand::Height && matches!(key.0, 1 | 2) && *key != weakest
+            };
+            let given = matched.iter().filter(is_given).max_by_key(|(key, _)| *key);
+            if given.is_some_and(|(_, d)| matches!(d.value, Value::Length(_) | Value::Unparsed(_))) {
+                matched.retain(|(key, d)| key.0 != 0 || d.property != Longhand::MinHeight);
+            }
         }
         // Animations come after everything but what is important.
         let last = (1, u32::MAX, true, u32::MAX, Specificity::default(), 0, usize::MAX);
@@ -1732,7 +1748,7 @@ impl StyleEngine {
         let is_about = |rule: &Match| {
             let IndexedRule { selector, containers, .. } = &self.rules[rule.0 as usize];
             selector.subject.pseudo_element == Some(part)
-                && selector.highlight.as_deref() == name
+                && (selector.highlight.is_none() || selector.highlight.as_deref() == name)
                 && (containers.is_empty() || lookup.matches(containers))
         };
         let rules: Vec<Match> = matches.parts.iter().copied().filter(is_about).collect();
@@ -1743,9 +1759,14 @@ impl StyleEngine {
         }
         work::extra();
         let mut matched = Vec::new();
-        rules.iter().for_each(|rule| self.declarations(*rule, &mut matched));
+        // What all highlights with a name have in common is below what is about one.
+        let is_common = |rule: &&Match| self.rules[rule.0 as usize].selector.highlight.is_none();
+        rules.iter().filter(is_common).for_each(|rule| self.declarations(*rule, &mut matched));
+        let mut declarations = cascade(&mut matched);
+        let common = matched.len();
+        rules.iter().filter(|rule| !is_common(rule)).for_each(|rule| self.declarations(*rule, &mut matched));
+        declarations.extend(cascade(&mut matched[common..]));
         seen.push(rules);
-        let declarations = cascade(&mut matched);
         let last = |property: Longhand| declarations.iter().rev().find(|d| d.property == property);
         let inherits = |d: &Declaration| matches!(d.value, Value::Inherit | Value::Unset);
         let is_set = |property: Longhand| {

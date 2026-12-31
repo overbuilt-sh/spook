@@ -135,6 +135,8 @@ pub enum Order {
     /// This many entries forward, or back if negative.
     Go(TabId, isize),
     Show(PaneId, Option<TabId>),
+    /// The window is closed, and nothing comes for it anymore.
+    PaneClosed(PaneId),
     /// Whether the window has the focus.
     Focused(PaneId, bool),
     Area(PaneId, Area),
@@ -945,6 +947,11 @@ impl Host {
                 if let Some(tab) = tab {
                     self.follow(Order::Wake(tab));
                 }
+                self.watch();
+            }
+            Order::PaneClosed(pane) => {
+                self.panes.remove(&pane);
+                let _ = self.jobs.send(Job::Close(pane));
                 self.watch();
             }
             Order::Focused(pane, has_focus) => {

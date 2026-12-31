@@ -18,11 +18,14 @@ pub enum System {
     /// Starts at this number.
     Fixed(i32),
     Extends(Rc<str>),
-    /// Digits, and then the marks for tens, hundreds and thousands. The
-    /// informal ones shorten 10 to 19.
+    /// Digits, and then the marks for tens, hundreds, thousands, ten thousands
+    /// and hundred millions. The informal ones shorten 10 to 19.
     Chinese {
         informal: bool,
     },
+    /// Additive up to 9999. The symbols are the marks for ten thousands and
+    /// hundred millions, what goes between those, and 10,000 itself.
+    Myriads,
     Ethiopic,
     NkoOrdinal,
 }
@@ -274,7 +277,8 @@ impl System {
             Self::Numeric | Self::Alphabetic => count > 1,
             Self::Additive => additive > 0,
             Self::Extends(_) => count == 0 && additive == 0,
-            Self::Chinese { .. } => count == 13,
+            Self::Chinese { .. } => count == 15,
+            Self::Myriads => additive > 0 && count == 4,
             Self::Ethiopic => count == 20,
             Self::NkoOrdinal => count == 10,
         }
@@ -450,26 +454,53 @@ impl CounterStyle {
                 if rest == 0 {
                     return Some(symbols.first()?.to_string());
                 }
-                let short = *informal && (10..20).contains(&rest);
-                let mut started = false;
-                for place in 0..4u32 {
-                    let digit = rest % 10;
-                    rest /= 10;
-                    if digit > 0 {
-                        reversed.extend(
-                            place
-                                .checked_sub(1)
-                                .and_then(|mark| symbols.get(10 + mark as usize))
-                                .map(|s| &**s),
-                        );
-                        if !(short && place == 1) {
-                            reversed.push(symbols.get(digit as usize)?);
+                let zero: &str = symbols.first()?;
+                for (group, mark) in [None, symbols.get(13), symbols.get(14)].into_iter().enumerate() {
+                    let mut digits = if group == 2 { rest } else { rest % 10_000 };
+                    rest = if group == 2 { 0 } else { rest / 10_000 };
+                    if digits > 0 {
+                        reversed.extend(mark.map(|mark| &**mark));
+                    }
+                    let is_short = *informal && (10..20).contains(&digits);
+                    // Zeros at the end of a group are left out, and others are
+                    // written once.
+                    let mut is_started = digits == 0 && !reversed.is_empty();
+                    for place in 0..4usize {
+                        let digit = digits % 10;
+                        digits /= 10;
+                        if digit > 0 {
+                            let mark = place.checked_sub(1).and_then(|mark| symbols.get(10 + mark));
+                            reversed.extend(mark.map(|mark| &**mark));
+                            if !(is_short && place == 1) {
+                                reversed.push(symbols.get(digit as usize)?);
+                            }
+                            is_started = true;
+                        } else if is_started
+                            && (digits > 0 || rest > 0)
+                            && reversed.last().is_some_and(|last| *last != zero)
+                        {
+                            reversed.push(zero);
                         }
-                        started = true;
-                    } else if started && rest > 0 && reversed.last() != Some(&&*symbols[0]) {
-                        reversed.push(&symbols[0]);
                     }
                 }
+            }
+            System::Myriads => {
+                let [ten_thousands, millions, between, one] = &symbols[..] else { return None };
+                if rest < 10_000 {
+                    return self.additive(rest);
+                }
+                let groups = [
+                    (rest / 100_000_000, &**millions),
+                    (rest / 10_000 % 10_000, &**ten_thousands),
+                    (rest % 10_000, ""),
+                ];
+                let groups = groups.into_iter().filter(|(number, _)| *number > 0);
+                let groups = groups.map(|(number, mark)| match number {
+                    1 if mark == &**ten_thousands => Some(one.to_string()),
+                    _ => Some(self.additive(number)? + mark),
+                });
+                let groups: Option<Vec<_>> = groups.collect();
+                return Some(groups?.join(&**between));
             }
             System::Ethiopic => {
                 if rest == 1 {
@@ -538,6 +569,7 @@ fn system(mut value: Cursor, ours: bool) -> Option<System> {
         "extends" => System::Extends(custom_ident(&mut value)?),
         "-spook-chinese-informal" if ours => System::Chinese { informal: true },
         "-spook-chinese-formal" if ours => System::Chinese { informal: false },
+        "-spook-myriads" if ours => System::Myriads,
         "-spook-ethiopic" if ours => System::Ethiopic,
         "-spook-nko-ordinal" if ours => System::NkoOrdinal,
         _ => return None,

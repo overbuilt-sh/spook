@@ -5,9 +5,26 @@ use spook_css::scroll::{ScrollStyle, SnapAlign, SnapAxis};
 use spook_css::{ComputedStyle, Edges, LengthPercentage, WritingMode};
 use spook_dom::NodeId;
 use spook_layout::Rect;
+use std::cmp::Ordering;
 use std::collections::HashMap;
 
+/// What is snapped to in the block and in the inline direction.
 type Targets = [Option<NodeId>; 2];
+
+/// What decides between boxes that are in the same place.
+pub struct Order<'a> {
+    /// The highest one goes first.
+    pub rank: &'a dyn Fn(NodeId) -> u8,
+    /// Whether the first one is around the second one.
+    pub holds: &'a dyn Fn(NodeId, NodeId) -> bool,
+}
+
+/// Where to go after a layout.
+pub struct Again {
+    pub to: [f32; 2],
+    /// The boxes that this stays with.
+    pub kept: Targets,
+}
 
 /// Last delivered predictions and settled targets. Keep only the final
 /// destination of repeated scroll requests within a rendering update.
@@ -15,6 +32,9 @@ type Targets = [Option<NodeId>; 2];
 pub struct Events {
     seen: HashMap<Option<NodeId>, [Targets; 2]>,
     pending: Vec<(Option<NodeId>, Targets, bool)>,
+    /// What had the focus, and what the addresses pointed at, when all that
+    /// was chosen.
+    marked: (Option<NodeId>, Vec<NodeId>),
 }
 
 impl Events {
@@ -29,6 +49,21 @@ impl Events {
                 self.pending.push((node, [None; 2], true));
             }
         }
+    }
+
+    /// Everything has to be chosen again if something else has the focus.
+    pub fn mark(&mut self, focused: Option<NodeId>, targets: Vec<NodeId>) -> bool {
+        let marked = (focused, targets);
+        let is_same = self.marked == marked;
+        self.marked = marked;
+        is_same
+    }
+
+    /// What was snapped to last, which goes before others that come to the same
+    /// place later.
+    pub fn chosen(&self, node: Option<NodeId>) -> Targets {
+        let pending = self.pending.iter().find(|item| item.0 == node && item.2).map(|item| item.1);
+        pending.or_else(|| Some(self.seen.get(&node)?[1])).unwrap_or_default()
     }
 
     pub fn has_pending(&self) -> bool {
@@ -191,16 +226,39 @@ impl Snaps {
         Some(Self { vertical: is_vertical, is_mandatory, size, stops })
     }
 
-    pub fn targets(&self, at: [f32; 2], rank: &dyn Fn(NodeId) -> u8) -> Targets {
+    pub fn targets(&self, at: [f32; 2], order: &Order, chosen: Targets) -> Targets {
         let axes = if self.vertical { [0, 1] } else { [1, 0] };
-        axes.map(|axis| self.snapped(axis, at, rank).map(|(node, _)| node))
+        axes.map(|axis| self.snapped(axis, at, order, chosen).map(|(node, _)| node))
+    }
+
+    /// Where the target of an axis is in `Targets`.
+    fn direction(&self, axis: usize) -> usize {
+        usize::from((axis == 0) != self.vertical)
+    }
+
+    /// The closest place of all, for scrolling that has to end at one if none
+    /// of them would be seen.
+    fn anywhere(&self, to: [f32; 2]) -> [f32; 2] {
+        if self.is_mandatory != [Some(true); 2] {
+            return to;
+        }
+        let way = |stop: &Stop| -> f32 {
+            (0..2).filter_map(|axis| Some((stop.at[axis]? - to[axis]).powi(2))).sum()
+        };
+        let stops = self.stops.iter().filter(|stop| stop.at != [None; 2]);
+        let nearest = stops.min_by(|a, b| way(a).total_cmp(&way(b)));
+        nearest.map_or(to, |stop| [0, 1].map(|axis| stop.at[axis].unwrap_or(to[axis])))
     }
 
     /// Where scrolling should end instead.
     pub fn place(&self, aim: Aim) -> [f32; 2] {
         let across = self.along(0, aim, aim.to[1]);
         let mut place = [across.map_or(aim.to[0], |(at, _)| at), aim.to[1]];
-        if let Some((down, _)) = self.along(1, aim, place[0]) {
+        let down = self.along(1, aim, place[0]);
+        if across.is_none() && down.is_none() {
+            return self.anywhere(place);
+        }
+        if let Some((down, _)) = down {
             place[1] = down;
         }
         // What it is next to may not be seen anymore.
@@ -313,7 +371,8 @@ impl Snaps {
         &self,
         axis: usize,
         at: [f32; 2],
-        rank: &dyn Fn(NodeId) -> u8,
+        order: &Order,
+        chosen: Targets,
     ) -> Option<(NodeId, Option<f32>)> {
         self.is_mandatory[axis]?;
         let other = at[1 - axis];
@@ -321,46 +380,90 @@ impl Snaps {
             |stop: &Stop, axis: usize| stop.at[axis].is_some_and(|there| (there - at[axis]).abs() < CLOSE);
         // Overlapping areas share the same gap between neighboring stops.
         let mut room = None;
-        let there = self.candidates(axis, other).filter(|(_, stop)| {
+        let there = self.candidates(axis, other).map(|(_, stop)| stop).filter(|stop| {
             aligned(stop, axis)
                 || self.covers(stop, axis, at[axis])
                     && *room.get_or_insert_with(|| self.has_room(axis, at[axis], other))
         });
-        // The first one of the best.
-        let (_, stop) =
-            there.rev().max_by_key(|(_, stop)| (stop.node.map_or(0, rank), aligned(stop, 1 - axis)))?;
+        let there: Vec<(u8, &Stop)> = there.map(|stop| (stop.node.map_or(0, order.rank), stop)).collect();
+        let chosen = chosen[self.direction(axis)];
+        let known = there.iter().find(|(_, stop)| chosen.is_some() && stop.node == chosen);
+        let stop = match known {
+            Some((_, stop)) => *stop,
+            None => {
+                let best = there.iter().map(|(rank, _)| *rank).max()?;
+                // The first one of the best.
+                let first = |inside: Option<NodeId>| {
+                    let is_inside = |stop: &Stop| match (inside, stop.node) {
+                        (Some(outer), Some(node)) => outer != node && (order.holds)(outer, node),
+                        (outer, _) => outer.is_none(),
+                    };
+                    let all = there.iter().rev().filter(|(rank, stop)| *rank == best && is_inside(stop));
+                    all.map(|(_, stop)| *stop).max_by_key(|stop| aligned(stop, 1 - axis))
+                };
+                let mut stop = first(None)?;
+                // What is in it says more about the place.
+                while let Some(inner) = stop.node.and_then(|node| first(Some(node))) {
+                    stop = inner;
+                }
+                stop
+            }
+        };
         let inside = (!aligned(stop, axis)).then_some(at[axis] - stop.span[axis][0]);
         Some((stop.node?, inside))
     }
 
     /// Where to go from `at`, which was right for `before`, now that everything
-    /// may be elsewhere. Of several boxes that were there, the one with the
-    /// highest `rank` counts.
+    /// may be elsewhere. Of several boxes that were there, the one that was
+    /// `chosen` counts, or else the first by `order`.
     pub fn again(
         &self,
         before: Option<&Self>,
         at: [f32; 2],
         range: [[f32; 2]; 2],
-        rank: &dyn Fn(NodeId) -> u8,
-    ) -> [f32; 2] {
+        order: &Order,
+        chosen: Targets,
+    ) -> Again {
         let base = clamp(at, range);
         // Recover both boxes before checking visibility: a box snapped in
         // both axes can move to a different row and column at the same time.
-        let keep = [0, 1].map(|axis| {
-            let (node, inside) = before?.snapped(axis, at, rank)?;
+        let mut keep = [0, 1].map(|axis| {
+            let (node, inside) = before?.snapped(axis, at, order, chosen)?;
             let stop = self.stops.iter().find(|stop| stop.node == Some(node))?;
             let aligned = stop.at[axis]?;
             let [start, end] = stop.span[axis];
             let [least, most] = range[axis];
             let first = start.max(least);
             let last = (end - self.size[axis]).min(most);
+            // Only the side that it wants to be at is another one, and it can
+            // still be read.
+            let is_turned = || {
+                let was = before.and_then(|b| b.stops.iter().find(|stop| stop.node == Some(node)));
+                was.is_some_and(|was| was.span[axis] == stop.span[axis] && was.at[axis] != stop.at[axis])
+            };
             let position = match inside {
                 Some(by) if first <= last => (start + by).clamp(first, last),
+                None if self.covers(stop, axis, base[axis]) && is_turned() => base[axis],
                 _ => aligned,
             };
             Some((stop, aligned, position))
         });
         let mut to = [0, 1].map(|axis| keep[axis].map_or(base[axis], |(_, _, position)| position));
+        // If two boxes went too far apart, the better one counts for both axes.
+        if let [Some((across, ..)), Some((down, ..))] = keep
+            && across.node != down.node
+            && !(self.is_seen(across, 1, to[1]) && self.is_seen(down, 0, to[0]))
+        {
+            let rank = |stop: &Stop| stop.node.map_or(0, order.rank);
+            let (axis, stop) = match rank(across).cmp(&rank(down)) {
+                Ordering::Greater => (0, across),
+                Ordering::Equal if self.vertical => (0, across),
+                _ => (1, down),
+            };
+            keep[1 - axis] = stop.at[1 - axis].map(|at| (stop, at, at));
+            to[1 - axis] = stop.at[1 - axis].unwrap_or(base[1 - axis]);
+        }
+        let (mut kept, mut is_found) = ([None; 2], false);
         for axis in 0..2 {
             let other = to[1 - axis];
             if let Some((stop, aligned, position)) = keep[axis]
@@ -369,14 +472,21 @@ impl Snaps {
                 if position != aligned && !self.has_room(axis, position, other) {
                     to[axis] = aligned;
                 }
+                kept[self.direction(axis)] = stop.node;
+                is_found = true;
                 continue;
             }
             to[axis] = base[axis];
             if self.is_mandatory[axis] == Some(true) {
                 let aim = Aim { from: to, to, is_directed: false };
-                to[axis] = self.along(axis, aim, other).map_or(to[axis], |(there, _)| there);
+                if let Some((there, _)) = self.along(axis, aim, other) {
+                    (to[axis], is_found) = (there, true);
+                }
             }
         }
-        to
+        if !is_found {
+            to = self.anywhere(to);
+        }
+        Again { to, kept }
     }
 }

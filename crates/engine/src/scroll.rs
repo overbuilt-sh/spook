@@ -503,7 +503,7 @@ impl Tree {
             self.scrollers.insert(address(fragment), index);
             let overflow = [style.overflow_x, style.overflow_y];
             let overscroll = style.scroll.overscroll;
-            let padding = style.padding.map(|length| length.resolve(around.content.width));
+            let padding = style.padding.map(|length| length.resolve_size(around.content.width));
             let range = [[0.0; 2]; 2];
             let is_empty = style.skips_content() && fragment.children.is_empty();
             let scroller = Scroller { port, padding, range, overflow, overscroll, snaps: None, is_empty };
@@ -513,7 +513,7 @@ impl Tree {
         // Blocks around lines that no element makes contain nothing.
         let is_anonymous = fragment.node.is_none() && style.display == Display::Block;
         if fragment.is_box() && style.display != Display::Inline && !is_anonymous {
-            let padding = |length: &LengthPercentage| length.resolve(around.content.width);
+            let padding = |length: &LengthPercentage| length.resolve_size(around.content.width);
             let Edges { top, right, bottom, left } = style.padding.map(padding);
             around.fills = scroller;
             around.rtl = style.rtl;
@@ -1136,7 +1136,7 @@ pub fn ends(style: &ComputedStyle) -> [bool; 2] {
 /// <https://drafts.csswg.org/css-overflow-3/#scrollable-overflow-region>
 fn range(fragment: &Fragment, port: Rect, rect: Rect, mut content: Bounds) -> [[f32; 2]; 2] {
     let style = &fragment.style;
-    let padding = style.padding.map(|length| length.resolve(rect.width));
+    let padding = style.padding.map(|length| length.resolve_size(rect.width));
     let is_vertical = style.writing.is_vertical();
     let has_items = matches!(style.display, Display::Flex | Display::InlineFlex) || style.display.is_grid();
     for child in &fragment.children {

@@ -49,7 +49,7 @@ impl Outline {
         if flow.shape.is_none() && flow.picture.is_none() {
             return None;
         }
-        let padding = style.padding.each_ref().map(|padding| padding.resolve(width));
+        let padding = style.padding.each_ref().map(|padding| padding.resolve_size(width));
         // Everything from here on is as it is on the page.
         let page = WritingMode::HorizontalTb;
         let seen = |sides: Edges<f32>| turn(sides, writing, page);

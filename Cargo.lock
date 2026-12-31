@@ -4301,6 +4301,7 @@ dependencies = [
  "image-webp",
  "png 0.18.1",
  "spook-css",
+ "spook-dom",
  "spook-media",
  "spook-text",
  "tiny-skia 0.12.0",

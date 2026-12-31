@@ -27,7 +27,7 @@ mod zoom;
 pub use anchored::AnchorUse;
 pub use computed::{
     ComputedStyle, CueClasses, CueStyle, Edges, FirstLines, FontRequest, FontUnits, Outline, Parts,
-    TableStyle,
+    TableStyle, WillChange,
 };
 pub use counters::CounterStyles;
 pub(crate) use custom::Substitutions;

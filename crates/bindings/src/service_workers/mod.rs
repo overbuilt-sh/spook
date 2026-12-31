@@ -486,10 +486,20 @@ impl ServiceWorkers {
     }
 
     pub fn leave(self: &Arc<Self>, client: &str) {
-        self.change(|inside| {
+        let key = self.change(|inside| {
             inside.clients.remove(client);
+            let key = inside.life.clients.get(client).map(|own| own.key.clone());
             inside.life.leave(client);
+            key
         });
+        // Without workers, nobody needs to know how the last page of a site
+        // loaded something. That keeps much of the page, and may have something to
+        // say when it goes, so this must not be locked then.
+        let setting = key.and_then(|key| {
+            let mut inside = self.inside();
+            if inside.life.is_in_use(&key) { None } else { inside.settings.remove(&key) }
+        });
+        drop(setting);
     }
 
     /// Tells a client of the registration for it, if that has an active worker.

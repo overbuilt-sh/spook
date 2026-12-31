@@ -1220,6 +1220,12 @@ fn sheets_with_titles_apply_like_pages_expect() {
              add('link', { rel: 'stylesheet', href: 'd.css' }, document.head.firstChild)",
             "abd",
         ),
+        (
+            "<!doctype html><p>a",
+            "add('style', { title: 'x', text: 'p { color: rgb(1, 1, 1) }' }, document.head.firstChild);
+             add('style', { title: 'y', text: 'p { margin-top: 2px }' }, document.head.firstChild)",
+            "a",
+        ),
         // Links that load first for no media, as many pages have it.
         (
             "<!doctype html><link rel=stylesheet title=x href=a.css media=print onload='this.media=\"all\"'><p>a",
@@ -1689,11 +1695,11 @@ fn load_waits_for_style_pictures_in_each_request_mode() {
 
 #[test]
 fn documents_in_embeds_and_objects_say_what_asked_for_them() {
-    let source = "<script>const said = () => performance.getEntriesByType('resource')
+    const SOURCE: &str = "<script>const said = () => performance.getEntriesByType('resource')
             .map(e => new URL(e.name).pathname + ' ' + e.initiatorType).sort().join()</script>
         <embed src=/a type=text/html><object data=/b type=text/html></object><iframe src=/c></iframe>";
     let mut page =
-        load(serve(&[("/", HTML, source), ("/a", HTML, "a"), ("/b", HTML, "b"), ("/c", HTML, "c")]));
+        load(serve(&[("/", HTML, SOURCE), ("/a", HTML, "a"), ("/b", HTML, "b"), ("/c", HTML, "c")]));
     let expected = "/a embed,/b object,/c iframe";
     page.run_until(Duration::from_secs(10), &mut |page| page.evaluate("said()").as_deref() == Ok(expected));
     assert_eq!(page.evaluate("said()").as_deref(), Ok(expected));
@@ -2550,10 +2556,10 @@ fn mouse_events_are_events_of_the_user_interface() {
 
 #[test]
 fn old_lists_and_controls_have_the_styles_of_the_standard() {
-    let html = "<div style=text-align:right><dir><li>a<ul id=u><li><menu id=m></menu></ul></dir>\
+    const LISTS: &str = "<div style=text-align:right><dir><li>a<ul id=u><li><menu id=m></menu></ul></dir>\
                 <ol id=o start=10x><li id=l value=' 7'>b</ol><ol id=r reversed start=20></ol>\
                 <input id=s type=search><marquee id=q></marquee></div>";
-    let mut page = load(serve(&[("/", HTML, html)]));
+    let mut page = load(serve(&[("/", HTML, LISTS)]));
     page.evaluate("const of = (e, ...names) => names.map(name => getComputedStyle(e)[name]).join()").unwrap();
     let mut style = |ask: &str| page.evaluate(&format!("of({ask})")).unwrap();
     let list = "'display', 'marginTop', 'paddingLeft', 'listStyleType'";

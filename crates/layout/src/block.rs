@@ -139,6 +139,13 @@ pub struct Measured {
     pub last_baseline: Option<f32>,
 }
 
+impl Measured {
+    /// For a box of which nobody needs to know the baselines.
+    pub fn of_height(height: f32) -> Self {
+        Self { height, natural: height, baseline: None, last_baseline: None }
+    }
+}
+
 /// What the margins of a box depend on.
 #[derive(Clone, Copy, PartialEq)]
 struct Situation {
@@ -202,7 +209,9 @@ impl Needs {
 /// place them, so without this the work would double with each nested one.
 #[derive(Default)]
 pub struct Cache {
-    intrinsic: [Cell<Option<Known>>; 2],
+    /// For each kind without a known height, and with one. Grids ask for both in
+    /// turns, so with one place the work would double with each nested one.
+    intrinsic: [[Cell<Option<Known>>; 2]; 2],
     margins: Cell<Option<(Situation, Margins)>>,
     /// Also whether that was a rough one, if it matters: see [`Layout::rough`].
     pub measured: RefCell<Vec<(Space, Option<bool>, Measured)>>,
@@ -211,12 +220,14 @@ pub struct Cache {
     pub bound: RefCell<Vec<Rc<BoxNode>>>,
     /// What was looked for in a subgrid already.
     pub sought: [Cell<Option<bool>>; 5],
+    /// See [`BoxNode::turns`].
+    pub turns: Cell<Option<u8>>,
 }
 
 impl Cache {
     /// Whether how wide its content was measured to be depends on how high it is.
     pub fn width_relied(&self) -> bool {
-        self.intrinsic.iter().any(|known| known.get().is_some_and(|known| known.height.is_some()))
+        self.intrinsic.iter().flatten().any(|known| known.get().is_some_and(|known| known.height.is_some()))
     }
 }
 
@@ -470,8 +481,8 @@ impl Layout<'_> {
     #[inline(never)]
     fn kept(&self, node: &BoxNode, space: &Space, trims: [bool; 5], flow: Option<&Flow>) -> Option<usize> {
         let (room, retries) = (self.room.get(), self.retries.get());
-        let kept = node.cache.laid.borrow();
-        kept.iter().position(|kept| {
+        let mut all = node.cache.laid.borrow_mut();
+        let index = all.iter().position(|kept| {
             kept.space == *space
                 && kept.rough.is_none_or(|rough| rough == self.rough.get())
                 && (kept.room, kept.retries, kept.trims) == (room, retries, trims)
@@ -479,7 +490,14 @@ impl Layout<'_> {
                     Some(flow) => flow.is_same(kept.asked, kept.floats.as_deref()),
                     None => kept.floats.is_none(),
                 }
-        })
+        })?;
+        if all.len() < MAX_KEPT {
+            return Some(index);
+        }
+        // The next one takes the place of the first, which should not be one that
+        // is asked for again and again.
+        all[index..].rotate_left(1);
+        Some(MAX_KEPT - 1)
     }
 
     #[inline(never)]
@@ -1765,10 +1783,9 @@ impl Layout<'_> {
             return self.within(None, false, || self.table_intrinsic(table, intrinsic, &node.style, true));
         }
         let cached = &node.cache.intrinsic[intrinsic as usize];
-        let height = self.basis.get();
-        if let Some(known) = cached.get()
-            && known.height.is_none_or(|own| own == height)
-        {
+        let height = self.basis.get().filter(|_| !node.turns_too_often());
+        let fits = |known: &Known| known.height.is_none_or(|own| own == height);
+        if let Some(known) = cached.iter().filter_map(Cell::get).find(fits) {
             self.relied.set(self.relied.get() || known.height.is_some());
             return known.width;
         }
@@ -1830,7 +1847,7 @@ impl Layout<'_> {
             (BoxContent::Captioned(parts), _) => alone(&|| self.captioned_intrinsic(parts, intrinsic)),
             (BoxContent::Turned(inner, _), _) => match is_turned {
                 true => {
-                    self.relied.set(true);
+                    self.relied.set(!node.turns_too_often());
                     alone(&|| self.turned_width(node, inner, height))
                 }
                 false => self.turned_length(inner, intrinsic),
@@ -1840,8 +1857,9 @@ impl Layout<'_> {
             (BoxContent::Math(formula), _) => alone(&|| self.formula_width(node, formula, intrinsic)),
             (BoxContent::Grid(items), _) => {
                 // How long the lines of turned items can be is up to the rows.
-                let turns =
-                    items.iter().any(|item| item.across().is_some() && !item.style.position.leaves_flow());
+                let turns = items.iter().any(|item| {
+                    item.across().is_some() && !item.style.position.leaves_flow() && !item.turns_too_often()
+                });
                 self.relied.set(turns);
                 let known = height.filter(|_| turns);
                 alone(&|| self.grid_width(items, &node.style, intrinsic, known))
@@ -1899,7 +1917,8 @@ impl Layout<'_> {
             Some(legend) => width.max(self.outer_intrinsic(legend, intrinsic)),
             None => width,
         };
-        cached.set(Some(Known { width, height: self.relied.get().then_some(height) }));
+        cached[usize::from(height.is_some())]
+            .set(Some(Known { width, height: self.relied.get().then_some(height) }));
         self.relied.set(relied || self.relied.get());
         self.rough.set(rough);
         self.follows.set(follows);
@@ -2119,7 +2138,7 @@ impl Layout<'_> {
     /// of yet.
     pub fn outer_width(&self, node: &BoxNode, intrinsic: Intrinsic, content: impl Fn(f32) -> f32) -> f32 {
         let style = &node.style;
-        let padding = style.padding.map(|p| p.resolve(0.0));
+        let padding = style.padding.map(|p| p.resolve_size(0.0));
         let margin = style.margin.map(|m| m.resolve(0.0).unwrap_or(0.0));
         let inset = style.border_width.left + style.border_width.right + padding.left + padding.right;
         let specified = |size: &Size, cyclic| match size {

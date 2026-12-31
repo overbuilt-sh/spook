@@ -12,7 +12,7 @@ type Length = LengthPercentage;
 pub fn text(gradient: &Gradient<Length>) -> String {
     let color = |stop: &Stop<Length>| match stop.color {
         StopColor::Color(color) => Some(color_text(color.to_srgb())),
-        StopColor::Current | StopColor::Hint => None,
+        StopColor::Current | StopColor::Derived(_) | StopColor::Hint => None,
     };
     if let ([only], Shape::Linear(0.0)) = (gradient.stops.as_slice(), &gradient.shape)
         && only.at.is_none()

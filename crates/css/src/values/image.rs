@@ -85,10 +85,12 @@ pub struct Stop<L> {
     pub turned: bool,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum StopColor {
     Color(AnyColor),
     Current,
+    /// Made from the color of the text.
+    Derived(Rc<[Token]>),
     /// Not a color, but where the two around it are mixed evenly.
     Hint,
 }
@@ -162,10 +164,13 @@ impl<L> Image<L> {
             Shape::Conic { from, at } => Shape::Conic { from: *from, at: pair(at) },
         };
         let stop = |stop: &Stop<L>| Stop {
-            color: if stop.color == StopColor::Current {
-                StopColor::Color(current.into())
-            } else {
-                stop.color
+            color: match &stop.color {
+                StopColor::Current => StopColor::Color(current.into()),
+                StopColor::Derived(tokens) => {
+                    let color = parse_any(&mut Cursor::new(tokens), Some(current), 0);
+                    StopColor::Color(color.unwrap_or(current.into()))
+                }
+                color => color.clone(),
             },
             at: stop.at.as_ref().map(length),
             turned: stop.turned,
@@ -327,10 +332,15 @@ fn gradient(name: &str, body: Cursor) -> Option<Gradient<Length>> {
 
 /// Reads the color of a stop.
 pub(super) fn stop_color(cursor: &mut Cursor) -> Option<StopColor> {
-    match parse_any(cursor, None, 0) {
-        Some(color) => Some(StopColor::Color(color)),
-        None => keyword(cursor, &[("currentcolor", ())]).map(|()| StopColor::Current),
+    if let Some(color) = parse_any(cursor, None, 0) {
+        return Some(StopColor::Color(color));
     }
+    if keyword(cursor, &[("currentcolor", ())]).is_some() {
+        return Some(StopColor::Current);
+    }
+    let before = cursor.tokens();
+    parse_any(cursor, Some(Color::BLACK), 0)?;
+    Some(StopColor::Derived(before[..before.len() - cursor.tokens().len()].into()))
 }
 
 fn color_stops(parts: &[Cursor], conic: bool) -> Option<Vec<Stop<Length>>> {
@@ -361,7 +371,7 @@ fn color_stops(parts: &[Cursor], conic: bool) -> Option<Vec<Stop<Length>>> {
         if !part.is_empty() {
             return None;
         }
-        stops.push(Stop { color, at, turned: has_angle });
+        stops.push(Stop { color: color.clone(), at, turned: has_angle });
         if second.is_some() {
             stops.push(Stop { color, at: second, turned: has_angle });
         }

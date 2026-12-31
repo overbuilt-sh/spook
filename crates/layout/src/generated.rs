@@ -5,7 +5,7 @@
 
 use crate::boxes::MAX_DEPTH;
 use spook_css::content::{Content, ContentItem, CounterReset, GeneratedStyle, Quotes};
-use spook_css::{ComputedStyle, CounterStyles, Display, StyleMap};
+use spook_css::{ComputedStyle, CounterStyles, Display, Language, StyleMap};
 use spook_dom::{Document, NodeId};
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -604,7 +604,7 @@ impl Speaker<'_> {
 
 /// Where the first letter is, together with the punctuation around it:
 /// <https://drafts.csswg.org/css-pseudo/#first-letter-pattern>
-pub fn first_letter(text: &str) -> Option<(usize, usize)> {
+pub fn first_letter(text: &str, language: &Language) -> Option<(usize, usize)> {
     let is = |c: char, group| c.general_category_group() == group;
     let punctuation = |c: &(usize, char)| is(c.1, GeneralCategoryGroup::Punctuation);
     let start = text.find(|c: char| !c.is_whitespace())?;
@@ -614,6 +614,13 @@ pub fn first_letter(text: &str) -> Option<(usize, usize)> {
     if letter.is_whitespace() {
         return None;
     }
+    // In Dutch these are one letter.
+    let pair = match letter {
+        'i' if language.name() == "nl" => Some('j'),
+        'I' if language.name() == "nl" => Some('J'),
+        _ => None,
+    };
+    rest.next_if(|(_, c)| Some(*c) == pair);
     while rest.next_if(|(_, c)| is(*c, GeneralCategoryGroup::Mark)).is_some() {}
     while rest.next_if(punctuation).is_some() {}
     Some((start, rest.peek().map_or(text.len(), |(at, _)| start + at)))

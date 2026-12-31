@@ -206,7 +206,7 @@ impl Cache {
     /// Whether text has only the most usual characters, and the first font has
     /// them all.
     fn shows_plain(&self, selection: usize, primary: FaceId, text: &str) -> bool {
-        let is_first = match self.selections[selection].faces.first() {
+        let is_first = match self.selections[&selection].faces.first() {
             Some(Candidate::Ready(face)) => *face == primary,
             Some(Candidate::Web(web, Some(face))) => *face == primary && web.rule.ranges.is_empty(),
             _ => false,
@@ -221,12 +221,14 @@ impl Cache {
 
     /// The first font with a glyph for a character alone.
     fn face_for(&mut self, database: &FontDatabase, selection: usize, c: char) -> Option<FaceId> {
-        if let Some(face) = self.selections[selection].chosen.get(&c) {
+        if let Some(face) = self.selections[&selection].chosen.get(&c) {
             return *face;
         }
         let picture = is_picture(c).then(|| self.find(database, selection, c, "", Want::Picture));
         let found = picture.flatten().or_else(|| self.find(database, selection, c, "", Want::Any));
-        self.selections[selection].chosen.insert(c, found);
+        if let Some(selection) = self.selections.get_mut(&selection) {
+            selection.chosen.insert(c, found);
+        }
         found
     }
 
@@ -254,7 +256,7 @@ impl Cache {
         marks: &str,
         want: Want,
     ) -> Option<FaceId> {
-        let chosen = &self.selections[selection];
+        let chosen = &self.selections[&selection];
         let (look, options, language, kind) =
             (chosen.look, chosen.options.clone(), chosen.language, chosen.kind);
         let picture = database.pictures(look);

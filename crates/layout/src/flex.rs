@@ -684,7 +684,7 @@ impl Layout<'_> {
                     ignore_limits: true,
                     ..Space::new(width, height, Sizing::ShrinkToFit, true)
                 };
-                self.measure(node, space).height
+                self.turned_height(node, space).unwrap_or_else(|| self.measure(node, space).height)
             };
             if is_by_content(&style.min_height) {
                 main.min = by_content();
@@ -730,7 +730,7 @@ impl Layout<'_> {
                     ignore_limits: true,
                     ..Space::new(width, height, Sizing::ShrinkToFit, true)
                 };
-                self.measure(node, space).height
+                self.turned_height(node, space).unwrap_or_else(|| self.measure(node, space).height)
             }
         };
         let own_size = border_size(size, row);
@@ -784,7 +784,9 @@ impl Layout<'_> {
     fn measure_cross(&self, item: &mut Item, container: &Container) {
         let style = &item.node.style;
         let at = if container.row {
-            let measured = self.measure(item.node, row_space(item, container));
+            let space = row_space(item, container);
+            let height = item.baseline.is_none().then(|| self.turned_height(item.node, space)).flatten();
+            let measured = height.map_or_else(|| self.measure(item.node, space), Measured::of_height);
             item.cross.size = measured.height;
             item.baseline.and_then(|b| b.select(measured))
         } else {

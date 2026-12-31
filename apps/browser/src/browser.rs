@@ -686,6 +686,7 @@ impl Browser {
             self.let_go(tab, place);
         }
         self.send(Order::Show(self.id, None));
+        self.send(Order::PaneClosed(self.id));
     }
 
     /// What is needed to open this window again.

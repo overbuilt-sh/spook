@@ -211,8 +211,10 @@ pub struct ComputedStyle {
     pub is_item: bool,
     /// Whether `display` is only that of a block because of `position` or so.
     pub was_inline: bool,
-    /// Whether this would float if it was not an item.
-    pub was_floating: bool,
+    /// What was asked for as `float`, which does nothing for an item.
+    pub told_float: Float,
+    /// Whether `float` and `clear` were told by where lines start and end.
+    pub told_by_lines: [bool; 2],
     /// Whether this is for a pseudo-element like `::after`, which is not part of
     /// the element's own box, wherever it is.
     pub is_part: bool,
@@ -542,6 +544,10 @@ impl Default for Outline {
 pub struct WillChange {
     pub stacks: bool,
     pub contains: bool,
+    /// Like any `position` other than `static`.
+    pub is_placed: bool,
+    /// Like any filter, which inline boxes can have as well.
+    pub is_filtered: bool,
     /// Like any `z-index` other than `auto`.
     pub z_index: bool,
     /// Whether filters inside do not see what is behind it.
@@ -646,7 +652,8 @@ impl Default for ComputedStyle {
             blockifies: false,
             is_item: false,
             was_inline: false,
-            was_floating: false,
+            told_float: Float::None,
+            told_by_lines: [false; 2],
             is_part: false,
             is_on_top: false,
             position: Position::Static,
@@ -1670,8 +1677,11 @@ impl ComputedStyle {
         }
         style.is_item = parent.blockifies;
         style.is_in_space = parent.opens_space();
-        style.was_floating = style.is_item && style.float != Float::None;
-        if style.is_item || style.position.leaves_flow() || parent.display.is_math() {
+        if style.position.leaves_flow() || parent.display.is_math() {
+            style.float = Float::None;
+        }
+        style.told_float = style.float;
+        if style.is_item {
             style.float = Float::None;
         }
         if style.is_item || style.position.leaves_flow() || style.float != Float::None || root.is_none() {
@@ -1891,10 +1901,11 @@ impl ComputedStyle {
     }
 
     /// The pixels of a length in the rules for a page or a container, whose
-    /// style this is.
+    /// style this is. `root` is `None` for the root element itself.
     pub(super) fn own_length(
         &self,
         length: &Length,
+        root: Option<&Self>,
         root_font_size: f32,
         viewport: Viewport,
         units: FontUnits,
@@ -1907,7 +1918,7 @@ impl ComputedStyle {
             units,
             root_font_size,
             zoom: self.scale,
-            root: None,
+            root,
             viewport,
             is_vertical: self.writing.is_vertical(),
             containers,
@@ -2159,7 +2170,7 @@ impl ComputedStyle {
 
     /// Whether absolutely positioned descendants are placed relative to this.
     pub fn contains_absolute(&self) -> bool {
-        self.position != Position::Static || self.contains_fixed()
+        self.position != Position::Static || self.will_change.is_placed || self.contains_fixed()
     }
 
     /// The same for `position: fixed`.
@@ -2167,7 +2178,7 @@ impl ComputedStyle {
         let contained = self.containment(false);
         contained.layout
             || contained.paint
-            || self.is_filtered() && !self.is_root
+            || (self.is_filtered() || self.will_change.is_filtered) && !self.is_root
             || ((self.is_transformed() || self.will_change.contains || self.holds_space())
                 && self.display != Display::Inline)
     }
@@ -2181,7 +2192,7 @@ impl ComputedStyle {
         if !self.position.leaves_flow() {
             self.position = Position::Absolute;
         }
-        self.float = Float::None;
+        (self.float, self.told_float) = (Float::None, Float::None);
         // Without a box, there would be nothing to show on top.
         if self.display == Display::Contents {
             (self.display, self.blockifies) = (Display::Block, false);
@@ -2229,7 +2240,14 @@ impl ComputedStyle {
                     self.flex.justify_items = legacy(context.parent);
                 }
             }
-            value => self.set(property, value, context),
+            value => {
+                match property {
+                    Longhand::Float => self.told_by_lines[0] = declaration.logical,
+                    Longhand::Clear => self.told_by_lines[1] = declaration.logical,
+                    _ => {}
+                }
+                self.set(property, value, context);
+            }
         }
     }
 
@@ -2570,7 +2588,7 @@ impl ComputedStyle {
             (Longhand::TextBoxEdge, Value::TextBoxEdge(edges)) => self.text.box_edges = *edges,
             (Longhand::Margin(side), _) => *self.margin.side(side) = size(),
             (Longhand::Inset(side), _) => *self.inset.side(side) = size(),
-            (Longhand::Padding(side), _) => *self.padding.side(side) = length(),
+            (Longhand::Padding(side), _) => *self.padding.side(side) = length().into_size(),
             (Longhand::BorderWidth(side), _) => {
                 *self.border_width.side(side) = length().resolve(0.0).max(0.0);
             }
@@ -2579,7 +2597,7 @@ impl ComputedStyle {
             }
             (Longhand::BorderRadius(corner), Value::Radius(horizontal, vertical)) => {
                 self.border_radius[usize::from(corner)] =
-                    [horizontal, vertical].map(|radius| context.length(radius, font_size));
+                    [horizontal, vertical].map(|radius| context.length(radius, font_size).into_size());
             }
             (Longhand::CornerShape(corner), Value::Number(k)) => self.corner_shape[usize::from(corner)] = *k,
             (Longhand::OverflowClipMargin, Value::ClipMargin(ClipMargin { area, by })) => {
@@ -2843,13 +2861,8 @@ impl ComputedStyle {
                 self.contain_intrinsic[axis] =
                     size.as_ref().map(|size| context.length(size, font_size).resolve(0.0).max(0.0));
             }
-            (Longhand::WillChange, Value::WillChange { stacks, contains, z_index, isolates, text }) => {
-                self.will_change = WillChange {
-                    stacks: *stacks,
-                    contains: *contains,
-                    z_index: *z_index,
-                    isolates: *isolates,
-                };
+            (Longhand::WillChange, Value::WillChange { does, text }) => {
+                self.will_change = *does;
                 self.will_change_text = Some(text.clone()).filter(|text| **text != *"auto");
             }
             // This was the first thing to do.
@@ -3593,8 +3606,14 @@ impl ComputedStyle {
             Longhand::FieldSizing => self.field_sizing_content = from.field_sizing_content,
             Longhand::InterpolateSize => self.interpolate_size = from.interpolate_size,
             Longhand::Cursor => self.cursor = from.cursor,
-            Longhand::Float => self.float = from.float,
-            Longhand::Clear => self.clear = from.clear,
+            Longhand::Float => {
+                self.float = from.told_float;
+                self.told_by_lines[0] = from.told_by_lines[0];
+            }
+            Longhand::Clear => {
+                self.clear = from.clear;
+                self.told_by_lines[1] = from.told_by_lines[1];
+            }
             Longhand::TextIndent => self.text_indent = from.text_indent.clone(),
             Longhand::Width => self.width = from.width.clone(),
             Longhand::Height => self.height = from.height.clone(),

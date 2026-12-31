@@ -473,10 +473,10 @@ pub fn picture_failed(cx: &mut Cx, node: NodeId) {
 /// time for the first. The other goes elsewhere if it had one.
 pub fn object_changed(cx: &mut Cx, node: NodeId) {
     set_shows_picture(cx, node, false);
-    if is_embed(cx, node) {
-        if let Some(navigable) = cx.world.navigable_in(node).filter(|_| is_document(cx, node)) {
-            return load_attributes(cx, &navigable, node, false);
-        }
+    if is_embed(cx, node)
+        && let Some(navigable) = cx.world.navigable_in(node).filter(|_| is_document(cx, node))
+    {
+        return load_attributes(cx, &navigable, node, false);
     }
     // It may have waited for a picture.
     loads::leaving_document(cx, node);

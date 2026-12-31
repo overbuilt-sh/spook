@@ -75,6 +75,8 @@ enum Event<'a> {
     Float(&'a Rc<BoxNode>),
 }
 
+const NO_BREAK_SPACE: char = '\u{a0}';
+
 /// Where lines can end.
 #[derive(Clone, Copy, PartialEq)]
 enum Wrapping {
@@ -236,7 +238,7 @@ fn left_edge(style: &ComputedStyle, basis: f32, start: bool) -> InlineEdge {
     }
     InlineEdge {
         margin: style.margin.left.resolve(basis).unwrap_or(0.0),
-        inset: style.border_width.left + style.padding.left.resolve(basis),
+        inset: style.border_width.left + style.padding.left.resolve_size(basis),
     }
 }
 
@@ -246,7 +248,7 @@ fn right_edge(style: &ComputedStyle, basis: f32, end: bool) -> InlineEdge {
     }
     InlineEdge {
         margin: style.margin.right.resolve(basis).unwrap_or(0.0),
-        inset: style.border_width.right + style.padding.right.resolve(basis),
+        inset: style.border_width.right + style.padding.right.resolve_size(basis),
     }
 }
 
@@ -760,6 +762,15 @@ impl Layout<'_> {
                 }
             }
             add(&text[start..], start);
+        } else if matches!(style.text_align, TextAlign::Justify | TextAlign::JustifyAll)
+            && text.contains(NO_BREAK_SPACE)
+        {
+            // These grow as well, and there is only room between pieces.
+            let mut at = 0;
+            for part in text.split_inclusive(NO_BREAK_SPACE) {
+                add(part, at);
+                at += part.len();
+            }
         } else if text.contains('\t') {
             let mut at = 0;
             for part in text.split_inclusive('\t') {
@@ -2386,8 +2397,8 @@ impl<'a> Lines<'a> {
     fn close(&self, open: &mut OpenBox, end: f32, last: bool, flat: Option<f32>) -> Fragment {
         let style = &open.style;
         let is_flipped = self.block.writing.is_flipped();
-        let top = style.padding.top.resolve(self.width) + style.border_width.top;
-        let bottom = style.padding.bottom.resolve(self.width) + style.border_width.bottom;
+        let top = style.padding.top.resolve_size(self.width) + style.border_width.top;
+        let bottom = style.padding.bottom.resolve_size(self.width) + style.border_width.bottom;
         let (top, bottom) = if is_flipped { (bottom, top) } else { (top, bottom) };
         let (mut above, mut below) = (open.metrics.ascent + top, open.metrics.descent + bottom);
         if style.text_box_trim != [false; 2] {
@@ -2449,7 +2460,9 @@ fn hyphen(style: &ComputedStyle) -> &str {
 /// The number of spaces after a word, which can grow to justify the line.
 fn final_spaces(piece: &Piece) -> usize {
     match piece {
-        Piece::Text { text, .. } => text.len() - text.trim_end_matches(' ').len(),
+        Piece::Text { text, .. } => {
+            text.chars().rev().take_while(|c| matches!(*c, ' ' | NO_BREAK_SPACE)).count()
+        }
         _ => 0,
     }
 }

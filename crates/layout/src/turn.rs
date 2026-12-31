@@ -6,8 +6,9 @@
 //! with its content, `BoxContent::Turned`. What comes out only becomes as it
 //! is on the page at the very end.
 
-use crate::block::{Contents, Intrinsic, LaidOut, Layout, Sizing, Space, content_size, inset};
+use crate::block::{Contents, Intrinsic, LaidOut, Layout, Sizing, Space, content_size, inset, is_by_content};
 use crate::boxes::{BoxContent, BoxNode, InlineItem, Item};
+use crate::counts::{self, Work};
 use crate::replaced::{Proportion, stretched};
 use crate::{Cut, Fragment, FragmentContent, Origin, Rect, Segment};
 use spook_css::text::TextIndent;
@@ -149,6 +150,7 @@ impl Layout<'_> {
         height: f32,
     ) -> Contents {
         let BoxContent::Turned(_, around) = node.content else { return Contents::default() };
+        counts::count(Work::Turn);
         let edges = inset(&node.style, space.width);
         let writing = inner.style.writing;
         let [is_wide, is_high] = space.turned.unwrap_or_default();
@@ -238,6 +240,17 @@ impl Layout<'_> {
             }
     }
 
+    /// How high a box is that is turned and has more of those inside. That is
+    /// known without its content, which would be laid out for this height and
+    /// then for the final one, and so would all that are in there.
+    #[inline(never)]
+    pub fn turned_height(&self, node: &BoxNode, space: Space) -> Option<f32> {
+        let inner = node.across().filter(|_| node.turns() > 1 && node.legend.is_none())?;
+        let edges = inset(&node.style, space.width);
+        let height = self.turned_space(node, inner, space).exact_height?;
+        Some(height.max(edges.top + edges.bottom))
+    }
+
     /// Gives a box that is turned its size, as far as `space` leaves it open.
     /// Its height is how long its lines are, so that comes first.
     #[inline(never)]
@@ -287,13 +300,20 @@ impl Layout<'_> {
         let height = match space.exact_height {
             Some(exact) => (exact - vertical).max(0.0),
             None => {
-                let own = down(&style.height).filter(|_| !space.ignore_height);
-                let by_ratio = proportion.zip(width).filter(|_| own.is_none());
+                // The natural heights of a box with a ratio follow from its width.
+                let natural = proportion.zip(width).map(|(proportion, width)| proportion.down(width));
+                let is_natural = |size: &Size| natural.is_some() && is_by_content(size);
+                let own = match &style.height {
+                    size if space.ignore_height || is_natural(size) => None,
+                    size => down(size),
+                };
+                let by_ratio = natural.filter(|_| own.is_none());
                 let least = match (&style.min_height, by_ratio) {
                     (Size::Auto, Some(_)) if !style.overflow_y.scrolls() => length(Intrinsic::Min),
+                    (size, _) if is_natural(size) => natural.unwrap_or(0.0),
                     (size, _) => down(size).unwrap_or(0.0),
                 };
-                own.or(by_ratio.map(|(proportion, width)| proportion.down(width)))
+                own.or(by_ratio)
                     .unwrap_or_else(fitting)
                     .min(down(&style.max_height).unwrap_or(f32::INFINITY))
                     .max(least)

@@ -1,3 +1,4 @@
+use crate::alive::{Alive, DOCUMENTS};
 use crate::changes::{Journals, Seen};
 use crate::flat::Slots;
 use crate::names::Names;
@@ -139,6 +140,7 @@ pub struct Document {
     /// them without calling script, dispatching events or borrowing a VM.
     pub validity: fn(&Document, NodeId) -> Option<bool>,
     pub in_range: fn(&Document, NodeId) -> Option<bool>,
+    _alive: Alive,
 }
 
 impl Default for Document {
@@ -184,6 +186,7 @@ impl Document {
             single_selections: HashMap::new(),
             validity: |_, _| None,
             in_range: |_, _| None,
+            _alive: Alive::new(&DOCUMENTS),
         };
         document.root = document.create(NodeData::Document(DocumentKind::default()));
         document
@@ -229,6 +232,7 @@ impl Document {
             languages: self.languages.clone(),
             scattered_schemes: self.scattered_schemes.clone(),
             created: None,
+            _alive: Alive::new(&DOCUMENTS),
             ..*self
         }
     }

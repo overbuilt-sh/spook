@@ -35,7 +35,7 @@ mod trim;
 pub mod vector;
 
 pub use animation::Animation;
-pub use bitmap::Bitmap;
+pub use bitmap::{Bitmap, PICTURES};
 pub use brush::{Brush, GradientShape, ShapeGradient, ShapePattern, Spread};
 pub use display_list::{
     DisplayItem, DisplayList, LineCap, LineJoin, MaskLayer, Radii, Shift, Stroke, StrokeShape, TextRun,

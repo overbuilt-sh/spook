@@ -545,18 +545,20 @@ struct Need {
     height: f32,
     /// The same with all of the last part, which would be better.
     wanted: f32,
+    /// The same if a column ends in the last part, which can be cut then.
+    kept: f32,
 }
 
 impl Need {
     fn new(height: f32) -> Self {
-        Self { height, wanted: height }
+        Self { height, wanted: height, kept: height }
     }
 
     /// Adds what comes next, `gap` below the start. It has to begin there, even
     /// if it can be cut anywhere.
     fn with(gap: f32, lead: f32, height: f32) -> Self {
         let needed = gap + lead.max(4.0 * SLACK);
-        Self { height: needed, wanted: needed.max(gap + height) }
+        Self { height: needed, wanted: needed.max(gap + height), kept: needed }
     }
 }
 
@@ -636,7 +638,8 @@ fn is_margin_below(fragment: &Fragment, end: f32, room: f32) -> bool {
 fn tail(fragment: &Fragment, end: f32, follower: f32) -> f32 {
     let edge = fragment.breaking.as_ref().map_or(0.0, |breaking| breaking.edges[1]);
     let rest = fragment.rect.height - end;
-    if follower > 0.0 || rest <= edge + SLACK { rest.max(0.0) + follower } else { 0.0 }
+    let is_edge = rest > SLACK && rest <= edge + SLACK;
+    if follower > 0.0 || is_edge { rest.max(0.0) + follower } else { 0.0 }
 }
 
 /// Whether a child is in the flow.
@@ -1127,7 +1130,8 @@ impl<'a> Planner<'a> {
         let is_cut = !is_solid(last) && !has_content(last) && self.lead(last) < last.rect.height - SLACK;
         let is_whole = self.is_whole(last) && !(is_cut && end > room + SLACK);
         if is_end && follower > 0.0 && is_whole {
-            need = Need::new(end + follower);
+            let kept = if is_cut { need.height } else { end + follower };
+            need = Need { kept, ..Need::new(end + follower) };
         }
         if need.height > self.most() + SLACK { own } else { need }
     }
@@ -1159,7 +1163,7 @@ impl<'a> Planner<'a> {
         let mut need = self.need(children, order, follower, self.end(y) - y);
         if before.is_none() {
             // It stays at the start, but the column should have room for more.
-            self.tallest = self.tallest.max(need.height);
+            self.tallest = self.tallest.max(need.kept);
             need = Need::new(self.lead(&children[order[0]]));
         }
         self.fitted(need, y, before)
@@ -1167,8 +1171,8 @@ impl<'a> Planner<'a> {
 
     /// Finds the place of what needs this much room and would start at `y`.
     fn fitted(&mut self, need: Need, mut y: f32, before: Option<Before>) -> f32 {
-        let Need { height, wanted } = need;
-        self.tallest = self.tallest.max(height);
+        let Need { height, wanted, kept } = need;
+        self.tallest = self.tallest.max(kept);
         let Some(before) = before else { return y };
         if y > before.bottom + SLACK && y > self.after(before) - SLACK {
             // Margins and gaps end with the column.

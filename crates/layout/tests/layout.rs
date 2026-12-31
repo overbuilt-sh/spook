@@ -740,6 +740,12 @@ fn text_indent_and_justify() {
     let words = texts("p{text-align:justify;width:190px}", "<p>aaaa bbbb cccc dddddddd eeee");
     assert_eq!(words[2], [150.0, 0.0, 40.0, 20.0]);
     assert_eq!(words[4][0], 90.0);
+    // Spaces where lines cannot end grow as well.
+    let words = texts("p{text-align:justify;width:190px}", "<p>aaaa&nbsp;bbbb cccc dddddddd eeee");
+    let lefts: Vec<f32> = words.iter().map(|word| word[0]).collect();
+    assert_eq!(lefts[..3], [0.0, 75.0, 150.0]);
+    let words = texts("p{width:190px}", "<p>aaaa&nbsp;bbbb cccc dddddddd eeee");
+    assert_eq!(words[0], [0.0, 0.0, 100.0, 20.0]);
 }
 
 #[test]
@@ -941,6 +947,9 @@ fn columns_are_no_higher_for_a_thousandth_of_a_pixel() {
     let html = "<div id=m><div><p id=p></p><i></i></div><s id=t></s></div>";
     assert_eq!(boxes(css, html, "t"), [[0.0, 100.0, 150.0, 10.0]]);
     assert_eq!(boxes(css, html, "p"), [[50.0, 0.0, 50.0, 100.0], [100.0, 0.0, 50.0, 100.0]]);
+    // A border below a box that can be cut anywhere does not keep all of it together.
+    let html = "<div id=m><div id=b style='border-bottom:3px solid'><i></i></div></div>";
+    assert_eq!(boxes(css, html, "b"), [0.0, 50.0, 100.0].map(|x| [x, 0.0, 50.0, 101.0]));
 }
 
 #[test]
@@ -2116,6 +2125,21 @@ fn block_select_uses_its_contained_width() {
 }
 
 #[test]
+fn controls_can_be_lower_than_a_line_if_the_page_says_so() {
+    let height = |css: &str, body: &str| {
+        boxes(&format!("#t{{padding:0;border:0;box-sizing:content-box;{css}}}"), body, "t")[0][3]
+    };
+    for body in ["<button id=t>a</button>", "<input id=t>", "<textarea id=t></textarea>"] {
+        assert_eq!(height("height:0", body), 0.0, "{body}");
+        assert_eq!(height("height:5px", body), 5.0, "{body}");
+        assert_eq!(height("height:5px;min-height:9px", body), 9.0, "{body}");
+        assert!(height("height:5px;height:auto", body) > 9.0, "{body}");
+    }
+    let whole = |body: &str| boxes("", body, "t")[0][3];
+    assert_eq!(whole("<input type=search id=t>"), whole("<input id=t>"));
+}
+
+#[test]
 fn controls_sized_as_if_empty_are_like_empty_ones() {
     let size = |css: &str, body: &str| {
         let [_, _, width, height] = boxes(&format!("#t{{padding:0;border:0;{css}}}"), body, "t")[0];
@@ -2394,12 +2418,13 @@ fn baseline_is_start_for_positioned_flex_children() {
 #[test]
 fn inline_blocks_do_not_line_up_by_tables() {
     // How far down the line starts that the inline block is in.
-    let line = |inner: &str| {
+    let line_with = |more: &str, inner: &str| {
         let css = "table{border-spacing:0} td{padding:0;height:20px;vertical-align:baseline} p{margin:0}\
                    #i{display:inline-block;width:50px;height:80px} #b{display:inline-block;width:5px;height:5px}";
-        let body = format!("<div><div id=i>{inner}</div><i id=b></i></div>");
-        boxes(css, &body, "b")[0][1] - boxes(css, &body, "i")[0][1]
+        let (css, body) = (format!("{css}{more}"), format!("<div><div id=i>{inner}</div><i id=b></i></div>"));
+        boxes(&css, &body, "b")[0][1] - boxes(&css, &body, "i")[0][1]
     };
+    let line = |inner: &str| line_with("", inner);
     let (bottom, first) = (line(""), line("<p>a</p>"));
     assert_eq!(bottom, 75.0);
     assert!(first < 20.0);
@@ -2414,8 +2439,8 @@ fn inline_blocks_do_not_line_up_by_tables() {
         assert!(line(&format!("<div style=display:flex>{table}</div>")) < bottom, "{table}");
     }
     // Those that ask for their last baseline do.
-    let last = "<style>#i{baseline-source:last}</style><table><tr><td></table><table><tr><td>a</table>";
-    assert_eq!(line(last), line("<p style=height:20px></p><p>a</p>"));
+    let last = "<table><tr><td></table><table><tr><td>a</table>";
+    assert_eq!(line_with("#i{baseline-source:last}", last), line("<p style=height:20px></p><p>a</p>"));
 }
 
 #[test]
@@ -2980,6 +3005,12 @@ fn elements_without_a_box_share_counters_with_those_around_them() {
 fn first_letters() {
     assert_eq!(lengths("p::first-letter{color:red}", "<p> “A” b"), [3, 1, 1]);
     assert_eq!(lengths("div::first-letter{color:red}", "<div><p><b>abc</b></p>def"), [1, 2, 3]);
+    // Dutch has a letter that is made of two.
+    let start = |lang: &str, text: &str| {
+        lengths("p::first-letter{color:red}", &format!("<div lang={lang}><p>{text}"))[0]
+    };
+    assert_eq!([start("nl", "ijs"), start("nl-BE", "“IJs"), start("nl", "Ijo")], [2, 3, 1]);
+    assert_eq!([start("en", "ijs"), start("nl", "jij")], [1, 1]);
     let css = "p::first-letter{float:left;font-size:40px}";
     assert_eq!(texts(css, "<p>abc"), [[0.0, 0.0, 20.0, 40.0], [20.0, 0.0, 20.0, 20.0]]);
 }
@@ -4092,17 +4123,19 @@ fn lines_break_around_ruby_like_around_its_text() {
 
 #[test]
 fn text_emphasis_vertical_sides_are_physical() {
-    let x = |mode, side| {
-        let css = format!(
-            "#v{{writing-mode:{mode};width:100px;height:60px;text-emphasis:open;\
-             text-emphasis-position:over {side}}}"
-        );
-        texts(&css, "<div id=v>文</div>")[0][0]
-    };
-    assert_eq!(x("vertical-rl", "right"), 70.0);
-    assert_eq!(x("vertical-rl", "left"), 80.0);
-    assert_eq!(x("vertical-lr", "right"), 0.0);
-    assert_eq!(x("vertical-lr", "left"), 10.0);
+    for more in ["over", "under", "over;text-orientation:sideways", "under;text-orientation:sideways"] {
+        let x = |mode, side| {
+            let css = format!(
+                "#v{{writing-mode:{mode};width:100px;height:60px;text-emphasis:open;\
+                 text-emphasis-position:{side} {more}}}"
+            );
+            texts(&css, "<div id=v>文</div>")[0][0]
+        };
+        assert_eq!(x("vertical-rl", "right"), 70.0, "{more}");
+        assert_eq!(x("vertical-rl", "left"), 80.0, "{more}");
+        assert_eq!(x("vertical-lr", "right"), 0.0, "{more}");
+        assert_eq!(x("vertical-lr", "left"), 10.0, "{more}");
+    }
 }
 
 #[test]
@@ -5495,6 +5528,18 @@ fn stretched_boxes_in_grids_follow_their_ratio() {
     assert_eq!(size("align-self:stretch;justify-self:start"), [30.0, 60.0]);
     assert_eq!(size("place-self:stretch"), [100.0, 60.0]);
     assert_eq!(size("height:50%;justify-self:start"), [15.0, 30.0]);
+    // Being told to goes before what is usual in the other direction.
+    assert_eq!(size("align-self:stretch"), [30.0, 60.0]);
+    assert_eq!(size(""), [100.0, 200.0]);
+    // Lines that go down are as long as the row is high.
+    let turned = |item: &str| size(&format!("writing-mode:vertical-lr;{item}"));
+    assert_eq!(turned(""), [30.0, 60.0]);
+    assert_eq!(turned("height:40px"), [20.0, 40.0]);
+    assert_eq!(turned("height:50%"), [15.0, 30.0]);
+    assert_eq!(turned("justify-self:stretch;height:40px"), [100.0, 40.0]);
+    assert_eq!(turned("align-self:start;width:10px"), [10.0, 20.0]);
+    assert_eq!(turned("width:10px;height:min-content"), [10.0, 20.0]);
+    assert_eq!(turned("width:10px;height:1px;min-height:min-content"), [10.0, 20.0]);
 }
 
 #[test]

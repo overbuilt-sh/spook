@@ -14,7 +14,9 @@ mod tracks;
 
 use crate::Rect;
 use crate::align::{Baseline, clamp_baseline, own_ends};
-use crate::block::{Contents, Intrinsic, Layout, Sizing, Space, asks_for_height, content_size, inset};
+use crate::block::{
+    Contents, Intrinsic, Layout, Measured, Sizing, Space, asks_for_height, content_size, inset,
+};
 use crate::boxes::BoxNode;
 use crate::breaks::{Groups, Row};
 use crate::counts::{self, Work};
@@ -280,13 +282,21 @@ impl Item<'_> {
         self.node.across().is_some() && style.height == Size::Auto && style.aspect_ratio.ratio.is_none()
     }
 
+    /// How high it is, and its baselines if anyone asks for those.
+    fn measure(&self, layout: &Layout, space: Space) -> Measured {
+        let is_plain = self.baselines[0].is_none();
+        let height = is_plain.then(|| layout.turned_height(self.node, space)).flatten();
+        height.map_or_else(|| layout.measure(self.node, space), Measured::of_height)
+    }
+
     /// Whether its ratio makes it as wide as the height of its rows asks for, or
     /// its lines are as long as those are high while it shares the columns.
     /// What is in it can also be as wide as its height asks for.
     fn follows_rows(&self) -> bool {
         let style = &self.node.style;
         if self.node.across().is_some() {
-            return subgrid::shares(self.node, 1) || style.width == Size::Auto && self.is_turned_freely();
+            return subgrid::shares(self.node, 1)
+                || style.width == Size::Auto && self.is_turned_freely() && !self.node.turns_too_often();
         }
         let has_height = asks_for_height(style) || self.stretches_down();
         let is_plain = self.node.replaced.is_none() && self.node.across().is_none();
@@ -303,7 +313,9 @@ impl Item<'_> {
     /// nothing but the ratio of the box decides about it.
     fn width_by_ratio(&self, height: f32, basis: f32) -> Option<f32> {
         let style = &self.node.style;
-        if style.width != Size::Auto || self.stretches_across() || self.node.across().is_some() {
+        // Being told to stretch in one direction goes before the usual in the other.
+        let fills = self.stretches_across() && (self.justify, self.align) != (Align::Normal, Align::Stretch);
+        if style.width != Size::Auto || fills || self.node.across().is_some() {
             return None;
         }
         let proportion = Proportion::new(style, self.node.replaced.as_ref(), &inset(style, basis))?;
@@ -480,6 +492,12 @@ impl<'a> Grid<'a> {
             let replaced = node.replaced.is_some();
             // Pictures do not stretch unless they are told to.
             let has_ratio = replaced || node.style.aspect_ratio.ratio.is_some();
+            // Others with a ratio are as long as their lines can be, and that decides
+            // the rest: <https://drafts.csswg.org/css-grid/#grid-item-sizing>
+            let is_natural = match node.across() {
+                Some(_) => [replaced, has_ratio],
+                None => [has_ratio, replaced],
+            };
             let used = |align, natural| if align == Align::Normal && natural { Align::Start } else { align };
             let (align, justify) = (style.flex.align_of(own), style.flex.justify_of(own));
             let align = packing::flow(align, across && reverse);
@@ -495,13 +513,13 @@ impl<'a> Grid<'a> {
                 index,
                 node,
                 place,
-                align: if fills[0] { Align::Stretch } else { used(align.item(down, 0.0), has_ratio) },
+                align: if fills[0] { Align::Stretch } else { used(align.item(down, 0.0), is_natural[0]) },
                 justify: if across && !(lone && justify.place == spook_css::align::Place::Stretch) {
                     Align::Start
                 } else if fills[1] {
                     Align::Stretch
                 } else {
-                    used(justify.item(direction, 0.0), replaced)
+                    used(justify.item(direction, 0.0), is_natural[1])
                 },
                 safe: [align, justify].map(|how| how.safe == Some(true)),
                 rtl: style.rtl,
@@ -639,7 +657,7 @@ impl Layout<'_> {
         let spaces: Vec<Space> =
             grid.items.iter().map(|item| self.item_space(item, columns.length(&item.place[1]))).collect();
         let measured: Vec<_> =
-            grid.items.iter().zip(&spaces).map(|(item, space)| self.measure(item.node, *space)).collect();
+            grid.items.iter().zip(&spaces).map(|(item, space)| item.measure(self, *space)).collect();
         let margins: Vec<[f32; 2]> = grid
             .items
             .iter()
@@ -727,7 +745,7 @@ impl Layout<'_> {
             spans.push(own.span);
         }
         let axis = grid.axis(0, &style.grid.auto_rows, &spans);
-        let asked: Vec<_> = spans.iter().map(|span| axis.entries(span)).collect();
+        let entries: Vec<_> = spans.iter().map(|span| axis.entries(span)).collect();
         let rows_in = |room: Room| {
             let known = if let Room::Exactly(size) = room { Some(size) } else { None };
             let demand = |index: usize, demand: Demand| {
@@ -757,10 +775,10 @@ impl Layout<'_> {
                     return min + vertical + around;
                 }
                 let scrolls = style.overflow_y.scrolls() && node.replaced.is_none();
-                if scrolls || !axis.needs_content(&asked[index]) {
+                if scrolls || !axis.needs_content(&entries[index]) {
                     return vertical + around;
                 }
-                content.min(axis.fixed_limit(&asked[index], known).max(vertical + around))
+                content.min(axis.fixed_limit(&entries[index], known).max(vertical + around))
             };
             let gap = flex.row_gap.resolve(known.unwrap_or(0.0));
             let stretch = flex.align_content.stretches();
@@ -768,9 +786,9 @@ impl Layout<'_> {
                 size_tracks(&axis, room, gap, stretch, items, ask)
             };
             let sizes = if across && axis.tracks.iter().any(|t| t.max == Breadth::Auto) {
-                grid.lane_demands(0, &asked, &axis.hidden, &demand, size)
+                grid.lane_demands(0, &entries, &axis.hidden, &demand, size)
             } else {
-                size(&asked, &demand)
+                size(&entries, &demand)
             };
             (sizes, gap)
         };
@@ -995,6 +1013,14 @@ impl Layout<'_> {
         if repeats || own.inherited_tracks != [false; 2] || style.display.is_grid_lanes() {
             return width;
         }
+        // Both kinds go by the same rows if there are more such grids inside, which
+        // then only have to know one height.
+        let nests = |node: &Rc<BoxNode>| node.across().is_none() && node.cache.width_relied();
+        let width = if intrinsic == Intrinsic::Min && nodes.iter().any(nests) {
+            self.grid_intrinsic(nodes, style, Intrinsic::Max, None, None)
+        } else {
+            width
+        };
         let rows = OnceCell::new();
         let rough = self.rough.replace(true);
         self.grid_around(nodes, style, (width, Some(height)), (0.0, f32::INFINITY), None, Some(&rows));
@@ -1341,8 +1367,9 @@ impl Layout<'_> {
             space.exact_width = Some(content + horizontal);
         }
         let relative = [&style.height, &style.min_height, &style.max_height];
+        let is_turned_by_ratio = item.node.across().is_some() && style.aspect_ratio.ratio.is_some();
         if height_matters(item.node)
-            || stretched.is_some() && item.node.replaced.is_some()
+            || stretched.is_some() && (item.node.replaced.is_some() || is_turned_by_ratio)
             || relative.iter().any(|size| size.has_percentage() || **size == Size::Stretch)
         {
             space.height = Some(area.height);

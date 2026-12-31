@@ -111,9 +111,19 @@ pub fn select<'a>(
 
 #[cfg(test)]
 mod tests {
-    use crate::{Fonts, TextShaper};
-    use spook_css::{ComputedStyle, StyleEngine, Viewport, parse_stylesheet};
+    use crate::fonts::look_of;
+    use crate::{FaceId, FontData, Fonts, ShapedText, TextShaper};
+    use spook_css::font::FontOptions;
+    use spook_css::{ComputedStyle, FontFamily, FontRequest, StyleEngine, Viewport, parse_stylesheet};
+    use std::rc::Rc;
     use std::sync::Arc;
+
+    /// A font that has letters.
+    fn usual(fonts: &Fonts) -> Option<FontData> {
+        let look = look_of(&ComputedStyle::default().font());
+        let face = fonts.database.select(&FontFamily::SansSerif, look).into_iter().next();
+        fonts.database.data(face.or(fonts.database.first())?)
+    }
 
     #[test]
     fn words_stay_when_other_fonts_come() {
@@ -129,5 +139,118 @@ mod tests {
         faces[0].finish(None);
         fonts.use_web_faces(&faces, &[]);
         assert!(Arc::ptr_eq(&before, &fonts.shape(&request, "word")));
+    }
+
+    #[test]
+    fn nothing_is_left_of_the_fonts_of_pages_that_are_gone() {
+        let fonts = Fonts::new();
+        let css = "@font-face { font-family: other; src: url(data:,) }";
+        let viewport = Viewport::screen(100.0, 100.0);
+        let named = |name: &str| FontRequest {
+            families: [FontFamily::Named(name.to_owned())].into(),
+            ..ComputedStyle::default().font()
+        };
+        let shaped = fonts.shape(&named("none"), "word");
+        let count = || {
+            let cache = fonts.cache.borrow();
+            (cache.selections.len(), cache.word_lists())
+        };
+        let (mut gone, mut counts) = (Vec::new(), Vec::new());
+        for _ in 0..50 {
+            let engine = StyleEngine::new([parse_stylesheet(css).into()]);
+            let faces: Vec<_> =
+                engine.font_faces(viewport).map(|rule| fonts.web_face(rule.clone())).collect();
+            faces[0].finish(usual(&fonts));
+            fonts.use_web_faces(&faces, &[]);
+            fonts.shape(&named("other"), "word");
+            gone.push(Rc::downgrade(&faces[0]));
+            fonts.forget(&faces);
+            counts.push(count());
+        }
+        assert_eq!(gone.iter().filter(|face| face.strong_count() > 0).count(), 0);
+        assert_eq!(counts[0], counts[49]);
+        // What needs none of them stays.
+        assert!(Arc::ptr_eq(&shaped, &fonts.shape(&named("none"), "word")));
+    }
+
+    #[test]
+    fn ways_to_choose_fonts_end_without_web_fonts() {
+        let fonts = Fonts::new();
+        let request = ComputedStyle::default().font();
+        for count in 0..5000 {
+            fonts.use_web_faces(&[], &[]);
+            let options = FontOptions { variations: vec![(*b"wght", count)], ..FontOptions::default() };
+            // Only the choice matters here, and not what it leads to.
+            let families = [FontFamily::Named(format!("none {count}"))].into();
+            let request = FontRequest { families, options: Some(options.into()), ..request.clone() };
+            fonts.cache.borrow_mut().selection(fonts.database, &request);
+        }
+        assert!(fonts.cache.borrow().selections.len() < 2500);
+        assert!(!fonts.shape(&request, "word").runs.is_empty());
+    }
+
+    #[test]
+    fn numbers_of_fonts_that_are_gone_find_no_others() {
+        let fonts = Fonts::new();
+        let css = "@font-face { font-family: other; src: url(data:,) }";
+        let request = FontRequest {
+            families: [FontFamily::Named("other".into())].into(),
+            ..ComputedStyle::default().font()
+        };
+        let mut old: Vec<FaceId> = Vec::new();
+        for _ in 0..20 {
+            let engine = StyleEngine::new([parse_stylesheet(css).into()]);
+            let faces: Vec<_> = engine
+                .font_faces(Viewport::screen(100.0, 100.0))
+                .map(|rule| fonts.web_face(rule.clone()))
+                .collect();
+            faces[0].finish(usual(&fonts));
+            fonts.use_web_faces(&faces, &[]);
+            let shaped = fonts.shape(&request, "word");
+            let run = &shaped.runs[0];
+            let (face, glyph) = (run.face, run.glyphs[0].id);
+            assert!(fonts.outline(face, glyph).is_some());
+            // The slot is the same each time, and what had it before is not found.
+            for old in &old {
+                assert_ne!(*old, face);
+                assert_eq!(old.slot(), face.slot());
+                assert!(fonts.outline(*old, glyph).is_none());
+                assert!(fonts.cache.borrow().get(*old).is_none());
+            }
+            old.push(face);
+            fonts.forget(&faces);
+        }
+    }
+
+    #[test]
+    fn fonts_stay_only_while_there_is_text_in_them() {
+        let fonts = Fonts::new();
+        let shape = |weight: u32| {
+            fonts.use_web_faces(&[], &[]);
+            let variations = vec![(*b"wght", (weight as f32 / 8.0).to_bits())];
+            let options = FontOptions { variations, ..FontOptions::default() };
+            fonts.shape(
+                &FontRequest { options: Some(options.into()), ..ComputedStyle::default().font() },
+                "word",
+            )
+        };
+        let outline = |shaped: &ShapedText| {
+            let run = &shaped.runs[0];
+            fonts.outline(run.face, run.glyphs[0].id)
+        };
+        let kept: Vec<_> = (0..20).map(shape).collect();
+        let before: Vec<_> = kept.iter().map(|shaped| outline(shaped)).collect();
+        assert!(before.iter().all(Option::is_some));
+        let gone = shape(100);
+        let (face, glyph) = (gone.runs[0].face, gone.runs[0].glyphs[0].id);
+        drop(gone);
+        for weight in 0..5000 {
+            shape(1000 + weight);
+        }
+        assert!(fonts.cache.borrow().loaded() < 1000);
+        // What still has text looks as it did, and what has none is not another.
+        assert!(kept.iter().map(|shaped| outline(shaped)).eq(before));
+        assert!(fonts.outline(face, glyph).is_none());
+        assert!(outline(&shape(100)).is_some());
     }
 }

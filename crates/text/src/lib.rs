@@ -25,7 +25,7 @@ pub use color::{Coat, ColorGlyph, CompositeMode, Extend, Layer, Shape, Step, Tin
 pub use database::FontData;
 pub use export::FontFile;
 pub use fonts::Fonts;
-pub use glyphs::Glyphs;
+pub use glyphs::{Glyphs, Held};
 pub use math::{Growth, Ink, MathConstant, Stretched};
 pub use runs::takes_emphasis;
 pub use spook_css::{FontRequest, FontUnit};
@@ -52,9 +52,22 @@ pub struct FontMetrics {
     pub sunk: f32,
 }
 
-/// A font face as known to the [`TextShaper`] that returned it.
+/// A font face as known to the [`TextShaper`] that returned it. The lower half
+/// is its slot, which others get once it is gone. The upper half is how many came
+/// before it, so that a number that is out of date finds nothing, and never
+/// another font.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub struct FaceId(pub u32);
+pub struct FaceId(pub u64);
+
+impl FaceId {
+    fn new(before: u32, slot: usize) -> Self {
+        Self(u64::from(before) << 32 | slot as u64)
+    }
+
+    fn slot(self) -> usize {
+        self.0 as u32 as usize
+    }
+}
 
 /// A glyph placed relative to the start of its text, on the baseline.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -69,6 +82,8 @@ pub struct Glyph {
 #[derive(Clone, Debug, PartialEq)]
 pub struct GlyphRun {
     pub face: FaceId,
+    /// Keeps that font for as long as anyone may draw this.
+    pub held: Held,
     /// How large it is, relative to the size of the font.
     pub scale: f32,
     /// Whether the glyphs stand upright in a vertical line. Seen from the line,

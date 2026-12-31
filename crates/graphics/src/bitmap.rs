@@ -4,9 +4,10 @@ use crate::{density, frames, gamut, icon, partial};
 use image::metadata::Orientation;
 use image::{DynamicImage, ImageDecoder, ImageReader, Limits, RgbaImage};
 use spook_css::color_space::Space;
+use spook_dom::Alive;
 use std::borrow::Cow;
 use std::io::Cursor;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use tiny_skia::{
     FilterQuality, IntSize, Paint, Pattern, Pixmap, PremultipliedColorU8, Rect, SpreadMode, Transform,
@@ -23,6 +24,9 @@ const LARGE: u64 = 1024 * 1024;
 
 /// How many pieces of a picture to keep. A border has nine.
 const MAX_PIECES: usize = 18;
+
+/// How many decoded pictures there are, for tools. Nothing may depend on it.
+pub static PICTURES: AtomicUsize = AtomicUsize::new(0);
 
 /// A decoded picture.
 pub struct Bitmap {
@@ -42,6 +46,7 @@ pub struct Bitmap {
     unturned: OnceLock<Arc<Self>>,
     /// Pieces that were cut out of it, as x, y, width and height.
     pieces: Mutex<Vec<([u32; 4], Arc<Self>)>>,
+    _alive: Alive,
 }
 
 /// The size that a picture was drawn at last, and a copy of that size if a later
@@ -250,6 +255,7 @@ impl Bitmap {
             back: Orientation::NoTransforms,
             unturned: OnceLock::new(),
             pieces: Mutex::default(),
+            _alive: Alive::new(&PICTURES),
         }
     }
 

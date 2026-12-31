@@ -207,7 +207,7 @@ impl Overlay {
     ) -> Self {
         let (mut layers, mut moves) = (Vec::new(), Vec::new());
         let place = |declaration: &Declaration| match declaration.logical {
-            true => declaration.placed(base.writing, base.rtl),
+            true => Declaration { logical: false, ..declaration.placed(base.writing, base.rtl) },
             false => declaration.clone(),
         };
         let important: Vec<Property> =
@@ -307,7 +307,7 @@ impl Overlay {
             let will = &mut style.will_change;
             match property {
                 Longhand::Opacity => (will.stacks, will.isolates) = (true, true),
-                Longhand::Filter => (will.stacks, will.contains, will.isolates) = (true, true, true),
+                Longhand::Filter => (will.stacks, will.is_filtered, will.isolates) = (true, true, true),
                 Longhand::Transform
                 | Longhand::Translate
                 | Longhand::Rotate

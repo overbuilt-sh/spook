@@ -105,6 +105,29 @@ const CARDS: &str = "<!doctype html><style>
     </script>";
 
 #[test]
+fn style_queries_know_attributes_and_what_is_around() {
+    let mut page = page(
+        "<!doctype html><style>
+        :root { line-height: 20px } #outer { --a: 1 } #box { --a: 1; --c: one; line-height: 10px }
+        i { color: red }
+        @container style(--a: inherit) { #x { color: green } }
+        @container style(--b: unset) { #y { color: green } }
+        @container style(--c: attr(data-c type(<custom-ident>))) { #z { color: green } }
+        @container style(1rlh > 30px) { #w { color: green } }
+        </style>
+        <div id=outer><div id=box data-c=two><i id=x></i><i id=y></i><i id=z></i><i id=w></i></div></div>
+        <script>const result = () => [x, y, z, w].map(i =>
+            Number(getComputedStyle(i).color == 'rgb(0, 128, 0)')).join('')</script>",
+    );
+    let mut run = |script: &str| page.evaluate(&format!("{script}; result()")).unwrap();
+    assert_eq!(run(""), "1100");
+    assert_eq!(run("box.dataset.c = 'one'"), "1110");
+    assert_eq!(run("outer.style.setProperty('--a', 2)"), "0110");
+    assert_eq!(run("document.documentElement.style.lineHeight = '40px'"), "0111");
+    assert_eq!(run("box.style.setProperty('--b', 1); box.dataset.c = 'two'"), "0001");
+}
+
+#[test]
 fn styles_follow_the_size_of_containers() {
     let mut page = page(CARDS);
     assert_eq!(page.evaluate("look()").as_deref(), Ok("rgb(2, 2, 2) 20px 40px 1"));

@@ -8,7 +8,7 @@ use crate::runs::{FallbackKey, Run, is_mark};
 use crate::web::{self, WebFace};
 use crate::{
     Baselines, Cluster, Clustered, Contact, FaceId, FontData, FontMetrics, FontRequest, Glyph, GlyphRun,
-    OutlineCommand, ShapedText, TextShaper,
+    Held, OutlineCommand, ShapedText, TextShaper,
 };
 use harfrust::{
     Buffer, Direction, Feature, Script, ShapeOptions, ShapePlan, ShapePlanKey, ShaperFont, Tag, shape,
@@ -25,7 +25,7 @@ use spook_css::font::{
 use spook_css::writing::Orientation;
 use spook_css::{FontFamily, FontStyle, Language};
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -39,6 +39,10 @@ const MAX_CLUSTERED: usize = 5_000;
 
 /// Ways to choose fonts that are remembered, before all of them are forgotten.
 const MAX_SELECTIONS: usize = 2000;
+
+/// Fonts that are set up, before those that no text has are forgotten. Each weight
+/// and setting is one, and animations go through many.
+const MAX_FACES: usize = 500;
 
 /// How many sizes there are to a pixel, of fonts with shapes for each.
 const OPTICAL_STEPS: f32 = 4.0;
@@ -94,11 +98,21 @@ pub struct Fonts {
     pub(crate) cache: RefCell<Cache>,
 }
 
+/// Words that were shaped.
+type Words = HashMap<Box<str>, Arc<ShapedText>>;
+
 #[derive(Default)]
 pub(crate) struct Cache {
-    /// Those that are no longer needed are `None`.
-    faces: Vec<Option<Face>>,
+    /// By slot, with whose that is now.
+    faces: Vec<Option<(FaceId, Box<Face>)>>,
+    /// How many of them were set up since those without use were forgotten, and
+    /// how many had one then.
+    new_faces: usize,
+    used_faces: usize,
     pub(crate) face_ids: HashMap<FaceKey, Option<FaceId>>,
+    /// Those with palettes by names that stand for others now. There can still be
+    /// text in them.
+    renamed: Vec<(Source, FaceId)>,
     /// Those that have the shapes for a size.
     sized: HashMap<(FaceId, u32), FaceId>,
     /// What drawing needs of the same.
@@ -107,7 +121,10 @@ pub(crate) struct Cache {
     /// The last few selections, which nearly every request repeats.
     recent: [Option<(ListKey, usize)>; 4],
     next_recent: usize,
-    pub(crate) selections: Vec<Selection>,
+    /// No other one ever gets the number of one that is gone, as words are known
+    /// by it.
+    pub(crate) selections: HashMap<usize, Selection>,
+    next_selection: usize,
     /// The installed fonts to try for scripts.
     pub(crate) fallbacks: HashMap<FallbackKey, Rc<[usize]>>,
     /// Kept for its memory.
@@ -115,11 +132,14 @@ pub(crate) struct Cache {
     /// The same by what is in them, so that text which still gets the same faces
     /// when others come or go keeps its words.
     known: HashMap<(Look, Options, Language, Kind, Vec<Known>), usize>,
-    /// Shaped words by selection, size, spacing and direction.
-    words: Vec<HashMap<Box<str>, Arc<ShapedText>>>,
+    /// Shaped words by selection, size, spacing and direction, unless the list is
+    /// free.
+    words: Vec<(Option<WordKey>, Words)>,
     word_lists: HashMap<WordKey, usize>,
+    /// Those that no kind of word has.
+    free_lists: Vec<usize>,
     /// The last one used, which text nearly always stays with.
-    recent_words: Option<(WordKey, usize)>,
+    recent_words: usize,
     word_count: usize,
     /// The same for texts of which more has to be known.
     clustered: HashMap<(WordKey, Box<str>), Rc<Clustered>>,
@@ -302,7 +322,9 @@ impl Fonts {
         let mut cache = self.cache.borrow_mut();
         if palettes != cache.palettes {
             let is_named = |key: &FaceKey| matches!(key.palette, Palette::Named(_));
-            cache.face_ids.retain(|key, _| !is_named(key));
+            let Cache { face_ids, renamed, .. } = &mut *cache;
+            let old = face_ids.extract_if(|key, _| is_named(key));
+            renamed.extend(old.filter_map(|(key, id)| Some((key.source, id?))));
             cache.sized.clear();
             cache.palettes = palettes.to_vec();
             cache.web_done = usize::MAX;
@@ -347,16 +369,21 @@ impl Fonts {
     /// Frees fonts that no page uses anymore.
     pub fn forget(&self, faces: &[Rc<WebFace>]) {
         let mut cache = self.cache.borrow_mut();
-        let Cache { faces: all, face_ids, glyphs, sized, .. } = &mut *cache;
+        let Cache { faces: all, face_ids, renamed, glyphs, sized, .. } = &mut *cache;
         sized.clear();
-        face_ids.retain(|key, id| {
-            let gone = faces.iter().any(|face| key.source == Source::Web(face.id));
+        let mut is_kept = |source: Source, id: Option<FaceId>| {
+            let gone = faces.iter().any(|face| source == Source::Web(face.id));
             if let Some(id) = id.filter(|_| gone) {
-                all[id.0 as usize] = None;
+                all[id.slot()] = None;
                 glyphs.forget(id);
             }
             !gone
-        });
+        };
+        face_ids.retain(|key, id| is_kept(key.source, *id));
+        renamed.retain(|(source, id)| is_kept(*source, Some(*id)));
+        if !faces.is_empty() {
+            cache.forget_selections(&faces.iter().map(|face| face.id).collect());
+        }
     }
 }
 
@@ -371,9 +398,13 @@ impl Cache {
         }
         let id = load(&key, &self.palettes).map(|face| {
             let id = self.glyphs.add(face.drawn.clone());
-            self.faces.push(Some(face));
+            if self.faces.len() <= id.slot() {
+                self.faces.resize_with(id.slot() + 1, || None);
+            }
+            self.faces[id.slot()] = Some((id, face.into()));
             id
         });
+        self.new_faces += 1;
         self.face_ids.insert(key, id);
         id
     }
@@ -429,41 +460,110 @@ impl Cache {
         found
     }
 
+    /// How many lists of words there are.
+    #[cfg(test)]
+    pub fn word_lists(&self) -> usize {
+        self.words.len()
+    }
+
     /// Where the words of this kind are.
     fn word_list(&mut self, key: WordKey) -> usize {
-        if let Some((_, list)) = self.recent_words.filter(|(recent, _)| *recent == key) {
-            return list;
+        if self.words.get(self.recent_words).is_some_and(|(own, _)| *own == Some(key)) {
+            return self.recent_words;
         }
-        let list = *self.word_lists.entry(key).or_insert(self.words.len());
+        let new = || self.free_lists.pop().unwrap_or(self.words.len());
+        let list = *self.word_lists.entry(key).or_insert_with(new);
         if list == self.words.len() {
-            self.words.push(HashMap::new());
+            self.words.push(Default::default());
         }
-        self.recent_words = Some((key, list));
+        self.words[list].0 = Some(key);
+        self.recent_words = list;
         list
+    }
+
+    /// Starts over if there are too many fonts or ways to choose them, as when a
+    /// page animates their weight.
+    fn make_room(&mut self) {
+        // If many are in use, the next time is only worth it after as many more.
+        let has_many = self.new_faces > MAX_FACES.max(self.used_faces);
+        if has_many || self.selections.len() > MAX_SELECTIONS {
+            self.selections.clear();
+            self.known.clear();
+            self.lists.clear();
+            self.recent = Default::default();
+            self.forget_words();
+        }
+        if has_many {
+            self.forget_faces();
+        }
+    }
+
+    /// Frees all fonts that nothing outside of this has text in.
+    fn forget_faces(&mut self) {
+        let mut used = HashSet::new();
+        for slot in &mut self.faces {
+            let Some((id, face)) = slot else { continue };
+            // One is here, and one is for drawing. Nobody else can get at a font
+            // without holding it.
+            if Arc::strong_count(&face.drawn) > 2 {
+                used.insert(*id);
+            } else {
+                self.glyphs.forget(*id);
+                *slot = None;
+            }
+        }
+        self.face_ids.retain(|_, id| id.is_some_and(|id| used.contains(&id)));
+        self.renamed.retain(|(_, id)| used.contains(id));
+        self.sized.clear();
+        (self.new_faces, self.used_faces) = (0, used.len());
+    }
+
+    /// How many fonts are set up.
+    #[cfg(test)]
+    pub fn loaded(&self) -> usize {
+        self.faces.iter().flatten().count()
     }
 
     /// Frees the words that were shaped without a font that is here now.
     fn forget_outdated(&mut self) {
-        if self.selections.len() > MAX_SELECTIONS {
-            self.selections.clear();
-            self.known.clear();
-            self.forget_words();
+        let is_outdated = |selection: &Selection| selection.faces.iter().any(Candidate::is_outdated);
+        let outdated = self.selections.iter().filter(|(_, selection)| is_outdated(selection));
+        let outdated = outdated.map(|(number, _)| *number).collect();
+        self.forget_words_of(&outdated);
+    }
+
+    /// Frees the words that were shaped for these selections.
+    fn forget_words_of(&mut self, selections: &HashSet<usize>) {
+        let is_it = |key: &WordKey| selections.contains(&key.0);
+        for (_, list) in self.word_lists.extract_if(|key, _| is_it(key)) {
+            self.word_count -= std::mem::take(&mut self.words[list]).1.len();
+            self.free_lists.push(list);
+        }
+        self.clustered.retain(|(key, _), _| !is_it(key));
+        self.parts.retain(|(key, ..), _| !is_it(key));
+    }
+
+    /// Lets go of all that was chosen from web fonts that are gone, by their
+    /// numbers. It would keep their files.
+    fn forget_selections(&mut self, gone: &HashSet<usize>) {
+        self.web.retain(|web| !gone.contains(&web.id));
+        self.web_done = self.web.iter().filter(|web| web.is_done()).count();
+        let is_gone = |face: &Candidate| matches!(face, Candidate::Web(web, _) if gone.contains(&web.id));
+        let old = self.selections.extract_if(|_, selection| selection.faces.iter().any(is_gone));
+        let old: HashSet<usize> = old.map(|(number, _)| number).collect();
+        if old.is_empty() {
             return;
         }
-        let selections = &self.selections;
-        let is_outdated = |key: &WordKey| selections[key.0].faces.iter().any(Candidate::is_outdated);
-        for (_, list) in self.word_lists.extract_if(|key, _| is_outdated(key)) {
-            self.word_count -= std::mem::take(&mut self.words[list]).len();
-        }
-        self.recent_words = None;
-        self.clustered.retain(|(key, _), _| !is_outdated(key));
-        self.parts.retain(|(key, ..), _| !is_outdated(key));
+        self.known.retain(|_, number| !old.contains(number));
+        self.lists.retain(|_, number| !old.contains(number));
+        self.recent = Default::default();
+        self.forget_words_of(&old);
     }
 
     fn forget_words(&mut self) {
         self.words.clear();
         self.word_lists.clear();
-        self.recent_words = None;
+        self.free_lists.clear();
         self.word_count = 0;
         self.clustered.clear();
         self.parts.clear();
@@ -484,6 +584,7 @@ impl Cache {
         if let Some((_, index)) = self.recent.iter().flatten().find(same) {
             return *index;
         }
+        self.make_room();
         let key = (request.families.clone(), look_of(request), request.options.clone(), request.language);
         let index = self.find_selection(database, &key);
         self.recent[self.next_recent] = Some((key, index));
@@ -536,17 +637,25 @@ impl Cache {
             faces.extend(self.system_face(database, index, look, options).map(Candidate::Ready));
         }
         let known = (look, options.clone(), language, kind, faces.iter().map(Candidate::known).collect());
-        let index = *self.known.entry(known).or_insert(self.selections.len());
-        if index == self.selections.len() {
-            let options = options.clone();
-            self.selections.push(Selection { look, options, language, kind, faces, chosen: HashMap::new() });
-        }
+        let index = match self.known.get(&known) {
+            Some(index) => *index,
+            None => {
+                let index = self.next_selection;
+                self.next_selection += 1;
+                let options = options.clone();
+                let new = Selection { look, options, language, kind, faces, chosen: HashMap::new() };
+                self.selections.insert(index, new);
+                self.known.insert(known, index);
+                index
+            }
+        };
         self.lists.insert(key.clone(), index);
         index
     }
 
     pub(crate) fn get(&self, face: FaceId) -> Option<&Face> {
-        self.faces.get(face.0 as usize)?.as_ref()
+        let (own, found) = self.faces.get(face.slot())?.as_ref()?;
+        (*own == face).then_some(&**found)
     }
 
     pub(crate) fn covers(&self, face: FaceId, c: char) -> bool {
@@ -562,7 +671,7 @@ impl Cache {
     /// The font that metrics come from:
     /// <https://drafts.csswg.org/css-fonts/#first-available-font>
     pub(crate) fn primary(&self, selection: usize) -> Option<FaceId> {
-        self.selections[selection].faces.iter().find_map(|candidate| match candidate {
+        self.selections[&selection].faces.iter().find_map(|candidate| match candidate {
             Candidate::Ready(face) => Some(*face),
             Candidate::System(_) => None,
             Candidate::Web(web, face) => {
@@ -1018,7 +1127,14 @@ fn shape_run(
             origins.push(Cluster { start: info.cluster as usize, left, right: shaped.width, upright });
         }
     }
-    shaped.runs.push(GlyphRun { face: id, scale: run_scale, upright, reversed: is_reversed, glyphs });
+    shaped.runs.push(GlyphRun {
+        face: id,
+        held: Held::new(&face.drawn),
+        scale: run_scale,
+        upright,
+        reversed: is_reversed,
+        glyphs,
+    });
 }
 
 /// The space that goes after a character on top of its own width.
@@ -1089,7 +1205,7 @@ fn cut_out(
             own.push(Cluster { start, left, right, ..*cluster });
         }
         if !glyphs.is_empty() {
-            runs.push(GlyphRun { glyphs, ..*run });
+            runs.push(GlyphRun { glyphs, held: run.held.clone(), ..*run });
         }
     }
     let [left, right] = extent.unwrap_or_default();
@@ -1221,7 +1337,7 @@ impl TextShaper for Fonts {
         let spacing = [request.size, request.letter_spacing, request.word_spacing].map(f32::to_bits);
         let key = (selection, spacing, rtl, request.vertical);
         let list = cache.word_list(key);
-        if let Some(shaped) = cache.words[list].get(text) {
+        if let Some(shaped) = cache.words[list].1.get(text) {
             return shaped.clone();
         }
         let shaped = Arc::new(cache.shape(self.database, selection, request, text, rtl, None));
@@ -1229,7 +1345,7 @@ impl TextShaper for Fonts {
             cache.forget_words();
         }
         let list = cache.word_list(key);
-        cache.words[list].insert(text.into(), shaped.clone());
+        cache.words[list].1.insert(text.into(), shaped.clone());
         cache.word_count += 1;
         shaped
     }
@@ -1240,7 +1356,8 @@ impl TextShaper for Fonts {
         if is_mark(second) || second == '\u{200d}' || before.ends_with('\u{200d}') {
             return Contact::Merged;
         }
-        if first.is_whitespace() || second.is_whitespace() {
+        // Fonts can have a letter closer to the space after it.
+        if first.is_whitespace() || second.is_whitespace() && !matches!(second, ' ' | '\u{a0}') {
             return Contact::None;
         }
         if depends_on_word(first) && depends_on_word(second) {

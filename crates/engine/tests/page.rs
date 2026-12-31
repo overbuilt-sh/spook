@@ -1230,6 +1230,25 @@ fn draws_shadows() {
 }
 
 #[test]
+fn draws_shadows_of_rows() {
+    let with = |css: &str| {
+        let mut page = Page::new(200.0, 100.0);
+        let html = format!(
+            "<!doctype html><style>body {{ margin: 20px }} table {{ border-spacing: 0 }} td {{ padding: 0; width: 100px; height: 20px }}
+                 {css} {{ box-shadow: 10px 0 red, inset 0 0 0 5px blue }}</style>
+             <table><col><tbody><tr><td><tr id=t><td></table>"
+        );
+        page.load_html(&html, None);
+        [(125, 30), (125, 50), (22, 30), (22, 50)].map(|(x, y)| pixel(&mut page, x, y))
+    };
+    let (white, red, blue) = ([255; 4], [255, 0, 0, 255], [0, 0, 255, 255]);
+    assert_eq!(with("#t"), [white, red, white, blue]);
+    assert_eq!(with("tbody"), [red, red, blue, blue]);
+    assert_eq!(with("col"), [white; 4]);
+    assert_eq!(with("table { border-collapse: collapse } #t"), [white; 4]);
+}
+
+#[test]
 fn transforms_move_boxes_and_clicks() {
     let mut page = styled("background:red;transform:translateX(50px) scale(.5)");
     assert_eq!(pixel(&mut page, 100, 60), [255, 0, 0, 255]);
@@ -1732,9 +1751,23 @@ fn font_feature(name: &[u8; 4], lookup: &[i32]) -> Vec<u8> {
     .concat()
 }
 
+/// The same with a square for spaces as well, and none for `0`.
+fn joining_font_with_spaces() -> String {
+    font_with(vec![
+        ("GPOS", font_feature(b"kern", &[2, 0, 1, 8, 1, 18, 4, 0, 1, 12, 1, 1, -50, 1, 1, 1])),
+        (
+            "cmap",
+            words(&[
+                0, 1, 3, 1, 0, 12, 4, 40, 0, 6, 4, 1, 2, 32, 97, -1, 0, 32, 97, -1, -31, -96, 1, 0, 0, 0,
+            ]),
+        ),
+    ])
+}
+
 /// The font with these tables in front, whose names have to be in order.
 fn font_with(mut tables: Vec<(&str, Vec<u8>)>) -> String {
-    tables.extend([
+    let given: Vec<String> = tables.iter().map(|(name, _)| name.to_string()).collect();
+    let usual = [
         // Two segments, which map `0` to glyph 2 and `a` to 1, and the last one.
         (
             "cmap",
@@ -1754,7 +1787,8 @@ fn font_with(mut tables: Vec<(&str, Vec<u8>)>) -> String {
         ("hmtx", words(&[100, 0, 0, 0])),
         ("loca", words(&[0, 0, 17, 17])),
         ("maxp", words(&[1, 0, 3, 4, 1, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0])),
-    ]);
+    ];
+    tables.extend(usual.into_iter().filter(|(name, _)| !given.iter().any(|own| own == name)));
     let long = |n: usize| (n as u32).to_be_bytes();
     let mut directory = Vec::new();
     let mut data = Vec::new();
@@ -1908,6 +1942,129 @@ fn text_is_shaped_across_the_edges_of_elements() {
     let range = "p.innerHTML = 'a<span id=s>aaa</span>'; r = new Range(); r.setStart(s.firstChild, 1);\
                  r.setEnd(s.firstChild, 2); r = r.getBoundingClientRect(); r.left + '-' + r.right";
     assert_eq!(page.evaluate(range).as_deref(), Ok("40-60"));
+}
+
+#[test]
+fn computed_styles_tell_sides_as_browsers_do() {
+    let mut page = Page::new(200.0, 100.0);
+    page.load_html(
+        "<style>body{margin:0;font-size:20px} #t{padding:20% calc(10px - 1em) 10px;margin:0 10%}
+         .f{display:flex} .f>i{float:left} #r{direction:rtl;float:inline-start;clear:inline-end}
+         #a{float:right;position:absolute}</style>
+         <div id=t><span id=s style='padding-left:calc(10px - 1em)'>a</span></div>
+         <div class=f><i id=i></i></div><p id=r></p><p id=a></p>",
+        None,
+    );
+    let mut get = |id: &str, name: &str| page.evaluate(&format!("getComputedStyle({id}).{name}")).unwrap();
+    assert_eq!(get("t", "padding"), "40px 0px 10px");
+    assert_eq!(get("t", "margin"), "0px 20px");
+    assert_eq!(get("s", "paddingLeft"), "0px");
+    assert_eq!(get("i", "cssFloat"), "left");
+    assert_eq!([get("r", "cssFloat"), get("r", "clear")], ["inline-start", "inline-end"]);
+    assert_eq!(get("a", "cssFloat"), "none");
+    // Padding that math makes negative moves nothing.
+    let left = "s.getBoundingClientRect().left - t.getBoundingClientRect().left";
+    assert_eq!(page.evaluate(left).unwrap(), "0");
+}
+
+#[test]
+fn style_objects_keep_the_order_of_what_scripts_set() {
+    let mut page = Page::new(200.0, 100.0);
+    page.load_html("<div id=t></div>", None);
+    let mut run = |script: &str| page.evaluate(&format!("{script}; {STATE}")).unwrap();
+    const STATE: &str = "[Array.from(t.style).join(), t.getAttribute('style'), t.style.inset, \
+                         t.style.getPropertyPriority('inset'), t.style.left].join('|')";
+    assert_eq!(
+        run(
+            "const s = t.style; s.left = '1px'; s.top = '2px'; s.color = 'red'; s.right = '3px'; s.bottom = '4px'"
+        ),
+        "left,top,color,right,bottom|inset: 2px 3px 4px 1px; color: red;|2px 3px 4px 1px||1px"
+    );
+    assert_eq!(
+        run("s.left = '5px'"),
+        "left,top,color,right,bottom|inset: 2px 3px 4px 5px; color: red;|2px 3px 4px 5px||5px"
+    );
+    assert_eq!(
+        run("s.setProperty('left', '5px', 'important')"),
+        "left,top,color,right,bottom|left: 5px !important; top: 2px; color: red; right: 3px; bottom: 4px;|||5px"
+    );
+    assert_eq!(
+        run("s.setProperty('inset', '1px', 'important')"),
+        "left,top,color,right,bottom|inset: 1px !important; color: red;|1px|important|1px"
+    );
+    assert_eq!(
+        run("s.left = ''"),
+        "top,color,right,bottom|top: 1px !important; color: red; right: 1px !important; \
+         bottom: 1px !important;|||"
+    );
+}
+
+#[test]
+fn style_attributes_are_only_written_when_scripts_change_something() {
+    let mut page = Page::new(200.0, 100.0);
+    page.load_html("<div id=t style='COLOR:Red ;margin-left:1px;margin:2px'></div>", None);
+    let script = "const seen = new MutationObserver(() => {}), s = t.style, log = [];\
+                  seen.observe(t, {attributes: true, attributeOldValue: true});\
+                  s.color; s.cssText; s.length; s[0]; s.margin; s.getPropertyPriority('color');\
+                  s.color = 'red'; s.margin = '2px'; s.left = ''; s.removeProperty('top'); s.top = 'nonsense';\
+                  log.push(seen.takeRecords().length, t.getAttribute('style'));\
+                  s.marginLeft = '3px';\
+                  log.push(seen.takeRecords().map(r => r.oldValue).join(), t.getAttribute('style'));\
+                  log.join('|')";
+    assert_eq!(
+        page.evaluate(script).unwrap(),
+        "0|COLOR:Red ;margin-left:1px;margin:2px|COLOR:Red ;margin-left:1px;margin:2px|\
+         color: red; margin: 2px 2px 2px 3px;"
+    );
+}
+
+#[test]
+fn changing_one_property_does_not_read_a_long_style_again() {
+    let mut page = Page::new(200.0, 100.0);
+    let own: String = (0..200).map(|i| format!("--own-{i}: calc({i}px + 1%);")).collect();
+    page.load_html(&format!("<div id=t style='{own} margin: 1px; border: 1px solid red'></div>"), None);
+    page.evaluate("t.style.length").unwrap();
+    let before = spook_css::declaration_reads();
+    let script = "for (let i = 0; i < 50; i++) {\
+                      for (const side of ['left', 'top', 'marginLeft']) {\
+                          t.style[side] = i + 'px';\
+                          if (t.style[side] !== i + 'px') throw side;\
+                      }\
+                  }\
+                  t.style.margin";
+    assert_eq!(page.evaluate(script).unwrap(), "1px 1px 1px 49px");
+    assert_eq!(spook_css::declaration_reads(), before);
+}
+
+#[test]
+fn scripts_can_change_the_parts_of_an_element() {
+    let mut page = Page::new(200.0, 100.0);
+    let html = "<style>#host::part(b){color:lime}</style><div id=host></div>";
+    page.load_html(html, None);
+    let script = "const root = host.attachShadow({mode: 'open'}); root.innerHTML = '<i part=a>x</i>';\
+                  const i = root.firstChild, color = () => getComputedStyle(i).color, log = [color()];\
+                  i.part.add('b'); log.push(i.part.length, i.getAttribute('part'), color());\
+                  i.part = 'c'; log.push(i.part.value, color(), i.part === i.part);\
+                  log.join('; ')";
+    assert_eq!(
+        page.evaluate(script).as_deref(),
+        Ok("rgb(0, 0, 0); 2; a b; rgb(0, 255, 0); c; rgb(0, 0, 0); true")
+    );
+}
+
+#[test]
+fn letters_are_closer_to_spaces_after_the_end_of_an_element() {
+    let mut page = Page::new(400.0, 100.0);
+    let html = format!(
+        "<style>@font-face{{font-family:Joining;src:url('data:font/woff,{}')}}\
+         body{{margin:0}} p{{margin:0;font:40px/1 joining}}</style><p><span id=a>a</span> <span id=b>a</span>\
+         <p>a <span id=c>a</span><p><span id=d style='padding-right:1px'>a</span> <span id=e>a</span>",
+        joining_font_with_spaces()
+    );
+    page.load_html(&html, None);
+    page.wait();
+    let places = "[a,b,c,d,e].map(e => e.getBoundingClientRect().left).join()";
+    assert_eq!(page.evaluate(places).as_deref(), Ok("0,60,60,0,81"));
 }
 
 #[test]
@@ -3932,6 +4089,89 @@ fn scroll_snap_ignores_a_card_that_moved_to_another_row() {
     assert_eq!(page.evaluate(script).unwrap(), "0,0");
 }
 
+#[test]
+fn scroll_snap_stays_with_the_box_that_was_chosen() {
+    let mut page = Page::new(300.0, 300.0);
+    page.load_html(
+        "<style>#port { position: relative; width: 200px; height: 200px; overflow: auto;
+         scroll-snap-type: both mandatory }
+         #port div { position: absolute; scroll-snap-align: start; width: 50px; height: 50px }
+         #port #space { width: 2000px; height: 2000px; scroll-snap-align: none }
+         #a { top: 500px } #b { left: 100px; top: 100px }</style>
+         <div id=port tabindex=0><div id=space></div><div id=a tabindex=0></div>
+         <div id=b tabindex=0><div id=c></div></div></div>",
+        None,
+    );
+    let mut run = |script: &str| {
+        let script = format!("{script}; port.scrollLeft + ',' + port.scrollTop");
+        page.evaluate(&script).unwrap()
+    };
+    let place = "const put = (box, x, y) => { box.style.left = x + 'px'; box.style.top = y + 'px' }";
+    // Of two boxes in one place, the inner one counts.
+    assert_eq!(run(place), "100,100");
+    assert_eq!(run("put(c, 0, 30)"), "100,130");
+    // It stays the one if another one comes there, also if that has the focus.
+    assert_eq!(run("put(c, 0, 0); port.scrollTo(0, 500); a.focus({ preventScroll: true })"), "0,500");
+    assert_eq!(run("port.scrollTo(100, 100)"), "100,100");
+    assert_eq!(run("put(a, 100, 100); a.offsetTop; put(b, 100, 120)"), "100,120");
+    // Another focus chooses again.
+    assert_eq!(run("put(a, 100, 120)"), "100,120");
+    assert_eq!(run("port.focus({ preventScroll: true }); put(b, 100, 170)"), "100,120");
+}
+
+#[test]
+fn scroll_snap_follows_the_better_of_two_boxes_that_go_apart() {
+    let mut page = Page::new(300.0, 300.0);
+    page.load_html(
+        "<style>#port { position: relative; width: 200px; height: 200px; overflow: auto;
+         scroll-snap-type: both mandatory }
+         #port div { position: absolute; scroll-snap-align: start; width: 50px; height: 50px }
+         #a { left: 150px; top: 0 } #b { left: 0; top: 150px }
+         #port #space { width: 2000px; height: 2000px; scroll-snap-align: none }</style>
+         <div id=port><div id=space></div><div id=a tabindex=0></div><div id=b tabindex=0></div></div>",
+        None,
+    );
+    let mut run = |script: &str| {
+        let script = format!("{script}; port.scrollLeft + ',' + port.scrollTop");
+        page.evaluate(&script).unwrap()
+    };
+    // Only boxes that were laid out can go apart.
+    assert_eq!(run(""), "0,0");
+    assert_eq!(run("a.style.left = '300px'"), "300,0");
+    let back = "a.style.left = ''; port.scrollTo(0, 0)";
+    assert_eq!(run(&format!("{back}; b.focus({{ preventScroll: true }}); a.style.left = '300px'")), "0,150");
+    // Without the box that it was at, it goes to the next one, wherever that is.
+    assert_eq!(run("b.style.scrollSnapAlign = 'none'"), "300,0");
+    // It can stay where it is in a large box that wants to be at another side.
+    assert_eq!(run("a.style.width = a.style.height = '300px'"), "300,0");
+    assert_eq!(run("a.style.scrollSnapAlign = 'end'"), "300,0");
+}
+
+#[test]
+fn scroll_snap_glides_to_another_box_only() {
+    let mut page = Page::new(300.0, 300.0);
+    page.load_html(
+        "<style>#port { width: 200px; height: 100px; overflow: auto; scroll-behavior: smooth;
+         scroll-snap-type: x mandatory } #row { display: flex; width: 800px; height: 50px }
+         #row div { flex: 1 }</style>
+         <div id=port><div id=row><div id=a></div><div id=b></div></div></div><script>1</script>",
+        None,
+    );
+    page.wait();
+    let start = "b.style.scrollSnapAlign = 'start'; port.scrollLeft < 100";
+    assert_eq!(page.evaluate(start).unwrap(), "true");
+    for _ in 0..200 {
+        if page.evaluate("port.scrollLeft").unwrap() == "400" {
+            break;
+        }
+        page.wait();
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    assert_eq!(page.evaluate("port.scrollLeft").unwrap(), "400");
+    // The same box takes it along at once.
+    assert_eq!(page.evaluate("a.style.flex = '0 0 300px'; port.scrollLeft").unwrap(), "300");
+}
+
 fn carousel() -> Page {
     let mut page = Page::new(400.0, 240.0);
     page.load_html(
@@ -4605,6 +4845,23 @@ fn feed_anchoring_skips_excluded_ancestors_without_boxes() {
             const state = () => [feed.scrollTop,story.getBoundingClientRect().top].join(); state()";
         assert_eq!(page.evaluate(setup).unwrap(), "200,40", "{rule}");
         assert_eq!(page.evaluate("ad.style.height = '80px'; state()").unwrap(), expected, "{rule}");
+    }
+}
+
+#[test]
+fn boxes_without_a_height_are_nothing_to_stay_with() {
+    for (rule, expected) in [("overflow-anchor: none", "50"), ("color: red", "100")] {
+        let mut page = Page::new(400.0, 300.0);
+        page.load_html(
+            &format!(
+                "<!doctype html><style>body {{ margin: 0 }} #a {{ margin-bottom: 100px }} #b {{ {rule} }}
+                 #c {{ margin-bottom: 2000px }}</style>
+                 <span>out of view</span><div id=a></div><span id=b>text <i>more</i></span><div id=c></div>"
+            ),
+            None,
+        );
+        let script = "scrollTo(0, 50); scrollY; a.style.marginBottom = '150px'; scrollY";
+        assert_eq!(page.evaluate(script).unwrap(), expected, "{rule}");
     }
 }
 
@@ -7611,6 +7868,30 @@ fn appearance_keeps_its_word_and_has_an_old_name() {
         "appearance: var(--a);"
     );
     assert_eq!(run("n.style.removeProperty('-webkit-appearance'); n.style.cssText + n.style.length"), "0");
+}
+
+#[test]
+fn properties_with_two_names_are_one_property() {
+    let mut page = Page::new(200.0, 100.0);
+    page.load_html("<div id=n style='word-wrap:break-word;overflow-wrap:break-word'></div>", None);
+    let mut run = |script: &str| page.evaluate(script).unwrap();
+    assert_eq!(run("n.style.cssText"), "overflow-wrap: break-word;");
+    assert_eq!(run("n.style.wordWrap + getComputedStyle(n).wordWrap"), "break-wordbreak-word");
+    // What scripts set with one name, they can change and take away with the other.
+    let script = "n.style.cssText = ''; n.style.transform = 'scale(2)'; n.style.webkitTransform = 'none';";
+    assert_eq!(run(&format!("{script} n.style.cssText")), "transform: none;");
+    assert_eq!(run("n.style.webkitTransform = ''; n.style.length + n.style.transform"), "0");
+    for name in ["flex", "order", "transition", "filter", "user-select", "mask", "columns", "border-radius"] {
+        let script = format!(
+            "n.style.setProperty('-webkit-{name}', 'inherit'); \
+             n.style.getPropertyValue('{name}') + n.style.getPropertyValue('-webkit-{name}')"
+        );
+        assert_eq!(run(&script), "inheritinherit", "{name}");
+    }
+    // These are not the same with and without a prefix.
+    let script =
+        "n.style.cssText = '-webkit-mask-composite: xor; -webkit-text-stroke-width: 2px'; n.style[0]";
+    assert_eq!(run(script), "-webkit-mask-composite");
 }
 
 #[test]

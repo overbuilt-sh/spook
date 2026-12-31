@@ -389,7 +389,8 @@ pub fn collect<'a>(items: &'a [InlineItem], block: &ComputedStyle) -> (String, V
                             }
                             after_space = false;
                             in_word = c.is_alphanumeric()
-                                || (in_word && matches!(c, '\'' | '’' | SOFT_HYPHEN | '\u{300}'..='\u{36f}'));
+                                || (in_word
+                                    && matches!(c, '\'' | '’' | '·' | SOFT_HYPHEN | '\u{300}'..='\u{36f}'));
                         }
                     }
                 }
@@ -1025,6 +1026,7 @@ fn localized_case_keeps_source_positions() {
         ("lt", Case::Lower, "I\u{301}J\u{300}", "i\u{307}\u{301}j\u{307}\u{300}"),
         ("lt", Case::Upper, "i\u{307}\u{301}", "I\u{301}"),
         ("en", Case::Upper, "iki", "IKI"),
+        ("fr", Case::Capitalize, "un·e député·e", "Un·e Député·e"),
     ] {
         let mut style = ComputedStyle::default();
         style.text.language = Language::new(lang);

@@ -800,6 +800,14 @@ impl Lifecycle {
         self.registrations.contains_key(&registration).then_some(registration)
     }
 
+    /// Whether a storage key has anyone who needs its workers, or something for
+    /// them to do.
+    pub fn is_in_use(&self, key: &str) -> bool {
+        self.clients.values().any(|client| client.key == key)
+            || self.registrations.values().any(|own| own.key == key)
+            || self.jobs.iter().any(|((of, _), jobs)| of == key && !jobs.is_empty())
+    }
+
     /// The worker that answers for a client.
     pub fn controller(&self, client: &str) -> Option<u64> {
         self.registrations.get(&self.clients.get(client)?.controller?)?.active

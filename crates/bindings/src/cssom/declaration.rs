@@ -6,8 +6,8 @@ use crate::dom::mutation;
 use crate::webidl::Member::{ArrayLike, Attr, Get, Method};
 use crate::webidl::{Cx, Interface, State, interface, world_of};
 use spook_css::{
-    DeclarationText, current_name, declaration_texts, find_sided, function_value_text, is_property,
-    part_names, remove_declaration, value_text, value_without_quirks, without_quirks, write_declarations,
+    DeclarationText, current_name, declaration_texts, declared_names, find_sided, function_value_text,
+    is_property, remove_declaration, value_text, value_without_quirks, without_quirks, write_declarations,
 };
 use spook_dom::{Document, Mode, NodeId};
 use spook_js::{FastMap, Flags, HostClass, JsResult, JsString, ObjectId, PropertyKey, Tracer, Value, Vm};
@@ -17,7 +17,8 @@ use std::rc::Rc;
 pub(super) struct Declaration {
     /// The object of the element or the rule.
     element: Value,
-    /// For computed values: which pseudo-element they are of, if any.
+    /// For computed values: which pseudo-element they are of, if any. An empty
+    /// name is for one that does not exist, which has no values.
     computed: Option<Option<String>>,
     /// The text of the attribute when it was last read or written, and what it
     /// says. Scripts that move things ask for the same many times.
@@ -70,22 +71,7 @@ pub fn computed_style(cx: &mut Cx) -> JsResult {
         return cx.type_error("The argument is not an Element");
     }
     let pseudo = cx.nullable_string(1)?.filter(|p| p.starts_with(':'));
-    let pseudo = pseudo.map(|p| {
-        // The function name is ASCII-insensitive, its argument is not.
-        if p.starts_with("::")
-            && p.contains('(')
-            && let Some(list) = spook_css::parse_selector_list(&p)
-            && let [selector] = list.0.as_slice()
-            && let Some(name) = &selector.highlight
-        {
-            return format!("::highlight({name})");
-        }
-        let name = p.trim_start_matches(':');
-        match name.split_once('(').map(|(kind, argument)| (kind.to_ascii_lowercase(), argument)) {
-            Some((kind, argument)) if kind.starts_with("view-transition-") => format!("{kind}({argument}"),
-            _ => name.to_ascii_lowercase(),
-        }
-    });
+    let pseudo = pseudo.map(|p| spook_css::pseudo_element_name(&p).unwrap_or_default());
     cx.create("CSSStyleDeclaration", Declaration::new(element, Some(pseudo)))
 }
 
@@ -192,6 +178,7 @@ const COMPUTED: &[&str] = &[
     "flex-wrap",
     "float",
     "font-family",
+    "font-palette",
     "font-size",
     "font-size-adjust",
     "font-style",
@@ -407,14 +394,9 @@ impl Declaration {
 
     fn names(&self, cx: &Cx) -> Vec<String> {
         if self.computed.is_none() {
-            let names = self.list(cx);
-            let names = names.iter().flat_map(|d| match part_names(&d.name) {
-                Some(sides) => sides,
-                None => vec![d.name.clone()],
-            });
-            return names.collect();
+            return declared_names(&self.list(cx));
         }
-        let Some(node) = self.node(cx) else { return Vec::new() };
+        let Some(node) = self.node(cx).filter(|_| !self.is_of_nothing()) else { return Vec::new() };
         if cx.view_of(node).computed_value(node, None, "display").is_none() {
             return Vec::new();
         }
@@ -426,11 +408,16 @@ impl Declaration {
         match &self.computed {
             None => find(&self.list(cx), name).map(|d| d.value).unwrap_or_default(),
             Some(pseudo) => {
-                let node = self.node(cx);
+                let node = self.node(cx).filter(|_| !self.is_of_nothing());
                 let value = node.and_then(|n| cx.view_of(n).computed_value(n, pseudo.as_deref(), name));
                 value.unwrap_or_default()
             }
         }
+    }
+
+    /// Whether these are the values of a pseudo-element that does not exist.
+    fn is_of_nothing(&self) -> bool {
+        matches!(&self.computed, Some(Some(pseudo)) if pseudo.is_empty())
     }
 
     pub(super) fn is_computed(&self) -> bool {
@@ -517,12 +504,28 @@ impl Declaration {
             let text = write_declarations(list);
             mutation::set_attr(cx, node, "style", &text);
             // Custom properties can have values that read differently in a list.
-            if !list.iter().any(|known| known.name.starts_with("--")) {
+            if list.iter().all(|known| !known.name.starts_with("--") || is_simple(known)) {
                 *self.read.borrow_mut() = (text, list.into());
             }
             cx.world.is_styling.set(outer);
         }
     }
+}
+
+/// Whether a custom property is the same when it is read again.
+fn is_simple(known: &DeclarationText) -> bool {
+    let is_word = |c: char| c.is_ascii_alphanumeric() || matches!(c, '-' | '_');
+    let mut depth = 0;
+    let is_balanced = known.value.chars().all(|c| {
+        match c {
+            '(' => depth += 1,
+            ')' => depth -= 1,
+            _ => {}
+        }
+        depth >= 0 && (is_word(c) || matches!(c, '(' | ')' | ' ' | ',' | '.' | '%' | '#' | '+'))
+    });
+    let is_trimmed = !known.value.is_empty() && known.value.trim().len() == known.value.len();
+    is_balanced && depth == 0 && is_trimmed && known.name.chars().all(is_word)
 }
 
 /// Whether the document of an element is in quirks mode, where styles can leave

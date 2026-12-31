@@ -18,6 +18,7 @@ use crate::anchor;
 use crate::backgrounds::{self, FlowPictures};
 use crate::bars::{Recent, intersect};
 use crate::controls;
+use crate::counts::VIEWS;
 use crate::deck::{self, Deck, Decks};
 use crate::find::{self, Finds, Search};
 use crate::first_paint::Seen;
@@ -38,7 +39,7 @@ use crate::responsive::{self, Choices, Screen};
 use crate::scroll::{Gesture, Link, Offsets, Tree, WheelTarget, clamp};
 use crate::selecting::{Article, Selected, Shown};
 use crate::sheets::{LoadedSheet, Sheets};
-use crate::snaps::{Aim, Snaps};
+use crate::snaps::{Again, Aim, Order, Snaps};
 use crate::svg_queries;
 use crate::timing::{Stage, measure};
 use crate::turning::{Group, Turning};
@@ -66,7 +67,7 @@ use spook_css::{
     PointerEvents, Position, PseudoElement, Size, StyleInput, StyleMap, Styles, Viewport, is_in_corners,
     join_values, media_matches, side_names,
 };
-use spook_dom::{Document, Element, Interaction, Namespace, NodeId};
+use spook_dom::{Alive, Document, Element, Interaction, Namespace, NodeId};
 use spook_encoding::Encoding;
 use spook_graphics::{DisplayItem, DisplayList, Live, Shift, Surface, surface};
 use spook_layout::{
@@ -374,6 +375,13 @@ pub struct View {
     /// How many entries the history has, and which one this is.
     pub history: Cell<(usize, usize)>,
     nested: RefCell<nested::History>,
+    _alive: Alive,
+}
+
+impl Drop for View {
+    fn drop(&mut self) {
+        self.network.end();
+    }
 }
 
 /// The boxes of a page, and all they depend on.
@@ -394,7 +402,7 @@ const MAX_CONTAINER_ROUNDS: usize = 32;
 /// The width and height of the content box of an element.
 fn content_size(place: &Placed, style: &ComputedStyle) -> [f32; 2] {
     let (border, padding) = (place.border, &style.padding);
-    let resolve = |length: &LengthPercentage| length.resolve(place.around);
+    let resolve = |length: &LengthPercentage| length.resolve_size(place.around);
     let across = resolve(&padding.left) + border.left + resolve(&padding.right) + border.right;
     let down = resolve(&padding.top) + border.top + resolve(&padding.bottom) + border.bottom;
     [place.size[0] - across, place.size[1] - down].map(|length| length.max(0.0))
@@ -600,6 +608,7 @@ impl View {
             has_scripts: Cell::new(false),
             history: Cell::new((1, 0)),
             nested: RefCell::default(),
+            _alive: Alive::new(&VIEWS),
         }
     }
 
@@ -650,7 +659,9 @@ impl View {
     pub fn current_viewport(&self) -> Viewport {
         #[cfg(test)]
         tests::ASKED.set(tests::ASKED.get() + 1);
-        let Some((around, container)) = &self.around else { return self.viewport.get() };
+        let Some((around, container)) = &self.around else {
+            return Viewport { density: self.scale.get(), ..self.viewport.get() };
+        };
         let around = around.upgrade();
         // This asks the same of what is around that. Doing it more than once for
         // each document would double the work with each one inside of another,
@@ -667,7 +678,9 @@ impl View {
         let outer = around.map(|around| around.styled_viewport());
         let paper = outer.and_then(|outer| outer.paper).map(|_| [width, height]);
         let needs = outer.map(|outer| outer.needs).unwrap_or_default();
-        Viewport { width: width / zoom, height: height / zoom, dark, paper, needs }
+        let density = outer.map_or(1.0, |outer| outer.density) * zoom;
+        let window = outer.map(|outer| outer.window.or(outer.paper).unwrap_or([outer.width, outer.height]));
+        Viewport { width: width / zoom, height: height / zoom, dark, paper, needs, density, window }
     }
 
     /// How much larger than its own pixels say an element is.
@@ -2545,17 +2558,46 @@ impl View {
         }
     }
 
+    fn holds(document: &Document) -> impl Fn(NodeId, NodeId) -> bool + '_ {
+        move |outer, inner| document.is_inclusive_descendant(inner, outer)
+    }
+
+    /// Whether something that was laid out before scrolls smoothly by itself.
+    fn is_smooth(&self, node: Option<NodeId>) -> bool {
+        let old = self.laid.borrow();
+        let Some(old) = old.as_ref().filter(|_| !self.current_viewport().needs.less_motion) else {
+            return false;
+        };
+        match node {
+            Some(node) if old.movers.of_node(node).is_none() => false,
+            Some(node) => self.styles.borrow().map().get(&node).is_some_and(|style| style.scroll.is_smooth),
+            None => old.tree.root.as_ref().is_some_and(|root| root.style.scroll.is_smooth),
+        }
+    }
+
     /// Has everything that scrolls stay with what it snapped to in the layout
     /// before: <https://drafts.csswg.org/css-scroll-snap-1/#re-snap>
     fn snap_again(&self, movers: &Tree) {
         let old = self.laid.borrow();
         let document = self.document.borrow();
-        let rank = Self::snap_rank(&document);
+        let (rank, holds) = (Self::snap_rank(&document), Self::holds(&document));
+        let order = Order { rank: &rank, holds: &holds };
         let mut events = self.snap_events.borrow_mut();
         events.clear_missing(movers);
+        let is_known = events.mark(document.interaction().focused, document.targets().collect());
         let mut again = |snaps: &Snaps, before: Option<&Snaps>, at, range, node: Option<NodeId>| {
-            let to = snaps.again(before, at, range, &rank);
-            events.update(node, snaps.targets(to, &rank), true);
+            let chosen = if is_known { events.chosen(node) } else { [None; 2] };
+            let Again { to, kept } = snaps.again(before, at, range, &order, chosen);
+            // It stays with a box at once, but goes to another one as pages ask.
+            let is_smooth = to != at && kept == [None; 2] && at == clamp(at, range) && self.is_smooth(node);
+            events.update(node, snaps.targets(to, &order, kept), !is_smooth);
+            if is_smooth {
+                let now = Instant::now();
+                self.glides.borrow_mut().push(Glide::new(node, at, to, now));
+                self.wake_at(now);
+                self.signal.wake();
+                return at;
+            }
             if to != at {
                 self.note_scroll(node);
             }
@@ -3404,7 +3446,7 @@ impl View {
             return self.used_inset(node, style, property).map(|inset| used_pixels(inset / style.scale));
         }
         let place = self.laid_for(node).place(&self.document.borrow(), node)?;
-        let resolve = |length: &LengthPercentage| length.resolve(place.around);
+        let resolve = |length: &LengthPercentage| length.resolve_size(place.around);
         let (padding, margin) = (&style.padding, &style.margin);
         let value = match property {
             // Buttons and the like are never just a part of a line.
@@ -3630,7 +3672,7 @@ pub(crate) fn leads_somewhere(element: &Element) -> bool {
 /// The corner of the content box of an element in its border box, and its size.
 fn content_box(place: &Placed, style: &ComputedStyle) -> ([f32; 2], [f32; 2]) {
     let padding = &style.padding;
-    let resolve = |length: &LengthPercentage| length.resolve(place.around);
+    let resolve = |length: &LengthPercentage| length.resolve_size(place.around);
     let [left, top] = [resolve(&padding.left) + place.border.left, resolve(&padding.top) + place.border.top];
     let [right, bottom] =
         [resolve(&padding.right) + place.border.right, resolve(&padding.bottom) + place.border.bottom];
@@ -4348,6 +4390,10 @@ impl Embedder for View {
         self.viewport.set(size);
     }
 
+    fn screen_size(&self) -> [f64; 2] {
+        self.styled_viewport().window.map_or_else(|| self.viewport(), |size| size.map(f64::from))
+    }
+
     fn device_pixel_ratio(&self) -> f64 {
         match self.around.as_ref().and_then(|(around, node)| Some((around.upgrade()?, *node))) {
             Some((around, node)) => around.device_pixel_ratio() * f64::from(around.zoom_of(node)),
@@ -4816,7 +4862,8 @@ impl Embedder for View {
         let laid = self.laid.borrow();
         let Some(laid) = laid.as_ref() else { return events.take() };
         let document = self.document.borrow();
-        let rank = Self::snap_rank(&document);
+        let (rank, holds) = (Self::snap_rank(&document), Self::holds(&document));
+        let order = Order { rank: &rank, holds: &holds };
         for (nodes, settled) in [(moved, false), (ended, true)] {
             for &node in nodes {
                 let snaps = match node {
@@ -4831,7 +4878,8 @@ impl Embedder for View {
                     // Predict the destination, not intermediate stops passed by a glide.
                     snaps.place(Aim { from: at, to: self.destination(node), is_directed: false })
                 };
-                events.update(node, snaps.targets(to, &rank), settled);
+                let chosen = events.chosen(node);
+                events.update(node, snaps.targets(to, &order, chosen), settled);
             }
         }
         events.take()
@@ -4894,7 +4942,11 @@ impl Embedder for View {
 
     fn computed_value(&self, node: NodeId, pseudo: Option<&str>, property: &str) -> Option<String> {
         let style = &self.style_of(node)?;
-        if let Some(sides) = side_names(property).filter(|sides| sides.len() == 2) {
+        let has_used = |sides: &Vec<String>| {
+            // What layout makes of these is known for each side.
+            sides.len() == 2 || matches!(property, "margin" | "padding" | "inset")
+        };
+        if let Some(sides) = side_names(property).filter(has_used) {
             let values: Option<_> =
                 sides.iter().map(|side| self.computed_value(node, pseudo, side)).collect();
             return values.map(|values| join_values(property, values));
@@ -4914,24 +4966,39 @@ impl Embedder for View {
                     return Some(if owner.marker_is_inert(marker) { "inert" } else { "auto" }.to_owned());
                 }
             }
-            if matches!(
-                property,
-                "color" | "background-color" | "text-underline-offset" | "text-decoration-thickness"
-            ) && let Some(name) = pseudo.strip_prefix("::highlight(").and_then(|s| s.strip_suffix(')'))
+            let highlight = match pseudo.trim_start_matches(':') {
+                "selection" => Some(None),
+                "target-text" => Some(Some("")),
+                name => name.strip_prefix("highlight(").and_then(|s| s.strip_suffix(')')).map(Some),
+            };
+            if let Some(name) = highlight
+                && matches!(
+                    property,
+                    "color"
+                        | "background-color"
+                        | "text-shadow"
+                        | "text-underline-offset"
+                        | "text-decoration-thickness"
+                )
             {
                 let units = |font: &_, unit| self.fonts.unit(font, unit);
-                if property.starts_with("text-") {
-                    let (styles, document) = (self.styles.borrow(), self.document.borrow());
-                    let paint = styles.highlight_paint(&document, node, Some(name), &units);
-                    return paint.map_or_else(|| Some("auto".to_owned()), |paint| paint.line_text(property));
-                }
-                let colors = self.styles.borrow().highlight(&self.document.borrow(), node, name, &units);
-                let [background, ink] = colors.unwrap_or_default();
-                let color = match property {
-                    "color" => ink.unwrap_or(style.color),
-                    _ => background.unwrap_or(Color::TRANSPARENT),
+                let (styles, document) = (self.styles.borrow(), self.document.borrow());
+                let paint = match name {
+                    // Names of others are not empty.
+                    Some("") => styles.target_text_paint(&document, node, &units),
+                    name => styles.highlight_paint(&document, node, name, &units),
                 };
-                return Some(spook_css::color_text(color));
+                let (ink, background) = paint.as_ref().map_or((None, None), |own| (own.ink, own.background));
+                return match property {
+                    "color" => Some(spook_css::color_text(ink.unwrap_or(style.color))),
+                    "background-color" => {
+                        Some(spook_css::color_text(background.unwrap_or(Color::TRANSPARENT)))
+                    }
+                    "text-shadow" => {
+                        Some(paint.map_or_else(|| "none".to_owned(), |paint| paint.shadow_text(style.color)))
+                    }
+                    _ => paint.map_or_else(|| Some("auto".to_owned()), |paint| paint.line_text(property)),
+                };
             }
             let parts = style.parts.as_ref();
             let part = match pseudo.trim_start_matches(':') {
@@ -5761,6 +5828,24 @@ mod tests {
         assert_eq!(WOKEN.get() - before, 3);
         assert!(frame.is_at_rest());
         assert_eq!(page.due(), Some(later));
+    }
+
+    #[test]
+    fn nothing_waits_in_the_network_of_a_document_that_is_gone() {
+        use super::{Network, Url};
+        use spook_net::Request;
+        use spook_net::policies::ReferrerPolicy;
+
+        let mut page = Page::new(100.0, 100.0);
+        let url = Url::parse("https://example.org/").unwrap();
+        page.load_html("some text", Some(url.clone()));
+        // A service worker of the site would have this for as long as it is there.
+        let network: Network = page.view().network.clone();
+        network.mentioned("https://example.org/a.png", &url, ReferrerPolicy::default());
+        network.start_early(Request::get(Url::parse("data:,some").unwrap(), None));
+        assert_eq!(network.count(), 2);
+        drop(page);
+        assert_eq!(network.count(), 0);
     }
 
     /// How often that is to draw this many frames in each other, and to draw

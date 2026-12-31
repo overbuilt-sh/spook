@@ -2,7 +2,7 @@
 //! <https://w3c.github.io/mathml-core/#opentype-math-table>
 
 use crate::fonts::{Cache, Face, Fonts};
-use crate::{FaceId, FontRequest, Glyph, GlyphRun, ShapedText, TextShaper};
+use crate::{FaceId, FontRequest, Glyph, GlyphRun, Held, ShapedText, TextShaper};
 use skrifa::GlyphId;
 use skrifa::raw::TableProvider;
 use skrifa::raw::tables::math::{Math, PartFlags, StretchAxis};
@@ -236,8 +236,14 @@ struct Sign<'a> {
 
 impl Sign<'_> {
     fn shaped(&self, [width, above, below]: [f32; 3], glyphs: Vec<Glyph>) -> Arc<ShapedText> {
-        let runs =
-            vec![GlyphRun { face: self.id, scale: self.adjust, upright: false, reversed: false, glyphs }];
+        let runs = vec![GlyphRun {
+            face: self.id,
+            held: Held::new(&self.face.drawn),
+            scale: self.adjust,
+            upright: false,
+            reversed: false,
+            glyphs,
+        }];
         let text = (*self.letter.encode_utf8(&mut [0; 4])).into();
         Arc::new(ShapedText { text, width, tall: above.max(below), runs, ..ShapedText::default() })
     }

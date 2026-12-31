@@ -425,6 +425,13 @@ fn colors_in_newer_spaces_mix_in_oklab() {
     );
     assert_eq!(style.value_text("box-shadow").as_deref(), Some("color(srgb 0.5 0.5 0) 0px 0px 0px 0px"));
     assert_eq!(style.value_text("fill").as_deref(), Some("lab(50 20 30)"));
+    // So can gradients.
+    let gradient = "linear-gradient(rgb(from currentcolor g r b) 0 10px, contrast-color(currentcolor))";
+    let style = style_of(&format!("#t {{ color: red; background: {gradient} }}"), "<p id=t>");
+    assert_eq!(
+        style.value_text("background-image").as_deref(),
+        Some("linear-gradient(rgb(0, 255, 0) 0px, rgb(0, 255, 0) 10px, rgb(0, 0, 0))")
+    );
 }
 
 #[test]
@@ -1081,6 +1088,50 @@ fn media_queries() {
 }
 
 #[test]
+fn media_queries_about_the_screen() {
+    let viewport = Viewport { density: 2.0, window: Some([1200.0, 900.0]), ..VIEWPORT };
+    let is_green = |query: &str| {
+        let css = format!("#t{{color:red}} @media {query}{{#t{{color:green}}}}");
+        style_in(&css, "<div id=t>", viewport).color == GREEN
+    };
+    for query in [
+        "(min-resolution: 2dppx)",
+        "(resolution: 192dpi)",
+        "(1x < resolution <= calc(1x + 96dpi))",
+        "(-webkit-min-device-pixel-ratio: 1.5)",
+        "(-webkit-device-pixel-ratio: 2)",
+        "(-webkit-device-pixel-ratio)",
+        "(max-device-width: 1200px)",
+        "(device-height > 899px)",
+        "(device-aspect-ratio: 4/3)",
+        "(device-width)",
+        "(color: 8)",
+        "(min-color: -10) and (not (max-monochrome: -1))",
+        "(grid: calc(2 * sign(16px - 1rem)))",
+        "(width > calc(1px * (1 + sign(16px - 1rem))))",
+        "(min-aspect-ratio: calc(3 / 4))",
+        "(min-aspect-ratio: calc(-1)/2)",
+        "(max-aspect-ratio: 0/0)",
+    ] {
+        assert!(is_green(query), "{query}");
+    }
+    for query in [
+        "(max-resolution: 1.5dppx)",
+        "(-webkit-max-device-pixel-ratio: 1)",
+        "(device-width: 800px)",
+        "(color: 4)",
+        "(monochrome)",
+        "(color-index)",
+        "not (min-resolution)",
+        "not (resolution: 2)",
+        "not (aspect-ratio > -1)",
+        "not (color: 1.5)",
+    ] {
+        assert!(!is_green(query), "{query}");
+    }
+}
+
+#[test]
 fn supports() {
     let color = |q: &str| {
         style_of(&format!("#t{{color:red}} @supports {q}{{#t{{color:green}}}}"), "<div id=t>").color
@@ -1091,9 +1142,21 @@ fn supports() {
         assert_eq!(color(query), GREEN, "{query}");
     }
     for query in
-        ["(color:nope)", "not (color:red)", "(widht:1px)", "color:red", "selector(a:b)", "not unknown(x)"]
+        ["(color:nope)", "not (color:red)", "(widht:1px)", "color:red", "selector(a:b)", "unknown(x)"]
     {
         assert_eq!(color(query), RED, "{query}");
+    }
+    // What nobody knows is not supported, and `not` turns that around.
+    for query in [
+        "not unknown(!@#% { ... } more() @stuff [ ])",
+        "(not (unknown()))",
+        "not selector(::-webkit-unknown-part)",
+        "font-tech(color-COLRv1) and font-format(WOFF2)",
+        "not font-tech(features-opentype, variations)",
+        "not font-format(\"woff\")",
+        "not font-tech()",
+    ] {
+        assert_eq!(color(query), GREEN, "{query}");
     }
 }
 
@@ -1552,6 +1615,33 @@ fn counter_styles() {
     assert_eq!([write("ethiopic-numeric", 100), write("nothing", 3)], ["፻", "3"]);
     assert_eq!(styles.marker(&ListStyle::Named("dice".into()), 1).as_deref(), Some("A)"));
     assert_eq!(styles.marker(&ListStyle::Named("loop".into()), 1).as_deref(), Some("<1. "));
+}
+
+#[test]
+fn east_asian_counters_go_on_after_9999() {
+    let styles = StyleEngine::new([]).counter_styles(VIEWPORT);
+    let write = |name: &str, value| styles.write(&ListStyle::Named(name.into()), value);
+    for (value, text) in [
+        (0, "零"),
+        (1010, "一千零一十"),
+        (10_000, "一万"),
+        (10_010, "一万零十"),
+        (11_000, "一万一千"),
+        (201_000, "二十万一千"),
+        (100_000_001, "一亿零一"),
+        (100_001_000, "一亿零一千"),
+        (100_100_000, "一亿零十万"),
+        (1_000_000_000, "十亿"),
+        (i32::MIN, "负二十一亿四千七百四十八万三千六百四十八"),
+    ] {
+        assert_eq!(write("simp-chinese-informal", value), text);
+    }
+    assert_eq!(write("trad-chinese-formal", 10_010), "壹萬零壹拾");
+    assert_eq!(write("japanese-informal", 1_001_000), "百万千");
+    assert_eq!(write("japanese-formal", 100_010_001), "壱億壱萬壱");
+    assert_eq!(write("korean-hangul-formal", 12_345), "일만 이천삼백사십오");
+    assert_eq!(write("korean-hanja-formal", 100_000_001), "壹億 壹");
+    assert_eq!(write("korean-hanja-informal", 10_001), "萬 一");
 }
 
 #[test]
@@ -2167,6 +2257,30 @@ fn only_html_elements_are_hidden_by_an_attribute() {
 }
 
 #[test]
+fn announced_changes_contain_what_the_changes_do() {
+    // Whether it holds absolute and fixed boxes, and is a stacking context.
+    let does = |css: &str, id: &str| {
+        let style = style_of(css, &format!("<{id} id=t></{id}>"));
+        [style.contains_absolute(), style.contains_fixed(), style.is_stacking_context()]
+    };
+    for (value, block, inline) in [
+        ("position", [true, false, true], [true, false, true]),
+        ("filter", [true; 3], [true; 3]),
+        ("backdrop-filter", [true; 3], [true; 3]),
+        ("-webkit-perspective", [true; 3], [false, false, true]),
+        ("view-transition-name", [false, false, true], [false, false, true]),
+        ("color", [false; 3], [false; 3]),
+    ] {
+        let css = format!("div {{ display: block }} #t {{ will-change: {value} }}");
+        assert_eq!(does(&css, "div"), block, "{value}");
+        assert_eq!(does(&css, "span"), inline, "{value}");
+    }
+    for value in ["auto, transform", "transform, inherit", "initial, initial", "default", "none"] {
+        assert_eq!(value_text("will-change", value), None, "{value}");
+    }
+}
+
+#[test]
 fn containment_is_written_out() {
     for (contain, specified, computed) in [
         ("none", "none", "none"),
@@ -2688,6 +2802,18 @@ fn old_lists_marquees_and_searches_look_like_the_standard_says() {
 }
 
 #[test]
+fn no_picture_for_light_or_dark_is_one_that_shows_nothing() {
+    let of =
+        |css: &str, name: &str| style_of(&format!("#t {{ {css} }}"), "<p id=t>").value_text(name).unwrap();
+    let clear = "image(rgba(0, 0, 0, 0))";
+    assert_eq!(of("list-style-image: light-dark(none, none)", "list-style-image"), clear);
+    assert_eq!(of("background-image: light-dark(none, url(a))", "background-image"), clear);
+    assert_eq!(of("background-image: none", "background-image"), "none");
+    assert_eq!(of("list-style-type: Mark", "list-style-type"), "Mark");
+    assert_eq!(of("color: red; color: light-dark(none, none)", "color"), "rgb(255, 0, 0)");
+}
+
+#[test]
 fn values_of_old_attributes_have_no_case_in_html() {
     let is_one = |selector: &str, html: &str| {
         style_of(&format!("{selector} {{ text-indent: 1px }}"), html).value_text("text-indent").unwrap()
@@ -2761,6 +2887,12 @@ fn weights_and_widths_of_fonts_can_have_fractions() {
         ("font-weight", "0.9", "400"),
         ("font", "700.5 24px a", "700.5"),
         ("font-stretch", "semi-condensed", "87.5%"),
+        ("font-width", "semi-condensed", "87.5%"),
+        ("font-palette", "initial", "normal"),
+        ("font-palette", "dark", "dark"),
+        ("font-palette", "--Own", "--Own"),
+        // Other than most, it stays when the shorthand is set.
+        ("font-palette", "dark; font: 10px serif", "dark"),
         ("font-stretch", "33.5%", "33.5%"),
         ("font-stretch", "calc(50% * 2 - 20%)", "80%"),
         ("font-stretch", "calc(-1%)", "0%"),

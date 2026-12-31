@@ -120,7 +120,7 @@ button, input, select, textarea {
   background-color: Field; text-align: start; min-block-size: 1.3em; overflow: clip
 }
 input { white-space: pre; cursor: text }
-input[type="search" i] { box-sizing: border-box }
+input[type="search" i] { box-sizing: border-box; min-block-size: calc(1.3em + 6px) }
 textarea { white-space: pre-wrap; font-family: monospace; block-size: 2lh; cursor: text }
 select { box-sizing: border-box; min-block-size: auto; padding-inline-end: 20px; white-space: pre }
 select selectedcontent > option:not(:checked) { display: none }
