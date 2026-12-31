@@ -63,11 +63,11 @@ pub fn balanced(sizes: &[f32], gap: f32, room: f32, least: usize) -> Vec<usize> 
         let mut next = vec![f64::INFINITY; n + 1];
         let mut choice = vec![n; n + 1];
         for from in 0..n {
-            for to in from + 1..=n {
+            for (to, rest) in costs.iter().enumerate().skip(from + 1) {
                 if !fits(from, to) {
                     break;
                 }
-                let cost = length(from, to).powi(2) + costs[to];
+                let cost = length(from, to).powi(2) + rest;
                 // Earlier lines get more items if it does not matter.
                 if cost.is_finite() && cost <= next[from] * (1.0 + 1e-9) {
                     next[from] = cost.min(next[from]);
