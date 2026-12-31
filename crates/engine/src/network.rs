@@ -322,6 +322,10 @@ impl Network {
                 request.controller = lock(&self.controller).clone();
             }
         }
+        // The page may choose another before this is on its way.
+        if let Some(policies) = &request.policies {
+            request.referrer_policy = request.referrer_policy.or(policies.referrer());
+        }
         request
     }
 

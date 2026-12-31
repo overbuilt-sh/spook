@@ -759,6 +759,49 @@ fn event_sources_are_in_the_encoding_of_the_document() {
 }
 
 #[test]
+fn a_referrer_policy_is_for_what_is_asked_for_after_it() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = Url::parse(&format!("http://{}/", listener.local_addr().unwrap())).unwrap();
+    let (tell, told) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        for stream in listener.incoming().flatten() {
+            let mut reader = BufReader::new(stream);
+            let lines: Vec<String> =
+                reader.by_ref().lines().map_while(Result::ok).take_while(|line| !line.is_empty()).collect();
+            let path = lines.first().and_then(|line| line.split(' ').nth(1)).unwrap_or("").to_owned();
+            let referrer = lines
+                .iter()
+                .find_map(|line| {
+                    line.split_once(": ").filter(|(name, _)| name.eq_ignore_ascii_case("referer"))
+                })
+                .map_or("none", |(_, value)| value);
+            let _ = tell.send(format!("{path} {referrer}"));
+            let _ = write!(
+                reader.get_mut(),
+                "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: 4\r\nConnection: close\r\n\r\ntext"
+            );
+        }
+    });
+    let mut page = load(url.clone());
+    page.evaluate(
+        "{ const add = (name, rest) => Object.assign(document.createElement(name), rest);
+           const all = new DocumentFragment;
+           all.append(add('script', {text: `fetch('/before')`}), add('meta', {name: 'referrer', content: 'no-referrer'}),
+               add('script', {text: `fetch('/after')`}));
+           document.head.append(all) } 0",
+    )
+    .unwrap();
+    page.wait();
+    let mut heard = Vec::new();
+    while heard.len() < 2 {
+        let next = told.recv_timeout(Duration::from_secs(10)).unwrap();
+        heard.extend(Some(next).filter(|next| next.starts_with("/before") || next.starts_with("/after")));
+    }
+    heard.sort();
+    assert_eq!(heard, ["/after none".to_owned(), format!("/before {url}")]);
+}
+
+#[test]
 fn servers_hear_of_followed_links() {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let url = Url::parse(&format!("http://{}/", listener.local_addr().unwrap())).unwrap();
