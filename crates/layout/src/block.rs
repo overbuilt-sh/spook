@@ -556,6 +556,7 @@ impl Layout<'_> {
             trims[2] && !isolated && inset.bottom == 0.0 && fixed_height.is_none(),
         ]);
         let mut abbreviated = None;
+        let first_line = node.first_line.as_deref();
         let mut contents = match &node.content {
             _ if let Some(own) = columns => {
                 let limit = fixed_height.unwrap_or(max_height);
@@ -566,10 +567,10 @@ impl Layout<'_> {
                 let again = |flow: &mut Flow| {
                     self.trims.set(trims);
                     self.borrows.set(borrows);
-                    self.inline(items, width, height_basis, style, flow)
+                    self.inline((items, first_line), width, height_basis, style, flow)
                 };
                 self.keeps_long_lines.set(true);
-                let all = self.inline(items, width, height_basis, style, flow);
+                let all = self.inline((items, first_line), width, height_basis, style, flow);
                 let is_long = |f: &Fragment| f.rect.x < -0.01 || f.rect.x + f.rect.width > width + 0.01;
                 match all.fragments.iter().any(is_long) {
                     // Positioned boxes would be in there twice.
@@ -581,7 +582,7 @@ impl Layout<'_> {
                     false => all,
                 }
             }
-            BoxContent::Inlines(items) => self.inline(items, width, height_basis, style, flow),
+            BoxContent::Inlines(items) => self.inline((items, first_line), width, height_basis, style, flow),
             BoxContent::Flex(items) => self.flex(items, style, width, item_height, limits),
             BoxContent::Grid(items) => self.grid(items, style, width, item_height, limits),
             BoxContent::Foreign(nodes) => self.strangers(nodes, [width, fixed_height.unwrap_or(min_height)]),
@@ -634,6 +635,11 @@ impl Layout<'_> {
         if matches!(node.content, BoxContent::Table(_)) {
             // Rows are never cut off.
             height = height.max(contents.height);
+        }
+        if height != contents.height {
+            // The end of the last child is not that of the box then:
+            // <https://drafts.csswg.org/css2/box.html#collapsing-margins>
+            bottom = MarginStrut::new(margin.bottom);
         }
         let width = contents.width.filter(|_| is_formula).unwrap_or(width - contents.removed);
         let before_alignment = contents.first_baseline;
@@ -922,7 +928,10 @@ impl Layout<'_> {
         flow.clamp = Some(counting);
         self.retries.set(depth + 1);
         match &node.content {
-            BoxContent::Inlines(items) => _ = self.inline(items, basis.0, basis.1, &node.style, &mut flow),
+            BoxContent::Inlines(items) => {
+                let content = (&items[..], node.first_line.as_deref());
+                _ = self.inline(content, basis.0, basis.1, &node.style, &mut flow);
+            }
             BoxContent::Blocks(blocks) => {
                 self.stack(blocks, &node.style, basis, [false; 2], None, &mut flow);
             }
@@ -1002,7 +1011,7 @@ impl Layout<'_> {
             Size::MinContent => Some(self.intrinsic(node, Intrinsic::Min)),
             Size::MaxContent => Some(match &node.content {
                 BoxContent::Inlines(items) if node.columns.is_some() => {
-                    self.intrinsic_inline(items, style, Intrinsic::Max)
+                    self.intrinsic_inline((items, None), style, Intrinsic::Max)
                 }
                 _ => self.intrinsic(node, Intrinsic::Max),
             }),
@@ -1210,6 +1219,10 @@ impl Layout<'_> {
         let mut pending = MarginStrut::default();
         // Whether nothing so far separates `pending` from the parent's top.
         let mut at_top = open[0];
+        // Whether `pending` has the margins of an empty box that was moved below
+        // floats, which never leave the parent:
+        // <https://drafts.csswg.org/css2/box.html#collapsing-margins>
+        let mut is_cleared = false;
         // The last block that shows anything, if that matters.
         let last = flow.clamp.as_ref().and_then(|_| blocks.iter().rposition(|block| shows(block)));
         let after = flow.clamp.as_ref().is_some_and(|clamp| clamp.more);
@@ -1271,7 +1284,9 @@ impl Layout<'_> {
             pending = pending.join(margins.top);
             let mut top = if at_top { y } else { y + pending.resolve() };
             if let Some(end) = flow.end(style.clear, top) {
-                (top, y, pending, at_top) = (end, end, MarginStrut::default(), false);
+                // Its margin starts above it, and can grow with those that follow.
+                (top, y, pending) = (end, end - margins.top.resolve(), margins.top);
+                (at_top, is_cleared) = (false, true);
             }
             let across = flow.span.filter(|_| style.breaks.spans);
             if across.is_some() {
@@ -1312,7 +1327,7 @@ impl Layout<'_> {
             laid.fragment.rect.y = top;
             if across.is_some() {
                 // Its margins only collapse with those of others that go across.
-                at_top = false;
+                (at_top, is_cleared) = (false, false);
                 contents.first_baseline = contents.first_baseline.or(laid.first_baseline.map(|b| b + top));
                 contents.last_baseline = laid.last_baseline.map(|b| b + top).or(contents.last_baseline);
                 contents.outside_tables = None;
@@ -1323,7 +1338,7 @@ impl Layout<'_> {
                 pending = pending.join(margins.bottom);
                 flow.empty(if at_top { y } else { y + pending.resolve() });
             } else {
-                at_top = false;
+                (at_top, is_cleared) = (false, false);
                 let scrolls = self.scrolls_down(block);
                 let clamped = |at: f32| clamp_baseline(at, laid.fragment.rect.height, scrolls) + top;
                 contents.first_baseline = contents.first_baseline.or(laid.first_baseline.map(clamped));
@@ -1344,8 +1359,8 @@ impl Layout<'_> {
         match outer_bottom {
             // Everything was empty: the margins all pass through the parent.
             _ if at_top => {}
-            Some(bottom) => *bottom = bottom.join(pending),
-            None => y += pending.resolve(),
+            Some(bottom) if !is_cleared => *bottom = bottom.join(pending),
+            _ => y += pending.resolve(),
         }
         contents.height = y.max(0.0);
         if self.cutting.get() {
@@ -1373,12 +1388,18 @@ impl Layout<'_> {
             _ => false,
         };
         let is_limited = [&style.width, &style.min_width, &style.max_width].contains(&&Size::Stretch);
-        let needed = match stretches {
-            true => self.within_box(block, (width, height), || self.intrinsic(block, Intrinsic::Min)),
-            // What is left when `stretch` has no room.
-            false if is_limited => self.content_width(block, (width, height), 0.0, space.sizing),
-            false => self.content_width(block, (width, height), width, space.sizing),
+        let room = match stretches || is_limited {
+            // What fills the room fits as long as it has that much without any,
+            // which is what negative margins add.
+            true => (-margin[0] - margin[1] - horizontal).max(0.0),
+            false => width,
         };
+        let mut needed = self.content_width(block, (width, height), room, space.sizing);
+        if stretches && needed + horizontal < 1.0 {
+            // No room at all is only enough for what is empty.
+            let least = self.within_box(block, (width, height), || self.intrinsic(block, Intrinsic::Min));
+            needed = needed.max(least.min(1.0));
+        }
         let stretches = stretches || is_limited;
         // The floats further down only matter once the height is known. Trying
         // again is limited, as every box inside may want to do the same.
@@ -1387,23 +1408,27 @@ impl Layout<'_> {
         let mut known: Option<LaidOut> = None;
         loop {
             let tall = known.as_ref().map_or(0.0, |laid| laid.fragment.rect.height);
-            let (y, left, right) = flow.fit(*top, [needed + horizontal, tall], width);
+            let (y, edges) = flow.fit(*top, [needed + horizontal, tall], width);
+            let [left, right] = edges.unwrap_or([0.0, width]);
             // Margins may lie under a float.
             let start = left.max(margin[0]);
             let end = right.min(width - margin[1]);
-            if end - start < needed + horizontal - 0.01
-                && (left, right) != (0.0, width)
+            // The one at the end gives way.
+            let between = if rtl { end - left } else { right - start };
+            if between < needed + horizontal - 0.01
+                && edges.is_some()
                 && let Some(next) = flow.next(y).filter(|next| *next > y)
             {
                 *top = next;
                 continue;
             }
-            let available = Some(end - start + margin[0] + margin[1]);
+            let available = edges.map(|_| end - start + margin[0] + margin[1]);
             if let Some(mut laid) =
-                known.take_if(|_| tries == 0 || !stretches || space.available == available)
+                known.take_if(|_| tries == 0 || !stretches && edges.is_some() || space.available == available)
             {
                 *top = y;
                 laid.fragment.rect.x = match (&style.margin.left, &style.margin.right) {
+                    _ if edges.is_none() => laid.margin.left,
                     (Size::Auto, _) => left + laid.margin.left,
                     _ if align.is_some() => start + laid.margin.left - margin[0],
                     (_, right) if rtl && *right != Size::Auto => end - laid.fragment.rect.width,
@@ -1447,8 +1472,9 @@ impl Layout<'_> {
     fn marker(&self, marker: &Marker, line: Option<f32>, side: Option<f32>) -> Fragment {
         let Marker { style, content } = marker;
         // Wide enough for anything, and still exact.
-        let room = if style.rtl { self.intrinsic_inline(content, style, Intrinsic::Max) } else { 1e6 };
-        let contents = self.inline(content, room, None, style, &mut Flow::default());
+        let room =
+            if style.rtl { self.intrinsic_inline((content, None), style, Intrinsic::Max) } else { 1e6 };
+        let contents = self.inline((content, None), room, None, style, &mut Flow::default());
         let width = contents.fragments.iter().map(|f| f.rect.x + f.rect.width).fold(0.0, f32::max);
         let baseline = contents.last_baseline.unwrap_or(contents.height);
         Fragment {
@@ -1519,7 +1545,9 @@ impl Layout<'_> {
                 self.relied.set(asks_for_height(&node.style));
                 natural.used_width(&node.style, (None, height), &inset(&node.style, 0.0), None)
             }
-            (BoxContent::Inlines(items), _) => self.intrinsic_inline(items, &node.style, intrinsic),
+            (BoxContent::Inlines(items), _) => {
+                self.intrinsic_inline((items, node.first_line.as_deref()), &node.style, intrinsic)
+            }
             (BoxContent::Blocks(blocks), _) => match intrinsic {
                 Intrinsic::Min => widest(blocks),
                 Intrinsic::Max => self.widest_with_floats(blocks),

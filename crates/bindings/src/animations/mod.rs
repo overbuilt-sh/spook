@@ -274,7 +274,7 @@ fn send_styled(cx: &mut Cx, event: &Event) {
     events::dispatch(cx, target, event);
 }
 
-const PARTS: [(&str, PseudoElement); 9] = [
+const PARTS: [(&str, PseudoElement); 10] = [
     ("::view-transition", PseudoElement::ViewTransition),
     ("::before", PseudoElement::Before),
     ("::after", PseudoElement::After),
@@ -283,6 +283,7 @@ const PARTS: [(&str, PseudoElement); 9] = [
     ("::scroll-marker-group", PseudoElement::ScrollMarkerGroup),
     ("::backdrop", PseudoElement::Backdrop),
     ("::first-letter", PseudoElement::FirstLetter),
+    ("::first-line", PseudoElement::FirstLine),
     ("::details-content", PseudoElement::DetailsContent),
 ];
 
@@ -358,7 +359,7 @@ fn parse_part(cx: &mut Cx, name: Option<Value>) -> JsResult<Part> {
         return Ok(Part::Named(make, argument));
     }
     let name = name.to_ascii_lowercase();
-    let is_old = matches!(name.as_str(), ":before" | ":after" | ":first-letter");
+    let is_old = matches!(name.as_str(), ":before" | ":after" | ":first-letter" | ":first-line");
     let name = if is_old { format!(":{name}") } else { name };
     match PARTS.iter().find(|(known, _)| *known == name) {
         Some((_, part)) => Ok(Part::Known(Some(*part))),

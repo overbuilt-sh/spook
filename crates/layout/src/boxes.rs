@@ -38,6 +38,8 @@ pub struct BoxNode {
     pub picture: Option<Rc<str>>,
     /// The marker of a list item, if it hangs beside it.
     pub marker: Option<Marker>,
+    /// What is different on the first line of the inline content.
+    pub first_line: Option<Box<FirstLine>>,
     /// The legend that goes over the border of a fieldset.
     pub legend: Option<Rc<Self>>,
     /// How many letters a text control has room for by itself, whatever is in
@@ -55,6 +57,18 @@ pub struct BoxNode {
     pub is_piece: bool,
     pub is_in_inline: Cell<bool>,
     pub cache: Cache,
+}
+
+/// The first line of one or more blocks in each other that have a `::first-line`.
+#[derive(Clone)]
+pub struct FirstLine {
+    /// That of the block with the line, as far as the line is concerned.
+    pub style: Rc<ComputedStyle>,
+    /// All of the content the way it looks on that line, in the same order. The
+    /// boxes of the blocks go around it if they show.
+    pub items: Vec<InlineItem>,
+    /// How many blocks this is the first line of.
+    blocks: usize,
 }
 
 /// What hangs beside a list item.
@@ -292,6 +306,7 @@ impl BoxNode {
             replaced: None,
             picture: None,
             marker: None,
+            first_line: None,
             legend: None,
             columns: None,
             control: None,
@@ -318,6 +333,7 @@ impl BoxNode {
             replaced: self.replaced,
             picture: self.picture.clone(),
             marker: self.marker.clone(),
+            first_line: self.first_line.clone(),
             legend: self.legend.clone(),
             columns: self.columns,
             control: self.control,
@@ -566,10 +582,115 @@ impl Builder<'_> {
         }
         let mut node = self.filled(source, style, items, flex, (replaced, picture.flatten()), marker);
         node.legend = legend;
+        let has_line = style.parts.as_ref().is_some_and(|parts| parts.first_line.is_some());
+        if has_line && replaced.is_none() && style.first_lines().is_some() && !self.is_field(id) {
+            self.start_line(&mut node, style, id);
+        }
         if replaced.is_some() && !style.skips_picture() {
             self.strangers(id, &mut node);
         }
         node
+    }
+
+    /// Whether an element is a control with text of its own, which is in no line
+    /// of the page.
+    fn is_field(&self, id: NodeId) -> bool {
+        let fields = ["input", "textarea", "select"];
+        self.document.element(id).is_some_and(|element| fields.iter().any(|name| element.is_html(name)))
+    }
+
+    /// Finds the first line of a block and gives it a look of its own. That is
+    /// in the first block inside that is in flow, if any is:
+    /// <https://drafts.csswg.org/css-pseudo-4/#first-formatted-line>
+    /// `style` is that of the nearest element `id`. Returns whether there is
+    /// such a line.
+    #[inline(never)]
+    fn start_line(&self, node: &mut BoxNode, style: &Rc<ComputedStyle>, id: NodeId) -> bool {
+        match &mut node.content {
+            BoxContent::Inlines(items) => {
+                let blocks = node.first_line.as_ref().map_or(0, |line| line.blocks) + 1;
+                let Some(line) = style.first_lines().and_then(|lines| lines.of(blocks)) else { return false };
+                let line = line.turned(self.writing);
+                let mut on_line = self.on_line(items, blocks);
+                let mut around = Some(&line);
+                while let Some(style) = around {
+                    if is_seen(style) {
+                        self.load_background(style);
+                        on_line.insert(0, InlineItem::Open { node: id, style: style.clone(), start: true });
+                        on_line.push(InlineItem::Close { end: true });
+                    }
+                    around = style.parts.as_ref().and_then(|parts| parts.first_line.as_ref());
+                }
+                let own = &node.style;
+                let mut style = ComputedStyle::clone(&line);
+                (style.display, style.is_part, style.parts) = (own.display, own.is_part, None);
+                (style.ellipsis, style.overflow_marker) = (own.ellipsis, own.overflow_marker.clone());
+                (style.white_space_trim, style.text_box_trim) = (own.white_space_trim, own.text_box_trim);
+                (style.unicode_bidi, style.opacity) = (own.unicode_bidi, own.opacity);
+                style.text_indent = own.text_indent.clone();
+                node.first_line = Some(FirstLine { style: style.into(), items: on_line, blocks }.into());
+                true
+            }
+            BoxContent::Blocks(boxes) => {
+                let is_first = |block: &Rc<BoxNode>| {
+                    let is_aside = block.style.position.leaves_flow() || block.style.float != Float::None;
+                    // Only there for what makes no line.
+                    let is_empty = block.is_anonymous()
+                        && matches!(&block.content, BoxContent::Inlines(items) if !makes_line(items));
+                    !is_aside && !is_empty
+                };
+                let Some(first) = boxes.iter_mut().find(|block| is_first(block)) else { return false };
+                let display = first.style.display;
+                if first.replaced.is_some()
+                    || !matches!(display, Display::Block | Display::FlowRoot | Display::ListItem)
+                    || first.node.is_some_and(|id| self.is_field(id))
+                {
+                    return false;
+                }
+                // Others may have the box as it is, as it does not know what is
+                // around it.
+                let mut own = BoxNode::clone(first);
+                let inner = own.style.clone();
+                let style = if own.is_anonymous() { style } else { &inner };
+                let id = own.node.unwrap_or(id);
+                let is_found = self.start_line(&mut own, style, id);
+                if is_found {
+                    *first = own.into();
+                }
+                is_found
+            }
+            _ => false,
+        }
+    }
+
+    /// Inline content with the styles for the first line of this many blocks.
+    fn on_line(&self, items: &[InlineItem], blocks: usize) -> Vec<InlineItem> {
+        let line = |style: &Rc<ComputedStyle>| {
+            let line = style.first_lines().and_then(|lines| lines.of(blocks));
+            line.map(|line| line.turned(self.writing))
+        };
+        let change = |item: &InlineItem| {
+            let mut item = item.clone();
+            match &mut item {
+                InlineItem::Text { style, .. }
+                | InlineItem::LineBreak { style, .. }
+                | InlineItem::Open { style, .. } => {
+                    if let Some(line) = line(style) {
+                        *style = line;
+                    }
+                }
+                // Letters are part of the text even if they float.
+                InlineItem::Float(node) if node.style.is_part => {
+                    if let (Some(line), BoxContent::Inlines(items)) = (line(&node.style), &node.content) {
+                        let content = BoxContent::Inlines(self.on_line(items, blocks));
+                        *node = BoxNode::new(node.node, line, content).into();
+                    }
+                }
+                _ => {}
+            }
+            item
+        };
+        items.iter().map(change).collect()
     }
 
     /// Makes the boxes in an `<svg>`, if there are any.
@@ -645,6 +766,7 @@ impl Builder<'_> {
             replaced,
             picture,
             marker,
+            first_line: None,
             legend: None,
             columns: match source {
                 Source::Element(id) if !style.field_sizing_content => columns(self.document, id),
@@ -698,6 +820,14 @@ impl Builder<'_> {
         Some((natural, None))
     }
 
+    fn load_background(&self, style: &ComputedStyle) {
+        for image in &style.background.images {
+            if let Image::Url(address) = image.shown() {
+                (self.pictures)(Picture::of_style(address, style.turns_pictures()));
+            }
+        }
+    }
+
     /// Adds the boxes of an element's children. `open` holds the inline
     /// elements around them, so that a block inside can split those in two.
     fn inside(
@@ -709,11 +839,7 @@ impl Builder<'_> {
     ) {
         let document = self.document;
         // Whoever has these loads them now, even if nothing of the box shows yet.
-        for image in &style.background.images {
-            if let Image::Url(address) = image.shown() {
-                (self.pictures)(Picture::of_style(address, style.turns_pictures()));
-            }
-        }
+        self.load_background(style);
         for image in style.mask.iter().flat_map(|mask| &mask.images) {
             // Others can be elements of the page or of documents.
             if let Image::Url(address) = image.shown()
@@ -1139,16 +1265,22 @@ impl Builder<'_> {
     #[inline(never)]
     fn marker(&mut self, id: NodeId, item: &Rc<ComputedStyle>, items: &mut Vec<Item>) -> Option<Marker> {
         let own = item.parts.as_ref().and_then(|parts| parts.marker.as_deref());
-        let mut style = own.cloned().unwrap_or_else(|| ComputedStyle::inheriting(item));
-        style.display = Display::Inline;
-        style.white_space = WhiteSpace::PRE;
-        style.text.transform = TextTransform::default();
-        style.text_indent = TextIndent::default();
-        style.text_align = TextAlign::Start;
-        style.text.align_last = None;
-        if own.is_none() {
-            style.unicode_bidi = UnicodeBidi::Isolate;
-        }
+        let mut style = own.cloned().unwrap_or_else(|| {
+            let mut style = ComputedStyle::inheriting(item);
+            style.follow_lines(item);
+            style
+        });
+        style.change_on_lines(|style| {
+            style.display = Display::Inline;
+            style.white_space = WhiteSpace::PRE;
+            style.text.transform = TextTransform::default();
+            style.text_indent = TextIndent::default();
+            style.text_align = TextAlign::Start;
+            style.text.align_last = None;
+            if own.is_none() {
+                style.unicode_bidi = UnicodeBidi::Isolate;
+            }
+        });
         let style = Rc::new(style);
         let picture = item.list_image.as_ref().and_then(|address| self.picture(id, address, &style));
         let mut content = Vec::new();
@@ -1259,6 +1391,14 @@ fn place(node: Rc<BoxNode>, style: &ComputedStyle, (open, rtl): (&OpenBoxes, boo
         }
     };
     items.push(item);
+}
+
+/// Whether the box around all on a first line shows, or moves the line.
+fn is_seen(line: &ComputedStyle) -> bool {
+    line.background_color.a != 0
+        || !line.background.images.is_empty()
+        || line.vertical_align != Default::default()
+        || line.opacity < 1.0
 }
 
 fn as_inline_block(style: &Rc<ComputedStyle>) -> Rc<ComputedStyle> {

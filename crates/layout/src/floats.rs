@@ -15,6 +15,15 @@ const MAX_STEPS: f32 = 500.0;
 /// How many floats are remembered around a box that is kept, and in it.
 const MAX_SEEN: usize = 64;
 
+/// What looks for a place beside floats.
+#[derive(Clone, Copy, PartialEq)]
+enum Seeker {
+    Line,
+    Float,
+    /// A block that floats may not overlap.
+    Block,
+}
+
 /// Exact enough that boxes come out the same wherever they are on the page.
 #[derive(Clone, PartialEq)]
 struct FloatBox {
@@ -265,8 +274,8 @@ impl Flow {
 
     /// The nearest edges of floats on the left and right between `y` and
     /// `y + height`, infinitely far if there are none. Only lines go around
-    /// the outlines of floats.
-    fn edges(&self, y: f32, height: f32, line: bool) -> (f32, f32) {
+    /// the outlines of floats, and blocks overlap no margin box without any width.
+    fn edges(&self, y: f32, height: f32, seeker: Seeker) -> (f32, f32) {
         let [x, dy] = self.origin;
         let (mut left, mut right) = (f64::NEG_INFINITY, f64::INFINITY);
         let end = y + height.max(0.01);
@@ -274,7 +283,10 @@ impl Flow {
         let (y, height) = (f64::from(y) + dy, f64::from(height));
         for float in near {
             let (mut start, mut end) = (float.left, float.right);
-            if let Some(outline) = float.outline.as_ref().filter(|_| line) {
+            if seeker == Seeker::Block && end <= start {
+                continue;
+            }
+            if let Some(outline) = float.outline.as_ref().filter(|_| seeker == Seeker::Line) {
                 let band = [y - float.top, y + height - float.top].map(|y| y as f32);
                 let Some([from, to]) = outline.reach(band) else { continue };
                 // It cannot make the float larger.
@@ -291,7 +303,7 @@ impl Flow {
 
     /// The left and right edge of what is free in a content area of `width`.
     pub fn free(&self, y: f32, height: f32, width: f32) -> (f32, f32) {
-        let (left, right) = self.edges(y, height, true);
+        let (left, right) = self.edges(y, height, Seeker::Line);
         (left.max(0.0), right.min(width))
     }
 
@@ -315,26 +327,31 @@ impl Flow {
         self.near(y).map(next).min_by(f32::total_cmp)
     }
 
-    /// The highest place at or below `y` with room for a box of `needed`.
-    pub fn fit(&self, y: f32, size: [f32; 2], width: f32) -> (f32, f32, f32) {
-        self.find(y, size, width, false)
+    /// The highest place at or below `y` with room for a block of this size that
+    /// floats may not overlap. Also returns the edges of that room, or `None` if
+    /// there is no float beside it.
+    pub fn fit(&self, y: f32, size: [f32; 2], width: f32) -> (f32, Option<[f32; 2]>) {
+        let (y, left, right) = self.find(y, size, width, Seeker::Block);
+        let edges = self.edges(y, size[1], Seeker::Block);
+        let is_beside = edges != (f32::NEG_INFINITY, f32::INFINITY);
+        (y, is_beside.then_some([left, right]))
     }
 
     /// The same for a line.
     pub fn fit_line(&self, y: f32, size: [f32; 2], width: f32) -> (f32, f32, f32) {
-        self.find(y, size, width, true)
+        self.find(y, size, width, Seeker::Line)
     }
 
-    fn find(&self, mut y: f32, [needed, height]: [f32; 2], width: f32, line: bool) -> (f32, f32, f32) {
+    fn find(&self, mut y: f32, [needed, height]: [f32; 2], width: f32, seeker: Seeker) -> (f32, f32, f32) {
         loop {
-            let (left, right) = self.edges(y, height, line);
+            let (left, right) = self.edges(y, height, seeker);
             // A box may stick out of the content area if no float is there.
             let open = left <= 0.0 && right >= needed;
             let (left, right) = (left.max(0.0), right.min(width));
             if open || right - left >= needed - 0.01 {
                 return (y, left, right);
             }
-            let next = if line { self.next_line(y) } else { self.next(y) };
+            let next = if seeker == Seeker::Line { self.next_line(y) } else { self.next(y) };
             match next {
                 Some(next) if next > y => y = next,
                 _ => return (y, left, right),
@@ -355,7 +372,7 @@ impl Flow {
         let [dx, dy] = self.origin;
         self.ask(f64::from(y) + dy);
         let y = y.max((self.last_top - dy) as f32);
-        let (y, left, right) = self.fit(y, [size[0], 0.0], width);
+        let (y, left, right) = self.find(y, [size[0], 0.0], width, Seeker::Float);
         let x = if on_left { left } else { right - size[0] };
         let (left, top) = (f64::from(x) + dx, f64::from(y) + dy);
         let (right, bottom) = (left + f64::from(size[0]), top + f64::from(size[1]));

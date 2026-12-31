@@ -4496,6 +4496,7 @@ impl Embedder for View {
                 "scroll-marker-group" => parts.and_then(|p| p.scroll_marker_group.clone()),
                 "backdrop" => parts.and_then(|p| p.backdrop.clone()),
                 "first-letter" => parts.and_then(|p| p.first_letter.clone()),
+                "first-line" => parts.and_then(|p| p.first_line.clone()),
                 "details-content" => parts.and_then(|p| p.details_content.clone()),
                 name if name.starts_with("view-transition") => {
                     let part = self.transition_style(node, name);

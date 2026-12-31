@@ -157,6 +157,8 @@ pub enum PseudoElement {
     After,
     Marker,
     FirstLetter,
+    /// Only what applies to it is among its declarations.
+    FirstLine,
     Placeholder,
     /// What is between something on top of the page and the page.
     Backdrop,

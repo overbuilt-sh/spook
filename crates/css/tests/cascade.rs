@@ -1933,3 +1933,71 @@ fn calculations_below_zero_are_clamped_where_literals_are_invalid() {
         assert_eq!(style.value_text(name).as_deref(), Some(computed), "{name}");
     }
 }
+
+#[test]
+fn first_lines_only_take_what_applies_to_them() {
+    let css =
+        "#t { font-size: 10px } #t::first-line { color: red; font-size: 2em; margin: 5px; display: block;
+        border: 1px solid; vertical-align: 3px; transition: color 1s; opacity: 0.5; word-break: break-all }";
+    for display in ["block", "inline", "flex"] {
+        let style = style_of(&format!("{css} #t {{ display: {display} }}"), "<p id=t>a");
+        let line = style.parts.as_ref().unwrap().first_line.clone().unwrap();
+        assert_eq!((line.color, line.font_size, line.opacity), (RED, 20.0, 0.5));
+        for (name, value) in [
+            ("margin-left", "0px"),
+            ("display", "inline"),
+            ("border-left-width", "0px"),
+            ("transition-duration", "0s"),
+            ("word-break", "normal"),
+        ] {
+            assert_eq!(line.value_text(name).as_deref(), Some(value), "{name} in {display}");
+        }
+    }
+    assert!(style_of("#t::first-line { margin: 5px }", "<p id=t>a").parts.is_none());
+}
+
+#[test]
+fn first_lines_are_around_what_is_on_them() {
+    let on_lines = |css: &str, html: &str| {
+        let style = style_of(css, html);
+        let lines = style.first_lines().cloned();
+        let look = |blocks| lines.as_ref()?.of(blocks).map(|line| (line.color, line.font_size));
+        [look(1), look(2)]
+    };
+    let black = Color::BLACK;
+    let css = "p { font-size: 10px } p::first-line { font-size: 2em; color: red } #t { font-size: 3em }";
+    // An inline element inherits from the line, and only there.
+    let span = "<p><b><span id=t>a</span></b>";
+    assert_eq!(style_of(css, span).font_size, 30.0);
+    assert_eq!(on_lines(css, span), [Some((RED, 60.0)); 2]);
+    assert_eq!(on_lines(&format!("{css} b {{ display: contents }}"), span), [Some((RED, 60.0)); 2]);
+    // Other formatting contexts and boxes out of flow have no part in it.
+    for display in ["display: inline-block", "float: left", "position: absolute", "display: flex"] {
+        assert_eq!(on_lines(&format!("{css} #t {{ {display} }}"), span), [None; 2], "{display}");
+    }
+    // The first line of a block may be that of the blocks around it as well,
+    // whose own first line is the outer one.
+    let css = "body { font-size: 10px } div::first-line { font-size: 2em; color: red }";
+    let html = "<div><p id=t>a</div>";
+    assert_eq!(on_lines(css, html), [Some((RED, 20.0)); 2]);
+    let css = format!("{css} #t::first-line {{ font-size: 3em }}");
+    assert_eq!(on_lines(&css, html), [Some((black, 30.0)), Some((RED, 60.0))]);
+    assert_eq!(on_lines(&css, "<div><p id=t>a</div>".replace("div", "ul").as_str())[1], Some((black, 30.0)));
+    assert!(style_of("p { color: red }", span).first_lines().is_none());
+}
+
+#[test]
+fn what_does_not_apply_to_first_lines_is_inherited_past_them() {
+    let css = "p { border: 1px solid green; background: green } p::first-line { color: red; background: red }
+        #t { border-color: inherit; background: inherit }";
+    let style = style_of(css, "<p><span id=t>a</span>");
+    let line = style.first_lines().unwrap().of(1).unwrap();
+    assert_eq!((line.color, line.border_color.left, line.background_color), (RED, GREEN, RED));
+    let css = "p::first-line { color: red } #t::before { content: 'a' } #t::first-letter { font-size: 2em }";
+    let style = style_of(css, "<p id=t>a");
+    let parts = style.parts.as_ref().unwrap();
+    for part in [&parts.before, &parts.first_letter] {
+        let part = part.as_ref().unwrap();
+        assert_eq!((part.color, part.first_lines().unwrap().of(1).unwrap().color), (Color::BLACK, RED));
+    }
+}

@@ -400,7 +400,10 @@ impl Layout<'_> {
         let mut flow = Flow::default();
         flow.span = Some(width);
         let strip = match &node.content {
-            BoxContent::Inlines(items) => self.inline(items, columns.width, height, style, &mut flow),
+            BoxContent::Inlines(items) => {
+                let content = (&items[..], node.first_line.as_deref());
+                self.inline(content, columns.width, height, style, &mut flow)
+            }
             BoxContent::Blocks(blocks) => {
                 self.stack(blocks, style, (columns.width, height), [false; 2], None, &mut flow)
             }

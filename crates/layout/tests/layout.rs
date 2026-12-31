@@ -133,6 +133,39 @@ fn sibling_margins_collapse() {
 }
 
 #[test]
+fn empty_boxes_below_floats_keep_their_margins_in_the_parent() {
+    let place = |css: &str, after: &str| {
+        let css = format!(".f{{float:left;width:9px;height:40px}} .c{{clear:left;{css}}}");
+        let html = format!("<div id=t><div class=f></div><div class=c id=c></div>{after}</div><p id=u>a");
+        ["c", "t", "u"].map(|id| boxes(&css, &html, id)[0]).map(|[_, y, _, height]| [y, height])
+    };
+    // The margins of what follows collapse with its own, but not with those
+    // of the parent.
+    let empty = "<div style='margin-top:60px'></div>";
+    assert_eq!(place("", empty), [[40.0, 0.0], [0.0, 100.0], [100.0, 20.0]]);
+    // Its own margin starts above it, so that only what is more shows.
+    assert_eq!(place("margin:10px 0 30px", ""), [[40.0, 0.0], [0.0, 60.0], [60.0, 20.0]]);
+    assert_eq!(place("margin:20px 0", "")[1], [0.0, 40.0]);
+    // With anything after it the parent ends there.
+    let solid = "<div style='margin:10px 0 5px;height:1px'></div>";
+    assert_eq!(place("margin:20px 0", solid)[1..], [[0.0, 41.0], [46.0, 20.0]]);
+}
+
+#[test]
+fn margins_stay_in_boxes_whose_height_is_limited() {
+    let next = |css: &str| {
+        let html = "<div id=o><div style='height:50px;margin-bottom:10px'></div></div><p id=t>a";
+        boxes(&format!("#o{{{css}}}"), html, "t")[0][1]
+    };
+    assert_eq!(next(""), 60.0);
+    assert_eq!(next("max-height:40px"), 40.0);
+    assert_eq!(next("min-height:55px"), 55.0);
+    assert_eq!(next("min-height:55px;margin-bottom:3px"), 58.0);
+    // Limits that change nothing do not matter.
+    assert_eq!(next("min-height:50px;max-height:55px"), 60.0);
+}
+
+#[test]
 fn margins_collapse_through_parents_and_empty_boxes() {
     let html = "<div>a</div><div class=o><div class=e></div><div id=t>b</div></div><div id=u>c</div>";
     let css = ".o{margin:10px 0} .e{margin:15px 0} #t{margin:25px 0}";
@@ -1155,6 +1188,36 @@ fn clearance_and_new_contexts() {
     let css = format!("{FLOATS} p{{margin-top:15px}}");
     assert_eq!(boxes(&css, html, "l")[0][1], 15.0);
     assert_eq!(texts(&css, html)[0][..2], [50.0, 15.0]);
+}
+
+#[test]
+fn blocks_that_floats_may_not_overlap_need_room_for_their_own_width() {
+    let css = "#l,#r{width:120px;height:30px} #l{float:left} #r{float:right} #t{overflow:hidden}";
+    let place = |float: &str, css2: &str| {
+        let html = format!("<div id={float}></div><div id=t><p style='width:100px;height:10px'></p></div>");
+        boxes(&format!("{css} #t{{{css2}}}"), &html, "t")[0]
+    };
+    // What does not fit in the box sticks out of it, unless that is a table.
+    assert_eq!(place("l", ""), [120.0, 0.0, 80.0, 10.0]);
+    assert_eq!(place("r", ""), [0.0, 0.0, 80.0, 10.0]);
+    assert_eq!(place("l", "display:table"), [0.0, 30.0, 100.0, 10.0]);
+    assert_eq!(place("l", "min-width:90px"), [0.0, 30.0, 200.0, 10.0]);
+    // Nothing fits where there is no room at all.
+    assert_eq!(place("l", "} #l{width:100%"), [0.0, 30.0, 200.0, 10.0]);
+    // The margin at the end gives way, and the one at the start does not.
+    assert_eq!(place("l", "width:80px;margin-right:9px"), [120.0, 0.0, 80.0, 10.0]);
+    assert_eq!(place("r", "width:80px;margin-left:9px"), [9.0, 30.0, 80.0, 10.0]);
+    assert_eq!(place("l", "margin-right:99px"), [120.0, 0.0, 0.0, 10.0]);
+    assert_eq!(place("r", "margin-left:99px"), [99.0, 30.0, 101.0, 10.0]);
+    // Negative ones make the box wider, for which there has to be room.
+    assert_eq!(place("l", "margin-right:-80px"), [120.0, 0.0, 80.0, 10.0]);
+    assert_eq!(place("l", "margin-right:-81px"), [0.0, 30.0, 281.0, 10.0]);
+    assert_eq!(place("l", "margin-left:-81px"), [-81.0, 30.0, 281.0, 10.0]);
+    // Floats without any width are in no way.
+    for float in ["width:0", "margin-right:-130px"] {
+        assert_eq!(place("l", &format!("}} #l{{{float}")), [0.0, 0.0, 200.0, 10.0], "{float}");
+    }
+    assert_eq!(place("l", "margin:0 -50px} #l{width:0"), [-50.0, 0.0, 300.0, 10.0]);
 }
 
 fn gap_lines(css: &str, body: &str) -> Vec<[f32; 4]> {
@@ -2387,6 +2450,76 @@ fn first_letters() {
     assert_eq!(lengths("div::first-letter{color:red}", "<div><p><b>abc</b></p>def"), [1, 2, 3]);
     let css = "p::first-letter{float:left;font-size:40px}";
     assert_eq!(texts(css, "<p>abc"), [[0.0, 0.0, 20.0, 40.0], [20.0, 0.0, 20.0, 20.0]]);
+}
+
+#[test]
+fn first_lines_have_a_font_of_their_own() {
+    let css = "p::first-line{font-size:40px}";
+    // Each letter is half as wide as high, and lines are 200px.
+    let all = [[0.0, 0.0, 100.0, 40.0], [100.0, 0.0, 80.0, 40.0], [0.0, 40.0, 40.0, 20.0]];
+    assert_eq!(texts(css, "<p>aaaa bbbb cccc"), all);
+    // Boxes that go on in the next line look like themselves again.
+    let html = "<p><b id=t>aaaa bbbb cccc</b>";
+    assert_eq!(texts(css, html), all);
+    assert_eq!(boxes(css, html, "t"), [[0.0, 0.0, 180.0, 40.0], [0.0, 40.0, 40.0, 20.0]]);
+    // So do words that are cut.
+    let anywhere = format!("{css} p{{overflow-wrap:anywhere}}");
+    let html = format!("<p>{}", "a".repeat(16));
+    assert_eq!(texts(&anywhere, &html), [[0.0, 0.0, 200.0, 40.0], [0.0, 40.0, 60.0, 20.0]]);
+    assert_eq!(texts(css, "<p>a<br>b<br>c").iter().map(|t| t[3]).collect::<Vec<_>>(), [40.0, 20.0, 20.0]);
+    let floating = "<p><s style='float:left;width:10px;height:5px'></s>a";
+    assert_eq!(texts(css, floating), [[10.0, 0.0, 20.0, 40.0]]);
+    // The line itself is as high as it says, whatever is on it.
+    let height = |css: &str| boxes(css, "<p id=t><b>a</b><br>b", "t")[0][3];
+    assert_eq!(height("p::first-line{line-height:50px} b{line-height:0}"), 70.0);
+    // Only the line of an inline block is that, not what is in it.
+    let sizes = |css: &str, html: &str| texts(css, html).iter().map(|t| [t[2], t[3]]).collect::<Vec<_>>();
+    let html = "<p><i style='display:inline-block'>a</i>b";
+    assert_eq!(sizes(css, html), [[10.0, 20.0], [20.0, 40.0]]);
+    // Letters are relative to the line.
+    let css = format!("{css} p::first-letter{{font-size:2em}}");
+    assert_eq!(sizes(&css, "<p>ab"), [[40.0, 80.0], [20.0, 40.0]]);
+    assert_eq!(sizes(&format!("{css} p::first-letter{{float:left}}"), "<p>ab"), [[40.0, 80.0], [20.0, 40.0]]);
+}
+
+#[test]
+fn first_lines_are_those_of_the_first_block_inside() {
+    let sizes = |css: &str, html: &str| texts(css, html).iter().map(|text| text[3]).collect::<Vec<_>>();
+    let css = "div::first-line{font-size:40px}";
+    assert_eq!(sizes(css, "<div><p>a</p><p>b</p></div>"), [40.0, 20.0]);
+    assert_eq!(sizes(css, "<div>a<p>b</p></div>"), [40.0, 20.0]);
+    assert_eq!(sizes(css, "<div><s style='float:left'>a</s><p>b</p></div>"), [20.0, 40.0]);
+    assert_eq!(sizes(css, "<div><b><p>a</p></b></div>"), [40.0]);
+    // An empty block is still the first one.
+    assert_eq!(sizes(css, "<div><p></p><p>a</p></div>"), [20.0]);
+    assert_eq!(sizes(css, "<div><p style='display:flex'>a</p></div>"), [20.0]);
+    // Blocks in each other can share a line, which is that of the inner one
+    // in that of the outer one.
+    let both = format!("{css} p::first-line{{font-size:2em}}");
+    assert_eq!(sizes(&both, "<div><p>a<br>b</p><p>c</p></div>"), [80.0, 20.0, 40.0]);
+}
+
+#[test]
+fn first_lines_count_for_the_width_of_a_box() {
+    let width = |html: &str| {
+        let css = "#t{float:left} #t::first-line{font-size:40px}";
+        boxes(css, &format!("<div id=t>{html}</div>"), "t")[0][2]
+    };
+    assert_eq!(width("a<br>bbb"), 30.0);
+    assert_eq!(width("aaa<br>b"), 60.0);
+}
+
+#[test]
+fn first_lines_have_a_box_if_that_shows() {
+    let css = "p::first-line{background:red}";
+    let line = [0.0, 0.0, 20.0, 20.0];
+    assert_eq!(boxes(css, "<p id=t>ab<br>c", "t"), [[0.0, 0.0, 200.0, 40.0], line]);
+    // One for each of the blocks that it is the first line of.
+    let both = "div::first-line{background:blue} p::first-line{background:red}";
+    assert_eq!(boxes(both, "<div><p id=t>ab<br>c</p></div>", "t")[1..], [line; 2]);
+    // The rest of the line stays where it is if this moves up.
+    let raised = "p::first-line{vertical-align:10px}";
+    assert_eq!(boxes(raised, "<p id=t>ab<br>c", "t")[0][3], 50.0);
 }
 
 #[test]
@@ -4229,8 +4362,12 @@ fn columns_of_grids_follow_boxes_that_got_wider_with_their_rows() {
     assert_eq!(across(tall, "<img style='align-self:stretch'>"), [200.0, 100.0]);
     assert_eq!(across(tall, "<div style='aspect-ratio:1;height:100%'></div>"), [100.0, 100.0]);
     // The row is as high as the first column was wide, which then grows once.
-    let first = "<div style='aspect-ratio:1'><p style='width:50px'></p></div>";
+    let first = "<div style='aspect-ratio:1;align-self:stretch'><p style='width:50px'></p></div>";
     assert_eq!(across("width:400px", first), [237.5, 162.5]);
+    // Boxes with a ratio only stretch if they are told to, so rows are nothing
+    // to them otherwise: <https://drafts.csswg.org/css-grid/#grid-item-sizing>
+    let first = "<div style='aspect-ratio:1'><p style='width:50px'></p></div>";
+    assert_eq!(across("width:400px", first), [175.0, 225.0]);
 }
 
 #[test]
