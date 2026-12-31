@@ -70,7 +70,7 @@ impl HostClass for Indexed {
 // Elements.
 
 fn boxes(cx: &Cx, node: NodeId) -> Vec<Rect> {
-    if crate::html::is_shown(cx, node) { cx.view_of(node).boxes(node) } else { Vec::new() }
+    if crate::html::is_shown(cx, node) { cx.view_of(node).measured_boxes(node) } else { Vec::new() }
 }
 
 /// The same in an element's own pixels.

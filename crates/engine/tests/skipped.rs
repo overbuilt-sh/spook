@@ -179,3 +179,64 @@ fn a_page_at_rest_stays_at_rest() {
         assert_eq!(page.evaluate(look).unwrap(), first);
     }
 }
+
+/// A page where `#box`, 200 wide, skips `inside`.
+fn hidden(css: &str, inside: &str) -> Page {
+    let mut page = Page::new(400.0, 300.0);
+    page.load_html(
+        &format!(
+            "<!doctype html><style>body {{ margin: 0 }} #box {{ width: 200px; content-visibility: hidden }}
+             {css}</style><div id=box>{inside}</div><p id=after style='margin:0'>after</p>"
+        ),
+        None,
+    );
+    page.wait();
+    page
+}
+
+#[test]
+fn scripts_can_measure_what_is_hidden() {
+    let mut page = hidden(
+        "#a { margin: 25px; width: 50%; height: 50px; border-left: 5px solid }",
+        "<div style='height:10px'></div><div id=a></div>",
+    );
+    let look = "(r => [r.x, r.y, r.width, r.height].join())(a.getBoundingClientRect())";
+    assert_eq!(page.evaluate(look).unwrap(), "25,35,105,50");
+    assert_eq!(page.evaluate("[a.offsetTop, a.clientLeft, a.clientWidth].join()").unwrap(), "35,5,100");
+    assert_eq!(page.evaluate("getComputedStyle(a).width").unwrap(), "100px");
+    // What it is in stays as high as without content.
+    assert_eq!(page.evaluate("[box.offsetHeight, after.offsetTop].join()").unwrap(), "0,0");
+    // Changes count at once.
+    assert_eq!(page.evaluate("a.style.width = '40px'; a.clientWidth").unwrap(), "40");
+    assert_eq!(
+        page.evaluate("a.style.position = 'absolute'; a.style.width = '50%'; a.clientWidth").unwrap(),
+        "100"
+    );
+    // Without a box, there is nothing to measure.
+    assert_eq!(page.evaluate("a.style.display = 'none'; a.getClientRects().length").unwrap(), "0");
+}
+
+#[test]
+fn measuring_what_is_hidden_does_not_show_it() {
+    let mut page = hidden("", "<p id=a style='margin:0;height:50px'>word</p>");
+    assert_eq!(page.evaluate("a.offsetHeight").unwrap(), "50");
+    assert_eq!(page.find("word").count, 0);
+    assert_eq!(page.evaluate("document.elementFromPoint(5, 5).id").unwrap(), "after");
+    assert_eq!(page.evaluate("a.checkVisibility()").unwrap(), "false");
+}
+
+#[test]
+fn resize_observers_hear_nothing_while_something_is_hidden() {
+    let mut page = hidden("", "<div id=a style='height:50px'></div>");
+    let watch = "var log = []; box.style.contentVisibility = 'visible';
+         new ResizeObserver(all => log.push(all[0].contentRect.height)).observe(a)";
+    page.evaluate(watch).unwrap();
+    page.wait();
+    assert_eq!(page.evaluate("log.join()").unwrap(), "50");
+    page.evaluate("box.style.contentVisibility = 'hidden'; a.style.height = '80px'").unwrap();
+    page.wait();
+    assert_eq!(page.evaluate("log.join()").unwrap(), "50");
+    page.evaluate("box.style.contentVisibility = 'visible'").unwrap();
+    page.wait();
+    assert_eq!(page.evaluate("log.join()").unwrap(), "50,80");
+}

@@ -14,6 +14,7 @@ use crate::selectors::marks::{Marks, Subject, mark};
 use crate::selectors::names::{Filter, Name};
 use crate::selectors::{Facts, Having, Known, Sought, State, Tree, having_state};
 use crate::values::background::Shadow;
+use crate::values::contain::ContentVisibility;
 use crate::values::content::ContentItem;
 use crate::values::{Color, Declaration, Display, Longhand};
 use spook_dom::{Change, Document, Element, Namespace, NodeData, NodeId, Selects};
@@ -94,6 +95,18 @@ impl StyleMap {
             inner = outer;
         }
         false
+    }
+
+    /// The same, except that what `content-visibility: hidden` skips has boxes. The
+    /// one around them still has the size of an empty one.
+    pub fn with_skipped(&self) -> Self {
+        let mut map = self.clone();
+        for entry in map.entries.iter_mut().flatten().filter(|entry| entry.style.skips_content()) {
+            let style = Rc::make_mut(&mut entry.style);
+            style.content_visibility = ContentVisibility::Auto;
+            style.is_far = true;
+        }
+        map
     }
 
     pub fn reading_candidates(&self) -> impl Iterator<Item = (NodeId, &Rc<ComputedStyle>)> {

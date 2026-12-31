@@ -878,6 +878,12 @@ pub trait Embedder {
     /// The border boxes of an element, relative to the viewport.
     fn boxes(&self, node: NodeId) -> Vec<Rect>;
 
+    /// The same, even if something around it does not show its content because of
+    /// `content-visibility: hidden`.
+    fn measured_boxes(&self, node: NodeId) -> Vec<Rect> {
+        self.boxes(node)
+    }
+
     /// Elements with a nonempty scroll range accessible to the user.
     fn scroll_regions(&self) -> Vec<NodeId> {
         Vec::new()

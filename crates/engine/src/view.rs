@@ -290,6 +290,8 @@ pub struct View {
     seen_images: Cell<u64>,
     /// Counts how often pictures came that only changed how the boxes look.
     shown_images: Cell<u64>,
+    /// See [`Self::measured`], and what that was made from.
+    measured: RefCell<Option<([u64; 2], Rc<Laid>)>>,
     /// When something was painted at first, and when text or a picture was.
     painted: Cell<[Option<Instant>; 2]>,
     pub frame: RefCell<Option<Rc<Frame>>>,
@@ -505,6 +507,7 @@ impl View {
             laid: RefCell::default(),
             seen_images: Cell::new(0),
             shown_images: Cell::new(0),
+            measured: RefCell::default(),
             painted: Cell::default(),
             frame: RefCell::default(),
             requests: RefCell::default(),
@@ -1302,80 +1305,23 @@ impl View {
         let pending = std::mem::take(&mut *pending);
         let document = &*self.document.borrow();
         self.web_fonts.borrow().activate();
-        let tree = self.with_scene(document, |scene, find| {
-            let styles = self.styles.borrow();
-            let foreign = |node, size| scene.foreign(node, size);
-            let sizes = |picture: Picture| {
-                let image = find(picture);
-                let size = image.as_ref().map(Image::natural_size);
-                let Picture::Element(node) = picture else { return size };
-                if !document.element(node).is_some_and(|e| e.is_html("img")) {
-                    return size;
-                }
-                // An awaited replacement has no dimensions yet. Collapsing
-                // the current image to zero would select a different scroll
-                // anchor between the source change and the response.
-                let mut known = self.image_sizes.borrow_mut();
-                let source = match image.as_ref() {
-                    Some(Image::Dense(inner, _)) => Some(inner.as_ref()),
-                    other => other,
-                };
-                if matches!(source, Some(Image::Awaited(_))) {
-                    return known.get(&node).copied().or(size);
-                }
-                if let Some(size) = size {
-                    // Sweep detached elements only when the map would grow.
-                    if known.len() == known.capacity() && !known.contains_key(&node) {
-                        known.retain(|id, _| styles.map().get(id).is_some());
-                    }
-                    known.insert(node, size);
-                } else {
-                    known.remove(&node);
-                }
-                size
-            };
-            let draw = |picture: &FlowPicture| {
-                self.flow_pictures.borrow_mut().is_used = true;
-                let known = self.flow_pictures.borrow().get(picture, images);
-                known.or_else(|| {
-                    let drawn = backgrounds::opacity(picture, find, &self.fonts)?;
-                    self.flow_pictures.borrow_mut().add(picture, images, drawn.clone());
-                    Some(drawn)
-                })
-            };
-            let offset = |node| self.offsets.borrow().get(&node).copied().unwrap_or_default();
-            let scrolls = Scrolls {
-                page: self.scroll.get(),
-                offset: &offset,
-                is_at_rest: self.is_at_rest(),
-                remembered: &self.remembered,
-            };
-            let input = LayoutInput {
-                document,
-                root: self.root,
-                styles: styles.map(),
-                counter_styles: &self.counter_styles.borrow(),
-                viewport,
-                sources: Sources { shaper: &*self.fonts, pictures: &sizes, foreign: &foreign, draw: &draw },
-                scrolls: viewport.paper.is_none().then_some(scrolls),
-            };
+        let tree = self.with_input(document, viewport, None, |input| {
             if let Some(laid) = &*self.laid.borrow()
                 && pending.is_only_pictures()
                 && !laid.tree.has_foreign
                 && !self.flow_pictures.borrow().is_used
-                && !self.boxes.borrow().is_picture_resized(styles.map(), &sizes)
+                && !self.boxes.borrow().is_picture_resized(input.styles, input.sources.pictures)
             {
                 if is_checking()
-                    && let Some(difference) = laid.tree.difference(&layout(&input))
+                    && let Some(difference) = laid.tree.difference(&layout(input))
                 {
                     panic!("a picture changed the layout: {difference}");
                 }
                 return Err(laid.clone());
             }
-            let tree =
-                measure(Stage::Layout, || layout_again(&input, &mut self.boxes.borrow_mut(), &pending));
+            let tree = measure(Stage::Layout, || layout_again(input, &mut self.boxes.borrow_mut(), &pending));
             if is_checking()
-                && let Some(difference) = tree.difference(&layout(&input))
+                && let Some(difference) = tree.difference(&layout(input))
             {
                 panic!("the layout is out of date: {difference}");
             }
@@ -1409,9 +1355,120 @@ impl View {
         }
         laid.movers.place(self.scroll.get(), &mut self.offsets.borrow_mut());
         self.looked.set(self.scroll_state());
+        self.measured.take();
         let laid = Rc::new(laid);
         *self.laid.borrow_mut() = Some(laid.clone());
         laid
+    }
+
+    /// Calls `run` with all that a layout needs. That can be for other styles than
+    /// those of the page, and then nothing about it is remembered.
+    fn with_input<T>(
+        &self,
+        document: &Document,
+        viewport: Viewport,
+        other: Option<&StyleMap>,
+        run: impl FnOnce(&LayoutInput) -> T,
+    ) -> T {
+        let images = self.images.borrow().generation;
+        self.with_scene(document, |scene, find| {
+            let styles = self.styles.borrow();
+            let map = other.unwrap_or(styles.map());
+            let apart = RefCell::default();
+            let foreign = |node, size| scene.foreign(node, size);
+            let sizes = |picture: Picture| {
+                let image = find(picture);
+                let size = image.as_ref().map(Image::natural_size);
+                let Picture::Element(node) = picture else { return size };
+                if !document.element(node).is_some_and(|e| e.is_html("img")) {
+                    return size;
+                }
+                // An awaited replacement has no dimensions yet. Collapsing
+                // the current image to zero would select a different scroll
+                // anchor between the source change and the response.
+                let mut known = self.image_sizes.borrow_mut();
+                let source = match image.as_ref() {
+                    Some(Image::Dense(inner, _)) => Some(inner.as_ref()),
+                    other => other,
+                };
+                if matches!(source, Some(Image::Awaited(_))) {
+                    return known.get(&node).copied().or(size);
+                }
+                if let Some(size) = size {
+                    // Sweep detached elements only when the map would grow.
+                    if known.len() == known.capacity() && !known.contains_key(&node) {
+                        known.retain(|id, _| map.get(id).is_some());
+                    }
+                    known.insert(node, size);
+                } else {
+                    known.remove(&node);
+                }
+                size
+            };
+            let draw = |picture: &FlowPicture| {
+                self.flow_pictures.borrow_mut().is_used = true;
+                let known = self.flow_pictures.borrow().get(picture, images);
+                known.or_else(|| {
+                    let drawn = backgrounds::opacity(picture, find, &self.fonts)?;
+                    self.flow_pictures.borrow_mut().add(picture, images, drawn.clone());
+                    Some(drawn)
+                })
+            };
+            let offset = |node| self.offsets.borrow().get(&node).copied().unwrap_or_default();
+            let scrolls = Scrolls {
+                page: self.scroll.get(),
+                offset: &offset,
+                is_at_rest: self.is_at_rest(),
+                remembered: if other.is_some() { &apart } else { &self.remembered },
+            };
+            let input = LayoutInput {
+                document,
+                root: self.root,
+                styles: map,
+                counter_styles: &self.counter_styles.borrow(),
+                viewport,
+                sources: Sources { shaper: &*self.fonts, pictures: &sizes, foreign: &foreign, draw: &draw },
+                scrolls: viewport.paper.is_none().then_some(scrolls),
+            };
+            run(&input)
+        })
+    }
+
+    /// The boxes along with those of what `content-visibility: hidden` skips, if an
+    /// element is in something like that. Scripts can ask for their sizes, but
+    /// nothing else gets to see them:
+    /// <https://drafts.csswg.org/css-contain-2/#cv-notes>
+    fn measured(&self, node: NodeId) -> Option<Rc<Laid>> {
+        self.update_styles();
+        let viewport = self.styled_viewport();
+        let is_skipped = {
+            let styles = self.styles.borrow();
+            let skips = |node| styles.map().get(&node).is_some_and(|style| style.skips_content());
+            self.document.borrow().flat_ancestors(node).skip(1).any(skips)
+        };
+        if !is_skipped || viewport.paper.is_some() {
+            return None;
+        }
+        let now = [self.laid().number, self.shown_images.get()];
+        let known =
+            self.measured.borrow().as_ref().filter(|(at, _)| *at == now).map(|(_, laid)| laid.clone());
+        let laid = known.unwrap_or_else(|| {
+            let document = &*self.document.borrow();
+            let styles = self.styles.borrow().map().with_skipped();
+            self.web_fonts.borrow().activate();
+            let tree = self.with_input(document, viewport, Some(&styles), layout);
+            self.web_fonts.borrow_mut().start();
+            let laid = Rc::new(Laid::new(document, tree, viewport));
+            *self.measured.borrow_mut() = Some((now, laid.clone()));
+            laid
+        });
+        laid.movers.place(self.scroll.get(), &mut self.offsets.borrow().clone());
+        Some(laid)
+    }
+
+    /// The boxes in which an element has one, even if something skips it.
+    fn laid_with(&self, node: NodeId) -> Rc<Laid> {
+        self.measured(node).unwrap_or_else(|| self.laid())
     }
 
     /// How much memory the pictures take, here and in documents inside.
@@ -3027,7 +3084,7 @@ impl View {
     fn used_value(&self, node: NodeId, style: &ComputedStyle, property: &str) -> Option<String> {
         if style.display.is_grid() && matches!(property, "grid-template-rows" | "grid-template-columns") {
             let rows = property == "grid-template-rows";
-            let laid = self.laid();
+            let laid = self.laid_with(node);
             let fragment = laid.find(&self.document.borrow(), node)?;
             let (sizes, before, repeats, inherited) = fragment.children.grid_tracks(rows)?;
             return Some(style.used_template(rows, &sizes, before, repeats, inherited));
@@ -3053,7 +3110,7 @@ impl View {
         if matches!(property, "top" | "right" | "bottom" | "left") {
             return self.used_inset(node, style, property).map(|inset| used_pixels(inset / style.scale));
         }
-        let place = self.laid().place(&self.document.borrow(), node)?;
+        let place = self.laid_with(node).place(&self.document.borrow(), node)?;
         let resolve = |length: &LengthPercentage| length.resolve(place.around);
         let (padding, margin) = (&style.padding, &style.margin);
         let value = match property {
@@ -3105,7 +3162,7 @@ impl View {
         if style.position == Position::Static {
             return None;
         }
-        let laid = self.laid();
+        let laid = self.laid_with(node);
         let document = self.document.borrow();
         let place = laid.place(&document, node)?;
         let is_out = style.position.leaves_flow();
@@ -3999,6 +4056,16 @@ impl Embedder for View {
         boxes.iter().map(|place| laid.on_window(place, self.scroll.get())).collect()
     }
 
+    fn measured_boxes(&self, node: NodeId) -> Vec<Rect> {
+        let boxes = self.boxes(node);
+        if !boxes.is_empty() {
+            return boxes;
+        }
+        let Some(laid) = self.measured(node) else { return boxes };
+        let places = laid.places(&self.document.borrow(), node);
+        places.iter().map(|place| laid.on_window(place, self.scroll.get())).collect()
+    }
+
     fn has_caret(&self) -> bool {
         self.has_caret.get()
     }
@@ -4133,7 +4200,7 @@ impl Embedder for View {
     }
 
     fn borders(&self, node: NodeId) -> [f64; 4] {
-        let place = self.laid().place(&self.document.borrow(), node);
+        let place = self.laid_with(node).place(&self.document.borrow(), node);
         let Some(place) = place else { return [0.0; 4] };
         let border = place.border;
         [border.top, border.right, border.bottom, border.left].map(f64::from)
@@ -4215,7 +4282,7 @@ impl Embedder for View {
     }
 
     fn unscrolled_box(&self, node: NodeId) -> Option<Rect> {
-        let laid = self.laid();
+        let laid = self.laid_with(node);
         let place = laid.place(&self.document.borrow(), node)?;
         let [x, y] = laid.movers.moved(place.link, true).map(f64::from);
         let ([left, top], [width, height]) = (place.corner.map(f64::from), place.size.map(f64::from));

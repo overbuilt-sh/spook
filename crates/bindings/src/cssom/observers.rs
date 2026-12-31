@@ -315,6 +315,11 @@ pub fn resize(cx: &mut Cx) {
                 if target.seen == now {
                     continue;
                 }
+                // Nobody hears about what is skipped until it shows again:
+                // <https://drafts.csswg.org/css-contain-2/#cv-notes>
+                if cx.view_of(target.node).is_skipped(target.node) {
+                    continue;
+                }
                 let size = size_for(cx, target.node, target.part);
                 if size == target.last {
                     target.seen = now;
