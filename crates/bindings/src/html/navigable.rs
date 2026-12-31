@@ -1194,32 +1194,45 @@ fn fill_blank(tree: &mut Document, document: NodeId) {
     tree.set_current(outer);
 }
 
+/// Shows what the address of a document inside of another names, unless that was
+/// scrolled already. `load` comes after it, so listeners see where that is:
+/// <https://html.spec.whatwg.org/multipage/browsing-the-web.html#try-to-scroll-to-the-fragment>
+pub fn bring_to_fragment(cx: &mut Cx, navigable: &Rc<Navigable>, is_leaving: bool) {
+    // The host scrolls the page itself.
+    if Rc::ptr_eq(navigable, &cx.world.main()) {
+        return;
+    }
+    let Some(window) = navigable.window() else { return };
+    let text = navigable.text.borrow().clone();
+    if !window.view.awaits_fragment() {
+        return;
+    }
+    let info = cx.world.info(window.document.get());
+    let (url, stays) = (info.url.borrow().clone(), info.policies().starts_at_top());
+    let text = text.filter(|_| !is_leaving);
+    if text.is_some_and(|text| go_to_text(cx, &window, &text) != Sight::Missing) || stays {
+        return;
+    }
+    let Some(fragment) = url.fragment() else { return };
+    let is_manual = window.navigation.was_traversal()
+        && navigable.entries.current().is_some_and(|entry| entry.manual_scroll.get());
+    if !is_manual {
+        location::reveal_target(cx, &window, fragment);
+        window.view.scroll_to_fragment(fragment);
+    }
+}
+
 /// Tells the container that its document is loaded:
 /// <https://html.spec.whatwg.org/multipage/iframe-embed-object.html#iframe-load-event-steps>
 ///
 /// One that was about to go elsewhere before that does not count.
 pub fn loaded(cx: &mut Cx, navigable: &Rc<Navigable>, was_leaving: bool) {
-    // The host scrolls the page itself.
     if Rc::ptr_eq(navigable, &cx.world.main()) {
         return;
     }
-    if let Some(window) = navigable.window() {
-        let info = cx.world.info(window.document.get());
-        let (url, stays) = (info.url.borrow().clone(), info.policies().starts_at_top());
-        let text = navigable.text.take().filter(|_| !was_leaving && window.view.awaits_fragment());
-        let has_text = text.is_some_and(|text| go_to_text(cx, &window, &text) != Sight::Missing);
-        if !has_text
-            && !stays
-            && let Some(fragment) = url.fragment()
-        {
-            let manual = window.navigation.was_traversal()
-                && navigable.entries.current().is_some_and(|entry| entry.manual_scroll.get());
-            if !manual {
-                location::reveal_target(cx, &window, fragment);
-                window.view.scroll_to_fragment(fragment);
-            }
-        }
-    }
+    // Listeners may have made what the address names.
+    bring_to_fragment(cx, navigable, was_leaving);
+    navigable.text.take();
     navigable.is_untold.set(was_leaving);
     if !was_leaving {
         tell(cx, navigable);

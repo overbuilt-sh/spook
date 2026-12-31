@@ -1334,6 +1334,12 @@ fn finish(cx: &mut Cx) {
     if let Some(url) = url.filter(|_| !info.policies().starts_at_top()) {
         super::location::set_target(cx, document, &url);
     }
+    super::navigable::bring_to_fragment(cx, &window.navigable, window.navigable.is_leaving());
+    // What was hidden until then can have listeners.
+    if window.is_closed.get() || window.document.get() != document || info.ready.get() == ReadyState::Complete
+    {
+        return;
+    }
     window.timeline.reached(performance::Step::Complete, window.now());
     set_ready(cx, document, ReadyState::Complete);
     crate::svg::smil::start(&cx.world, document);

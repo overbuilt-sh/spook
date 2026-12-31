@@ -672,6 +672,32 @@ fn pages_from_the_web_stay_when_they_ask_for_local_files() {
 }
 
 #[test]
+fn frames_are_at_their_fragment_when_they_load() {
+    const INSIDE: &str =
+        "<style>body { margin: 0; height: 5000px } p { position: absolute; top: 900px }</style>
+        <p id=there>there</p><script>
+        const late = location.search == '?late', own = location.search == '?own';
+        if (own) scrollTo(0, 40);
+        onload = () => {
+            const seen = scrollY;
+            if (late) document.querySelector('p').id = 'made';
+            setTimeout(() => parent.postMessage([location.search, seen, scrollY].join(), '*'), 50);
+        }</script>";
+    let url = serve(|path| html(path, if path.starts_with("/in") { INSIDE } else { "" }));
+    let mut page = at(url.join("/top").unwrap());
+    page.evaluate("onmessage = e => log.push(e.data); 0").unwrap();
+    for (address, expected) in
+        [("/in#there", ",900,900"), ("/in?late#made", "?late,0,900"), ("/in?own#there", "?own,40,40")]
+    {
+        page.evaluate(&format!(
+            "log.length = 0; document.body.innerHTML = '<iframe src=\"{address}\"></iframe>'; 0"
+        ))
+        .unwrap();
+        expect(&mut page, "log.join()", expected);
+    }
+}
+
+#[test]
 fn intercepted_fragments_fire_neither_popstate_nor_hashchange() {
     let mut page = load("/start");
     let script = "history.replaceState({n:1}, '');
