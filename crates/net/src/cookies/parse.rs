@@ -32,8 +32,9 @@ pub fn default_path(path: &str) -> String {
     }
 }
 
-/// Reads a cookie that comes from `url`. Nothing if it may not be set.
-pub fn parse(url: &Url, text: &str, access: &Access) -> Option<Cookie> {
+/// Reads a cookie that comes from `url`, and whether that says for whom it is
+/// with `SameSite`. Nothing if it may not be set.
+pub fn parse(url: &Url, text: &str, access: &Access) -> Option<(Cookie, bool)> {
     if text.bytes().any(|b| (b < 0x20 && b != b'\t') || b == 0x7F) {
         return None;
     }
@@ -57,6 +58,7 @@ pub fn parse(url: &Url, text: &str, access: &Access) -> Option<Cookie> {
         partition: None,
     };
     let (mut max_age, mut domain, mut path, mut partitioned) = (None, None, None, false);
+    let mut says_same_site = false;
     for part in parts {
         let (name, value) = part.split_once('=').unwrap_or((part, ""));
         let value = trim(value);
@@ -73,10 +75,11 @@ pub fn parse(url: &Url, text: &str, access: &Access) -> Option<Cookie> {
             "secure" => draft.secure = true,
             "httponly" => draft.http_only = true,
             "samesite" => {
-                draft.same_site = match value.to_ascii_lowercase().as_str() {
-                    "none" => SameSite::None,
-                    "strict" => SameSite::Strict,
-                    _ => SameSite::Lax,
+                (draft.same_site, says_same_site) = match value.to_ascii_lowercase().as_str() {
+                    "none" => (SameSite::None, true),
+                    "strict" => (SameSite::Strict, true),
+                    "lax" => (SameSite::Lax, true),
+                    _ => (SameSite::Lax, false),
                 }
             }
             "partitioned" => partitioned = true,
@@ -123,7 +126,7 @@ pub fn parse(url: &Url, text: &str, access: &Access) -> Option<Cookie> {
         || !keeps_promise
         // A server could not tell it from one with that name.
         || (name.is_empty() && prefix(value).is_some());
-    (!is_refused).then_some(draft)
+    (!is_refused).then_some((draft, says_same_site))
 }
 
 fn age(value: &str) -> Option<Duration> {

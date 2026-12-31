@@ -16,12 +16,16 @@ use crate::{Mode, Request, StrictHosts};
 use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, MutexGuard, PoisonError};
-use std::time::SystemTime;
+use std::time::{Duration, SystemTime};
 use url::Url;
 
 const MAX_COOKIES: usize = 3000;
 /// Subdomains count together, or a site could push out the cookies of others.
 const MAX_PER_SITE: usize = 180;
+/// How long a cookie that does not say `SameSite` also goes with forms that other
+/// sites send, as those of payments and logins that return to a shop:
+/// <https://httpwg.org/http-extensions/draft-ietf-httpbis-rfc6265bis.html#name-lax-allowing-unsafe-enforce>
+const NEW: Duration = Duration::from_secs(120);
 /// Changes that are kept for those who look at them later.
 const MAX_CHANGES: usize = 1000;
 
@@ -82,6 +86,8 @@ struct Known {
     cookie: Cookie,
     /// When it was last sent or read, by the count of the jar.
     used: u64,
+    /// Until when it also goes with forms that other sites send.
+    open_until: Option<SystemTime>,
 }
 
 #[derive(Default)]
@@ -118,6 +124,8 @@ pub struct Access {
     is_script: bool,
     /// The strictest that can be seen.
     strictest: SameSite,
+    /// Whether this is for a page at the top, however it is asked for.
+    is_page: bool,
     /// Whether others than `SameSite=None` can be set.
     sets_same_site: bool,
     partition: Option<String>,
@@ -130,6 +138,7 @@ impl Access {
         Self {
             is_script: true,
             strictest: if is_same { SameSite::Strict } else { SameSite::None },
+            is_page: false,
             sets_same_site: is_same,
             partition: place.partition(url),
         }
@@ -156,6 +165,7 @@ impl Access {
                 () if is_safe => SameSite::Lax,
                 () => SameSite::None,
             },
+            is_page,
             sets_same_site: is_same || is_page,
             partition: place.partition(url),
         }
@@ -164,23 +174,24 @@ impl Access {
     /// The user, who sees everything that a page has.
     pub fn user(url: &Url) -> Self {
         let partition = Place::top(url).partition(url);
-        Self { is_script: false, strictest: SameSite::Strict, sets_same_site: true, partition }
+        Self { is_script: false, strictest: SameSite::Strict, is_page: true, sets_same_site: true, partition }
     }
 
     /// Whether a cookie is one of those for an address.
     pub fn sees(&self, cookie: &Cookie, url: &Url) -> bool {
-        self.allows(cookie) && host(url).is_some_and(|host| cookie.is_for(&host, url))
+        self.allows(cookie, None) && host(url).is_some_and(|host| cookie.is_for(&host, url))
     }
 
-    fn allows(&self, cookie: &Cookie) -> bool {
+    fn allows(&self, cookie: &Cookie, open_until: Option<SystemTime>) -> bool {
+        let is_open = || self.is_page && open_until.is_some_and(|end| SystemTime::now() < end);
         !(self.is_script && cookie.http_only)
-            && cookie.same_site <= self.strictest
+            && (cookie.same_site <= self.strictest || is_open())
             && cookie.partition.as_ref().is_none_or(|of| Some(of) == self.partition.as_ref())
     }
 }
 
 impl Jar {
-    fn add(&mut self, cookie: Cookie) {
+    fn add(&mut self, cookie: Cookie, open_until: Option<SystemTime>) {
         let of = |cookie: &Cookie| registrable(&cookie.domain).to_owned();
         let site = of(&cookie);
         let is_own = |known: &Known| of(&known.cookie) == site;
@@ -191,7 +202,7 @@ impl Jar {
             self.make_room(|_| true);
         }
         self.uses += 1;
-        self.list.push(Known { cookie, used: self.uses });
+        self.list.push(Known { cookie, used: self.uses, open_until });
     }
 
     /// Lets go of one cookie: rather one that is not `Secure`, and of those the
@@ -315,7 +326,7 @@ impl Cookies {
         let mut found: Vec<Cookie> = jar
             .list
             .iter_mut()
-            .filter(|known| known.cookie.is_for(&host, url) && access.allows(&known.cookie))
+            .filter(|known| known.cookie.is_for(&host, url) && access.allows(&known.cookie, known.open_until))
             .map(|known| {
                 known.used = now;
                 known.cookie.clone()
@@ -338,11 +349,14 @@ impl Cookies {
     /// Takes what a `Set-Cookie` header or a script says. Returns whether that
     /// was allowed.
     pub fn set(&self, url: &Url, text: &str, access: &Access) -> bool {
-        parse::parse(url, text, access).is_some_and(|cookie| self.put(url, cookie, access))
+        parse::parse(url, text, access).is_some_and(|(cookie, says_same_site)| {
+            let open_until = (!says_same_site).then(|| SystemTime::now() + NEW);
+            self.put(url, cookie, open_until, access)
+        })
     }
 
     /// <https://httpwg.org/http-extensions/draft-ietf-httpbis-rfc6265bis.html#name-storage-model>
-    fn put(&self, url: &Url, cookie: Cookie, access: &Access) -> bool {
+    fn put(&self, url: &Url, cookie: Cookie, open_until: Option<SystemTime>, access: &Access) -> bool {
         let mut is_done = true;
         self.change(|jar| {
             jar.forget_old();
@@ -360,12 +374,12 @@ impl Cookies {
                 }
                 Some(at) if jar.list[at].cookie == cookie => {}
                 Some(at) => {
-                    jar.list[at].cookie = cookie.clone();
+                    (jar.list[at].cookie, jar.list[at].open_until) = (cookie.clone(), open_until);
                     jar.note(cookie, false);
                 }
                 None if is_gone => {}
                 None => {
-                    jar.add(cookie.clone());
+                    jar.add(cookie.clone(), open_until);
                     jar.note(cookie, false);
                 }
             }
@@ -485,11 +499,40 @@ mod tests {
         let link = Request { mode: Mode::Navigate, ..from(&other) };
         assert_eq!(ask(link.clone()), "lax=1; none=1");
         assert_eq!(ask(Request { place: place(&other), ..link.clone() }), "none=1");
+        jar.lock().list.iter_mut().for_each(|known| known.open_until = None);
         assert_eq!(ask(Request { method: "POST".to_owned(), ..link }), "none=1");
         let own = url("https://a.example.org/");
         assert_eq!(ask(Request { place: place(&own), ..from(&own) }), "lax=1; strict=1; none=1");
         let around = Place::top(&other).inside(&own);
         assert_eq!(ask(Request { place: Some(around), ..from(&own) }), "none=1");
+    }
+
+    #[test]
+    fn new_cookies_go_with_forms_that_other_sites_send() {
+        let jar = Cookies::default();
+        let (page, other) = (url("https://example.org/"), url("https://bank.org/"));
+        serve(
+            &jar,
+            &page,
+            &["open=1", "odd=1; SameSite=maybe", "lax=1; SameSite=Lax", "strict=1; SameSite=Strict"],
+        );
+        let form = Request {
+            mode: Mode::Navigate,
+            method: "POST".to_owned(),
+            ..Request::get(page.clone(), other.clone())
+        };
+        let ask = |request: &Request| jar.get(&page, &Access::request(request, false));
+        assert_eq!(ask(&form), "open=1; odd=1");
+        // Not in a frame, nor with what scripts ask for.
+        assert_eq!(ask(&Request { place: Some(Place::top(&other)), ..form.clone() }), "");
+        assert_eq!(ask(&Request { mode: Mode::Cors, ..form.clone() }), "");
+        // Only for some time, which begins again with another value.
+        jar.lock().list[0].open_until = Some(SystemTime::now());
+        assert_eq!(ask(&form), "odd=1");
+        serve(&jar, &page, &["open=1"]);
+        assert_eq!(ask(&form), "odd=1");
+        serve(&jar, &page, &["open=2"]);
+        assert_eq!(ask(&form), "open=2; odd=1");
     }
 
     #[test]

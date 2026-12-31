@@ -73,7 +73,7 @@ impl Cookies {
         let now = SystemTime::now();
         let mut jar = self.lock();
         for cookie in text.lines().filter_map(|line| read(line, now)).take(MAX_COOKIES) {
-            jar.add(cookie);
+            jar.add(cookie, None);
         }
     }
 }
