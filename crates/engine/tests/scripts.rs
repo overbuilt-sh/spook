@@ -1195,6 +1195,91 @@ fn windows_do_not_know_pages_that_want_to_be_alone() {
     assert_eq!(found, "/alone false ,/open true two,true,false");
 }
 
+/// The same as [`serve`], and what is sent to `/reports`.
+fn serve_and_hear(
+    routes: &'static [(&'static str, &'static str, &'static str)],
+) -> (Url, std::sync::mpsc::Receiver<String>) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = Url::parse(&format!("http://{}/", listener.local_addr().unwrap())).unwrap();
+    let (sender, heard) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        for stream in listener.incoming().flatten() {
+            let mut reader = BufReader::new(stream);
+            let lines: Vec<String> =
+                reader.by_ref().lines().map_while(Result::ok).take_while(|line| !line.is_empty()).collect();
+            let Some(path) = lines.first().and_then(|line| line.split(' ').nth(1)) else { continue };
+            if path == "/reports" {
+                let length = lines.iter().find_map(|line| {
+                    line.to_lowercase().strip_prefix("content-length:")?.trim().parse().ok()
+                });
+                let mut body = String::new();
+                let _ = reader.by_ref().take(length.unwrap_or(0)).read_to_string(&mut body);
+                let _ = sender.send(body);
+            }
+            let found = routes.iter().find(|(route, ..)| *route == path);
+            let (kind, body) = found.map_or((HTML, ""), |(_, kind, body)| (*kind, *body));
+            let _ = write!(
+                reader.get_mut(),
+                "HTTP/1.1 200 OK\r\nContent-Type: {kind}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+        }
+    });
+    (url, heard)
+}
+
+#[test]
+fn servers_hear_of_windows_that_do_not_know_each_other() {
+    const OWN: &str = "text/html\r\nCross-Origin-Opener-Policy: unsafe-none; report-to=\"own\"\r\n\
+        Reporting-Endpoints: own=\"/reports\"";
+    const ALONE: &str = "text/html\r\nCross-Origin-Opener-Policy: same-origin; report-to=\"new\"\r\n\
+        Reporting-Endpoints: new=\"/reports\"";
+    const ASKS: &str = "text/html\r\nCross-Origin-Opener-Policy-Report-Only: same-origin; report-to=\"new\"\r\n\
+        Reporting-Endpoints: new=\"/reports\"";
+    let routes = [("/", OWN, "<p>"), ("/alone", ALONE, "<p>"), ("/asks", ASKS, "<p>")];
+    let (url, heard) = serve_and_hear(Box::leak(Box::new(routes)));
+    let mut page = Page::new(200.0, 100.0);
+    page.set_opens_windows(true);
+    page.navigate(url.clone());
+    page.wait();
+    let mut hear = |script: &str, count: usize| {
+        page.evaluate(script).unwrap();
+        let mut found = Vec::new();
+        page.run_until(std::time::Duration::from_secs(10), &mut |_| {
+            found.extend(heard.try_iter());
+            found.len() >= count
+        });
+        let part = |report: String| {
+            assert!(report.contains("\"type\":\"coop\""), "{report}");
+            let (_, body) = report.split_once("\"body\":").unwrap();
+            let start = report.split_once("\"url\":\"").unwrap().1;
+            let about = start.split('"').next().unwrap();
+            format!("{about} {}", body.trim_end_matches("}}]")).replace(url.as_str(), "/")
+        };
+        let mut found: Vec<String> = found.into_iter().map(part).collect();
+        found.sort();
+        found
+    };
+    let from = |policy: &str, next: &str| {
+        format!(
+            "/ {{\"disposition\":\"enforce\",\"effectivePolicy\":\"{policy}\",\
+             \"nextResponseURL\":\"{next}\",\"type\":\"navigation-from-response\""
+        )
+    };
+    let to = |about: &str, disposition: &str| {
+        format!(
+            "{about} {{\"disposition\":\"{disposition}\",\"effectivePolicy\":\"same-origin\",\
+             \"previousResponseURL\":\"/\",\"referrer\":\"/\",\"type\":\"navigation-to-response\""
+        )
+    };
+    assert_eq!(hear("open('/alone'); 1", 2), [from("unsafe-none", "/alone"), to("/alone", "enforce")]);
+    assert_eq!(hear("w = open('/asks'); 1", 1), [to("/asks", "reporting")]);
+    // That one is still known, and nobody ever knew the next.
+    assert_eq!(page.evaluate("open('/alone', '_blank', 'noopener'); w.closed").unwrap(), "false");
+    page.run_until(std::time::Duration::from_millis(300), &mut |_| false);
+    assert_eq!(heard.try_iter().count(), 0);
+}
+
 #[test]
 fn styles_of_modules_apply_from_where_they_are() {
     let source = "<p id=p>text<script type=module>

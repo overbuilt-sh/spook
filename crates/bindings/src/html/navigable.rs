@@ -10,7 +10,7 @@ use super::script::{AnyParser, ReadyState};
 use super::session::{self, Coming, Entries};
 use super::storage::SessionAreas;
 use super::tabs::{self, Errand, Tab};
-use super::{history, location, policy, reveal, script, trusted_types, user_activation};
+use super::{history, location, policy, reporting, reveal, script, trusted_types, user_activation};
 use crate::dom::{events, mutation};
 use crate::embedder::{
     CacheMode, Destination, Kind, Mode, Navigation, NewTab, Policies, ReferrerPolicy, Request, Response,
@@ -26,8 +26,8 @@ use spook_css::Display;
 use spook_dom::{Document, DocumentKind, Element, NodeData, NodeId};
 use spook_encoding::Encoding;
 use spook_js::{JsResult, ObjectId, Value, Vm};
-use spook_net::policies::isolation::{self, Opener};
-use spook_net::policies::{Cause, Inline, Sandbox};
+use spook_net::policies::isolation::{self, Opener, Openers};
+use spook_net::policies::{Cause, Entry, Inline, Sandbox, without_secrets};
 use spook_net::{Control, Files, Load, Navigated, files};
 use std::cell::{Cell, OnceCell, RefCell};
 use std::rc::{Rc, Weak};
@@ -446,7 +446,7 @@ fn show_blank(cx: &mut Cx, navigable: &Rc<Navigable>, creator: &Rc<Window>) {
     let blank = Url::parse("about:blank").expect("this is a valid address");
     let policies = cx.world.info(creator.document.get()).policies().inherit();
     if navigable.is_top() {
-        policies.set_opener(opener_policy(cx, creator).unwrap_or_default());
+        policies.set_openers(opener_policies(cx, creator).unwrap_or_default());
     }
     show(cx, navigable, Source::from(blank, Markup::default(), policies), Some(creator));
     navigable.is_initial.set(true);
@@ -457,11 +457,11 @@ fn show_blank(cx: &mut Cx, navigable: &Rc<Navigable>, creator: &Rc<Window>) {
     }
 }
 
-/// The opener policy of the page that a window is in, if both are of the same
+/// The opener policies of the page that a window is in, if both are of the same
 /// origin.
-fn opener_policy(cx: &Cx, window: &Rc<Window>) -> Option<Opener> {
+fn opener_policies(cx: &Cx, window: &Rc<Window>) -> Option<Openers> {
     let top = window.navigable.top().window()?;
-    (top.origin == window.origin).then(|| cx.world.info(top.document.get()).policies().opener())
+    (top.origin == window.origin).then(|| cx.world.info(top.document.get()).policies().openers())
 }
 
 /// Whether windows that this one opens may know of it:
@@ -478,35 +478,104 @@ fn may_be_opener(cx: &Cx) -> bool {
     !window.navigable.top().window().is_some_and(is_separate)
 }
 
+/// A document that is about to be shown in a window of its own.
+struct Arrival<'a> {
+    policies: &'a Policies,
+    url: &'a Url,
+    origin: url::Origin,
+    referrer: &'a str,
+    /// Whether what is shown now, or something of the same origin, asked for it.
+    is_own: bool,
+}
+
+/// Something that a window shows, or that led to the next.
+struct Stop<'a> {
+    policies: &'a Policies,
+    openers: Openers,
+    url: Url,
+    origin: url::Origin,
+}
+
 /// Whether the answer to a request, or one that led there, must not know the
 /// windows that the page before it knew. `None` stands for something in a
-/// sandbox that asks for that, which must not be shown:
-/// <https://html.spec.whatwg.org/multipage/browsers.html#coop-enforce>
+/// sandbox that asks for that, which must not be shown. Servers hear of it if
+/// they want to: <https://html.spec.whatwg.org/multipage/browsers.html#coop-enforce>
 fn is_separated(
-    cx: &Cx,
-    navigable: &Navigable,
-    policies: &Policies,
-    origin: url::Origin,
+    cx: &mut Cx,
+    navigable: &Rc<Navigable>,
+    new: Arrival<'_>,
     before: &[(Url, Vec<(String, String)>)],
 ) -> Option<bool> {
     let Some(old) = navigable.window() else { return Some(false) };
-    let mut now = (cx.world.info(old.document.get()).policies().opener(), old.origin.clone());
-    let mut is_separated = false;
-    let steps = before.iter().map(|(url, headers)| {
-        let policies = Policies::from_response(url, 0, headers);
-        (policies.opener(), url.origin(), policies.sandbox())
-    });
-    let last = (policies.opener(), origin, policies.sandbox());
-    for (opener, origin, sandbox) in steps.chain([last]) {
-        let sandbox = navigable.sandbox.get().and(sandbox);
+    let info = cx.world.info(old.document.get());
+    let policies = info.policies();
+    // An empty document is known by the address of who made it.
+    let (openers, url) = (policies.openers(), info.client());
+    let mut now = Stop { policies: &policies, openers, url, origin: old.origin.clone() };
+    let is_initial = navigable.is_initial.get();
+    let group = navigable.group.get();
+    let is_other = |n: &Rc<Navigable>| {
+        n.is_top() && n.group.get() == group && !n.is_closed.get() && !Rc::ptr_eq(n, navigable)
+    };
+    // Nothing is lost if there is nobody to know.
+    let has_others = cx.world.navigables.borrow().iter().any(is_other);
+    let hops: Vec<_> =
+        before.iter().map(|(url, headers)| (Policies::from_response(url, 0, headers), url)).collect();
+    let hops = hops.iter().map(|(policies, url)| (policies, *url, url.origin()));
+    let (mut is_separated, mut is_own) = (false, new.is_own);
+    for (policies, url, origin) in hops.chain([(new.policies, new.url, new.origin)]) {
+        let sandbox = navigable.sandbox.get().and(policies.sandbox());
         let origin = if sandbox.allows(Sandbox::SAME_ORIGIN) { origin } else { url::Origin::new_opaque() };
+        let next = Stop { policies, openers: policies.openers(), url: url.clone(), origin };
+        let opener = next.openers.enforced.0;
         if !sandbox.is_open() && opener != Opener::UnsafeNone {
             return None;
         }
-        is_separated |= isolation::separates((now.0, &now.1), (opener, &origin), navigable.is_initial.get());
-        now = (opener, origin);
+        let separates =
+            isolation::separates((now.openers.enforced.0, &now.origin), (opener, &next.origin), is_initial);
+        is_separated |= separates;
+        if has_others {
+            if separates {
+                report_separation(cx, &now, &next, true, new.referrer, is_own);
+            }
+            let old = (&now.openers, &now.origin);
+            if isolation::would_separate(old, (&next.openers, &next.origin), is_initial) {
+                report_separation(cx, &now, &next, false, new.referrer, is_own);
+            }
+        }
+        // Whatever led on did so itself.
+        (now, is_own) = (next, true);
     }
     Some(is_separated)
+}
+
+/// Lets the servers of two documents after each other know that windows do not
+/// know each other anymore, or would not if what is for reports only counted:
+/// <https://html.spec.whatwg.org/multipage/browsers.html#coop-violation-navigation-to>
+fn report_separation(cx: &mut Cx, old: &Stop, new: &Stop, is_enforced: bool, referrer: &str, is_own: bool) {
+    let is_same = old.origin == new.origin;
+    let address =
+        |url: &Url, may_know: bool| Entry::Text(if may_know { without_secrets(url) } else { String::new() });
+    let to = vec![
+        ("previousResponseURL", address(&old.url, is_same)),
+        ("referrer", Entry::Text(referrer.to_owned())),
+        ("type", Entry::Text("navigation-to-response".to_owned())),
+    ];
+    let from = vec![
+        ("nextResponseURL", address(&new.url, is_same || is_own)),
+        ("type", Entry::Text("navigation-from-response".to_owned())),
+    ];
+    for (stop, more) in [(new, to), (old, from)] {
+        let (policy, endpoint) = if is_enforced { &stop.openers.enforced } else { &stop.openers.reported };
+        let disposition = if is_enforced { "enforce" } else { "reporting" };
+        let start = [("disposition", disposition), ("effectivePolicy", policy.name())];
+        let start = start.map(|(name, text)| (name, Entry::Text(text.to_owned())));
+        let entries: reporting::Entries =
+            start.into_iter().chain(more).map(|(name, entry)| (name.into(), entry)).collect();
+        let url = &stop.url;
+        let subject = reporting::Subject { policies: stop.policies, url, client: url, referrer: Some(url) };
+        reporting::send(cx, subject, "coop", endpoint.as_deref(), &entries);
+    }
 }
 
 /// Makes a window that nobody knows, in place of one that looks closed then:
@@ -1256,8 +1325,10 @@ pub fn send(cx: &mut Cx, navigable: &Rc<Navigable>, mut request: Request, trip: 
                     return fail(cx, &navigable);
                 }
                 if navigable.is_top() {
-                    policies.set_opener(opener_policy(cx, &source).unwrap_or_default());
-                    if is_separated(cx, &navigable, &policies, source.origin.clone(), &[]) == Some(true) {
+                    policies.set_openers(opener_policies(cx, &source).unwrap_or_default());
+                    let origin = source.origin.clone();
+                    let new = Arrival { policies: &policies, url: &url, origin, referrer: "", is_own };
+                    if is_separated(cx, &navigable, new, &[]) == Some(true) {
                         navigable = separate(cx, &navigable);
                     }
                 }
@@ -1343,7 +1414,9 @@ pub fn send(cx: &mut Cx, navigable: &Rc<Navigable>, mut request: Request, trip: 
                 return fail(cx, &navigable);
             }
             if navigable.is_top() {
-                match is_separated(cx, &navigable, &policies, response.url.origin(), &response.before) {
+                let (url, origin) = (&response.url, response.url.origin());
+                let new = Arrival { policies: &policies, url, origin, referrer: &referrer, is_own };
+                match is_separated(cx, &navigable, new, &response.before) {
                     Some(true) => navigable = separate(cx, &navigable),
                     Some(false) => {}
                     None => {

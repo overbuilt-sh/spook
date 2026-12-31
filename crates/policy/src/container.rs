@@ -4,7 +4,7 @@ use crate::base64;
 use crate::csp::{Cause, Policy};
 use crate::fields::Item;
 use crate::integrity::{Algorithm, IntegrityPolicy};
-use crate::isolation::{self, Embedder, Opener, Resource};
+use crate::isolation::{self, Embedder, Opener, Openers, Resource};
 use crate::permissions::{Container, Feature, Permissions};
 use crate::{
     Destination, Entry, Inline, Load, ReferrerPolicy, Report, Sandbox, Space, Violation, is_trustworthy,
@@ -34,7 +34,7 @@ pub(crate) struct State {
     embedder: Asked,
     /// What it would like to be told about.
     embedder_reported: Asked,
-    opener: Opener,
+    openers: Openers,
     /// Whether it asks not to share anything with others of its site.
     #[serde(skip)]
     is_apart: bool,
@@ -113,7 +113,9 @@ impl State {
         let embedder = |name| isolation::embedder(one(headers, name).filter(|_| trusted).as_deref());
         let asked = embedder("cross-origin-embedder-policy");
         let permissions = |name| Permissions::from_header(one(headers, name).as_deref(), url.origin());
-        let opener = one(headers, "cross-origin-opener-policy").filter(|_| trusted);
+        let embedder_reported = embedder("cross-origin-embedder-policy-report-only");
+        let opener = |name| one(headers, name).filter(|_| trusted);
+        let openers = ["cross-origin-opener-policy", "cross-origin-opener-policy-report-only"].map(opener);
         let apart = one(headers, "origin-agent-cluster").and_then(|value| crate::fields::item(&value));
         let endpoints =
             one(headers, "reporting-endpoints").and_then(|value| crate::fields::dictionary(&value));
@@ -123,10 +125,13 @@ impl State {
             referrer: one(headers, "referrer-policy")
                 .and_then(|value| ReferrerPolicy::from_header(&value))
                 .unwrap_or_default(),
-            opener: isolation::opener(opener.as_deref(), asked.0),
+            openers: Openers::from_headers(
+                openers.each_ref().map(Option::as_deref),
+                [asked.0, embedder_reported.0],
+            ),
             embedder: asked,
             is_apart: apart.is_some_and(|field| matches!(field.item, Item::Boolean(true))),
-            embedder_reported: embedder("cross-origin-embedder-policy-report-only"),
+            embedder_reported,
             permissions: permissions("permissions-policy"),
             permissions_reported: permissions("permissions-policy-report-only"),
             is_encrypted: url.scheme() == "https",
@@ -250,7 +255,12 @@ impl Policies {
     }
 
     pub fn opener(&self) -> Opener {
-        self.state().opener
+        self.state().openers.enforced.0
+    }
+
+    /// The same with what it asks to hear about.
+    pub fn openers(&self) -> Openers {
+        self.state().openers.clone()
     }
 
     /// From where in the network it comes, which is how far it can reach.
@@ -262,9 +272,9 @@ impl Policies {
         self.state().space = space;
     }
 
-    /// Lets the empty document of a new window have that of who opened it.
-    pub fn set_opener(&self, opener: Opener) {
-        self.state().opener = opener;
+    /// Lets the empty document of a new window have those of who opened it.
+    pub fn set_openers(&self, openers: Openers) {
+        self.state().openers = openers;
     }
 
     pub fn is_encrypted(&self) -> bool {
