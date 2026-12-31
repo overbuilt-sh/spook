@@ -206,7 +206,7 @@ pub fn within(items: &[DisplayItem], hasher: &mut impl Hasher) {
 }
 
 fn corners(radii: &Radii) -> impl Iterator<Item = &f32> {
-    radii.lengths.as_flattened().iter().chain(&radii.shapes)
+    radii.lengths.as_flattened().iter().chain(&radii.shapes).chain(radii.insets.as_flattened())
 }
 
 /// Things that are only told apart by where they are in memory cannot be mixed

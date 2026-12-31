@@ -1793,7 +1793,7 @@ impl ComputedStyle {
         for (radius, _) in lengths.iter_mut().zip(corners).filter(|(_, is_there)| !is_there) {
             *radius = [0.0; 2];
         }
-        Radii { lengths, shapes: self.corner_shape }.fitted([width, height])
+        Radii::new(lengths, self.corner_shape).fitted([width, height])
     }
 
     pub(super) fn shape_mut(&mut self) -> &mut FlowShape {

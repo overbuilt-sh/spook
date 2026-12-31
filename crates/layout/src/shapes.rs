@@ -223,6 +223,13 @@ impl Outline {
 /// The points of a rectangle with shaped corners, clockwise from the top left.
 fn corners([x, y, width, height]: [f32; 4], radii: Radii) -> Vec<[f32; 2]> {
     let radii = radii.fitted([width, height]);
+    if !radii.is_plain([width, height]) {
+        return radii
+            .outline([width, height])
+            .into_iter()
+            .map(|[across, down]| [x + across, y + down])
+            .collect();
+    }
     let places = [[x, y], [x + width, y], [x + width, y + height], [x, y + height]];
     let inwards = [[1.0, 1.0], [-1.0, 1.0], [-1.0, -1.0], [1.0, -1.0]];
     let mut points = Vec::new();

@@ -283,10 +283,13 @@ impl<'a> Canvas<'a> {
                 let mut builder = PathBuilder::new();
                 rounded(&mut builder, bounds, radii);
                 shape = builder.finish();
-                let most = |list: [f32; 2]| list[0].max(list[1]);
-                let [a, b, c, d] = radii.lengths;
-                clear[1] += most([a[1], b[1]]);
-                clear[3] -= most([c[1], d[1]]);
+                // The corners can leave nothing.
+                if shape.is_none() {
+                    bounds = [0.0; 4];
+                }
+                let [a, b, c, d] = [0, 1, 2, 3].map(|at| radii.depth(at));
+                clear[1] += a.max(b);
+                clear[3] -= c.max(d);
             }
         } else {
             bounds = self.device_bounds(self.transform, rect);

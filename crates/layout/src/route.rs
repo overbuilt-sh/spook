@@ -80,7 +80,7 @@ pub fn place(route: &Route<LengthPercentage>, own: &Origins, around: &Around, si
         Way::Outline(shape) => {
             let path = match (&shape.shape, &shape.url) {
                 (_, Some(_)) => around.outline.as_deref().unwrap_or_default().to_vec(),
-                (None, None) => rounded(area, radii.lengths),
+                (None, None) => contour(area, radii),
                 // On its own, this starts at the corner of what it moves.
                 (Some(shape @ BasicShape::Path { .. }), _) if route.area.is_none() => {
                     of_shape(shape, [0.0; 2]).map(|(path, _)| path).unwrap_or_default()
@@ -171,6 +171,22 @@ fn outline(
             OutlineCommand::Close => {}
         }
     }
+    path
+}
+
+/// The outline of a box, clockwise from the end of its top left corner:
+/// <https://drafts.fxtf.org/motion/#valdef-offset-path-coord-box>
+fn contour(area: [f32; 4], radii: Radii) -> Vec<OutlineCommand> {
+    let [x, y, width, height] = area;
+    let radii = radii.fitted([width, height]);
+    if radii.shapes == [1.0; 4] && radii.is_plain([width, height]) {
+        return rounded(area, radii.lengths);
+    }
+    let points: Vec<_> = radii.outline([width, height]).into_iter().map(|[a, b]| [x + a, y + b]).collect();
+    let Some(last) = points.last() else { return Vec::new() };
+    let mut path = vec![OutlineCommand::Move(*last)];
+    path.extend(points.iter().map(|point| OutlineCommand::Line(*point)));
+    path.push(OutlineCommand::Close);
     path
 }
 
