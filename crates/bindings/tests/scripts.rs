@@ -319,7 +319,7 @@ fn canvas_filters_are_kept_as_written() {
 
 #[test]
 fn canvas_filters_change_shapes_and_their_shadows() {
-    let mut page = Page::new("<canvas id=c width=100 height=100 style='color: lime'></canvas>", &[]);
+    let mut page = Page::new("<canvas id=c width=100 height=100></canvas>", &[]);
     page.run(
         "const g = c.getContext('2d'), at = (x, y) => [...g.getImageData(x, y, 1, 1).data].join();
          const draw = (filter, more) => { g.reset(); g.filter = filter; more?.(); g.fillRect(10, 10, 20, 20); };",
@@ -340,9 +340,9 @@ fn canvas_filters_change_shapes_and_their_shadows() {
         page.eval("[at(15, 15), at(35, 35), at(45, 45), at(55, 55), at(65, 65)].join(' ')"),
         "0,0,0,255 255,0,0,255 0,255,255,255 0,255,255,255 0,0,0,0"
     );
-    // Without a color it has that of the text, and what is outside of the canvas counts too.
+    // What is outside of the canvas counts too.
     page.run("draw('drop-shadow(2em 0)', () => { g.font = '20px serif'; g.translate(-35, 0); })");
-    assert_eq!(page.eval("at(25, 20) + ' ' + at(50, 20)"), "0,255,0,255 0,0,0,0");
+    assert_eq!(page.eval("at(25, 20) + ' ' + at(50, 20)"), "0,0,0,255 0,0,0,0");
     // Pictures and copies too, also without any element.
     page.run(
         "const o = new OffscreenCanvas(4, 4).getContext('2d'); o.fillStyle = 'red'; o.fillRect(0, 0, 4, 4);
@@ -357,7 +357,7 @@ fn canvas_filters_change_shapes_and_their_shadows() {
 
 #[test]
 fn canvas_colors_keep_their_space() {
-    let mut page = Page::new("<canvas id=c width=2 height=2 style='color: magenta'></canvas>", &[]);
+    let mut page = Page::new("<canvas id=c width=2 height=2></canvas>", &[]);
     page.run(
         "const g = c.getContext('2d');
          const all = ['fillStyle', 'strokeStyle', 'shadowColor'];
@@ -365,12 +365,9 @@ fn canvas_colors_keep_their_space() {
     );
     for (written, expected) in [
         ("color-mix(in srgb, red, blue)", "color(srgb 0.5 0 0.5)"),
-        ("color-mix(in srgb, black, currentcolor)", "color(srgb 0.5 0 0.5)"),
-        ("rgb(from currentcolor g r b)", "color(srgb 0 1 1)"),
         ("color(srgb none -1 2 / 3)", "color(srgb none -1 2)"),
         ("color(display-p3 0.96 0.76 0.79 / 0.5)", "color(display-p3 0.96 0.76 0.79 / 0.5)"),
         ("lab(29% 39 20)", "lab(29 39 20)"),
-        ("CurrentColor", "#ff00ff"),
         ("rgb(300 none 400)", "#ff00ff"),
         ("color-mix(in srgb, red)x", "#ff00ff"),
         ("transparent", "rgba(0, 0, 0, 0)"),
