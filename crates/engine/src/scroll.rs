@@ -371,6 +371,9 @@ struct Around {
     table: Option<(Rect, u32)>,
     linear: [f32; 4],
     rtl: bool,
+    /// Whether this is on a line that is not there, see
+    /// [`Fragment::is_empty_line`].
+    hollow: bool,
 }
 
 impl Tree {
@@ -386,7 +389,8 @@ impl Tree {
         let mut tree = Self { window: [width, height], anchors, ..Self::default() };
         let Some(root) = &layout.root else { return tree };
         let content = Rect { x: 0.0, y: 0.0, width, height: layout.height };
-        let around = Around { content, fills: None, table: None, linear: [1.0, 0.0, 0.0, 1.0], rtl: false };
+        let linear = [1.0, 0.0, 0.0, 1.0];
+        let around = Around { content, fills: None, table: None, linear, rtl: false, hollow: false };
         let reach = tree.walk(document, root, [0.0; 2], Links::default(), around);
         let mut hiding = std::mem::take(&mut tree.hiding);
         hiding.follow(root, &tree);
@@ -510,6 +514,10 @@ impl Tree {
             }
         }
 
+        // Nobody scrolls to such a line or the empty elements on it, only to
+        // positioned boxes in those.
+        around.hollow = fragment.is_empty_line() || (around.hollow && fragment.is_empty_inline());
+
         let inside = links.inside(self, fragment, own);
         let (mut content, mut legend) = (NOTHING, NOTHING);
         let mut reach = Reach { flow: NOTHING, absolute: NOTHING, fixed: NOTHING, snaps: Default::default() };
@@ -527,7 +535,8 @@ impl Tree {
             if ends.is_some_and(is_beyond) { NOTHING } else { shown }
         };
         let summary = fragment.children.summary();
-        let is_simple = summary.is_simple && !summary.has_hollow && fragment.legend().is_none();
+        let is_simple =
+            summary.is_simple && !summary.has_hollow && !around.hollow && fragment.legend().is_none();
         if is_simple {
             let [left, top, right, bottom] = summary.reach;
             content = [rect.x + left, rect.y + top, rect.x + right, rect.y + bottom];
@@ -557,12 +566,8 @@ impl Tree {
         }
 
         // Pieces of inline boxes only stand for the blocks in them.
-        let is_empty = fragment.is_empty_line();
-        let is_nothing = is_empty || fragment.is_piece() || fragment.is_empty_place();
+        let is_nothing = around.hollow || fragment.is_piece() || fragment.is_empty_place();
         let mut shown = if is_nothing { NOTHING } else { bounds(rect) };
-        if is_empty {
-            content = NOTHING;
-        }
         if let Some(index) = scroller {
             let range = range(fragment, port, rect, content);
             if style.generated.is_marker_group

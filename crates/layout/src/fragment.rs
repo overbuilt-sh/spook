@@ -477,18 +477,21 @@ impl Fragment {
 
     /// Whether this is only there for the boxes of empty elements next to a block.
     /// It has no line, so nobody sees it or scrolls there.
+    /// Positioned boxes can still be in those elements.
     pub fn is_empty_line(&self) -> bool {
-        let is_nothing = |child: &Self| {
-            child.is_box()
-                && child.style.display == Display::Inline
-                && child.rect.width <= 0.0
-                && child.rect.height <= 0.0
-        };
         self.node.is_none()
             && self.is_box()
             && self.style.display == Display::Block
             && self.rect.height <= 0.0
-            && self.children.iter().all(is_nothing)
+            && self.children.iter().all(Self::is_empty_inline)
+    }
+
+    /// Whether this is an inline box without any size, as on such a line.
+    pub fn is_empty_inline(&self) -> bool {
+        self.is_box()
+            && self.style.display == Display::Inline
+            && self.rect.width <= 0.0
+            && self.rect.height <= 0.0
     }
 
     /// The same box without anything in it.
