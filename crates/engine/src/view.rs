@@ -4831,7 +4831,7 @@ impl Embedder for View {
         canvas: NodeId,
         filters: &Arc<[Filter<f32>]>,
         color: Color,
-        [width, height]: [f32; 2],
+        ([width, height], is_clean): ([f32; 2], bool),
     ) -> Option<Vec<DisplayItem>> {
         self.update_styles();
         let document = self.document.borrow();
@@ -4840,7 +4840,7 @@ impl Embedder for View {
         let mut groups = Vec::new();
         let area = [0.0, 0.0, width, height];
         let count = self.with_scene(&document, |scene, _| {
-            spook_svg::push_filters(scene, from, filters, color, area, &mut groups)
+            spook_svg::push_filters(scene, from, filters, color, (area, !is_clean), &mut groups)
         });
         (count > 0).then_some(groups)
     }

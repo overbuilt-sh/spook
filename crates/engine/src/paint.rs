@@ -892,7 +892,7 @@ impl<'a> Painter<'a, '_> {
             let rect = sides(border_box);
             let mut groups = Vec::new();
             if !usable(filters) {
-                spook_svg::push_filters(self.scene, origin, filters, style.color, rect, &mut groups);
+                spook_svg::push_filters(self.scene, origin, filters, style.color, (rect, false), &mut groups);
             }
             let filters = colored(filters, style.color);
             if usable(&filters) || !groups.is_empty() {
@@ -910,7 +910,14 @@ impl<'a> Painter<'a, '_> {
                 return 1;
             }
             let rect = sides(placed.fragment.rect.translate(placed.x, placed.y));
-            spook_svg::push_filters(self.scene, origin, filters, style.color, rect, &mut self.list.items)
+            spook_svg::push_filters(
+                self.scene,
+                origin,
+                filters,
+                style.color,
+                (rect, false),
+                &mut self.list.items,
+            )
         });
         if backdrop.is_some() {
             left_out.push(self.list.items.len() - start);

@@ -1330,13 +1330,13 @@ pub trait Embedder {
     }
 
     /// The groups that change what is drawn on a canvas of this size, for filters of which some are elements.
-    /// `None` if one of them is not there.
+    /// `None` if one of them is not there. After the size comes whether scripts may know what is drawn.
     fn canvas_filter(
         &self,
         _canvas: NodeId,
         _filters: &Arc<[Filter<f32>]>,
         _color: Color,
-        _size: [f32; 2],
+        _canvas_is: ([f32; 2], bool),
     ) -> Option<Vec<spook_graphics::DisplayItem>> {
         None
     }

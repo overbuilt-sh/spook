@@ -368,7 +368,7 @@ impl<'a, 's> Painter<'a, 's> {
             if is_empty && (shapes::is_shape(name) || name == "image") {
                 return None;
             }
-            self.filters(node, filters, style.color, area, *view);
+            self.filters(node, filters, style.color, (area, false), *view);
         }
         let pushed = pushes(self);
         if let Some(filters) = style.backdrop_filters.as_ref().filter(|_| style.visible) {

@@ -230,7 +230,7 @@ impl Context {
         }
         let node = cx.node_of(self.canvas)?;
         let size = self.backing.size().map(|side| side as f32);
-        cx.view_of(node).canvas_filter(node, &filters, color, size)
+        cx.view_of(node).canvas_filter(node, &filters, color, (size, self.backing.is_clean()))
     }
 
     /// Draws a shape apart and filters it. Says where the corner of the picture is.
