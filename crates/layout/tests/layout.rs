@@ -3344,6 +3344,30 @@ fn only_text_gives_lines_their_height_in_old_documents() {
 }
 
 #[test]
+fn tables_of_pictures_have_no_gaps_in_old_documents() {
+    let css = "table{display:table;border-spacing:0}tr{display:table-row}td{display:table-cell;padding:0}";
+    let table = |rows: &str| {
+        let html = format!("<body><table id=t>{rows}</table>");
+        let (doc, tree) = lay_out(spook_html::parse(&html), css);
+        let is = |n: NodeId| doc.element(n).is_some_and(|e| e.attr("id") == Some("t"));
+        let mut out = Vec::new();
+        collect(tree.root.as_ref().unwrap(), 0.0, 0.0, &|f| f.node.is_some_and(is), &mut out);
+        out[0][3]
+    };
+    // As they were written: with links, breaks and white space around them.
+    let row = "<tr>\n<td>\n<img>\n</td>\n<td><a href=x> <img> </a> </td>\n<td><img><br></td></tr>";
+    assert_eq!(table(row), 20.0);
+    assert_eq!(table(&row.repeat(3)), 60.0);
+    assert_eq!(table("<tr><td><img><br><img></td><td><img></td></tr>"), 40.0);
+    // Those that only keep others apart can be lower than any letter.
+    assert_eq!(table("<tr><td><img style=height:1px></td></tr>"), 1.0);
+    assert_eq!(table("<tr><td><img style='height:1px;vertical-align:middle'></td></tr>"), 1.0);
+    // A space that shows is text.
+    assert_eq!(table("<tr><td>&nbsp;</td></tr>"), 20.0);
+    assert_eq!(table("<tr><td><img style=height:1px></td><td>&nbsp;</td></tr>"), 20.0);
+}
+
+#[test]
 fn turned_boxes_fit_their_lines() {
     // The lines are as long as they need to be, or as the window is high.
     let css = "#t{writing-mode:vertical-rl;margin:1px 2px 3px 4px;border:1px solid}";
