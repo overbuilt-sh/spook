@@ -3508,10 +3508,17 @@ impl View {
         let mut out = String::new();
         let mut rest = value;
         while let Some((before, after)) = rest.split_once("url(\"") {
-            let Some((address, after)) = after.split_once("\")") else { break };
+            // It can go on with how to ask for it.
+            let mut is_escaped = false;
+            let end = after.find(|c: char| {
+                let is_end = c == '"' && !is_escaped;
+                is_escaped = c == '\\' && !is_escaped;
+                is_end
+            });
+            let Some((address, after)) = end.map(|end| after.split_at(end)) else { break };
             let whole = if address.starts_with('#') { None } else { loader::resolve(base.as_ref(), address) };
             let whole = whole.map_or_else(|| address.to_owned(), |url| url.to_string());
-            out += &format!("{before}url(\"{whole}\")");
+            out += &format!("{before}url(\"{whole}");
             rest = after;
         }
         out + rest

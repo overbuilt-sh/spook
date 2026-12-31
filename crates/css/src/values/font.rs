@@ -12,7 +12,7 @@ pub use alternates::{
 
 use super::calc;
 use super::property::{keyword, non_negative_number, number};
-use super::{Color, FontStyle};
+use super::{Color, FontStyle, link};
 use crate::syntax::{Cursor, Token};
 use std::rc::Rc;
 
@@ -701,6 +701,7 @@ fn source(mut cursor: Cursor) -> Option<FontSource> {
             body.trim();
             if name.eq_ignore_ascii_case("url") {
                 let Some(Token::String(address)) = body.next() else { return None };
+                link::of_url(body)?;
                 FontSource::Url(address.clone())
             } else if name.eq_ignore_ascii_case("local") {
                 let mut words = Vec::new();

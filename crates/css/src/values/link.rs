@@ -4,7 +4,7 @@
 use super::color::parse_any;
 use super::scheme;
 use crate::cascade::ComputedStyle;
-use crate::cssom::{color_text, write_tokens};
+use crate::cssom::{close, color_text, write_tokens};
 use crate::syntax::{Cursor, Token, tokenize};
 use std::fmt::Write;
 use std::rc::Rc;
@@ -172,6 +172,7 @@ impl Modifiers {
 /// Reads what comes after the address in a `url()`.
 pub(crate) fn of_url(mut cursor: Cursor) -> Option<(Vec<LinkParameter>, Modifiers)> {
     let (mut parameters, mut modifiers) = (Vec::new(), Modifiers::default());
+    let mut seen: Vec<String> = Vec::new();
     cursor.trim();
     while let Some(token) = cursor.next() {
         let Token::Function(name) = token else { return None };
@@ -179,11 +180,74 @@ pub(crate) fn of_url(mut cursor: Cursor) -> Option<(Vec<LinkParameter>, Modifier
         if name.eq_ignore_ascii_case("param") {
             parameters.push(LinkParameter::parse(body)?);
         } else {
-            modifiers.read(name, body)?;
+            let name = name.to_ascii_lowercase();
+            modifiers.read(&name, body)?;
+            if seen.contains(&name) {
+                return None;
+            }
+            seen.push(name);
         }
         cursor.skip_whitespace();
     }
     Some((parameters, modifiers))
+}
+
+/// Whether each address in a value is asked for in a way that is known.
+pub(crate) fn is_known(mut value: Cursor) -> bool {
+    while let Some(token) = value.next() {
+        if matches!(token, Token::Function(name) if name.eq_ignore_ascii_case("url")) {
+            let mut body = value.block(&Token::CloseParen);
+            body.skip_whitespace();
+            body.next();
+            if of_url(body).is_none() {
+                return false;
+            }
+        }
+    }
+    true
+}
+
+/// What comes after the address in a `url()` in the order it is written in.
+pub(crate) fn ordered(mut cursor: Cursor) -> Vec<Token> {
+    let mut found: Vec<(usize, Vec<Token>)> = Vec::new();
+    cursor.trim();
+    while !cursor.is_empty() {
+        let all = cursor.tokens();
+        let place = match cursor.next() {
+            Some(Token::Function(name)) => {
+                cursor.block(&Token::CloseParen);
+                let known = ["cross-origin", "integrity", "referrer-policy"];
+                known.iter().position(|known| name.eq_ignore_ascii_case(known)).unwrap_or(known.len())
+            }
+            _ => usize::MAX,
+        };
+        let mut own = all[..all.len() - cursor.tokens().len()].to_vec();
+        close(&mut own);
+        found.push((place, own));
+        cursor.skip_whitespace();
+    }
+    found.sort_by_key(|(place, _)| *place);
+    found.into_iter().map(|(_, own)| own).collect::<Vec<_>>().join(&Token::Whitespace)
+}
+
+/// Does so for each `url()` in a value.
+pub(crate) fn order_modifiers(tokens: &mut Vec<Token>) {
+    let is_url = |token: &Token| matches!(token, Token::Function(name) if name.eq_ignore_ascii_case("url"));
+    let mut from = 0;
+    while let Some(start) = tokens[from..].iter().position(is_url) {
+        from += start + 1;
+        let mut body = Cursor::new(&tokens[from..]).block(&Token::CloseParen);
+        let end = from + body.tokens().len();
+        body.skip_whitespace();
+        body.next();
+        let start = end - body.tokens().len();
+        body.trim();
+        if !body.is_empty() {
+            let mut own = vec![Token::Whitespace];
+            own.extend(ordered(body));
+            tokens.splice(start..end, own);
+        }
+    }
 }
 
 /// How an address in a style has to be asked for.
@@ -344,9 +408,21 @@ mod tests {
             let words = [cross_origin, Some(integrity), referrer_policy];
             Some(words.map(|word| word.as_deref().unwrap_or("-").to_owned()).join(" "))
         };
+        let written = |css: &str| {
+            let mut tokens = tokenize(css);
+            order_modifiers(&mut tokens);
+            write_tokens(&tokens)
+        };
+        let mixed = "url('a' referrer-policy(origin)  param(--b: 1) integrity('c') cross-origin(anonymous)) b url('d')";
+        let right = "url(\"a\" cross-origin(anonymous) integrity(\"c\") referrer-policy(origin) param(--b: 1)) b url(\"d\")";
+        assert_eq!(written(mixed), right);
         let all = "url('a.png' Cross-Origin(anonymous) integrity('sha256-a') param(--b: 1) referrer-policy(ORIGIN))";
         assert_eq!(read(all).as_deref(), Some("anonymous sha256-a origin"));
         assert_eq!(read("url('a.png')").as_deref(), Some("-  -"));
+        for name in ["cross-origin(anonymous)", "integrity('')", "referrer-policy(origin)"] {
+            assert!(read(&format!("url('a.png' {name})")).is_some());
+            assert_eq!(read(&format!("url('a.png' {name} param(--a: 1) {name})")), None, "{name}");
+        }
         for css in
             ["cross-origin()", "cross-origin(all)", "integrity(a)", "referrer-policy(some)", "other(a)", "a"]
         {

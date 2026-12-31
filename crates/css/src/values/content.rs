@@ -141,7 +141,7 @@ pub fn url(cursor: &mut Cursor) -> Option<Rc<str>> {
                 address.as_str().into()
             } else {
                 link::of_url(body)?;
-                format!("{address}{}{}", link::OF_URL, write_tokens(body.tokens())).into()
+                format!("{address}{}{}", link::OF_URL, write_tokens(&link::ordered(body))).into()
             }
         }
         _ => return None,

@@ -20,7 +20,7 @@ use crate::values::font::{self, FontFeatureValues, NamedValues, font_feature_val
 use crate::values::page::{MarginBox, PageSelector, page_orientation, page_selectors, page_size};
 use crate::values::registered::{PropertyRule, Syntax, short_property};
 use crate::values::timeline::{keyframe_point, keyframe_point_text};
-use crate::values::{FontFamily, position_try};
+use crate::values::{FontFamily, link, position_try};
 use spook_dom::Namespace;
 use std::fmt::Write;
 use std::rc::Rc;
@@ -901,6 +901,9 @@ fn read_descriptors(kind: RuleKind, mut cursor: Cursor) -> Vec<DeclarationText> 
             _ if name.starts_with("font-family") => {
                 checked(&name, item).unwrap_or_else(|| write_tokens(item.tokens()))
             }
+            RuleKind::FontFace if name == "src" && !item.split_commas().into_iter().any(link::is_known) => {
+                String::new()
+            }
             _ => write_tokens(item.tokens()),
         };
         if !value.is_empty() {
@@ -1374,6 +1377,8 @@ mod tests {
             ("a:not( .b , .c ):nth-child( 2n + 1 ) {}", "a:not(.b, .c):nth-child(2n + 1) { }"),
             ("@media (MIN-width:1px){a{top:0}}", "@media (min-width: 1px) {\n  a { top: 0px; }\n}"),
             ("@layer a,b;", "@layer a, b;"),
+            ("@font-face{src:url('a' integrity('b'))}", "@font-face { src: url(\"a\" integrity(\"b\")); }"),
+            ("@font-face{src:url('a' b(c));size-adjust:1%}", "@font-face { size-adjust: 1%; }"),
             ("@layer a.b{}", "@layer a.b {\n}"),
             ("@import 'x' layer( a.b );", "@import url(\"x\") layer(a.b);"),
             ("@import 'x' layer(a b) screen, print;", "@import url(\"x\") not all, print;"),

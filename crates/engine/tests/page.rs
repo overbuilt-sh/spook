@@ -925,6 +925,16 @@ fn layers_that_are_named_before_imports_keep_their_order() {
     }
 }
 
+#[test]
+fn computed_addresses_keep_how_to_ask_for_them() {
+    let mut page = Page::new(200.0, 100.0);
+    let html = "<p style='background-image: url(\"a.png\" referrer-policy(origin) integrity(\"b\")), url(\"#c\"), url(d)'>";
+    page.load_html(html, Some(Url::parse("https://e.org/f/").unwrap()));
+    let image = page.evaluate("getComputedStyle(document.querySelector('p')).backgroundImage").unwrap();
+    let right = "url(\"https://e.org/f/a.png\" integrity(\"b\") referrer-policy(origin)), url(\"#c\"), url(\"https://e.org/f/d\")";
+    assert_eq!(image, right);
+}
+
 /// Draws a 100px box with a style at 20, 20.
 fn styled(css: &str) -> Page {
     let mut page = Page::new(200.0, 100.0);
