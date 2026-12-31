@@ -113,13 +113,16 @@ impl Reached {
     }
 }
 
+/// Elements by their ids.
+type Ids = HashMap<Box<str>, Option<NodeId>>;
+
 pub struct Scene<'a> {
     pub document: &'a Document,
     pub styles: &'a StyleMap,
     pub fonts: &'a Fonts,
     host: &'a dyn Host,
     /// By the root of the tree.
-    ids: RefCell<HashMap<NodeId, HashMap<Box<str>, Option<NodeId>>>>,
+    ids: RefCell<HashMap<NodeId, Ids>>,
     /// See [`Self::sources`].
     reached: RefCell<Reached>,
     /// All elements that something referred to by their id.
