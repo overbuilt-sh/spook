@@ -491,6 +491,8 @@ fn checked(name: &str, mut value: Cursor) -> Option<String> {
         return layers::positions(&tokens, axis);
     }
     let is_list = ["margin", "padding", "inset", "gap", "border-radius", "border-width"].contains(&name)
+        || name.starts_with("scroll-margin")
+        || name.starts_with("scroll-padding")
         || corners::side_radii(name).is_some();
     if takes_length(name)
         && (tokens.len() == 1 || is_list)
@@ -578,7 +580,13 @@ fn checked(name: &str, mut value: Cursor) -> Option<String> {
                 return Some(clamp.text(name != own));
             }
         }
-        "overflow" if !has_references => {
+        "translate" | "rotate" | "scale" | "transform-origin" if !WIDE_KEYWORDS.contains(&text.as_str()) => {
+            return Some(transforms::specified(own, &text));
+        }
+        "scroll-snap-type" => {
+            return Some(text.strip_suffix(" proximity").map_or_else(|| text.clone(), str::to_owned));
+        }
+        "overflow" | "scroll-snap-align" if !has_references => {
             if let [first, second] = parts::words(&text)[..]
                 && first == second
             {

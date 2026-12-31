@@ -321,6 +321,17 @@ fn math_is_written_back_in_few_terms() {
 }
 
 #[test]
+fn transforms_and_scroll_padding_are_computed() {
+    let style = style_of(
+        "p { font-size: 40px; rotate: 0 -2 0 400grad; scale: calc(200%) calc(300% * sign(1em - 1px)); scroll-padding-top: calc(10px - 0.5em) }",
+        "<p id=t>",
+    );
+    assert_eq!(style.value_text("rotate").as_deref(), Some("y -360deg"));
+    assert_eq!(style.value_text("scale").as_deref(), Some("2 3"));
+    assert_eq!(style.value_text("scroll-padding-top").as_deref(), Some("0px"));
+}
+
+#[test]
 fn radii_of_a_side_go_to_its_corners() {
     let css = "p { border-bottom-radius: 1px 2px / 3px }
                i { direction: rtl; border-block-start-radius: 1px 2px / 3px }";

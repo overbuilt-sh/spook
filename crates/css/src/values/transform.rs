@@ -9,7 +9,8 @@ mod space;
 pub use decomposed::is_flat;
 pub use space::{depth, flattened, is_from_behind, moved, multiply, viewed};
 
-use super::image::{angle, fraction, position};
+use super::calc::share;
+use super::image::{angle, position};
 use super::mix::How;
 use super::property::{Longhand, keyword, length, number};
 use super::route::{Facing, Route};
@@ -467,7 +468,11 @@ fn scaling([x, y, z]: [f32; 3]) -> Matrix {
 }
 
 fn is_length(length: &Length) -> bool {
-    !matches!(length, Length::Percent(_))
+    match length {
+        Length::Percent(_) => false,
+        Length::Calc(calc) => !calc.has_percentage(),
+        _ => true,
+    }
 }
 
 /// The value of `transform`. Empty for `none`.
@@ -516,7 +521,7 @@ fn function(name: &str, body: Cursor) -> Option<Transform<Length>> {
             <Matrix>::try_from(numbers.as_chunks::<4>().0).ok().filter(|_| count == 16)?
         }
         "scale" | "scalex" | "scaley" | "scalez" | "scale3d" => {
-            let factors = all(&parts, fraction)?;
+            let factors = all(&parts, share)?;
             return Some(Transform::Scale(match (name, factors.as_slice()) {
                 ("scale", [both]) => [*both, *both, 1.0],
                 ("scale", [x, y]) => [*x, *y, 1.0],
@@ -583,7 +588,7 @@ pub fn scale(mut cursor: Cursor) -> Option<Option<Transform<Length>>> {
     }
     let mut factors = Vec::new();
     while !cursor.is_empty() {
-        factors.push(fraction(&mut cursor)?);
+        factors.push(share(&mut cursor)?);
         cursor.skip_whitespace();
     }
     let factors = match factors.as_slice() {
