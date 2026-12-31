@@ -44,8 +44,8 @@ pub use events::{EventStream, StreamMessage, StreamNews};
 pub use file::kind_of;
 pub use files::Files;
 pub use message::{
-    CacheMode, Credentials, KeptBlob, Load, Mode, Priority, Redirect, Request, Response, ResponseKind, Rest, Revisit,
-    Routed, Times, Way,
+    CacheMode, Credentials, KeptBlob, Load, Mode, Priority, Redirect, Request, Response, ResponseKind, Rest,
+    Revisit, Routed, Times, Way,
 };
 pub use mime::MimeType;
 pub use navigated::Navigated;
