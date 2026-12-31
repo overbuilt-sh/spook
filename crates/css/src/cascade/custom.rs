@@ -295,6 +295,7 @@ impl<'a> Resolver<'a> {
             return None;
         }
         self.path.enter(name.into());
+        self.path.stages += 1;
         let outer = (self.from, self.in_font);
         // What counts siblings is only kept for later in custom properties.
         let facts = self.facts;
@@ -331,6 +332,7 @@ impl<'a> Resolver<'a> {
             own.push(Declaration { value, ..**declaration });
         }
         (self.from, self.in_font) = outer;
+        self.path.stages -= 1;
         self.path.leave();
         let style = Rc::new((ground.style)(&own.iter().collect::<Vec<_>>()));
         self.stages[at] = Some(style.clone());
