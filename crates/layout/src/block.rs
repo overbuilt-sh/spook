@@ -189,7 +189,7 @@ struct Kept {
     space: Space,
     room: [f32; 2],
     retries: u32,
-    trims: [bool; 3],
+    trims: [bool; 5],
     /// How far up it looked for floats, from the top of the box.
     asked: f64,
     /// Those that it found there, and its own.
@@ -269,8 +269,9 @@ pub struct Layout<'a> {
     pub measuring: Cell<bool>,
     /// Whether to leave out what is above the text of the first line in the box
     /// that is laid out next, and below that of the last one. The third is
-    /// whether the margins that touch its bottom go away.
-    pub trims: Cell<[bool; 3]>,
+    /// whether the margins that touch its bottom go away. The others are whether
+    /// lines are trimmed where a column starts and where one ends.
+    pub trims: Cell<[bool; 5]>,
     /// Whether the next lines stay whole in spite of `text-overflow`.
     pub keeps_long_lines: Cell<bool>,
     /// While natural widths are measured: the height that percentages refer to,
@@ -373,7 +374,7 @@ impl Layout<'_> {
 
     /// Which of the kept layouts of a box would be the same now.
     #[inline(never)]
-    fn kept(&self, node: &BoxNode, space: &Space, trims: [bool; 3], flow: Option<&Flow>) -> Option<usize> {
+    fn kept(&self, node: &BoxNode, space: &Space, trims: [bool; 5], flow: Option<&Flow>) -> Option<usize> {
         let (room, retries) = (self.room.get(), self.retries.get());
         let kept = node.cache.laid.borrow();
         kept.iter().position(|kept| {
@@ -391,7 +392,7 @@ impl Layout<'_> {
         &self,
         node: &BoxNode,
         space: &Space,
-        trims: [bool; 3],
+        trims: [bool; 5],
         (asked, floats): (f64, Option<Box<Seen>>),
         laid: &LaidOut,
     ) {
@@ -410,7 +411,7 @@ impl Layout<'_> {
         &self,
         node: &BoxNode,
         space: Space,
-        trims: [bool; 3],
+        trims: [bool; 5],
         outer: Option<&mut Flow>,
     ) -> LaidOut {
         if space.turned.is_none() && node.across().is_some() {
@@ -555,10 +556,19 @@ impl Layout<'_> {
             self.room.set([most, if scrolls { fixed_height.unwrap_or(most) } else { room[1] }]);
         }
         let own_trims = style.text_box_trim;
+        let is_flow = matches!(node.content, BoxContent::Blocks(_) | BoxContent::Inlines(_));
+        // A box that asks for it itself is only trimmed where it starts and ends,
+        // unless each piece of it counts as a whole box.
+        let at_breaks = |side: usize, inset: f32| {
+            let clones = style.breaks.clones;
+            is_flow && if own_trims[side] { clones } else { trims[3 + side] && !(clones && inset != 0.0) }
+        };
         self.trims.set([
             own_trims[0] || (trims[0] && inset.top == 0.0),
             own_trims[1] || (trims[1] && inset.bottom == 0.0),
             trims[2] && !isolated && inset.bottom == 0.0 && fixed_height.is_none(),
+            at_breaks(0, inset.top),
+            at_breaks(1, inset.bottom),
         ]);
         let mut abbreviated = None;
         let first_line = node.first_line.as_deref();
@@ -1303,7 +1313,7 @@ impl Layout<'_> {
             }
             let mut laid;
             let [first, last_line] = trimmed.map(|which| which == Some(index));
-            self.trims.set([first, last_line, drops_bottom]);
+            self.trims.set([first, last_line, drops_bottom, trims[3], trims[4]]);
             if let Some(span) = across {
                 laid = self.block(block, block_space(block, parent, (span, height), true));
                 laid.fragment.rect.x = laid.margin.left;

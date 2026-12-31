@@ -645,6 +645,40 @@ fn text_box_trim_takes_away_what_is_around_lines() {
 }
 
 #[test]
+fn text_box_trim_applies_to_each_column() {
+    // Lines are 60 high, with 20 to trim above and below the text.
+    let css = "#m{columns:3;column-gap:0;column-fill:auto;width:300px;height:150px;line-height:3;\
+               orphans:1;widows:1} p{margin:0}";
+    let places = |own: &str, html: &str| -> Vec<[f32; 2]> {
+        texts(&format!("{css}{own}"), &format!("<div id=m>{html}</div>"))
+            .iter()
+            .map(|t| [t[0], t[1]])
+            .collect()
+    };
+    let lines = "a<br>b<br>c<br>d<br>e";
+    let block = format!("<p>{lines}</p>");
+    let three = [[0.0, 0.0], [0.0, 60.0], [0.0, 120.0], [100.0, 0.0], [100.0, 60.0]];
+    assert_eq!(places("#m{text-box:trim-both}", lines), three);
+    assert_eq!(places("#m{text-box:trim-both}", &block), three);
+    assert_eq!(places("p{text-box:trim-both;box-decoration-break:clone}", &block), three);
+    // Otherwise a block is only trimmed where it starts and ends itself.
+    let own = [[0.0, 0.0], [0.0, 60.0], [100.0, 20.0], [100.0, 80.0], [200.0, 20.0]];
+    assert_eq!(places("p{text-box:trim-both}", &block), own);
+    // That goes for each side alone.
+    let start = [[0.0, 0.0], [0.0, 60.0], [0.0, 120.0], [100.0, 20.0], [100.0, 80.0]];
+    assert_eq!(places("#m{text-box:trim-both} p{text-box:trim-start}", &block), start);
+    let end = [[0.0, 0.0], [0.0, 60.0], [100.0, 0.0], [100.0, 60.0], [100.0, 120.0]];
+    assert_eq!(places("#m{text-box:trim-both} p{text-box:trim-end}", &block), end);
+    // Another block can be what a column starts with.
+    let next = [[0.0, 0.0], [0.0, 60.0], [100.0, 0.0]];
+    assert_eq!(places("#m{height:120px;text-box:trim-start}", "<p>a<br>b<p>c"), next);
+    // Columns between boxes that go across are not at the edges of the box.
+    let css = "#m{height:auto;text-box:trim-both} h1{column-span:all;margin:0;height:10px}";
+    let between = [[0.0, 30.0], [100.0, 30.0], [200.0, 30.0]];
+    assert_eq!(places(css, "<h1></h1><p>a<br>b<br>c</p><h1></h1>"), between);
+}
+
+#[test]
 fn margin_trim_drops_margins_at_the_edges_of_a_box() {
     let css = "body{margin:0} #t,.root{display:flow-root} .a{height:50px;margin:10px 0 20px} .e{margin:30px 0 40px}";
     let get = |own: &str, html: &str, id: &str| {
