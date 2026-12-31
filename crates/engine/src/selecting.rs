@@ -1005,6 +1005,12 @@ fn is_in_line(style: &ComputedStyle) -> bool {
     matches!(style.display, Display::Inline | Display::Contents) && !style.is_item && is_in_flow(style)
 }
 
+/// Whether an element is in the lines around it as one box, like a picture.
+fn is_box_in_line(style: &ComputedStyle) -> bool {
+    let display = style.display;
+    !style.is_item && !display.is_table_part() && display.blockify() != display
+}
+
 fn is_in_flow(style: &ComputedStyle) -> bool {
     style.float == Float::None && !style.position.leaves_flow()
 }
@@ -1064,7 +1070,11 @@ impl Paragraph {
                     push(&mut work, next);
                     false
                 }
-                (_, Some(style)) => is_in_flow(style) && style.display != Display::None,
+                (_, Some(style)) => {
+                    let ends = is_in_flow(style) && style.display != Display::None;
+                    own.goes_on |= ends && is_box_in_line(style);
+                    ends
+                }
                 _ => false,
             };
             if ends {
@@ -2318,7 +2328,12 @@ mod tests {
     /// The caret can be in front of a picture on its own line.
     #[test]
     fn carets_stop_before_what_has_no_text() {
-        for (after, expected) in [("<img width=9 height=9>", "5 true"), ("", "0 false")] {
+        for (after, expected) in [
+            ("<img width=9 height=9>", "5 true"),
+            ("<b style='display:inline-block'>x</b>", "5 true"),
+            ("<b style='display:block'>x</b>", "0 false"),
+            ("", "0 false"),
+        ] {
             let mut page = Page::new(400.0, 300.0);
             let html = format!(
                 "<!doctype html><div contenteditable id=q><p style='white-space:pre-wrap'>four\n{after}</p><p>on</p></div>"
