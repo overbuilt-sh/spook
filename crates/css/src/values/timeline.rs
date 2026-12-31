@@ -2,9 +2,10 @@
 //! <https://drafts.csswg.org/scroll-animations-1/>
 
 use super::property::{keyword, length};
-use super::{Length, LengthPercentage, mix};
+use super::{Length, LengthPercentage, calc, mix};
 use crate::cssom::write_calculated;
 use crate::syntax::{Cursor, Token};
+use std::cell::Cell;
 use std::rc::Rc;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -158,6 +159,13 @@ pub struct RangePoint {
     /// Which part `offset` is in, if not the whole.
     pub name: Option<RangeName>,
     pub offset: Extent,
+}
+
+impl RangePoint {
+    /// Whether a keyframe can be there, which only percentages of a part say.
+    pub fn is_for_keyframes(&self) -> bool {
+        self.name.is_some() && matches!(self.offset.length, Length::Percent(percent) if percent.is_finite())
+    }
 }
 
 /// `None` is `normal`.
@@ -342,10 +350,41 @@ pub fn range(cursor: &mut Cursor) -> Option<[RangeEdge; 2]> {
     Some([start, end])
 }
 
+/// The place of a keyframe in a part of a timeline, which needs both a name and
+/// a percentage: <https://drafts.csswg.org/scroll-animations-1/#named-range-keyframes>
+pub fn keyframe_point(mut cursor: Cursor) -> Option<RangePoint> {
+    cursor.trim();
+    let point = range_edge(&mut cursor, f32::NAN)??;
+    (cursor.is_empty() && point.is_for_keyframes()).then_some(point)
+}
+
+/// See [`keyframe_point`].
+pub fn keyframe_point_of(text: &str) -> Option<RangePoint> {
+    keyframe_point(Cursor::new(&crate::typed::tokens_for_value(text)?))
+}
+
+pub fn keyframe_point_text(point: &RangePoint) -> String {
+    // The percentage never goes without saying.
+    range_edge_text(&Some(point.clone()), f32::NAN)
+}
+
 /// Reads all that a script says with something, where nothing may depend on an
 /// element.
 fn read_all<T>(text: &str, read: impl FnOnce(&mut Cursor) -> Option<T>) -> Option<T> {
     let tokens = crate::typed::tokens_for_value(text)?;
+    let depends = Cell::new(false);
+    let sign = |length: &Length| match length {
+        Length::Px(px) => *px,
+        Length::Calc(calc) if calc.is_absolute() => LengthPercentage::Calc(calc.clone()).resolve(1.0),
+        _ => {
+            depends.set(true);
+            0.0
+        }
+    };
+    let tokens = calc::with_signs(&tokens, &sign)?;
+    if depends.get() {
+        return None;
+    }
     let mut cursor = Cursor::new(&tokens);
     cursor.trim();
     let found = read(&mut cursor)?;

@@ -31,6 +31,8 @@ pub struct Tabs {
     pub is_on: Cell<bool>,
     /// Whether nobody can see the page, so that films need no pictures.
     pub is_hidden: Cell<bool>,
+    /// Whether the user is in another window.
+    pub is_unfocused: Cell<bool>,
     pub asks: Asks,
 }
 
@@ -145,6 +147,7 @@ impl Page {
             knowing: RefCell::default(),
             new: RefCell::default(),
             is_hidden: Cell::default(),
+            is_unfocused: Cell::default(),
             is_on: Cell::default(),
             asks: self.tabs.asks.inherit(),
         });

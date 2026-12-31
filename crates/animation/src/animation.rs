@@ -4,7 +4,7 @@ use crate::line::Line;
 use crate::timing::{Moment, Phase, Timing};
 use spook_css::easing::Easing;
 use spook_css::motion::{Composite, Fill};
-use spook_css::timeline::{RangeEdge, Timeline};
+use spook_css::timeline::{RangeEdge, RangePoint, Timeline};
 use spook_css::{ComputedStyle, Effect, Keyframe, Longhand, PseudoElement};
 use spook_dom::NodeId;
 use std::borrow::Cow;
@@ -193,8 +193,9 @@ pub struct Animation {
     pub(crate) canceled_at: Option<f64>,
     /// How long it had played when events were looked for.
     pub(crate) played: f64,
-    /// The progress and iteration that its last effect was for.
-    shown: (Option<f64>, Option<f64>),
+    /// The progress and iteration that its last effect was for, and where its
+    /// keyframes in parts of a timeline were.
+    shown: (Option<f64>, Option<f64>, Vec<Option<f64>>),
     /// The phase and iteration that events told about last.
     pub(crate) told: (Phase, f64),
     pub(crate) news: Vec<News>,
@@ -231,7 +232,7 @@ impl Animation {
             wanted: Timeline::Auto,
             canceled_at: None,
             played: 0.0,
-            shown: (None, None),
+            shown: (None, None, Vec::new()),
             told: (Phase::Idle, 0.0),
             news: Vec::new(),
         }
@@ -347,10 +348,46 @@ impl Animation {
         }
     }
 
+    /// Where something in a part of its timeline is in the part that it takes,
+    /// from 0 to 1 or outside of that. `None` if the timeline has no such place,
+    /// and not a number if the animation takes nothing of it.
+    pub fn place_of(&self, point: &RangePoint) -> Option<f64> {
+        let line = self.line.as_ref()?;
+        let at = line.percent_of(point)?;
+        let [start, end] = line.range(&self.range);
+        if (end - start).abs() < NEAR {
+            return Some(f64::NAN);
+        }
+        let place = (at - start) / (end - start);
+        Some([0.0, 1.0].into_iter().find(|edge| (place - edge).abs() < NEAR).unwrap_or(place))
+    }
+
+    /// Where the keyframes are that parts of a timeline say something about.
+    fn ranged(&self) -> Vec<Option<f64>> {
+        let Content::Keyframes { frames, .. } = &self.content else { return Vec::new() };
+        let ranges = frames.iter().filter_map(|frame| frame.range.as_ref());
+        ranges.map(|point| self.place_of(point).filter(|place| place.is_finite())).collect()
+    }
+
+    /// The keyframes that can be reached, in order.
+    fn placed(&self, frames: &Rc<[Keyframe]>) -> Rc<[Keyframe]> {
+        if frames.iter().all(|frame| frame.range.is_none()) {
+            return frames.clone();
+        }
+        let place = |frame: &Keyframe| {
+            let Some(point) = &frame.range else { return Some(frame.clone()) };
+            let offset = self.place_of(point).filter(|place| place.is_finite())?;
+            Some(Keyframe { offset, range: None, ..frame.clone() })
+        };
+        let mut placed: Vec<Keyframe> = frames.iter().filter_map(place).collect();
+        placed.sort_by(|a, b| a.offset.total_cmp(&b.offset));
+        placed.into()
+    }
+
     /// Whether its effect is another one than when this was asked last.
     pub(crate) fn has_moved(&mut self, now: f64) -> bool {
         let moment = self.moment(now);
-        let shown = (moment.progress, moment.iteration);
+        let shown = (moment.progress, moment.iteration, self.ranged());
         std::mem::replace(&mut self.shown, shown) != shown
     }
 
@@ -556,7 +593,7 @@ impl Animation {
         Some(match &self.content {
             Content::None => return None,
             Content::Keyframes { frames, easing, composite, accumulates } => Effect::Keyframes {
-                frames: frames.clone(),
+                frames: self.placed(frames),
                 easing: easing.clone(),
                 composite: *composite,
                 at,

@@ -90,9 +90,16 @@ pub const DOM_TOKEN_LIST: Interface = interface("DOMTokenList").class(|| Rc::new
         let (element, attribute) = target(cx)?;
         let name = cx.world.document.borrow().element(element).map(|e| e.name.clone()).unwrap_or_default();
         let supported: &[&str] = match (attribute, name.as_str()) {
-            ("rel", "link") => {
-                &["stylesheet", "icon", "preload", "modulepreload", "prefetch", "alternate", "expect"]
-            }
+            ("rel", "link") => &[
+                "stylesheet",
+                "icon",
+                "preload",
+                "modulepreload",
+                "prefetch",
+                "alternate",
+                "expect",
+                "compression-dictionary",
+            ],
             ("rel", _) => &["noopener", "noreferrer", "opener"],
             ("blocking", _) => &["render"],
             ("sandbox", _) => Sandbox::WORDS,

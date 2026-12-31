@@ -671,6 +671,43 @@ fn scripts_read_items_if_the_host_lets_them() {
     says(&mut page, "0");
 }
 
+#[test]
+fn pages_know_whether_their_window_has_the_focus() {
+    let mut page = copying_page();
+    page.evaluate(
+        "document.body.insertAdjacentHTML('beforeend', '<input id=i><input id=j>'); i.focus();
+         for (const kind of ['focus', 'blur', 'focusin', 'focusout'])
+             addEventListener(kind, event => say(kind + ':' + (event.target.id || 'window')), true)",
+    )
+    .unwrap();
+    assert_eq!(page.evaluate("document.hasFocus()").unwrap(), "true");
+    page.set_focused(true);
+    page.set_focused(false);
+    assert_eq!(page.evaluate("document.hasFocus()").unwrap(), "false");
+    says(&mut page, "blur:i focusout:i blur:window");
+    // Nothing hears of what gets the focus until the window has it.
+    page.evaluate("said = ''; j.focus()").unwrap();
+    assert_eq!(page.evaluate("said + document.activeElement.id").unwrap(), "j");
+    page.set_focused(true);
+    says(&mut page, "focus:window focus:j focusin:j");
+}
+
+#[test]
+fn scripts_leave_the_clipboard_alone_while_the_user_is_elsewhere() {
+    let mut page = copying_page();
+    page.set_focused(false);
+    page.evaluate("read()").unwrap();
+    says(&mut page, "NotAllowedError");
+    page.evaluate("said = ''; navigator.clipboard.writeText('x').catch(wrong)").unwrap();
+    says(&mut page, "NotAllowedError");
+    assert!(page.clipboard_requests().is_empty());
+    assert_eq!(page.copied(), None);
+    page.set_focused(true);
+    page.evaluate("said = ''; navigator.clipboard.writeText('x').then(() => say('yes'))").unwrap();
+    says(&mut page, "yes");
+    assert_eq!(page.copied().map(|clip| clip.text).as_deref(), Some("x"));
+}
+
 /// A page that notes what it hears, at an address that others cannot change.
 fn asking_page(permit: Permit) -> (Page, Rc<Cell<Permit>>) {
     let mut page = Page::new(300.0, 200.0);

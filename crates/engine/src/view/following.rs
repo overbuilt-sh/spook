@@ -6,8 +6,8 @@
 
 use super::View;
 use crate::laid::Laid;
-use crate::scroll::{Bounds, ends, join};
-use spook_animation::{Line, LineKind, LineSource, Place, Subject, Target};
+use crate::scroll::{Bounds, Hold, ends, join};
+use spook_animation::{Line, LineKind, LineSource, Place, Stuck, Subject, Target};
 use spook_css::timeline::{Axis, Declared, Extent, Timeline};
 use spook_css::{ComputedStyle, StyleMap, WritingMode};
 use spook_dom::{Document, NodeId};
@@ -27,6 +27,30 @@ struct Room {
     size: f64,
     /// `scroll-padding`
     padding: [f64; 2],
+}
+
+impl Room {
+    /// Two places on the page, in the order in which they are scrolled to.
+    fn from_start(&self, ends: [f32; 2]) -> [f64; 2] {
+        let [from, to] = ends.map(|at| f64::from(at) - self.start);
+        if self.is_turned { [self.size - to, self.size - from] } else { [from, to] }
+    }
+
+    fn stuck(&self, hold: &Hold) -> Stuck {
+        let [start, end] = self.from_start(hold.edges);
+        let [first, last] = self.from_start(hold.inside);
+        let line = |line: Option<f32>| line.map(|at| self.from_start([at, at])[0]);
+        let mut lines = hold.lines.map(line);
+        if self.is_turned {
+            lines.reverse();
+        }
+        Stuck {
+            until: lines[1].map_or(f64::NEG_INFINITY, |line| end - line),
+            above: (start - first).max(0.0),
+            from: lines[0].map_or(f64::INFINITY, |line| start - line),
+            below: (last - end).max(0.0),
+        }
+    }
 }
 
 /// The box of what is in view, without any transforms, and what moves it.
@@ -218,9 +242,14 @@ impl View {
             LineKind::View(target, axis, inset) => (*target, *axis, inset),
         };
         let room = self.room(laid, source, axis)?;
-        let Seen { bounds, .. } = self.seen(laid, target)?;
-        let [from, to] = [bounds[room.along], bounds[room.along + 2]].map(|at| f64::from(at) - room.start);
-        let edges = if room.is_turned { [room.size - to, room.size - from] } else { [from, to] };
+        let Seen { bounds, mover } = self.seen(laid, target)?;
+        let edges = room.from_start([bounds[room.along], bounds[room.along + 2]]);
+        let mut stuck = [None; 2];
+        // What sticks in a box that scrolls the other way does not move with this one.
+        if self.nearest_of_all(laid, mover) == source {
+            let held = laid.movers.sticky_around(mover, room.along).map(|hold| room.stuck(&hold));
+            stuck.iter_mut().zip(held).for_each(|(place, held)| *place = Some(held));
+        }
         // Styles have counted that already.
         let zoom = if line.is_styled { 1.0 } else { self.zoom_of(target.0) };
         let cut = |side: &Option<Extent>, usual: f64| match side {
@@ -228,7 +257,7 @@ impl View {
             None => usual,
         };
         let port = [cut(&inset[0], room.padding[0]), room.size - cut(&inset[1], room.padding[1])];
-        Some(Place { at: room.at, limits: room.limits, subject: Some(Subject { edges, port }) })
+        Some(Place { at: room.at, limits: room.limits, subject: Some(Subject { edges, port, stuck }) })
     }
 
     fn room(&self, laid: &Laid, scroller: Option<NodeId>, axis: Axis) -> Option<Room> {
@@ -261,6 +290,12 @@ impl View {
             (at, limits) = (0.0 - at, [0.0 - most, 0.0 - least]);
         }
         Some(Room { along, is_turned, at, limits, start: start.into(), size: size.into(), padding })
+    }
+
+    /// The closest box from `mover` outwards that scrolls in any direction, or
+    /// `None` for the page.
+    fn nearest_of_all(&self, laid: &Laid, mover: Option<u32>) -> Option<NodeId> {
+        laid.movers.scroller_around(mover).and_then(|index| laid.movers.movers[index as usize].node)
     }
 
     /// The closest box from `mover` outwards that scrolls along an axis, or

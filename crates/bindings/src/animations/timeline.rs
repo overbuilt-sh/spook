@@ -115,7 +115,7 @@ pub(super) fn read_time(cx: &mut Cx, value: Value, is_percent: bool) -> JsResult
 // Ranges.
 
 /// The text of a value that is an object of the CSS Typed OM or a string.
-fn text_of(cx: &mut Cx, value: Value) -> JsResult<String> {
+pub(super) fn text_of(cx: &mut Cx, value: Value) -> JsResult<String> {
     if cx.is(value, "CSSStyleValue") {
         return match style_value_text(cx, value) {
             Some(text) => Ok(text),
@@ -130,7 +130,7 @@ pub(super) fn read_edge(cx: &mut Cx, value: Value, usual: f32) -> JsResult<Range
     let is_value = cx.is(value, "CSSStyleValue");
     if let Some(object) = value.as_object().filter(|_| !is_value) {
         let name = cx.member(Some(object), "rangeName")?.filter(|name| *name != Value::Null);
-        let name = name.map(|name| cx.text(name)).transpose()?.filter(|name| name != "none");
+        let name = name.map(|name| cx.text(name)).transpose()?;
         let known = name.as_deref().map(timeline::range_name);
         if known == Some(None) {
             return cx.type_error("There is no such range");

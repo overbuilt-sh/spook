@@ -1414,6 +1414,7 @@ fn finish(cx: &mut Cx) {
         return;
     }
     performance::loaded(cx);
+    window.view.page_loaded();
     let values = [("persisted", Value::FALSE)];
     let show = events::create(cx, "PageTransitionEvent", "pageshow", [true, true, false], &values);
     scripts.is_showing.set(true);

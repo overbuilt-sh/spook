@@ -515,7 +515,7 @@ pub const DOCUMENT: Interface = interface("Document")
         }),
         Method("hasFocus", 0, |cx| {
             let node = cx.this_node()?;
-            Ok(cx.world.window_for(node).is_some().into())
+            Ok((cx.world.embedder.has_focus() && cx.world.window_for(node).is_some()).into())
         }),
         Get("activeElement", |cx| {
             let node = cx.this_node()?;

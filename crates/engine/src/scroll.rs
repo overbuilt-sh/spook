@@ -245,6 +245,36 @@ pub struct Sticky {
     rtl: bool,
 }
 
+/// What holds a sticky box along one axis, as places on the page.
+pub struct Hold {
+    /// The box itself where layout put it.
+    pub edges: [f32; 2],
+    /// How far these can go.
+    pub inside: [f32; 2],
+    /// What they do not go past while they can, before anything is scrolled.
+    pub lines: [Option<f32>; 2],
+}
+
+impl Sticky {
+    fn hold(&self, axis: usize) -> Hold {
+        let Self { rect, margin, inside, insets, port, .. } = self;
+        let ends = |rect: &Rect| match axis {
+            0 => [rect.x, rect.x + rect.width],
+            _ => [rect.y, rect.y + rect.height],
+        };
+        let (margins, insets) = match axis {
+            0 => ([margin.left, margin.right], [insets.left, insets.right]),
+            _ => ([margin.top, margin.bottom], [insets.top, insets.bottom]),
+        };
+        let ([start, end], [first, last]) = (ends(inside), ends(port));
+        Hold {
+            edges: ends(rect),
+            inside: [start + margins[0], end - margins[1]],
+            lines: [insets[0].map(|by| first + by), insets[1].map(|by| last - by)],
+        }
+    }
+}
+
 #[derive(Clone, Copy, PartialEq)]
 struct MarkerArea {
     node: NodeId,
@@ -979,6 +1009,19 @@ impl Tree {
                 false,
             ),
         ]
+    }
+
+    /// The sticky boxes from `mover` outwards, up to what scrolls them, along
+    /// one axis.
+    pub fn sticky_around(&self, mover: Option<u32>, axis: usize) -> impl Iterator<Item = Hold> {
+        let around = |index: &u32| self.movers[*index as usize].around.mover;
+        std::iter::successors(mover, around)
+            .map(|index| &self.movers[index as usize].kind)
+            .take_while(|kind| !matches!(kind, Kind::Scroller(_)))
+            .filter_map(move |kind| match kind {
+                Kind::Sticky(sticky) => Some(sticky.hold(axis)),
+                _ => None,
+            })
     }
 
     /// The way from where layout put something to where it is in the window.

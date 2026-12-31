@@ -13,7 +13,7 @@ pub use animation::{
 };
 pub use course::{Course, Span};
 pub use events::{Event, EventKind};
-pub use line::{Kind as LineKind, Line, Place, Source as LineSource, Subject, WHOLE};
+pub use line::{Kind as LineKind, Line, Place, Source as LineSource, Stuck, Subject, WHOLE};
 pub use timing::{Moment, Phase, Timing};
 
 use spook_css::{Effect, Effects, Longhand};

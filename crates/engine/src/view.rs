@@ -73,7 +73,7 @@ use spook_layout::{
     Remembered, Scrolls, Sources, layout, layout_again,
 };
 use spook_media::Sound;
-use spook_net::policies::{Cause, Policies, ReferrerPolicy};
+use spook_net::policies::{Cause, Destination, Policies, ReferrerPolicy};
 use spook_net::{
     Control, Credentials, Event, EventStream, Load, Loading, Place, ScriptCookies, Socket, StreamNews,
     TellSocket, Url,
@@ -3580,7 +3580,15 @@ impl Embedder for View {
     }
 
     fn preload(&self, request: Request) {
-        self.network.start_early(request);
+        if request.destination == Destination::CompressionDictionary {
+            self.network.start_late(request);
+        } else {
+            self.network.start_early(request);
+        }
+    }
+
+    fn page_loaded(&self) {
+        self.network.page_loaded();
     }
 
     fn look_ahead(&self, ahead: Option<spook_html::Ahead>) {
@@ -5039,6 +5047,10 @@ impl Embedder for View {
 
     fn is_hidden(&self) -> bool {
         self.tabs.is_hidden.get()
+    }
+
+    fn has_focus(&self) -> bool {
+        !self.tabs.is_unfocused.get()
     }
 
     fn play_sound(&self, sound: &Sound, is_on: bool) -> bool {

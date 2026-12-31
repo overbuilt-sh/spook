@@ -15,6 +15,7 @@ use crate::values::motion::{MotionPart, MotionValues};
 use crate::values::page::{MarginBox, PageSelector, PageSize, page_orientation, page_selectors, page_size};
 use crate::values::position_try;
 use crate::values::registered::{self, Registration};
+use crate::values::timeline::{RangePoint, keyframe_point};
 use crate::values::{Declaration, Longhand, Value, parse_property, wide_keyword};
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -529,15 +530,16 @@ fn keyframes_name(mut prelude: Cursor) -> Option<Rc<str>> {
     }
 }
 
-/// The places in the selector of a keyframe, from 0 to 1.
-pub fn keyframe_offsets(selector: Cursor) -> Option<Vec<f64>> {
+/// The places in the selector of a keyframe, from 0 to 1 or in a part of a
+/// timeline. See [`Keyframe::offset`].
+fn keyframe_places(selector: Cursor) -> Option<Vec<(f64, Option<RangePoint>)>> {
     let one = |mut part: Cursor| {
         part.trim();
         match part.tokens() {
-            [Token::Ident(word)] if word.eq_ignore_ascii_case("from") => Some(0.0),
-            [Token::Ident(word)] if word.eq_ignore_ascii_case("to") => Some(1.0),
-            [Token::Percentage(n)] if (0.0..=100.0).contains(n) => Some(f64::from(*n) / 100.0),
-            _ => None,
+            [Token::Ident(word)] if word.eq_ignore_ascii_case("from") => Some((0.0, None)),
+            [Token::Ident(word)] if word.eq_ignore_ascii_case("to") => Some((1.0, None)),
+            [Token::Percentage(n)] if (0.0..=100.0).contains(n) => Some((f64::from(*n) / 100.0, None)),
+            _ => Some((f64::INFINITY, Some(keyframe_point(part)?))),
         }
     };
     selector.split_commas().into_iter().map(one).collect()
@@ -552,7 +554,7 @@ fn keyframes(mut cursor: Cursor) -> Vec<Keyframe> {
             break;
         }
         let block = cursor.block(&Token::CloseCurly);
-        let Some(offsets) = keyframe_offsets(selector) else { continue };
+        let Some(places) = keyframe_places(selector) else { continue };
         let mut declarations = parse_declaration_block(block);
         // These are about the keyframe itself.
         let (mut easing, mut composite) = (None, None);
@@ -569,16 +571,18 @@ fn keyframes(mut cursor: Cursor) -> Vec<Keyframe> {
             (_, Longhand::Motion(_)) => false,
             _ => true,
         });
-        for offset in offsets {
-            let known = frames
-                .iter_mut()
-                .find(|frame| (frame.offset, &frame.easing, frame.composite) == (offset, &easing, composite));
+        for (offset, range) in places {
+            // Which of those with a range come first is only known later.
+            let known = frames.iter_mut().find(|frame| {
+                range.is_none()
+                    && (frame.offset, &frame.easing, frame.composite) == (offset, &easing, composite)
+            });
             if let Some(known) = known {
                 known.declarations = known.declarations.iter().chain(&declarations).cloned().collect();
                 continue;
             }
             let (easing, declarations) = (easing.clone(), declarations.as_slice().into());
-            frames.push(Keyframe { offset, easing, composite, declarations });
+            frames.push(Keyframe { offset, range, easing, composite, declarations });
         }
     }
     frames.sort_by(|a, b| a.offset.total_cmp(&b.offset));

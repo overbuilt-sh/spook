@@ -345,13 +345,13 @@ pub const KEYFRAME_EFFECT: Interface = interface("KeyframeEffect")
             let effect = cx.state::<Effect>()?;
             settle(cx, &effect);
             let given = effect.given.borrow().clone();
+            let handle = effect.handle.borrow().clone();
             let given = given.unwrap_or_else(|| {
-                let handle = effect.handle.borrow().clone();
                 let animation = handle.borrow();
                 let is_whole = animation.is_owned && !animation.set_by_script.frames;
                 keyframes::of_style(&*home(cx, animation.target).view, &animation, is_whole)
             });
-            keyframes::write(cx, &given)
+            keyframes::write(cx, &given, &handle)
         }),
         Method("setKeyframes", 1, |cx| {
             let effect = cx.state::<Effect>()?;

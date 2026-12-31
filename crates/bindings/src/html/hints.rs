@@ -71,6 +71,33 @@ fn prefetch_request(element: &Element, url: Url, client: Option<Url>) -> Request
     }
 }
 
+/// What `<link rel=compression-dictionary>` asks for, if it is one. Later answers
+/// can be compressed with that: <https://github.com/whatwg/html/pull/11620>
+pub fn dictionary_request(element: &Element, url: Url, client: Option<Url>) -> Option<Request> {
+    let mut words = element.attr("rel")?.split_ascii_whitespace();
+    if !words.any(|word| word.eq_ignore_ascii_case("compression-dictionary")) {
+        return None;
+    }
+    Some(Request {
+        mode: Mode::Cors,
+        credentials: element.attr("crossorigin").map_or(Credentials::SameOrigin, credentials),
+        destination: Destination::CompressionDictionary,
+        initiator: "link",
+        priority: Priority::Low,
+        referrer_policy: element
+            .attr("referrerpolicy")
+            .and_then(ReferrerPolicy::from_name)
+            .unwrap_or_default(),
+        ..Request::get(url, client)
+    })
+}
+
+/// Whether an element is a `<link>` for that.
+pub fn is_for_dictionary(cx: &Cx, node: NodeId) -> bool {
+    let rel = mutation::attr(cx, node, "rel").unwrap_or_default();
+    rel.split_ascii_whitespace().any(|word| word.eq_ignore_ascii_case("compression-dictionary"))
+}
+
 /// Whether a type of file is a picture that we can show.
 pub fn is_picture_type(kind: &str) -> bool {
     is_usable(kind, Destination::Image)
@@ -111,7 +138,8 @@ pub fn follow(cx: &mut Cx, node: NodeId, rel: &str) {
     let has = |word: &str| rel.split_ascii_whitespace().any(|own| own == word);
     let is_preload = has("preload");
     let is_prefetch = !is_preload && has("prefetch");
-    if !is_preload && !is_prefetch && !has("preconnect") && !has("dns-prefetch") {
+    let is_dictionary = !is_preload && !is_prefetch && has("compression-dictionary");
+    if !is_preload && !is_prefetch && !is_dictionary && !has("preconnect") && !has("dns-prefetch") {
         return;
     }
     let chosen = if is_preload { chosen_image(cx, node) } else { None };
@@ -126,12 +154,14 @@ pub fn follow(cx: &mut Cx, node: NodeId, rel: &str) {
     let (request, cause) = {
         let document = cx.world.document.borrow();
         let Some(element) = document.element(node) else { return };
-        if !is_preload && !is_prefetch {
+        if !is_preload && !is_prefetch && !is_dictionary {
             return view.connect(&url, Connect::of(element));
         }
         let applies = element.attr("media").is_none_or(|media| view.matches_media(media));
         let request = if is_prefetch {
             Some(prefetch_request(element, url, Some(client)))
+        } else if is_dictionary {
+            dictionary_request(element, url, Some(client))
         } else {
             preload_request(element, url, Some(client))
         };

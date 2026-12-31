@@ -93,8 +93,13 @@ impl ViewGroup {
         self.style = new.or(old).map_or_else(Vec::new, style);
         self.movement = old.zip(new).map(|(from, _)| {
             self.style.extend(parse_declarations("animation-name:-ua-view-transition-group"));
-            let frame =
-                |offset, declarations| Keyframe { offset, easing: None, composite: None, declarations };
+            let frame = |offset, declarations| Keyframe {
+                offset,
+                range: None,
+                easing: None,
+                composite: None,
+                declarations,
+            };
             // It ends wherever the new box is then.
             Rc::from([frame(0.0, parse_declarations(&from.geometry()).into()), frame(1.0, Rc::from([]))])
         });

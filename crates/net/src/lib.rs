@@ -13,6 +13,7 @@ mod control;
 mod cookies;
 mod cors;
 mod data;
+mod dictionaries;
 mod events;
 mod file;
 pub mod files;

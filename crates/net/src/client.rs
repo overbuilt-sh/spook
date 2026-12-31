@@ -2,6 +2,7 @@
 
 use crate::cache::{Cache, Entry, Key as CacheKey, Turn};
 use crate::control::Pieces;
+use crate::dictionaries::Dictionaries;
 use crate::transport::{Body, Group, Key, Transport, runtime};
 use crate::{
     Cookies, Error, Mode, Place, Request, Response, ResponseKind, Rest, Url, cors, data, file, http, policy,
@@ -27,6 +28,7 @@ pub struct Client {
     pub(crate) transport: Transport,
     pub(crate) cache: Arc<Cache>,
     pub(crate) preflights: Arc<cors::Answers>,
+    pub(crate) dictionaries: Arc<Dictionaries>,
 }
 
 /// What happens while something loads, in this order.
@@ -104,6 +106,8 @@ pub(crate) struct Keeping {
     entry: Entry,
     body: Vec<u8>,
     arrived: Arc<AtomicUsize>,
+    /// Where it may go as well.
+    dictionaries: Option<Arc<Dictionaries>>,
     /// Lets others go on once this is stored, or was given up.
     _turn: Option<Turn>,
 }
@@ -114,16 +118,21 @@ impl Keeping {
         key: CacheKey,
         entry: Entry,
         arrived: Arc<AtomicUsize>,
+        dictionaries: Option<Arc<Dictionaries>>,
         turn: Option<Turn>,
     ) -> Self {
-        Self { cache, key, entry, body: Vec::new(), arrived, _turn: turn }
+        Self { cache, key, entry, body: Vec::new(), arrived, dictionaries, _turn: turn }
     }
 
     fn finish(mut self) {
         // It grew piece by piece, and is kept for long.
         self.body.shrink_to_fit();
         let arrived = self.arrived.load(Ordering::Relaxed);
-        self.cache.store(self.key, Entry { body: self.body.into(), arrived, ..self.entry });
+        let entry = Entry { body: self.body.into(), arrived, ..self.entry };
+        if let Some(dictionaries) = &self.dictionaries {
+            dictionaries.add(&self.key, &entry);
+        }
+        self.cache.store(self.key, entry);
     }
 }
 
@@ -210,6 +219,7 @@ impl Client {
     /// maybe a word after it, and by where they came from.
     pub fn clear_cache(&self, is_unwanted: impl Fn(&str, &Url) -> bool + Send + Sync + 'static) {
         self.preflights.clear();
+        self.dictionaries.clear(&is_unwanted);
         self.cache.clear(Arc::new(is_unwanted));
     }
 

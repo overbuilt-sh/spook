@@ -17,7 +17,7 @@ use spook_engine::accessibility::{Id, Spot, Update};
 use spook_engine::media::Mixer;
 use spook_engine::{Assist, BlockKey};
 use spook_engine::{
-    ChoiceRequest, ChosenFile, Clip, Context, Dialog, Download, Failure, FileRequest, Finding, Key,
+    ChoiceRequest, ChosenFile, Clip, ClipItem, Context, Dialog, Download, Failure, FileRequest, Finding, Key,
     Modifiers, MouseCursor, Needs, NodeId, NoticeOrder, Noticed, Page, Permission, Permit, Permits, Picture,
     Region, Seeker, SignIn, SiteData, TellPermit, Url, Visit, Wish,
 };
@@ -125,13 +125,16 @@ pub enum Order {
     Navigate(TabId, Url, u64),
     Reload(TabId),
     Stop(TabId),
-    ExitFullscreen(TabId),
+    /// The number is higher than that of orders before it, see [`State::left`].
+    ExitFullscreen(TabId, u64),
     PointerLock(TabId, bool),
     Gamepad(TabId, usize, Option<spook_engine::Gamepad>),
     RelativeMotion(TabId, (f64, f64), Modifiers),
     /// This many entries forward, or back if negative.
     Go(TabId, isize),
     Show(PaneId, Option<TabId>),
+    /// Whether the window has the focus.
+    Focused(PaneId, bool),
     Area(PaneId, Area),
     /// How large sites are shown, by [`site_key`].
     Zooms(Whose, BTreeMap<String, f32>),
@@ -231,6 +234,7 @@ impl Order {
         !matches!(
             self,
             Self::Area(..)
+                | Self::Focused(..)
                 | Self::Zooms(..)
                 | Self::Permits(..)
                 | Self::PrefersDark(_)
@@ -316,6 +320,8 @@ pub enum News {
     WantsFiles(TabId, FileRequest),
     /// A script puts text into the clipboard.
     Copies(TabId, Clip),
+    /// The same with a picture.
+    CopiesItem(TabId, ClipItem),
     /// A script of this page wants to read the clipboard.
     Wants(TabId, Power, Url, Reply),
     /// The page may know where the user is.
@@ -369,6 +375,8 @@ pub struct State {
     /// Whether the page may not want to be closed.
     pub may_object: bool,
     pub fullscreen: bool,
+    /// The number of the last order to leave fullscreen that this comes after.
+    pub left: u64,
     pub pointer_lock: bool,
     pub gamepads: bool,
 }
@@ -598,6 +606,8 @@ struct Tab {
     told: Option<State>,
     /// The number of the last order to go somewhere.
     followed: u64,
+    /// The number of the last order to leave fullscreen.
+    left: u64,
     /// Whether it may have changed since.
     is_touched: bool,
     /// When it last had its turn, and whether it wants another one.
@@ -618,6 +628,8 @@ struct Tab {
 
 struct Pane {
     tab: Option<TabId>,
+    /// Whether its window has the focus, as new ones do.
+    has_focus: bool,
     area: Area,
     /// Whether to draw even if the page did not change.
     is_stale: bool,
@@ -652,6 +664,7 @@ impl Tab {
             zoom: 1.0,
             told: None,
             followed: 0,
+            left: 0,
             is_touched,
             turn,
             is_waiting,
@@ -670,6 +683,7 @@ impl Default for Pane {
         let is_busy = Arc::<AtomicBool>::default();
         Self {
             tab: None,
+            has_focus: true,
             area: Area::default(),
             is_stale: false,
             turned: None,
@@ -844,7 +858,12 @@ impl Host {
             }
             Order::Reload(tab) => _ = self.with(tab, |tab| tab.page.reload()),
             Order::Stop(tab) => _ = self.with(tab, |tab| tab.page.stop()),
-            Order::ExitFullscreen(tab) => _ = self.with(tab, |tab| tab.page.exit_fullscreen()),
+            Order::ExitFullscreen(tab, order) => {
+                self.with(tab, |tab| {
+                    tab.left = order;
+                    tab.page.exit_fullscreen();
+                });
+            }
             Order::PointerLock(tab, grant) => _ = self.with(tab, |tab| tab.page.set_pointer_lock(grant)),
             Order::Gamepad(tab, index, sample) => _ = self.with(tab, |tab| tab.page.gamepad(index, sample)),
             Order::RelativeMotion(tab, delta, modifiers) => {
@@ -869,6 +888,10 @@ impl Host {
                 if let Some(tab) = tab {
                     self.follow(Order::Wake(tab));
                 }
+                self.watch();
+            }
+            Order::Focused(pane, has_focus) => {
+                self.panes.entry(pane).or_default().has_focus = has_focus;
                 self.watch();
             }
             Order::Area(pane, area) => {
@@ -1280,6 +1303,10 @@ impl Host {
                             News::Wants(opener, Power::Clipboard, site.clone(), Reply::Paste(tell))
                         }),
                     );
+                    let pastes = tab.page.clip_item_requests().into_iter();
+                    wants.extend(pastes.map(|tell| {
+                        News::Wants(opener, Power::Clipboard, site.clone(), Reply::PasteItem(tell))
+                    }));
                     let asks = tab.page.permission_requests().into_iter();
                     wants.extend(asks.map(|(permission, tell)| {
                         News::Wants(opener, permission.into(), site.clone(), Reply::Permit(tell))
@@ -1288,15 +1315,17 @@ impl Host {
                     let notices = tab.page.notices().into_iter();
                     wants.extend(notices.map(|order| News::Notices(opener, site.clone(), order)));
                 }
+                let copied = tab.page.copied().map(|text| News::Copies(opener, text));
+                let copied = copied.or_else(|| Some(News::CopiesItem(opener, tab.page.copied_item()?)));
                 let mut wishes = tab.page.wishes();
                 // Nobody can use a page that asks again and again.
                 wishes.retain(|wish| *wish != Wish::Print || !std::mem::replace(&mut tab.has_printed, true));
-                (opened, blocked, wishes, request, choices, (tab.page.copied(), wants), files)
+                (opened, blocked, wishes, request, choices, (copied, wants), files)
             });
             let Some((opened, blocked, wishes, request, choices, (copied, wants), files)) = found else {
                 continue;
             };
-            news.extend(copied.map(|text| News::Copies(opener, text)));
+            news.extend(copied);
             news.extend(wants);
             news.extend(choices.map(|request| News::WantsChoice(opener, request)));
             news.extend(request.map(|request| News::WantsFiles(opener, request)));
@@ -1332,11 +1361,21 @@ impl Host {
         changed.into_iter().for_each(|tab| self.fit(Some(tab)));
     }
 
-    /// Tells pages whether anyone can see them.
+    /// Tells pages whether anyone can see them, and whether keys go there.
     fn watch(&mut self) {
         let shown: Vec<TabId> = self.panes.values().filter_map(|pane| pane.tab).collect();
+        let used: Vec<TabId> =
+            self.panes.values().filter(|pane| pane.has_focus).filter_map(|pane| pane.tab).collect();
         for (id, tab) in &mut self.tabs {
-            tab.page.set_hidden(!shown.contains(id));
+            let (is_shown, is_used) = (shown.contains(id), used.contains(id));
+            // Pages lose the focus before they are hidden, and get it after they are seen.
+            if !is_used {
+                tab.page.set_focused(false);
+            }
+            tab.page.set_hidden(!is_shown);
+            if is_used {
+                tab.page.set_focused(true);
+            }
         }
     }
 
@@ -1438,7 +1477,7 @@ impl Host {
         for id in touched {
             let state = self.with(id, |tab| {
                 (tab.is_touched, tab.is_news) = (false, true);
-                state(&mut tab.page, tab.followed, tab.told.as_ref())
+                state(&mut tab.page, (tab.followed, tab.left), tab.told.as_ref())
             });
             if let (Some(Some(state)), Some(tab)) = (state, self.tabs.get_mut(&id)) {
                 tab.told = Some(state.clone());
@@ -1581,6 +1620,7 @@ impl Links {
         page.set_waker(Arc::new(move || _ = own.send(Order::Wake(id))));
         page.set_wants_icons(true);
         page.set_saves_files(true);
+        page.set_has_clip_items(platform::HAS_CLIP_ITEMS);
         let (outbox, wake) = (self.outbox.clone(), self.wake.clone());
         // Where the page was that asked last, how often, and whether the user
         // has enough of it.
@@ -1627,7 +1667,7 @@ fn replaces(next: &Order, order: &Order) -> bool {
 }
 
 /// What to tell about a page, or nothing if that did not change.
-fn state(page: &mut Page, followed: u64, told: Option<&State>) -> Option<State> {
+fn state(page: &mut Page, (followed, left): (u64, u64), told: Option<&State>) -> Option<State> {
     let may_object = page.may_object();
     let fullscreen = page.fullscreen_element().is_some();
     let pointer_lock = page.wants_pointer_lock();
@@ -1636,7 +1676,7 @@ fn state(page: &mut Page, followed: u64, told: Option<&State>) -> Option<State> 
     let target = page.loading().map(|(url, _)| url);
     // The history only changes along with one of these.
     if let Some(told) = told
-        && told.followed == followed
+        && (told.followed, told.left) == (followed, left)
         && told.url.as_ref() == page.url()
         && told.title == page.title()
         && told.is_loading == page.is_loading()
@@ -1666,6 +1706,7 @@ fn state(page: &mut Page, followed: u64, told: Option<&State>) -> Option<State> 
         sign_in: page.sign_in().cloned(),
         may_object,
         fullscreen,
+        left,
         pointer_lock,
         gamepads,
     })

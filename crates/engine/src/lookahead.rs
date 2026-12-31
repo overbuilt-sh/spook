@@ -7,7 +7,8 @@ use crate::network::Network;
 use crate::responsive::{self, Screen};
 use crate::sheets;
 use spook_bindings::{
-    Connect, PictureChoice, PictureSource, credentials, is_for_image, nonce_of, preload_request, read_meta,
+    Connect, PictureChoice, PictureSource, credentials, dictionary_request, is_for_image, nonce_of,
+    preload_request, read_meta,
 };
 use spook_dom::{Document, Element, Namespace, NodeId};
 use spook_encoding::Encoding;
@@ -129,8 +130,23 @@ impl Lookahead {
                 let element = scratch.element(node).expect("this was just made");
                 if !sheets::is_external(element) {
                     self.link(element);
+                    self.dictionary(element);
                 }
             }
+        }
+    }
+
+    /// Has something loaded once the page is there that answers can be compressed
+    /// with. The page itself sees to those in the markup.
+    fn dictionary(&self, element: &Element) {
+        let url = element.attr("href").and_then(|address| self.resolve(address));
+        let Some(request) = url.and_then(|url| dictionary_request(element, url, self.client.clone())) else {
+            return;
+        };
+        // Whether others apply is up to the page, which knows its size.
+        if element.attr("media").is_none() {
+            let policies = Some(self.network.policies.clone());
+            self.network.start_late(Request { policies, ..request });
         }
     }
 

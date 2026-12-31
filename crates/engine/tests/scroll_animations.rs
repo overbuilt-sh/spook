@@ -37,6 +37,31 @@ fn check(html: &str, script: &str, expected: &str) {
 }
 
 #[test]
+fn what_sticks_is_in_view_for_longer() {
+    check(
+        "<style>
+            #hold { height: 400px } #t { position: sticky; top: 0; bottom: 0 }
+            #line { animation: move linear both; animation-timeline: --it }
+            body { timeline-scope: --it } #t { view-timeline: --it }
+        </style>
+        <div id=line></div>
+        <div id=box><div id=before></div><div id=hold><div style='height: 100px'></div><div id=t></div></div>
+        <div id=before></div></div>",
+        "const seen = [];
+        // It is 300 pixels down and can go up by 100, so that it comes at 100. It
+        // can go down by 250 and is 50 high, so that it is gone at 600.
+        for (const top of [100, 350, 600]) {
+            box.scrollTop = top;
+            await next();
+            seen.push(moved(line));
+        }
+        const { startOffset, endOffset } = line.getAnimations()[0].timeline;
+        return [...seen, startOffset, endOffset];",
+        "0px,50px,100px,100px,600px",
+    );
+}
+
+#[test]
 fn styles_follow_the_box_around_them() {
     check(
         &format!(
@@ -127,6 +152,63 @@ fn ranges_name_parts_of_the_way_through() {
         await next();
         return [...seen, moved(t)];",
         "none,50px",
+    );
+}
+
+#[test]
+fn keyframes_can_be_in_parts_of_the_way_through() {
+    // It comes in from 100 to 150 pixels and goes out from 200 to 250 on.
+    check(
+        &format!(
+            "<style>
+                @keyframes far {{
+                    cover 100% {{ translate: 100px }}
+                    cover 0% {{ translate: 0px }}
+                    50% {{ opacity: 0.5 }}
+                }}
+                #o {{ animation: far linear both; animation-timeline: --it }}
+                body {{ timeline-scope: --it }} #t {{ view-timeline: --it }}
+            </style>{BOX}"
+        ),
+        "const timeline = new ViewTimeline({ subject: t }), { startOffset, endOffset } = timeline;
+        box.scrollTop = (startOffset.value + endOffset.value) / 2;
+        await next();
+        const [styled] = o.getAnimations();
+        const show = own => own.effect.getKeyframes().map(({ offset, computedOffset }) =>
+            `${offset?.rangeName ?? offset}@${computedOffset}`).join(' ');
+        const seen = [moved(o), show(styled)];
+        styled.timeline = document.timeline;
+        seen.push(show(styled));
+        styled.cancel();
+        const options = { timeline, rangeStart: 'cover 25%', rangeEnd: 'cover 75%', fill: 'both' };
+        const own = o.animate([{ offset: 'cover 0%', translate: '0px' }, { opacity: 0 }, { opacity: 1 },
+            { offset: { rangeName: 'cover', offset: CSS.percent(100) }, translate: '100px' }], options);
+        await own.ready;
+        await next();
+        seen.push(moved(o), show(own));
+        box.scrollTop = startOffset.value;
+        await next();
+        seen.push(moved(o));
+        own.rangeStart = own.rangeEnd = 'cover 50%';
+        seen.push(show(own));
+        const wrong = ['here 0%', 'entry 3px', 'entry', 'cover 50% more', { rangeName: 'entry', offset: CSS.px(0) },
+            { offset: CSS.percent(0) }];
+        return [...seen, ...new Set(wrong.map(offset => fails(() => o.animate([{ offset }]))))];",
+        "50px,0@0 0.5@0.5 1@1 cover@0 cover@1,0@0 0.5@0.5 1@1 cover@null cover@null,\
+        50px,cover@-0.5 null@0 null@1 cover@1.5,25px,cover@NaN null@0 null@1 cover@NaN,TypeError",
+    );
+}
+
+#[test]
+fn ranges_of_scripts_know_nothing_of_elements() {
+    check(
+        BOX,
+        "const timeline = new ViewTimeline({ subject: t });
+        const own = o.animate(null, { timeline, rangeStart: 'contain calc(sign(9px - 1px) * 20px)' });
+        const start = rangeStart => fails(() => o.animate(null, { timeline, rangeStart }));
+        return [own.rangeStart.rangeName, start('contain calc(sign(9em - 1px) * 20px)'),
+            start({ rangeName: 'none' })];",
+        "contain,TypeError,TypeError",
     );
 }
 

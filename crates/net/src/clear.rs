@@ -31,18 +31,25 @@ impl Wanted {
     }
 }
 
+/// What is not in the cookie jar.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Rest {
+    /// Everything that tells one user from another, as cookies do.
+    pub cookies: bool,
+    pub cache: bool,
+}
+
 /// Does what a response from an address asks for. Inside of other sites, this
-/// only reaches what the site has there. Returns whether the cache has to go,
-/// too.
+/// only reaches what the site has there. Returns what else has to go.
 pub fn clear<'a>(
     cookies: &Cookies,
     url: &Url,
     around: Option<&Place>,
     values: impl Iterator<Item = &'a str>,
-) -> bool {
+) -> Rest {
     let wanted = Wanted::parse(values);
     if !is_secure(url) {
-        return false;
+        return Rest::default();
     }
     let place = around.map_or_else(|| Place::top(url), |around| around.inside(url));
     if let Some(host) = url.host_str().filter(|_| wanted.cookies) {
@@ -55,7 +62,7 @@ pub fn clear<'a>(
     if let Some(key) = place.storage_key(&url.origin()).filter(|_| wanted.storage) {
         cookies.clear_storage(key);
     }
-    wanted.cache
+    Rest { cookies: wanted.cookies, cache: wanted.cache }
 }
 
 #[cfg(test)]

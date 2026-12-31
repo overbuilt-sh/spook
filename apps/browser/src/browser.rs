@@ -23,8 +23,8 @@ use crate::ui::{
 };
 use spook_compositor::{Canvas, Corners, Picture};
 use spook_engine::{
-    Clip, Download, FileRequest, Key, Modifiers, MouseCursor, Needs, NoticeOrder, Noticed, Page, Seeker, Url,
-    Visit, source_of,
+    Clip, ClipItem, Download, FileRequest, Key, Modifiers, MouseCursor, Needs, NoticeOrder, Noticed, Page,
+    Seeker, Url, Visit, source_of,
 };
 use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::{BTreeMap, VecDeque};
@@ -281,6 +281,8 @@ pub enum Effect {
     Minimize,
     FullScreen,
     Copy(Clip),
+    /// Something with a picture, and all that goes with it.
+    CopyItem(ClipItem),
     Paste,
     /// Tells the system where text is typed, for the window of an input method.
     CaretAt([f32; 4]),
@@ -292,6 +294,8 @@ pub enum Effect {
     DeleteSpace(SpaceId),
     /// Tells the page in a tab what is in the clipboard.
     GiveClipboard(TabId),
+    /// The same with pictures and markup, see [`Browser::give_clip_item`].
+    GiveClipItem(TabId),
     /// The window follows the mouse, or fills the screen after a double click.
     Drag,
     Maximize,
@@ -640,10 +644,11 @@ impl Browser {
 
     pub fn exit_fullscreen(&mut self, id: TabId) {
         if let Some(tab) = self.any_tab_mut(id)
-            && std::mem::take(&mut tab.state.fullscreen)
+            && tab.state.fullscreen
         {
+            let order = tab.leave_fullscreen();
             self.is_stale = true;
-            self.send(Order::ExitFullscreen(id));
+            self.send(order);
         }
     }
 
@@ -703,9 +708,13 @@ impl Browser {
                     state.pointer_lock = false;
                     self.send(Order::PointerLock(id, false));
                 }
-                if state.fullscreen && (!is_active || !shown) {
+                if state.fullscreen
+                    && (!is_active || !shown)
+                    && let Some(tab) = self.tabs.get_mut(id)
+                {
                     state.fullscreen = false;
-                    self.send(Order::ExitFullscreen(id));
+                    let order = tab.leave_fullscreen();
+                    self.send(order);
                 }
                 let mut wants_name = false;
                 if let Some(tab) = self.tabs.get_mut(id) {
@@ -771,6 +780,9 @@ impl Browser {
             }
             // Only what the user looks at can put something there.
             News::Copies(id, text) if self.tabs.active().id == id => self.effects.push(Effect::Copy(text)),
+            News::CopiesItem(id, item) if self.tabs.active().id == id => {
+                self.effects.push(Effect::CopyItem(item));
+            }
             News::Wants(id, power, site, answer) if self.tabs.get(id).is_some() => {
                 self.take_want(id, power, site, answer);
             }
@@ -1345,6 +1357,11 @@ impl Browser {
             panel.point(None);
             self.is_stale |= panel.needs_drawing();
         }
+    }
+
+    /// Tells the page whether the window has the focus.
+    pub fn set_focused(&self, has_focus: bool) {
+        self.send(Order::Focused(self.id, has_focus));
     }
 
     pub fn lost_focus(&mut self, dragging_tab: bool) {

@@ -509,6 +509,17 @@ impl Page {
         }
     }
 
+    /// Says whether the window of the page has the focus, which it has at first.
+    /// What has it in the page stays the same.
+    pub fn set_focused(&mut self, has_focus: bool) {
+        if self.tabs.is_unfocused.replace(!has_focus) == has_focus {
+            if let Some(Scripts { world, .. }) = &self.shown.scripts {
+                spook_bindings::focus_changed(world, has_focus);
+            }
+            self.signal.wake();
+        }
+    }
+
     /// Lets scripts open windows. Nobody sees them, so this is for hosts that
     /// have no screen; elsewhere the page itself goes to what it would open.
     pub fn set_opens_windows(&mut self, opens_windows: bool) {

@@ -7,7 +7,7 @@ use crate::pages::{Answer, Order, Question, TabId, next_id};
 use crate::powers::{Power, Reply, Said, Want};
 use crate::tabs::name_of;
 use crate::ui::{Html, sheet};
-use spook_engine::{Dialog, Key, Url, is_local};
+use spook_engine::{ClipItem, Dialog, Key, Url, is_local};
 use std::time::{Duration, Instant};
 
 /// How long pages have to object to being closed. One that is stuck does not
@@ -218,12 +218,21 @@ impl Browser {
                     if let Some(tab) = self.tabs.get_mut(id) {
                         tab.pastes.push(tell);
                     }
-                    let effect = Effect::GiveClipboard(id);
-                    if !self.effects.contains(&effect) {
-                        self.effects.push(effect);
+                    self.want_once(Effect::GiveClipboard(id));
+                }
+                Reply::PasteItem(tell) => {
+                    if let Some(tab) = self.tabs.get_mut(id) {
+                        tab.item_pastes.push(tell);
                     }
+                    self.want_once(Effect::GiveClipItem(id));
                 }
             }
+        }
+    }
+
+    fn want_once(&mut self, effect: Effect) {
+        if !self.effects.contains(&effect) {
+            self.effects.push(effect);
         }
     }
 
@@ -231,6 +240,13 @@ impl Browser {
     pub fn give_clipboard(&mut self, id: TabId, text: Option<String>) {
         if let Some(tab) = self.tabs.get_mut(id) {
             std::mem::take(&mut tab.pastes).into_iter().for_each(|tell| tell(text.clone()));
+        }
+    }
+
+    /// The same for those who want all of it, and not only text.
+    pub fn give_clip_item(&mut self, id: TabId, item: &ClipItem) {
+        if let Some(tab) = self.tabs.get_mut(id) {
+            std::mem::take(&mut tab.item_pastes).into_iter().for_each(|tell| tell(Some(item.clone())));
         }
     }
 

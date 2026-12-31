@@ -1113,6 +1113,7 @@ impl StyleEngine {
             });
             let mut animated = style(&declarations, Some(&overlay));
             overlay.announce(&mut animated);
+            animated.copies_parent |= overlay.copies_parent();
             if document.has_shadow_roots() {
                 note_depths(&mut animated, matched);
             }

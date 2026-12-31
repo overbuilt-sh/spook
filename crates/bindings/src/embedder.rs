@@ -573,6 +573,9 @@ pub trait Embedder {
     /// Starts to load something that will be asked for in the same way later.
     fn preload(&self, _request: Request) {}
 
+    /// The page is complete, so what only later ones profit from may be loaded.
+    fn page_loaded(&self) {}
+
     /// Starts to load what markup asks for that the parser cannot get to yet, as
     /// it waits for a script. `None` says that the parser is done.
     fn look_ahead(&self, _ahead: Option<spook_html::Ahead>) {}
@@ -1398,6 +1401,12 @@ pub trait Embedder {
     /// Whether nobody can see the page.
     fn is_hidden(&self) -> bool {
         false
+    }
+
+    /// Whether keys go to the page, or would if it had something for them. They
+    /// do not while the user is in another window.
+    fn has_focus(&self) -> bool {
+        true
     }
 
     /// Has a sound heard, or not anymore. Returns whether it is.

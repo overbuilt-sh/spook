@@ -7,14 +7,18 @@ use crate::selectors::PseudoElement;
 use crate::values::easing::Easing;
 use crate::values::mix::How;
 use crate::values::motion::Composite;
+use crate::values::timeline::RangePoint;
 use crate::values::{Declaration, Longhand, Value};
 use std::rc::Rc;
 
 /// The style at some point of an animation.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Keyframe {
-    /// From 0 to 1. They are in order.
+    /// From 0 to 1, in order. This is infinite as long as `range` says it, and
+    /// can be anywhere once that is resolved.
     pub offset: f64,
+    /// Where it is in a part of the timeline. No [`Effect`] has any of these.
+    pub range: Option<RangePoint>,
     /// How to get to the next one, if this says so.
     pub easing: Option<Easing>,
     pub composite: Option<Composite>,
@@ -312,6 +316,15 @@ impl Overlay {
                 _ => {}
             }
         }
+    }
+
+    /// Whether a value on its way is made of one of the parent's that others do
+    /// not get, so that it changes along with that.
+    pub fn copies_parent(&self) -> bool {
+        self.layers.iter().any(|Layer { ends, before, .. }| {
+            let copies = |end: &End| matches!(end, End::Frame(frame, _) if frame.copies_parent);
+            ends.iter().any(copies) || before.as_ref().is_some_and(|(last, _)| last.copies_parent)
+        })
     }
 
     /// Sets some of the properties.
