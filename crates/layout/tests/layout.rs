@@ -941,6 +941,9 @@ fn columns_are_no_higher_for_a_thousandth_of_a_pixel() {
     let html = "<div id=m><div><p id=p></p><i></i></div><s id=t></s></div>";
     assert_eq!(boxes(css, html, "t"), [[0.0, 100.0, 150.0, 10.0]]);
     assert_eq!(boxes(css, html, "p"), [[50.0, 0.0, 50.0, 100.0], [100.0, 0.0, 50.0, 100.0]]);
+    // A border below a box that can be cut anywhere does not keep all of it together.
+    let html = "<div id=m><div id=b style='border-bottom:3px solid'><i></i></div></div>";
+    assert_eq!(boxes(css, html, "b"), [0.0, 50.0, 100.0].map(|x| [x, 0.0, 50.0, 101.0]));
 }
 
 #[test]
