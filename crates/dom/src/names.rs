@@ -190,10 +190,25 @@ impl Document {
     /// What addresses in a document are relative to, as far as its markup says:
     /// the `href` of the first `<base>` that has one.
     pub fn base(&self, document: NodeId) -> Option<&str> {
-        let is_inside = |id: &NodeId| self.ancestors(*id).any(|outer| outer == document);
-        let href = |id: NodeId| self.element(id).and_then(|element| element.attr("href"));
-        let bases = self.bases.iter().copied().filter(|id| href(*id).is_some() && is_inside(id));
-        bases.min_by(|a, b| self.compare(*a, *b)).and_then(href)
+        self.of_base(document, "href")
+    }
+
+    /// The name of the window that links in a document are for if they do not say:
+    /// the `target` of the first `<base>` that has one.
+    pub fn base_target(&self, document: NodeId) -> Option<&str> {
+        self.of_base(document, "target")
+    }
+
+    fn of_base(&self, document: NodeId, attribute: &str) -> Option<&str> {
+        let value = |id: NodeId| self.element(id).and_then(|element| element.attr(attribute));
+        self.first_in(document, &self.bases, |id| value(id).is_some()).and_then(value)
+    }
+
+    /// The first of these that is below a node and fits.
+    fn first_in(&self, scope: NodeId, all: &[NodeId], fits: impl Fn(NodeId) -> bool) -> Option<NodeId> {
+        let is_inside = |id: NodeId| self.ancestors(id).any(|outer| outer == scope);
+        let all = all.iter().copied().filter(|id| fits(*id) && is_inside(*id));
+        all.min_by(|a, b| self.compare(*a, *b))
     }
 
     /// The first element below a node with this id.
@@ -314,6 +329,12 @@ mod tests {
         assert_eq!(document.base(root), Some("first"));
         document.detach(first);
         assert_eq!(document.base(root), Some("second"));
+        assert_eq!(document.base_target(root), None);
+        document.append(root, first);
+        for (base, target) in [(first, "b"), (second, "a")] {
+            document.element_mut(base).unwrap().attributes.push(Attribute::new("target", target));
+        }
+        assert_eq!((document.base(root), document.base_target(root)), (Some("second"), Some("a")));
     }
 
     #[test]
