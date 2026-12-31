@@ -1061,6 +1061,41 @@ fn scripts_load_fonts() {
 }
 
 #[test]
+fn requests_have_no_document_for_broken_xml() {
+    let mut page = load(serve(&[
+        ("/", HTML, ""),
+        ("/good", "text/xml", "<a>b</a>"),
+        ("/open", "text/xml", "<a>"),
+        ("/crossed", "image/svg+xml", "<a><b></a></b>"),
+        ("/two", "application/xml", "<a/><b/>"),
+        ("/empty", "text/xml", ""),
+        ("/html", HTML, "<a><b></a>"),
+    ]));
+    let all = page.evaluate(
+        "found = [];
+        for (const path of ['good', 'open', 'crossed', 'two', 'empty', 'html']) {
+            const request = new XMLHttpRequest();
+            request.open('GET', path);
+            request.responseType = 'document';
+            request.onload = () => {
+                const [first, second] = [request.response, request.responseXML];
+                found.push(path + (first && first.documentElement.localName) + (first === second));
+            };
+            request.send();
+        } 0",
+    );
+    assert!(all.is_ok());
+    page.wait();
+    let all = page.evaluate(
+        "found.sort().join() + new DOMParser().parseFromString('<a>', 'text/xml').documentElement.localName",
+    );
+    assert_eq!(
+        all.unwrap(),
+        "crossednulltrue,emptynulltrue,goodatrue,htmlhtmltrue,opennulltrue,twonulltrueparsererror"
+    );
+}
+
+#[test]
 fn only_text_changes_the_encoding_that_a_request_names() {
     let mut page = load(serve(&[("/", HTML, "")]));
     let all = page.evaluate(

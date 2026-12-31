@@ -42,12 +42,20 @@ pub const DOM_PARSER: Interface = interface("DOMParser")
 
 /// A document of its own that has the address of another one.
 pub fn parse_for(cx: &mut Cx, text: &str, kind: &str, is_html: bool, from: NodeId) -> NodeId {
-    let document = parse_document(cx, text, kind, is_html, false, from);
+    let document = parse_document(cx, text, kind, is_html, false, from).0;
     let url = cx.world.info(from).url.borrow().clone();
     *cx.world.info(document).url.borrow_mut() = url;
     document
 }
 
+/// The same without a document if XML is not well-formed, for those who are not
+/// told what is wrong.
+pub fn parse_well_formed(cx: &mut Cx, text: &str, kind: &str, is_html: bool, from: NodeId) -> Option<NodeId> {
+    let (document, is_well_formed) = parse_document(cx, text, kind, is_html, false, from);
+    is_well_formed.then_some(document)
+}
+
+/// Returns whether it is well-formed, too.
 fn parse_document(
     cx: &mut Cx,
     text: &str,
@@ -55,8 +63,9 @@ fn parse_document(
     is_html: bool,
     shadow_roots: bool,
     from: NodeId,
-) -> NodeId {
+) -> (NodeId, bool) {
     let document = new_document(cx, !is_html, kind, Some(from));
+    let mut is_well_formed = true;
     {
         let mut tree = cx.world.document.borrow_mut();
         if is_html {
@@ -67,6 +76,7 @@ fn parse_document(
             let mut parser = spook_html::XmlParser::new(text, document);
             while parser.run(&mut tree) != spook_html::Step::Done {}
             if let Some(error) = parser.error {
+                is_well_formed = false;
                 show_error(&mut tree, document, error);
             }
         }
@@ -74,7 +84,7 @@ fn parse_document(
     settle(cx, document, document);
     elements::details_parsed(cx, document);
     selectedcontent::parsed(cx, document, true);
-    document
+    (document, is_well_formed)
 }
 
 /// Replaces what was read of a document that is not well-formed.
@@ -412,7 +422,7 @@ pub const XML_SERIALIZER: Interface = interface("XMLSerializer")
 pub const PARSE_UNSAFE: Member = Static("parseHTMLUnsafe", 1, |cx| {
     let text = trusted_types::argument(cx, None, Kind::Html, 0, "Document parseHTMLUnsafe")?;
     let from = cx.window().document.get();
-    let document = parse_document(cx, &text, "text/html", true, true, from);
+    let (document, _) = parse_document(cx, &text, "text/html", true, true, from);
     cx.wrap(document)
 });
 

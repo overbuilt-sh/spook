@@ -587,7 +587,10 @@ fn document(cx: &mut Cx, xhr: &Xhr) -> JsResult {
     };
     cx.cached("responseDocument", |cx| {
         let from = cx.window().document.get();
-        let document = parsing::parse_for(cx, &text, &essence, essence == "text/html", from);
+        let is_html = essence == "text/html";
+        let Some(document) = parsing::parse_well_formed(cx, &text, &essence, is_html, from) else {
+            return Ok(Value::Null);
+        };
         cx.world.info(document).encoding.set(encoding);
         let url = xhr.response.borrow().as_ref().map(|response| response.url.clone());
         if let Some(url) = url {
