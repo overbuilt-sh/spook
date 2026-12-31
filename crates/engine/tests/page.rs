@@ -4780,6 +4780,59 @@ fn printed_pages_change_like_others() {
     assert_eq!(run(true), run(false));
 }
 
+#[test]
+fn line_breaks_have_a_box_where_their_line_goes_on() {
+    let mut page = Page::new(400.0, 400.0);
+    let modes = ["horizontal-tb", "vertical-rl", "vertical-lr"];
+    let boxes = modes.iter().flat_map(|mode| {
+        ["ltr", "rtl"].map(|direction| {
+            format!("<div style='writing-mode:{mode};direction:{direction}'>\n<br class=b>\n</div>")
+        })
+    });
+    page.load_html(
+        &format!(
+            "<!doctype html><style>div{{position:absolute;top:0;left:0;width:200px;height:100px;
+             font:20px/20px monospace}}</style>{}<p id=host contenteditable></p>",
+            boxes.collect::<String>()
+        ),
+        None,
+    );
+    page.wait();
+    // Where it is along the line, whether it has no length there, and whether
+    // it is on the first line.
+    let places = "[...document.querySelectorAll('.b')].map((b, i) => {
+        const all = b.getClientRects(), r = all[0];
+        const first = i < 2 ? r.top < 20 : i < 4 ? r.left > 150 && r.left < 200 : r.left < 20;
+        return [all.length, i < 2 ? r.left : r.top, i < 2 ? r.width : r.height, first].join();
+    }).join(' ')";
+    assert_eq!(
+        page.evaluate(places).unwrap(),
+        "1,0,0,true 1,200,0,true 1,0,0,true 1,100,0,true 1,0,0,true 1,100,0,true"
+    );
+    assert_eq!(page.evaluate("host.getClientRects().length").unwrap(), "1");
+}
+
+#[test]
+fn links_around_blocks_are_where_the_block_is() {
+    let mut page = Page::new(200.0, 100.0);
+    page.load_html(
+        "<!doctype html><style>body{margin:20px}
+         a{outline:4px solid red;box-shadow:0 0 0 8px red;border-bottom:2px solid red}</style>
+         <section><a id=link><div style='height:50px'></div></a></section><b id=empty></b>",
+        None,
+    );
+    page.wait();
+    let rects = "[...link.getClientRects()].map(r => [r.x, r.y, r.width, r.height].join()).join(' ')";
+    assert_eq!(page.evaluate(rects).unwrap(), "20,20,0,0 20,20,160,50 20,70,0,0");
+    let state = "[link.offsetTop, link.offsetWidth, link.offsetHeight, empty.getClientRects().length,
+        empty.offsetTop, empty.offsetParent === document.body].join()";
+    assert_eq!(page.evaluate(state).unwrap(), "20,160,50,1,70,true");
+    // Nothing is painted around what has no size.
+    for y in [17, 72] {
+        assert_eq!(pixel(&mut page, 17, y), pixel(&mut page, 199, 99), "{y}");
+    }
+}
+
 /// Cards are often links that cover all of it with their `::after`.
 #[test]
 fn boxes_of_elements_leave_their_pseudo_elements_out() {

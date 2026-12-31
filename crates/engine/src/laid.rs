@@ -126,8 +126,11 @@ impl Laid {
         geometry::places_of(root, &self.movers, &around, &|it| it == node).remove(&node).or(Some(Vec::new()))
     }
 
+    /// The first piece of an element's box. What a block leaves of the inline
+    /// element around it can have no size, and is not where that is seen.
     pub fn place(&self, document: &Document, node: NodeId) -> Option<Placed> {
-        self.places(document, node).first().copied()
+        let places = self.places(document, node);
+        places.iter().find(|place| place.size != [0.0; 2]).or(places.first()).copied()
     }
 
     /// The first piece of the box of each of these elements that has one.

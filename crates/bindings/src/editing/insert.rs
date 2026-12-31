@@ -276,11 +276,7 @@ impl Editor<'_, '_> {
             return;
         }
         let ((node, offset), _) = self.ends();
-        // Where lines are kept in texts, that is how editors read them.
-        let is_in_pre = || {
-            self.inclusive_ancestors(node).into_iter().any(|outer| self.is(outer, &["pre", "listing", "xmp"]))
-        };
-        if self.keeps_lines(node) && (self.is_plain_text(node) || !is_in_pre()) {
+        if self.breaks_in_text(node) {
             return self.insert_newline((node, offset));
         }
         let parent = if self.is_element(node) { Some(node) } else { self.parent(node) };
@@ -317,6 +313,15 @@ impl Editor<'_, '_> {
             self.insert_here(another);
             self.place(at, at);
         }
+    }
+
+    /// Whether a new line is a character in the text there. Where lines are kept
+    /// in texts, that is how editors read them.
+    pub(super) fn breaks_in_text(&self, node: NodeId) -> bool {
+        let is_in_pre = || {
+            self.inclusive_ancestors(node).into_iter().any(|outer| self.is(outer, &["pre", "listing", "xmp"]))
+        };
+        self.keeps_lines(node) && (self.is_plain_text(node) || !is_in_pre())
     }
 
     /// Whether line breaks in text show as such.

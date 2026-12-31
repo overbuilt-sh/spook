@@ -1213,8 +1213,9 @@ fn observers_stay_as_long_as_what_they_look_at() {
 #[test]
 fn elements_outlive_the_window_that_defined_them() {
     common::STRESS.set(200);
-    let child = "<script>customElements.define('x-a', class extends HTMLElement {
-            connectedCallback() { top.log.push('in') } disconnectedCallback() { top.log.push('out') } });
+    // `top` is null once the frame is gone, so the log is looked up before.
+    let child = "<script>const { log } = top; customElements.define('x-a', class extends HTMLElement {
+            connectedCallback() { log.push('in') } disconnectedCallback() { log.push('out') } });
         big = Array(1000).fill(0)</script><x-a></x-a>";
     let mut page = Page::new(LOG, &[("child.html", child)]);
     let source = "let n = 0, kept; const next = f => {

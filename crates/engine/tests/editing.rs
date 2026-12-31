@@ -4269,6 +4269,15 @@ fn outdent_preserves_the_order_of_unselected_following_items() {
 }
 
 #[test]
+fn outdent_keeps_the_text_after_a_nested_list_behind_its_items() {
+    let mut page = list_editor("<ol><li>foo<ol><li>[bar]</li></ol>baz</li></ol>");
+    assert_eq!(run(&mut page, "document.execCommand('outdent')"), "true");
+    assert_eq!(run(&mut page, "q.innerHTML"), "<ol><li>foo</li><li>bar</li><li>baz</li></ol>");
+    press(&mut page, "z", COMMAND);
+    assert_eq!(run(&mut page, "q.innerHTML===original"), "true");
+}
+
+#[test]
 fn adjacent_item_commands_and_replay_recheck_locked_descendants() {
     let mut page =
         load("<div id=q contenteditable><ul><li>A</li><li>B</li><li>C<span id=t>tail</span></li></ul></div>");
@@ -4784,6 +4793,30 @@ fn scripted_deletion_keeps_the_lines_of_joined_items() {
     let mut page = list_editor("<ul><li>a</li><li>[]b</li></ul>");
     run(&mut page, "document.execCommand('delete')");
     assert_eq!(run(&mut page, "q.innerHTML"), "<ul><li>a<br>b</li></ul>");
+}
+
+#[test]
+fn scripts_join_lines_along_with_the_mentions_in_them() {
+    let chip = "<b contenteditable=\"false\">@<i>x</i></b>";
+    for (command, html, expected) in [
+        ("delete", format!("<p>A</p><p>[]B {chip}</p>"), format!("<p>AB {chip}</p>")),
+        ("forwarddelete", format!("<p>A[]</p><p>B {chip}</p>"), format!("<p>AB {chip}</p>")),
+        ("delete", format!("<p>A[b</p><p>c]B {chip}</p>"), format!("<p>AB {chip}</p>")),
+        ("insertParagraph", format!("<p>A[]B {chip}</p>"), format!("<p>A</p><p>B {chip}</p>")),
+    ] {
+        let mut page = list_editor(&html);
+        assert_eq!(run(&mut page, &format!("document.execCommand('{command}')")), "true", "{html}");
+        assert_eq!(run(&mut page, "q.innerHTML"), expected, "{html}");
+        assert_eq!(
+            run(&mut page, "document.execCommand('undo')+q.innerHTML"),
+            format!("true{}", html.replace(['[', ']'], ""))
+        );
+        assert_eq!(run(&mut page, "document.execCommand('redo')+q.innerHTML"), format!("true{expected}"));
+        assert_eq!(run(&mut page, "document.execCommand('redo')"), "false", "{html}");
+        // What the page locks later stays where it is.
+        run(&mut page, "q.querySelector('i').parentNode.parentNode.contentEditable='false'");
+        assert_eq!(run(&mut page, "document.execCommand('undo')"), "false", "{html}");
+    }
 }
 
 #[test]
@@ -6362,6 +6395,44 @@ fn paste_requires_rich_editing_throughout_dispatch() {
             page.paste(&Clip { text: "plain".into(), html: Some("<b>rich</b>".into()) });
             assert_eq!(run(&mut page, "q.innerHTML"), "aplainb", "{event}: {initial}");
         }
+    }
+}
+
+#[test]
+fn pasting_with_shift_only_takes_the_text() {
+    let plain = Modifiers { shift: true, ..COMMAND };
+    let key = |modifiers| Key { key: "v".into(), modifiers, ..Key::default() };
+    for (space, expected) in [
+        ("pre", "<p>abc\ndef\n\nghi</p>"),
+        ("pre-line", "<p>abc\ndef\n\nghi</p>"),
+        ("pre-wrap", "<p>abc\ndef\n\nghi</p>"),
+        ("normal", "<p>abc</p><p>def</p><p><br></p><p>ghi</p>"),
+    ] {
+        let mut page = load(&format!(
+            "<pre id=src>abc\ndef\n\nghi</pre><div id=q contenteditable style='white-space:{space}'><p><br></p></div>"
+        ));
+        run(
+            &mut page,
+            "const s=getSelection(), original=q.innerHTML, types=[];
+             q.onpaste=e=>types.push(e.clipboardData.types.join('+')); s.selectAllChildren(src)",
+        );
+        let clip = page.copy(false).unwrap();
+        run(&mut page, "q.focus(); s.collapse(q.firstChild,0)");
+        assert!(page.key_pressed(&key(plain)));
+        page.paste(&clip);
+        assert_eq!(run(&mut page, "q.innerHTML"), expected, "{space}");
+        press(&mut page, "z", COMMAND);
+        assert_eq!(run(&mut page, "q.innerHTML===original"), "true", "{space}");
+        // The next one has the markup again, with its key and from a menu.
+        for with_key in [true, false] {
+            run(&mut page, "q.innerHTML=original; s.collapse(q.firstChild,0)");
+            if with_key {
+                assert!(page.key_pressed(&key(COMMAND)));
+            }
+            page.paste(&clip);
+            assert_eq!(run(&mut page, "q.innerHTML"), "<pre>abc\ndef\n\nghi</pre>", "{space}");
+        }
+        assert_eq!(run(&mut page, "types.join()"), "text/plain,text/plain+text/html,text/plain+text/html");
     }
 }
 

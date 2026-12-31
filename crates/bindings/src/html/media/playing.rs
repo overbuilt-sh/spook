@@ -744,9 +744,10 @@ pub fn attribute_changed(cx: &mut Cx, node: NodeId, name: &str, new: Option<&str
                 let was_muted = media.is_muted();
                 media.starts_muted.set(new.is_some());
                 // The content attribute is only the default. An explicit
-                // muted property (including false) takes precedence.
+                // muted property (including false) takes precedence. No event
+                // tells of the default.
                 if was_muted != media.is_muted() {
-                    volume_changed(cx, &media);
+                    follow_volume(cx, &media);
                 }
             }
         }
@@ -1965,6 +1966,10 @@ pub fn set_muted(cx: &mut Cx, media: &Rc<Media>, is_muted: bool) {
 
 pub fn volume_changed(cx: &mut Cx, media: &Rc<Media>) {
     fire_soon(cx, media, "volumechange");
+    follow_volume(cx, media);
+}
+
+fn follow_volume(cx: &mut Cx, media: &Rc<Media>) {
     media.with(|player| player.set_volume(media.volume.get() as f32));
     // Whoever starts without sound cannot turn it on later.
     if !media.is_paused.get() && refusal(cx, media).is_some() {

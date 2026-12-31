@@ -8,6 +8,7 @@ use crate::world::World;
 use spook_dom::NodeId;
 use spook_js::Tracer;
 use std::cell::{Cell, RefCell};
+use std::collections::HashSet;
 use std::time::{Duration, Instant};
 
 /// How many steps are kept.
@@ -21,6 +22,8 @@ pub enum Change {
         node: NodeId,
         parent: NodeId,
         before: Option<NodeId>,
+        /// What the page had locked in it, and that moved along.
+        locked: Vec<NodeId>,
     },
     Removed {
         node: NodeId,
@@ -114,15 +117,15 @@ impl History {
             }
             let protected =
                 |node| tree.is_inert(node) || super::nodes::outer_host(&tree, node) != Some(boundary);
+            // What was locked when it was deleted or moved can go back and forth.
+            // What the page locked since then cannot.
+            let locked: HashSet<NodeId> = step.changes.iter().flat_map(Change::locked).copied().collect();
+            let was_locked = |node: NodeId| {
+                !locked.is_empty()
+                    && !tree.is_inert(node)
+                    && std::iter::once(node).chain(tree.ancestors(node)).any(|outer| locked.contains(&outer))
+            };
             for change in &step.changes {
-                // What was locked when it was deleted can be deleted again.
-                // What the page locked since then cannot.
-                let was_locked = |node: NodeId| match change {
-                    Change::Removed { locked, .. } if forward && !tree.is_inert(node) => {
-                        locked.iter().any(|locked| tree.is_inclusive_descendant(node, *locked))
-                    }
-                    _ => false,
-                };
                 let is_newly = |node: NodeId| protected(node) && !was_locked(node);
                 let node = match change {
                     Change::Inserted { node, parent, .. } | Change::Removed { node, parent, .. } => {
@@ -214,6 +217,13 @@ impl History {
 }
 
 impl Change {
+    fn locked(&self) -> &[NodeId] {
+        match self {
+            Self::Inserted { locked, .. } | Self::Removed { locked, .. } => locked,
+            _ => &[],
+        }
+    }
+
     /// Does it again, or takes it back, unless the page changed too much since.
     fn replay(&self, cx: &mut Cx, forward: bool) {
         let place = |cx: &mut Cx, node: NodeId, parent: NodeId, before: Option<NodeId>| {
@@ -232,7 +242,7 @@ impl Change {
             }
         };
         match (self, forward) {
-            (Self::Inserted { node, parent, before }, true)
+            (Self::Inserted { node, parent, before, .. }, true)
             | (Self::Removed { node, parent, before, .. }, false) => place(cx, *node, *parent, *before),
             (Self::Inserted { node, parent, .. }, false) | (Self::Removed { node, parent, .. }, true) => {
                 take(cx, *node, *parent);

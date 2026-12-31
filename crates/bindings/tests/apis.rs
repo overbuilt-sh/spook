@@ -1460,7 +1460,7 @@ fn the_mouse_is_in_what_was_around_a_removed_element() {
             for (const node of [a, b, c]) node.addEventListener(type, e => {
                 if (e.target === node) log.push(type + ':' + node.id)
             });
-        const log = [], told = () => log.splice(0).join(' ')",
+        const log = [], told = () => log.splice(0).join(' '), kept = [b, c]",
     );
     let world = page.world.clone();
     let point = |page: &Page, id: &str| {
@@ -1483,7 +1483,8 @@ fn the_mouse_is_in_what_was_around_a_removed_element() {
     point(&page, "a");
     input::mouse_moved(&mut page.vm, &world, at(1.0));
     assert_eq!(page.eval("told()"), "pointerover:a mouseover:a");
-    page.run("a.append(b, c)");
+    // Their names went from the window along with them.
+    page.run("a.append(...kept)");
     point(&page, "c");
     input::mouse_moved(&mut page.vm, &world, at(2.0));
     assert_eq!(
@@ -1713,6 +1714,17 @@ fn media_keep_what_is_set() {
         Page::new("", &[]).run(source),
         "1 undefined showing 0 IndexSizeError\nvolume 0.5 false\ntrack a true"
     );
+}
+
+#[test]
+fn only_the_muted_property_tells_of_a_change() {
+    let source = "const v = document.createElement('video'), seen = [v.muted];
+        v.addEventListener('volumechange', () => console.log('volume', v.muted));
+        v.setAttribute('muted', ''); seen.push(v.muted);
+        v.removeAttribute('muted'); seen.push(v.muted);
+        console.log(seen.join());
+        setTimeout(() => { console.log('property'); v.muted = true }, 0)";
+    assert_eq!(Page::new("", &[]).run(source), "false,true,false\nproperty\nvolume true");
 }
 
 #[test]

@@ -1380,6 +1380,7 @@ fn wrap_inlines(document: &Document, items: Vec<Item>, parent: &Rc<ComputedStyle
         InlineItem::Text { text, .. } if holds_items(parent.display) => !is_blank(text),
         item => matters(item),
     };
+    let may_be_empty = !holds_items(parent.display) && parent.text_box_trim == [false; 2];
     let mut flush = |run: &mut Vec<InlineItem>, blocks: &mut Vec<Rc<BoxNode>>, is_later: &mut bool| {
         let run = std::mem::take(run);
         // One without lines can still be the first or last box, which is where
@@ -1390,7 +1391,8 @@ fn wrap_inlines(document: &Document, items: Vec<Item>, parent: &Rc<ComputedStyle
         let is_edge = parent.text_box_trim != [false; 2]
             && run.iter().any(|item| matches!(item, InlineItem::Open { .. }))
             && !run.iter().any(is_part);
-        if !is_edge && !run.iter().any(|item| !item.is_aside() && matters(item)) {
+        let has_line = is_edge || run.iter().any(|item| !item.is_aside() && matters(item));
+        if !has_line && !(may_be_empty && has_empty_box(document, &run)) {
             blocks.extend(run.into_iter().filter_map(|item| match item {
                 InlineItem::OutOfFlow(block) | InlineItem::Float(block) => Some(block),
                 _ => None,
@@ -1402,7 +1404,7 @@ fn wrap_inlines(document: &Document, items: Vec<Item>, parent: &Rc<ComputedStyle
                 false => &anonymous,
             };
             blocks.push(BoxNode::new(None, style.clone(), BoxContent::Inlines(run)).into());
-            *is_later = true;
+            *is_later |= has_line;
         }
     };
     for item in items {
@@ -1417,6 +1419,25 @@ fn wrap_inlines(document: &Document, items: Vec<Item>, parent: &Rc<ComputedStyle
     }
     flush(&mut run, &mut blocks, &mut is_later);
     blocks
+}
+
+/// Whether an element starts or ends in a run of inline content that makes no
+/// line. It still has a box, without a size, which scripts can ask for:
+/// <https://drafts.csswg.org/css-inline-3/#invisible-line-boxes>
+///
+/// Known gap: with floats or positioned boxes beside it, it has none.
+fn has_empty_box(document: &Document, run: &[InlineItem]) -> bool {
+    // Pictures that are missing and have no text are nothing at all.
+    let is_box = |item: &InlineItem| match item {
+        InlineItem::Open { node, style, .. } => {
+            !style.is_part && document.element(*node).is_some_and(|element| element.name != "img")
+        }
+        _ => false,
+    };
+    let is_end = |item: &InlineItem| {
+        matches!(item, InlineItem::Open { start: true, .. } | InlineItem::Close { end: true })
+    };
+    run.iter().any(is_box) && run.iter().any(is_end) && !run.iter().any(InlineItem::is_aside)
 }
 
 /// Whether an item keeps a run of inline content from being dropped.

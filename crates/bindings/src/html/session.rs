@@ -27,6 +27,9 @@ pub struct Entries {
     pub at: Cell<usize>,
     /// The steps of a window that a script opened, and the current one.
     steps: RefCell<(Vec<u64>, usize)>,
+    /// Steps of frames in documents that it no longer shows. They still count,
+    /// until this window goes away or the history does without them.
+    left: RefCell<Vec<u64>>,
     /// One snapshot per discarded child document, even if it had several entries.
     edits: RefCell<Vec<Edits>>,
 }
@@ -65,6 +68,7 @@ impl Entries {
 
     /// Forgets what is over before a step.
     fn forget_before(&self, step: u64) {
+        self.left.borrow_mut().retain(|left| *left >= step);
         let mut all = self.all.borrow_mut();
         let over = all.iter().filter(|entry| entry.step <= step).count().saturating_sub(1);
         let over = over.min(self.at.get());
@@ -73,6 +77,13 @@ impl Entries {
             self.at.set(self.at.get() - over);
             self.prune_edits(&all);
         }
+    }
+
+    /// The steps that this window added to those of the page. A frame starts
+    /// on one that was there.
+    fn added(&self) -> Vec<u64> {
+        let all = self.all.borrow();
+        all.iter().skip(1).map(|entry| entry.step).chain(self.left.borrow().iter().copied()).collect()
     }
 
     /// The host handles the main page. A child loses its document as soon as
@@ -177,25 +188,42 @@ fn known_steps(inside: &[Rc<Navigable>]) -> Vec<u64> {
     let mut steps = Vec::new();
     for navigable in inside {
         steps.extend(navigable.entries.all.borrow().iter().map(|entry| entry.step));
+        steps.extend(navigable.entries.left.borrow().iter());
     }
     steps.sort_unstable();
     steps.dedup();
     steps
 }
 
-/// A frame starts on an existing step. Only its subsequent entries added
-/// steps to the joint history. Keep step numbers stable for other documents.
+/// A frame goes away, with all that is inside. Only the entries after the
+/// first one added steps to the joint history. Keep step numbers stable for
+/// other documents.
+///
+/// If that is because the document around it does, the steps stay with the
+/// entry of that document:
+/// <https://html.spec.whatwg.org/multipage/browsing-the-web.html#document-state-nested-histories>
 pub(super) fn discard_frame(cx: &Cx, frame: &Rc<Navigable>) {
     let top = frame.top();
     if frame.is_top() || top.is_closed.get() {
         return;
     }
-    let steps: Vec<_> = frame.entries.all.borrow().iter().skip(1).map(|entry| entry.step).collect();
+    let inside = all_in(cx, &top);
+    let is_removed = |other: &&Rc<Navigable>| {
+        Rc::ptr_eq(other, frame) || other.around().any(|around| Rc::ptr_eq(&around, frame))
+    };
+    let mut steps: Vec<_> =
+        inside.iter().filter(is_removed).flat_map(|removed| removed.entries.added()).collect();
     if steps.is_empty() {
         return;
     }
+    let around = frame.around().next();
+    if let Some(around) = around.filter(|n| n.window().is_some_and(|window| window.is_leaving.get())) {
+        around.entries.left.borrow_mut().extend(steps);
+        return;
+    }
+    steps.sort_unstable();
+    steps.dedup();
     let current = step_of(cx, &top);
-    let inside = all_in(cx, &top);
     let mut live = known_steps(&inside);
     live.retain(|step| steps.binary_search(step).is_err());
     let previous = |step| {
@@ -281,6 +309,7 @@ pub fn commit(cx: &mut Cx, navigable: &Rc<Navigable>, kind: &Kind, mut entry: En
                     all.truncate(count);
                     other.entries.prune_edits(&all);
                 }
+                other.entries.left.borrow_mut().retain(|step| *step <= now);
             }
             entry.step = now + 1;
             if is_page(cx, &top) {
@@ -472,6 +501,8 @@ pub fn go_to(cx: &mut Cx, top: &Rc<Navigable>, step: u64) -> bool {
         let Some(place) = navigable.entries.place_of(&entry.id) else { continue };
         let entry = navigable.entries.all.borrow()[place].clone();
         if entry.document == window.serial {
+            // Going back or forward takes the place of what was on its way.
+            navigable::cancel(cx, &navigable);
             let from = navigable.entries.current();
             navigable.entries.at.set(place);
             cx.in_realm(window.realm, |cx| history::traversed(cx, &entry, from.as_ref()));
@@ -502,6 +533,7 @@ pub fn restore_children(cx: &Cx, first: u64, last: u64) {
         let entries = &child.entries;
         let before = navigation::observed(&window);
         entries.forget_before(first);
+        entries.left.borrow_mut().retain(|step| *step <= last);
         {
             let mut all = entries.all.borrow_mut();
             let count = all.partition_point(|entry| entry.step <= last).max(entries.at.get() + 1);

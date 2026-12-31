@@ -122,6 +122,8 @@ pub struct Input {
     /// Whether the focused text field was edited during this focus visit.
     edited: Cell<bool>,
     pub clicking: RefCell<Vec<NodeId>>,
+    /// Whether the last key was the one that pastes text without its look.
+    pastes_plainly: Cell<bool>,
     /// Whether a link that is clicked now opens in another tab, and whether that
     /// is in front.
     pub beside: Cell<Option<bool>>,
@@ -1251,6 +1253,7 @@ pub fn key_pressed(vm: &mut Vm, world: &Rc<World>, key: &Key) -> bool {
     // A quick click to reposition the caret after typing must not select
     // the word that was just entered.
     world.input.last_click.set(None);
+    world.input.pastes_plainly.set(false);
     world.task(vm, |cx| {
         let window = window_in_use(cx);
         if key.key != "Escape" {
@@ -1276,6 +1279,8 @@ pub fn key_pressed(vm: &mut Vm, world: &Rc<World>, key: &Key) -> bool {
         // Pages can cancel keydown, but a focused field must not move its
         // caret instead of letting the browser navigate.
         let Modifiers { alt, control, meta, shift } = key.modifiers;
+        let is_plain_paste = (control || meta) && shift && key.key.eq_ignore_ascii_case("v");
+        cx.world.input.pastes_plainly.set(is_plain_paste);
         if !cfg!(target_os = "macos")
             && alt
             && !control
@@ -1915,11 +1920,13 @@ pub fn type_in(cx: &mut Cx, node: NodeId, typed: Typed) -> bool {
     true
 }
 
-/// Pastes something where the caret is.
+/// Pastes something where the caret is. With the shift key, neither the page
+/// nor its editors get more than the text.
 pub fn paste(vm: &mut Vm, world: &Rc<World>, clip: &Clip) {
     world.input.last_click.set(None);
+    let is_plain = world.input.pastes_plainly.take();
     let mut items = vec![("text/plain".to_owned(), clip.text.clone())];
-    items.extend(clip.html.iter().map(|html| ("text/html".to_owned(), html.clone())));
+    items.extend(clip.html.iter().filter(|_| !is_plain).map(|html| ("text/html".to_owned(), html.clone())));
     world.task(vm, |cx| typing::paste(cx, &items));
 }
 

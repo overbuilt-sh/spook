@@ -31,8 +31,9 @@ impl Editor<'_, '_> {
                 && before.is_none_or(|before| tree.parent(before) == Some(parent))
         };
         if fits {
+            let locked = self.locked_in(node);
             mutation::insert(self.cx, parent, node, before, true);
-            self.changes.push(Change::Inserted { node, parent, before });
+            self.changes.push(Change::Inserted { node, parent, before, locked });
         }
     }
 
@@ -43,13 +44,15 @@ impl Editor<'_, '_> {
     pub fn remove(&mut self, node: NodeId) {
         let Some(parent) = self.parent(node) else { return };
         let before = self.next(node);
-        let locked = {
-            let tree = self.tree();
-            let all = std::iter::once(node).chain(tree.descendants(node));
-            all.filter(|node| super::nodes::is_locked(&tree, *node)).collect()
-        };
+        let locked = self.locked_in(node);
         mutation::remove(self.cx, node, true);
         self.changes.push(Change::Removed { node, parent, before, locked });
+    }
+
+    fn locked_in(&self, node: NodeId) -> Vec<NodeId> {
+        let tree = self.tree();
+        let all = std::iter::once(node).chain(tree.descendants(node));
+        all.filter(|node| super::nodes::is_locked(&tree, *node)).collect()
     }
 
     /// Replaces a part of a text, from one offset to another.

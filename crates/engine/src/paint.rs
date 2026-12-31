@@ -1621,7 +1621,12 @@ impl<'a> Painter<'a, '_> {
                         || canvas.cut.as_ref().is_some_and(|cut| std::ptr::eq(&*cut.whole, fragment))
                 };
                 let shown = !self.canvas.is_some_and(is_own);
-                let shadows = style.shadows.as_deref().unwrap_or_default();
+                // A part of a line without a height, which nobody sees.
+                let is_nothing = style.display == Display::Inline
+                    && !style.is_item
+                    && rect.width <= 0.0
+                    && rect.height <= 0.0;
+                let shadows = style.shadows.as_deref().filter(|_| !is_nothing).unwrap_or_default();
                 let areas = Areas { fragment, border_box: rect };
                 if !shadows.is_empty() {
                     self.use_link(around.flow);
@@ -1650,7 +1655,7 @@ impl<'a> Painter<'a, '_> {
                     let image = (&**image, style.turns_pictures());
                     has_picture = border_images::draw(image, style.scale, rect, widths, self.pictures, items);
                 }
-                if !has_picture && widths.iter().any(|w| *w > 0.0) {
+                if !has_picture && !is_nothing && widths.iter().any(|w| *w > 0.0) {
                     self.use_link(around.flow);
                     self.list.items.push(DisplayItem::Border {
                         rect: area,
@@ -1664,7 +1669,9 @@ impl<'a> Painter<'a, '_> {
                     self.leave_out(gap, border);
                 }
                 self.control(placed, rect);
-                if let Some(outline) = style.outline.as_deref().filter(|o| o.style != BorderStyle::None) {
+                if let Some(outline) =
+                    style.outline.as_deref().filter(|o| o.style != BorderStyle::None && !is_nothing)
+                {
                     // In each direction, not further in than the middle.
                     let [x, y] =
                         [rect.width, rect.height].map(|size| outline.offset.max(-size / 2.0) + outline.width);
