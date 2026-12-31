@@ -542,7 +542,9 @@ pub mod tests {
     #[test]
     fn frames_that_nobody_sees_are_let_go() {
         for is_endless in [true, false] {
-            let image = format!("<img src='{}' style='width:9px;height:9px'>", gif(is_endless));
+            // In a line of text it would be further down than where the color is looked at.
+            let style = "display:block;width:9px;height:9px";
+            let image = format!("<img src='{}' style='{style}'>", gif(is_endless));
             let mut page = Page::new(400.0, 600.0);
             page.load_html(&format!("<!doctype html>{image}<p style='height:5000px'></p>"), None);
             let bytes = |page: &Page| page.view().picture_bytes();
