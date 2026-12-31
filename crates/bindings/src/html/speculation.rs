@@ -18,6 +18,7 @@ use spook_dom::NodeId;
 use spook_js::{JsResult, ObjectId, Value};
 use spook_net::Redirect;
 use std::cell::{Cell, RefCell};
+use std::collections::BTreeSet;
 use url::{Position, Url};
 
 /// How many addresses one page may have loaded without waiting for the user.
@@ -37,6 +38,19 @@ struct Rule {
     targets: Targets,
     eagerness: Eagerness,
     referrer_policy: ReferrerPolicy,
+    tags: Tags,
+}
+
+/// What servers hear of who asks. The one without a name comes first.
+type Tags = BTreeSet<Option<String>>;
+
+/// A document that rules ask for.
+struct Candidate {
+    /// Who leads there.
+    node: NodeId,
+    url: Url,
+    referrer_policy: ReferrerPolicy,
+    tags: Tags,
 }
 
 enum Targets {
@@ -128,11 +142,20 @@ pub fn look(cx: &mut Cx) {
     let (speculation, document) = (&window.speculation, window.document.get());
     speculation.is_planned.set(false);
     follow_base(cx);
-    let mut found: Vec<(NodeId, Url, ReferrerPolicy)> = Vec::new();
-    let is_new = |url: &Url, found: &[(NodeId, Url, ReferrerPolicy)]| {
+    let mut found: Vec<Candidate> = Vec::new();
+    let may_count = |url: &Url, found: &[Candidate]| {
         let asked = speculation.asked.borrow();
-        asked.len() + found.len() < MAX_AT_ONCE
-            && !asked.iter().chain(found.iter().map(|(_, url, _)| url)).any(|other| is_same(other, url))
+        let has_room = || asked.len() + found.len() < MAX_AT_ONCE;
+        !asked.iter().any(|other| is_same(other, url))
+            && (has_room() || found.iter().any(|other| is_same(&other.url, url)))
+    };
+    // Several rules for the same document make one request, as the first wants it.
+    let add = |new: Candidate, found: &mut Vec<Candidate>| match found
+        .iter_mut()
+        .find(|other| is_same(&other.url, &new.url))
+    {
+        Some(known) => known.tags.extend(new.tags),
+        None => found.push(new),
     };
     let mut links = None;
     let mut is_watching = false;
@@ -143,8 +166,8 @@ pub fn look(cx: &mut Cx) {
         match &rule.targets {
             Targets::These(urls) => {
                 for url in urls {
-                    if is_new(url, &found) && may_ask(cx, document, url) {
-                        found.push((document, url.clone(), rule.referrer_policy));
+                    if may_count(url, &found) && may_ask(cx, document, url) {
+                        add(rule.candidate(document, url, rule.referrer_policy), &mut found);
                     }
                 }
             }
@@ -152,23 +175,23 @@ pub fn look(cx: &mut Cx) {
                 is_watching = true;
                 let links: &Vec<_> = links.get_or_insert_with(|| all_links(cx, document));
                 for (link, url) in links {
-                    if is_new(url, &found)
+                    if may_count(url, &found)
                         && may_ask(cx, document, url)
                         && condition.holds(cx, *link, url)
                         && is_rendered(cx, *link)
                     {
-                        found.push((*link, url.clone(), policy_of(cx, rule, *link)));
+                        add(rule.candidate(*link, url, policy_of(cx, rule, *link)), &mut found);
                     }
                 }
             }
         }
     }
-    speculation.asked.borrow_mut().extend(found.iter().map(|(_, url, _)| url.clone()));
+    speculation.asked.borrow_mut().extend(found.iter().map(|candidate| candidate.url.clone()));
     // Without room for more, nothing that comes makes a difference.
     speculation.is_watching.set(is_watching && speculation.asked.borrow().len() < MAX_AT_ONCE);
     *speculation.seen.borrow_mut() = Some(state(&cx.world, document));
-    for (node, url, referrer_policy) in found {
-        ask(cx, node, url, referrer_policy);
+    for candidate in found {
+        ask(cx, candidate);
     }
 }
 
@@ -195,18 +218,30 @@ pub fn consider(cx: &mut Cx, link: NodeId, is_pressed: bool) {
     }
     follow_base(cx);
     let Some(url) = target_of(cx, link) else { return };
-    let policy = window.speculation.sets.borrow().iter().flat_map(|set| &set.rules).find_map(|rule| {
+    let mut found: Option<Candidate> = None;
+    for rule in window.speculation.sets.borrow().iter().flat_map(|set| &set.rules) {
         let is_time = is_pressed || rule.eagerness != Eagerness::Pressed;
         let is_meant = || match &rule.targets {
             Targets::These(urls) => urls.iter().any(|own| is_same(own, &url)),
             Targets::Links(condition) => condition.holds(cx, link, &url),
         };
-        (is_time && is_meant()).then(|| policy_of(cx, rule, link))
-    });
-    if let Some(policy) = policy
+        if is_time && is_meant() {
+            match &mut found {
+                Some(known) => known.tags.extend(rule.tags.iter().cloned()),
+                None => found = Some(rule.candidate(link, &url, policy_of(cx, rule, link))),
+            }
+        }
+    }
+    if let Some(found) = found
         && may_ask(cx, link, &url)
     {
-        ask(cx, link, url, policy);
+        ask(cx, found);
+    }
+}
+
+impl Rule {
+    fn candidate(&self, node: NodeId, url: &Url, referrer_policy: ReferrerPolicy) -> Candidate {
+        Candidate { node, url: url.clone(), referrer_policy, tags: self.tags.clone() }
     }
 }
 
@@ -274,13 +309,17 @@ fn may_ask(cx: &Cx, node: NodeId, url: &Url) -> bool {
 }
 
 /// Sends the same request that going there would send.
-fn ask(cx: &mut Cx, node: NodeId, url: Url, referrer_policy: ReferrerPolicy) {
+fn ask(cx: &mut Cx, candidate: Candidate) {
+    let Candidate { node, url, referrer_policy, tags } = candidate;
     let info = cx.world.info(node);
     let policies = info.policies();
     let request = Request {
         mode: Mode::Navigate,
         destination: Destination::Document,
-        headers: vec![("Sec-Purpose".to_owned(), "prefetch".to_owned())],
+        headers: vec![
+            ("Sec-Purpose".to_owned(), "prefetch".to_owned()),
+            ("Sec-Speculation-Tags".to_owned(), written(&tags)),
+        ],
         // Who knows where that leads.
         redirect: Redirect::Error,
         referrer_policy,
@@ -289,6 +328,24 @@ fn ask(cx: &mut Cx, node: NodeId, url: Url, referrer_policy: ReferrerPolicy) {
         ..Request::get(url, info.client())
     };
     cx.view_of(node).prefetch(request);
+}
+
+/// <https://html.spec.whatwg.org/multipage/speculative-loading.html#the-sec-speculation-tags-header>
+fn written(tags: &Tags) -> String {
+    let write = |tag: &Option<String>| match tag {
+        Some(tag) => format!("\"{}\"", tag.replace('\\', "\\\\").replace('"', "\\\"")),
+        None => "null".to_owned(),
+    };
+    tags.iter().map(write).collect::<Vec<_>>().join(", ")
+}
+
+/// The tag of a rule or a set of them. The inner `None` is for one that is not
+/// allowed.
+fn read_tag(cx: &mut Cx, object: ObjectId) -> JsResult<Option<Option<String>>> {
+    let Some(value) = cx.member(Some(object), "tag")? else { return Ok(None) };
+    let Value::String(_) = value else { return Ok(Some(None)) };
+    let text = cx.text(value)?;
+    Ok(Some(Some(text).filter(|text| text.bytes().all(|byte| matches!(byte, b' '..=b'~')))))
 }
 
 /// Tells the page what is wrong with its rules.
@@ -309,12 +366,18 @@ fn read(cx: &mut Cx, text: &str, base: &Url) -> JsResult<Vec<Rule>> {
     let Value::Object(all) = cx.vm.call(parse, Value::Undefined, &[text])? else {
         return cx.type_error("The rules have to be an object.");
     };
+    let mut tags = Tags::new();
+    match read_tag(cx, all)? {
+        Some(None) => return cx.type_error("The tag of the rules has to be plain text."),
+        Some(tag) => _ = tags.insert(tag),
+        None => {}
+    }
     let mut rules = Vec::new();
     // Pages that should be ready to show are at least loaded.
     for name in ["prefetch", "prerender"] {
         for rule in list(cx, all, name)? {
             if let Value::Object(rule) = rule {
-                rules.extend(read_rule(cx, rule, base)?);
+                rules.extend(read_rule(cx, rule, base, &tags)?);
             }
         }
     }
@@ -348,7 +411,7 @@ fn texts(cx: &mut Cx, object: ObjectId, name: &str) -> JsResult<Option<Vec<Strin
 }
 
 /// Rules with anything unknown do not count, as it could be what limits them.
-fn read_rule(cx: &mut Cx, rule: ObjectId, base: &Url) -> JsResult<Option<Rule>> {
+fn read_rule(cx: &mut Cx, rule: ObjectId, base: &Url, tags: &Tags) -> JsResult<Option<Rule>> {
     const KNOWN: [&str; 10] = [
         "source",
         "urls",
@@ -365,6 +428,14 @@ fn read_rule(cx: &mut Cx, rule: ObjectId, base: &Url) -> JsResult<Option<Rule>> 
         if !KNOWN.contains(&cx.vm.key_name(key).to_string().as_str()) {
             return Ok(None);
         }
+    }
+    let mut tags = tags.clone();
+    match read_tag(cx, rule)? {
+        Some(None) => return Ok(None),
+        Some(tag) => _ = tags.insert(tag),
+        // Only those without any have to say so.
+        None if tags.is_empty() => _ = tags.insert(None),
+        None => {}
     }
     let mut text = |name: &str| -> JsResult<Option<String>> {
         cx.member(Some(rule), name)?.map(|value| cx.text(value)).transpose()
@@ -412,7 +483,7 @@ fn read_rule(cx: &mut Cx, rule: ObjectId, base: &Url) -> JsResult<Option<Rule>> 
             None => return Ok(None),
         },
     };
-    Ok(Some(Rule { targets, eagerness, referrer_policy }))
+    Ok(Some(Rule { targets, eagerness, referrer_policy, tags }))
 }
 
 /// None if this is not understood, as then nobody knows what to leave out.

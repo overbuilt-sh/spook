@@ -38,6 +38,38 @@ fn promises_right_after_a_script_belong_to_it() {
 }
 
 #[test]
+fn servers_hear_the_tags_of_the_rules_that_ask() {
+    let mut page = Page::new(
+        "<!doctype html><script>onerror = () => { console.log('wrong'); return true }</script>",
+        &[],
+    );
+    let mut tags = |sets: &str| {
+        page.host.seen.borrow_mut().clear();
+        page.run(&format!(
+            "for (const text of {sets}) {{
+                const script = document.createElement('script');
+                script.type = 'speculationrules';
+                script.text = JSON.stringify(text);
+                document.head.append(script);
+            }}"
+        ));
+        page.settle();
+        let seen = page.host.seen.borrow();
+        let own = |request: &spook_bindings::Request| {
+            let tags = request.headers.iter().find(|(name, _)| name == "Sec-Speculation-Tags");
+            format!("{} {}", request.url.path(), tags.map_or("", |(_, tags)| tags))
+        };
+        seen.iter().map(own).collect::<Vec<_>>().join("; ")
+    };
+    assert_eq!(tags("[{prefetch: [{urls: ['/a']}, {urls: ['/a#x'], tag: 'null'}]}]"), "/a null, \"null\"");
+    let sets = r#"[{tag: 'b', prefetch: [{urls: ['/b'], tag: 'c'}, {urls: ['/b']}]},
+        {prefetch: [{urls: ['/b'], tag: 'a"\\'}, {urls: ['/b'], tag: '\n'}, {urls: ['/c'], tag: 1}]}]"#;
+    assert_eq!(tags(sets), r#"/b "a\"\\", "b", "c""#);
+    assert_eq!(tags("[{tag: 'é', prefetch: [{urls: ['/d']}]}]"), "");
+    assert!(page.log().ends_with("wrong"));
+}
+
+#[test]
 fn pages_hear_that_some_scripts_cannot_be_elsewhere() {
     let markup = "<script>const told = e => console.log(e.type, e.target.type)</script>
         <script type=importmap src=a.json onload=told(event) onerror=told(event)></script>

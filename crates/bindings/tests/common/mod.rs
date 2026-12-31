@@ -105,6 +105,9 @@ impl Embedder for Host {
         self.seen.borrow_mut().push(request.clone());
         self.requests.borrow_mut().push((id, request));
     }
+    fn prefetch(&self, request: Request) {
+        self.seen.borrow_mut().push(request);
+    }
     fn cancel(&self, id: u64) {
         self.requests.borrow_mut().retain(|(known, _)| *known != id);
     }
