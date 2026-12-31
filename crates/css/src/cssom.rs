@@ -944,6 +944,22 @@ pub(crate) fn write_calculated(tokens: &[Token]) -> String {
     write_tokens(&calculation::simplify(tokens))
 }
 
+impl crate::HighlightPaint {
+    /// A computed value of the lines that a highlight adds.
+    pub fn line_text(&self, name: &str) -> Option<String> {
+        let own = match name {
+            "text-underline-offset" => self.underline_offset.as_ref().and_then(Option::as_ref),
+            "text-decoration-thickness" => match self.decoration.as_ref().map(|own| &own.thickness) {
+                Some(Thickness::Length(thickness)) => Some(thickness),
+                Some(Thickness::FromFont) => return Some("from-font".to_owned()),
+                _ => None,
+            },
+            _ => return None,
+        };
+        Some(own.map_or_else(|| "auto".to_owned(), length))
+    }
+}
+
 fn length(length: &LengthPercentage) -> String {
     match length {
         LengthPercentage::Px(n) => px(*n),

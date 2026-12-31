@@ -164,7 +164,8 @@ impl ArticleLook {
             ink,
             own_lines: ink.map_or(OwnLines::Below, OwnLines::Ink),
             decoration: decoration.map(|own| {
-                let lines = spook_layout::highlight_lines(&run.style, own, ink, &*view.fonts);
+                let offset = paint.underline_offset.as_ref();
+                let lines = spook_layout::highlight_lines(&run.style, (own, offset), ink, &*view.fonts);
                 selected.decorations.push(lines);
                 selected.decorations.len() - 1
             }),
@@ -1496,6 +1497,7 @@ impl View {
                                 && geometry.is_none()
                             {
                                 let fonts = &*self.fonts;
+                                let own = (own, paint.underline_offset.as_ref());
                                 let lines = spook_layout::highlight_lines(&run.style, own, ink, fonts);
                                 geometry = Some(selected.decorations.len());
                                 selected.decorations.push(lines);
@@ -1668,6 +1670,7 @@ impl View {
                     let ink = paint.ink.filter(|_| !follows);
                     mark.decoration = Some(selected.decorations.len());
                     mark.follows_ink = follows && added.color.is_none();
+                    let added = (added, paint.underline_offset.as_ref());
                     let lines = spook_layout::highlight_lines(&run.style, added, ink, &*self.fonts);
                     selected.decorations.push(lines);
                 }

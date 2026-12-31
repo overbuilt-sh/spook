@@ -140,6 +140,42 @@ fn custom_decoration_styles_match_ordinary_text_lines() {
 }
 
 #[test]
+fn highlights_say_how_far_their_underlines_are() {
+    let base = "p{color:transparent;text-decoration-skip-ink:none;text-underline-offset:1px}";
+    let show =
+        "const r = new Range(); r.selectNodeContents(word); CSS.highlights.set('note',new Highlight(r)); 0";
+    let line = |style: &str, offset: &str| {
+        let rule = format!("text-decoration:{style} red underline;text-underline-offset:{offset}");
+        draw(&mut load(&format!("<style>{base}p{{{rule}}}</style><p>MMMMMMMM</p>")))
+    };
+    for style in ["solid 3px", "wavy"] {
+        let near = line(style, "1px");
+        for offset in ["10px", "0.5em", "auto"] {
+            // It comes from the highlight of the parent.
+            let mut page = load(&format!(
+                "<style>{base}body::highlight(note){{text-underline-offset:{offset}}}
+                 p::highlight(note){{text-decoration:{style} red underline}}</style><p id=word>MMMMMMMM</p>"
+            ));
+            page.evaluate(show).unwrap();
+            let expected = line(style, offset);
+            assert!(offset == "auto" || expected != near, "{style} {offset}");
+            assert!(draw(&mut page) == expected, "{style} {offset}");
+        }
+        // Without a rule it is that of the element.
+        let mut page = load(&format!(
+            "<style>{base}p::highlight(note){{text-decoration:{style} red underline}}</style>\
+             <p id=word>MMMMMMMM</p>"
+        ));
+        page.evaluate(show).unwrap();
+        assert!(draw(&mut page) == near, "{style}");
+        let value = "getComputedStyle(word, '::highlight(note)').textUnderlineOffset";
+        page.evaluate("document.styleSheets[1].insertRule('::highlight(note){text-underline-offset:.5em}')")
+            .unwrap();
+        assert_eq!(page.evaluate(value).as_deref(), Ok("10px"));
+    }
+}
+
+#[test]
 fn wavy_current_color_keeps_its_phase_across_lower_ink_changes() {
     let mut page = load(
         "<style>p{color:blue;text-decoration-skip-ink:none;margin-top:16px}

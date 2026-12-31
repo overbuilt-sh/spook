@@ -15,7 +15,7 @@ use crate::selectors::names::{Filter, Name};
 use crate::selectors::{Facts, Having, Known, Sought, State, Tree, having_state};
 use crate::values::background::Shadow;
 use crate::values::content::ContentItem;
-use crate::values::{Color, Declaration, Display, Longhand};
+use crate::values::{Color, Declaration, Display, LengthPercentage, Longhand};
 use spook_dom::{Change, Document, Element, Namespace, NodeData, NodeId, Selects};
 use std::cell::RefCell;
 use std::ops::Index;
@@ -32,6 +32,9 @@ pub struct HighlightPaint {
     pub follows: bool,
     /// Lines of its own, next to those that the element has.
     pub decoration: Option<crate::decoration::TextDecoration>,
+    /// How far its underlines are below the baseline. Without a rule it is as
+    /// far as those of the element.
+    pub underline_offset: Option<Option<LengthPercentage>>,
     /// Shadows of its own, over its background. The first one is on top.
     pub shadows: Option<Rc<[Shadow]>>,
 }
@@ -905,17 +908,19 @@ impl Styles {
             decoration.style = decoration.style.or(line.style);
             decoration.color = decoration.color.or(line.color);
             decoration.thickness = decoration.thickness.or(line.thickness);
+            decoration.offset = decoration.offset.or(line.offset);
             decoration.shadows = decoration.shadows.or(line.shadows);
             let complete = decoration.lines.is_some()
                 && decoration.style.is_some()
                 && decoration.color.is_some()
                 && decoration.thickness.is_some()
+                && decoration.offset.is_some()
                 && decoration.shadows.is_some();
             if found.iter().all(Option::is_some) && (svg || complete) {
                 break;
             }
         }
-        let shadows = decoration.shadows.flatten();
+        let (shadows, underline_offset) = (decoration.shadows.flatten(), decoration.offset);
         let decoration = decoration.lines.map(|lines| crate::decoration::TextDecoration {
             lines,
             style: decoration.style.unwrap_or_default(),
@@ -924,8 +929,20 @@ impl Styles {
             inset: Default::default(),
         });
         let ([background, ink], [background_follows, follows]) = (found, follows);
-        let says = background.is_some() || ink.is_some() || decoration.is_some() || shadows.is_some();
-        says.then_some(HighlightPaint { background, background_follows, ink, follows, decoration, shadows })
+        let says = background.is_some()
+            || ink.is_some()
+            || decoration.is_some()
+            || underline_offset.is_some()
+            || shadows.is_some();
+        says.then_some(HighlightPaint {
+            background,
+            background_follows,
+            ink,
+            follows,
+            decoration,
+            underline_offset,
+            shadows,
+        })
     }
 
     /// The style of an element, or of a part of it, with some more

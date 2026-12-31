@@ -54,6 +54,8 @@ pub(super) struct HighlightDecoration {
     pub style: Option<LineStyle>,
     pub color: Option<Option<Color>>,
     pub thickness: Option<Thickness>,
+    /// `auto` is there as well.
+    pub offset: Option<Option<LengthPercentage>>,
     /// A specified `none` stops inheritance as well.
     pub shadows: Option<Option<Rc<[crate::values::background::Shadow]>>>,
 }
@@ -1556,16 +1558,17 @@ impl StyleEngine {
         let has_ink = is_set(Longhand::Color) && !(svg && is_current);
         let follows = has_ink && (is_current || last(Longhand::Color).is_some_and(|d| inherits(d)));
         let has_background = is_set(Longhand::BackgroundColor);
-        let [lines, style_set, color, thickness, shadows] = [
+        let [lines, style_set, color, thickness, offset, shadows] = [
             Longhand::DecorationLine,
             Longhand::DecorationStyle,
             Longhand::DecorationColor,
             Longhand::DecorationThickness,
+            Longhand::UnderlineOffset,
             Longhand::TextShadow,
         ]
         .map(|property| !svg && last(property).is_some_and(|d| !rollback::is_special(d) && !inherits(d)));
         let decorated = lines || style_set || color || thickness;
-        if !has_ink && !has_background && !has_fill && !decorated && !shadows {
+        if !has_ink && !has_background && !has_fill && !decorated && !offset && !shadows {
             return ([None; 2], [false; 2], HighlightDecoration::default());
         }
         let root = Some(root.unwrap_or(style));
@@ -1593,6 +1596,7 @@ impl StyleEngine {
             line.color = color.then_some(own.color);
             line.thickness = thickness.then_some(own.thickness);
         }
+        line.offset = offset.then(|| own.text.underline_offset.clone());
         line.shadows = shadows.then(|| own.text_shadows.clone());
         let follows = [has_background && own.background_follows, follows];
         ([has_background.then_some(own.background_color), ink], follows, line)
