@@ -193,6 +193,9 @@ pub struct ComputedStyle {
     /// Whether the first line loses what is above its text, and the last one
     /// what is below.
     pub text_box_trim: [bool; 2],
+    /// Whether the margins that touch the top of the content go away, and those
+    /// that touch the bottom.
+    pub margin_trim: [bool; 2],
     pub background_color: Color,
     /// Whether the color of the background, and those of the borders, are
     /// `currentcolor`.
@@ -564,6 +567,7 @@ impl Default for ComputedStyle {
             unicode_bidi: UnicodeBidi::Normal,
             vertical_align: VerticalAlign::default(),
             text_box_trim: [false; 2],
+            margin_trim: [false; 2],
             background_color: Color::TRANSPARENT,
             background_follows: false,
             borders_follow: Edges::all(true),
@@ -2116,6 +2120,7 @@ impl ComputedStyle {
                 }
             }
             (Longhand::TextBoxTrim, Value::TextBoxTrim(trims)) => self.text_box_trim = *trims,
+            (Longhand::MarginTrim, Value::MarginTrim(trims)) => self.margin_trim = *trims,
             (Longhand::TextBoxEdge, Value::TextBoxEdge(edges)) => self.text.box_edges = *edges,
             (Longhand::Margin(side), _) => *self.margin.side(side) = size(),
             (Longhand::Inset(side), _) => *self.inset.side(side) = size(),
@@ -2760,6 +2765,7 @@ impl ComputedStyle {
             Longhand::AlignmentBaseline => self.vertical_align.line = from.vertical_align.line,
             Longhand::BaselineShift => self.vertical_align.shift = from.vertical_align.shift.clone(),
             Longhand::TextBoxTrim => self.text_box_trim = from.text_box_trim,
+            Longhand::MarginTrim => self.margin_trim = from.margin_trim,
             Longhand::TextBoxEdge => self.text.box_edges = from.text.box_edges,
             Longhand::WhiteSpaceCollapse => self.white_space.spaces = from.white_space.spaces,
             Longhand::WhiteSpaceTrim => self.white_space_trim = from.white_space_trim,

@@ -126,6 +126,14 @@ const TRIMS: [(&str, [bool; 2]); 4] = [
     ("trim-both", [true, true]),
 ];
 
+/// Those of `margin-trim`, whose last two can also be written together.
+const MARGIN_TRIMS: [(&str, [bool; 2]); 4] = [
+    ("none", [false, false]),
+    ("block", [true, true]),
+    ("block-start", [true, false]),
+    ("block-end", [false, true]),
+];
+
 /// The first four can be at the end too.
 const EDGES: [(&str, TextEdge); 6] = [
     ("text", TextEdge::Text),
@@ -177,6 +185,13 @@ pub(super) fn parse(cursor: &mut Cursor, property: Longhand) -> Option<Value> {
             none.or_else(|| shift(cursor))
         }
         Longhand::TextBoxTrim => keyword(cursor, &TRIMS).map(Value::TextBoxTrim),
+        Longhand::MarginTrim => {
+            let sides = keyword(cursor, &MARGIN_TRIMS)?;
+            let other =
+                MARGIN_TRIMS.iter().find(|(_, trims)| sides[0] != sides[1] && *trims == sides.map(|is| !is));
+            let both = other.and_then(|other| keyword(cursor, &[(other.0, [true; 2])]));
+            Some(Value::MarginTrim(both.unwrap_or(sides)))
+        }
         _ => {
             let auto = keyword(cursor, &[("auto", Value::TextBoxEdge(None))]);
             auto.or_else(|| edges(cursor).map(|edges| Value::TextBoxEdge(Some(edges))))
@@ -250,6 +265,10 @@ pub mod write {
         name_of(&TRIMS, &value)
     }
 
+    pub fn margin_trim(value: [bool; 2]) -> &'static str {
+        name_of(&MARGIN_TRIMS, &value)
+    }
+
     pub fn edges(value: Option<[TextEdge; 2]>) -> String {
         let name = |edge| name_of(&EDGES, &edge);
         match value {
@@ -307,6 +326,13 @@ mod tests {
         is("text-box", "none auto", Some("normal"));
         is("text-box", "cap none alphabetic", None);
         is("text-box-edge", "text cap", None);
+        is("margin-trim", "none", Some("none"));
+        is("margin-trim", "block-end", Some("block-end"));
+        is("margin-trim", "block-end block-start", Some("block"));
+        is("margin-trim", "block-start block-start", None);
+        is("margin-trim", "block block-end", None);
+        is("margin-trim", "none block", None);
+        is("margin-trim", "inline", None);
     }
 
     #[test]

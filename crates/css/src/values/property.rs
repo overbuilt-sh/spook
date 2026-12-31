@@ -96,6 +96,7 @@ pub enum Longhand {
     BaselineShift,
     TextBoxTrim,
     TextBoxEdge,
+    MarginTrim,
     WhiteSpaceCollapse,
     WhiteSpaceTrim,
     TextWrapMode,
@@ -351,6 +352,7 @@ pub enum Value {
     Baseline(Baseline),
     BaselineShift(Shift<Length>),
     TextBoxTrim([bool; 2]),
+    MarginTrim([bool; 2]),
     TextBoxEdge(Option<[TextEdge; 2]>),
     WhiteSpace(WhiteSpace),
     WhiteSpaceTrim(WhiteSpaceTrim),
@@ -1013,6 +1015,7 @@ pub fn longhands(name: &str) -> Option<Vec<Longhand>> {
         "text-box" => vec![Longhand::TextBoxTrim, Longhand::TextBoxEdge],
         "text-box-trim" => vec![Longhand::TextBoxTrim],
         "text-box-edge" => vec![Longhand::TextBoxEdge],
+        "margin-trim" => vec![Longhand::MarginTrim],
         "white-space" => vec![Longhand::WhiteSpaceCollapse, Longhand::TextWrapMode, Longhand::WhiteSpaceTrim],
         "white-space-collapse" => vec![Longhand::WhiteSpaceCollapse],
         "white-space-trim" => vec![Longhand::WhiteSpaceTrim],
@@ -1706,7 +1709,8 @@ pub(super) fn single(mut cursor: Cursor, property: Longhand) -> Option<Value> {
         | Longhand::AlignmentBaseline
         | Longhand::BaselineShift
         | Longhand::TextBoxTrim
-        | Longhand::TextBoxEdge => inline::parse(&mut cursor, property)?,
+        | Longhand::TextBoxEdge
+        | Longhand::MarginTrim => inline::parse(&mut cursor, property)?,
         Longhand::ListStyle => Value::ListStyle(list_style(&mut cursor)?),
         Longhand::ListInside => list_position(&mut cursor)?,
         Longhand::BorderCollapse => flag(&mut cursor, "collapse", "separate")?,
