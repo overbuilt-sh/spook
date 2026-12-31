@@ -122,30 +122,86 @@ pub(super) struct Samples<'a> {
 }
 
 /// Styles by all that most of them depend on: the address of the style of the
-/// parent, and the rules that match the element and its pseudo-elements.
-/// Elements that have it in common share a style.
+/// parent, the rules that match the element and its pseudo-elements, and what
+/// its attributes say. Elements that have it in common share a style.
 #[derive(Default)]
 pub(super) struct Shared {
     /// With the style of the parent, so that nothing else gets its address.
-    styles: RefCell<FastMap<(*const ComputedStyle, Rc<Matches>), StylePair>>,
+    styles: RefCell<FastMap<Source, StylePair>>,
+    /// How long all that attributes say is together.
+    said: Cell<usize>,
 }
+
+type Source = (*const ComputedStyle, Rc<Matches>, Option<Rc<str>>);
 
 type StylePair = (Rc<ComputedStyle>, Rc<ComputedStyle>);
 
 /// More shared styles than this are not worth their memory.
 const MAX_SHARED: usize = 20_000;
 
+/// The same for the bytes that attributes have, of one element and of all.
+const MAX_SAID: [usize; 2] = [4 << 10, 4 << 20];
+
 impl Shared {
     pub(super) fn clear(&self) {
         self.styles.borrow_mut().clear();
+        self.said.set(0);
+    }
+
+    fn add(&self, source: Source, styles: StylePair) {
+        let said = self.said.get() + source.2.as_ref().map_or(0, |said| said.len());
+        if said <= MAX_SAID[1] {
+            self.said.set(said);
+            self.styles.borrow_mut().insert(source, styles);
+        }
     }
 
     /// Lets go of old styles if there are many.
     pub fn trim(&mut self) {
-        if self.styles.get_mut().len() > MAX_SHARED {
-            self.styles.get_mut().clear();
+        if self.styles.get_mut().len() > MAX_SHARED || self.said.get() > MAX_SAID[1] / 2 {
+            self.clear();
         }
     }
+}
+
+/// All that the attributes of an element say about its style, apart from which
+/// rules match it. `Err` if it is too much, or if others with the same can look
+/// different. In HTML this is only the `style` attribute.
+fn said(document: &Tree, id: NodeId, element: &Element) -> Result<Option<Rc<str>>, ()> {
+    use std::fmt::Write;
+    let inline = element.style_attribute();
+    // How strong it is depends on the tree that the element is in.
+    if inline.is_some() && document.has_shadow_roots() || element.animated().is_some() {
+        return Err(());
+    }
+    let mut said = String::new();
+    if element.namespace == Namespace::Svg {
+        let around = document.parent(id).and_then(|parent| document.element(parent));
+        let is_inner = around.is_some_and(|e| e.namespace == Namespace::Svg && e.name != "foreignObject");
+        said += if is_inner { "inner " } else { "outer " };
+        said += if is_part(document, id, element) { "part " } else { "whole " };
+        said += &element.name;
+        let is_other = |name: &str| {
+            !matches!(name, "id" | "class" | "style")
+                && !name.starts_with("data-")
+                && !name.starts_with("aria-")
+        };
+        for attribute in element.attributes.iter().filter(|attribute| is_other(&attribute.name)) {
+            if said.len() + attribute.value.len() > MAX_SAID[0] {
+                return Err(());
+            }
+            // Neither names nor values can be mistaken for each other.
+            let _ = write!(said, "\0{}\0{}", attribute.name, attribute.value);
+        }
+    }
+    if let Some(inline) = inline {
+        said += "\0\0";
+        said += inline;
+    }
+    if said.len() > MAX_SAID[0] {
+        return Err(());
+    }
+    Ok((!said.is_empty()).then(|| said.into()))
 }
 
 /// The rules that match an element, and those for its pseudo-elements.
@@ -941,7 +997,11 @@ impl StyleEngine {
         let Some(element) = document.element(id) else {
             return (ComputedStyle::inheriting(parent).into(), None);
         };
-        let hints = hints(document, id, element, container, self.encoding, viewport);
+        let find_hints = || hints(document, id, element, container, self.encoding, viewport);
+        // Reading those of pictures takes long, and is no use if another
+        // element has the same.
+        let is_svg = element.namespace == Namespace::Svg;
+        let mut hints = if is_svg { Vec::new() } else { find_hints() };
         // Attributes give way to any style sheet of the page.
         let weakest = key(Origin::Author, false, u32::MAX, false, 0, Specificity::default(), 0);
         // The few that are important are not up to the page.
@@ -952,7 +1012,6 @@ impl StyleEngine {
         let of_rows = key(Origin::UserAgent, false, 0, true, UNLAYERED, Specificity::default(), 0);
         let normal = if is_select { of_rows } else { weakest };
         let place = |hint: &Declaration| if hint.important { strongest } else { normal };
-        let mut matched: Vec<(Key, &Declaration)> = hints.iter().map(|d| (place(d), d)).collect();
         // Of a `<select>` only the picker is there.
         let is_picker_open = element.is_picker_open();
         let is_on_top = !is_picker_open && document.top_layer().contains(&id);
@@ -986,14 +1045,21 @@ impl StyleEngine {
             && effects.is_none()
             && context.samples.is_none()
             && hints.is_empty()
-            && element.style_attribute().is_none()
             && root.is_some()
             && !is_on_top
             && !is_picker_open;
-        let source = (Rc::as_ptr(parent), matches.clone());
-        if is_shared && let Some((_, style)) = shared.styles.borrow().get(&source) {
+        let said = if is_shared { said(document, id, element) } else { Err(()) };
+        let source = said.ok().map(|said| (Rc::as_ptr(parent), matches.clone(), said));
+        if let Some(source) = &source
+            && let Some((_, style)) = shared.styles.borrow().get(source)
+        {
             return (style.clone(), None);
         }
+        work::compute();
+        if is_svg {
+            hints = find_hints();
+        }
+        let mut matched: Vec<(Key, &Declaration)> = hints.iter().map(|d| (place(d), d)).collect();
         let inline = match element.style_attribute() {
             Some(css) if document.kind(id).mode == Mode::Quirks => {
                 parse_declarations(&crate::without_quirks(css))
@@ -1718,9 +1784,9 @@ impl StyleEngine {
             style.copies_parent |= asks_parent.get();
         }
         let style = Rc::new(style);
-        if is_shared && !asks.get() && !asks_attributes.get() && !counts_siblings.get() && !asks_chance.get()
-        {
-            shared.styles.borrow_mut().insert(source, (parent.clone(), style.clone()));
+        let is_own = asks.get() || asks_attributes.get() || counts_siblings.get() || asks_chance.get();
+        if let Some(source) = source.filter(|_| !is_own) {
+            shared.add(source, (parent.clone(), style.clone()));
         }
         (style, base.map(Rc::new))
     }

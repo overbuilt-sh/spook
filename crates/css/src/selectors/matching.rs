@@ -815,6 +815,7 @@ pub(crate) mod work {
     thread_local! {
         pub static STEPS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
         pub static EXTRAS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+        pub static COMPUTED: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
     }
 
     #[inline(always)]
@@ -829,11 +830,18 @@ pub(crate) mod work {
         #[cfg(test)]
         EXTRAS.set(EXTRAS.get() + 1);
     }
+
+    /// Counts elements whose style is worked out rather than shared.
+    #[inline(always)]
+    pub fn compute() {
+        #[cfg(test)]
+        COMPUTED.set(COMPUTED.get() + 1);
+    }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::work::{EXTRAS, STEPS};
+    use super::work::{COMPUTED, EXTRAS, STEPS};
     use crate::{StyleEngine, StyleInput, Styles, Viewport, parse_stylesheet};
     use spook_dom::Interaction;
     use std::rc::Rc;
@@ -1002,6 +1010,42 @@ mod tests {
             let groups = [find(&document, "own"), find(&document, "set")];
             assert!(asked.iter().all(|node| groups.contains(node)), "{field} {value}: {}", asked.len());
         }
+    }
+
+    #[test]
+    fn elements_with_equal_attributes_share_a_style() {
+        use crate::{LengthPercentage, Size};
+        let computed = |row: &str, count: usize| {
+            COMPUTED.set(0);
+            steps("li{color:red} path{stroke:blue}", &format!("<ul>{}</ul>", row.repeat(count)));
+            COMPUTED.get()
+        };
+        for row in [
+            "<li style='margin:1px'><b>a</b>",
+            "<li><svg width=10 height=10 fill=red><g fill=blue><path d='M0 0h1' /></g></svg>",
+            "<li><svg style='width:3px'><path d='M0 0h1' transform='scale(2)' /></svg><i>a</i>",
+        ] {
+            assert_eq!(computed(row, 2), computed(row, 50), "{row}");
+        }
+        // Whatever makes a difference counts.
+        let html = "<svg width=10></svg><svg width=20></svg><svg width=10 style='width:30px'></svg>
+            <svg width=10><svg width=10></svg></svg><p style='width:40px'></p><p style='width:50px'></p>";
+        let document = spook_html::parse(html);
+        let engine = StyleEngine::new([]);
+        let styles =
+            engine.style(&document, (document.root(), None), Viewport::screen(800.0, 600.0), &|font, _| {
+                font.size
+            });
+        let widths: Vec<_> = document
+            .descendants(document.root())
+            .filter(|id| document.element(*id).is_some_and(|e| matches!(&*e.name, "svg" | "p")))
+            .map(|id| styles.get(&id).unwrap().width.clone())
+            .collect();
+        let fixed = |width| Size::Fixed(LengthPercentage::Px(width));
+        let expected = [10.0, 20.0, 30.0, 10.0].map(fixed);
+        assert_eq!(widths[..4], expected);
+        assert_ne!(widths[4], fixed(10.0));
+        assert_eq!(widths[5..], [40.0, 50.0].map(fixed));
     }
 
     #[test]
