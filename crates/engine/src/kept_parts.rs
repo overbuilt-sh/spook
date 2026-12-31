@@ -87,6 +87,8 @@ impl Touched {
     /// Has to be called before each painting.
     pub fn follow(&mut self, address: Option<&str>) {
         if self.address.as_deref() != address {
+            #[cfg(test)]
+            tests::TOUCHED.with_borrow_mut(|why| *why += &format!("{:?} to {address:?}; ", self.address));
             (self.all, self.address) = (true, address.map(str::to_owned));
         }
     }
@@ -189,6 +191,28 @@ impl Parts {
         Some(all.map(|range| range.start as usize..range.end as usize))
     }
 
+    /// Why a part cannot be used again, for tests that expect that.
+    #[cfg(test)]
+    pub fn obstacle(
+        &self,
+        index: Option<u32>,
+        at: [f32; 2],
+        now: &Self,
+        stale: &[Vec<usize>; 2],
+    ) -> &'static str {
+        let Some(part) = index.map(|index| &self.all[index as usize]) else { return "new or odd boxes" };
+        let has =
+            |stale: &[usize], range: &Range<u32>| stale.iter().any(|index| range.contains(&(*index as u32)));
+        match () {
+            () if part.at != at => "other place",
+            () if has(&stale[0], &part.drawings) => "stale drawing",
+            () if has(&stale[1], &part.fields) => "stale field",
+            () if part.waits && self.loaded != now.loaded => "loaded picture",
+            () if !part.drawings.is_empty() && self.animated != now.animated => "animation",
+            () => "selection",
+        }
+    }
+
     /// Takes over a part and those in it, which now start somewhere else.
     pub fn copy(&mut self, other: &Self, index: u32, [items, areas, drawings, fields]: [usize; 4]) {
         let index = index as usize;
@@ -230,11 +254,21 @@ impl Parts {
 #[cfg(test)]
 pub mod tests {
     use crate::Page;
-    use std::cell::Cell;
+    use std::cell::{Cell, RefCell};
+    use std::collections::BTreeMap;
 
     thread_local! {
         /// In how many boxes those on top of the page were looked for.
         pub static LOOKED: Cell<usize> = const { Cell::new(0) };
+        /// What kept parts of the last painting from being used, and how often.
+        pub static OBSTACLES: RefCell<BTreeMap<&'static str, usize>> = const { RefCell::new(BTreeMap::new()) };
+        /// What made all that drawings show of others count as different.
+        pub static TOUCHED: RefCell<String> = const { RefCell::new(String::new()) };
+    }
+
+    /// Why less was kept than there could be.
+    fn reasons() -> String {
+        format!("{:?}, all touched: {:?}", OBSTACLES.take(), TOUCHED.take())
     }
 
     const PAGE: &str = r#"<!doctype html><style>
@@ -493,14 +527,17 @@ pub mod tests {
             ("star.id = 'sun'", 19, 21),
             ("sun.id = 'star'", 19, 21),
         ] {
+            reasons();
             page.evaluate(step).unwrap();
             draw(&mut page);
+            let reasons = reasons();
             let frame = page.frame();
             let (kept, all) = (frame.painting.kept_items(), frame.painting.list.items.len());
             // Each row has about as many items as any other.
             let row = all / 41;
             let new = all - kept;
-            assert!(new >= least * row / 2 && new <= (most + 1) * row * 3 / 2, "{new} of {all} after {step}");
+            let is_right = new >= least * row / 2 && new <= (most + 1) * row * 3 / 2;
+            assert!(is_right, "{new} of {all} after {step}: {reasons}");
         }
     }
 

@@ -802,6 +802,12 @@ impl<'a> Painter<'a, '_> {
             self.hits.copy(&old.hits, areas, link, self.space);
             return;
         }
+        #[cfg(test)]
+        if let Some((old, places)) = &self.old {
+            let index = places.get(&(address, pass)).copied();
+            let why = old.parts.obstacle(index, at, &self.parts, &self.stale);
+            crate::kept_parts::tests::OBSTACLES.with_borrow_mut(|all| *all.entry(why).or_default() += 1);
+        }
         let open = self.parts.open(
             at,
             [self.list.items.len(), self.hits.count(), self.drawings.len(), self.fields.len()],

@@ -1218,6 +1218,14 @@ impl View {
                 || has_fonts
                 || before.map(of_all) != Some(of_all(basis))
                 || changes.styles.iter().any(|(node, _)| is_root(node));
+            #[cfg(test)]
+            if touched.all {
+                let is_restyled = changes.styles.iter().any(|(node, _)| is_root(node));
+                let basis = [before.map(of_all), Some(of_all(basis))];
+                crate::kept_parts::tests::TOUCHED.with_borrow_mut(|why| {
+                    *why += &format!("all {} fonts {has_fonts} root {is_restyled} {basis:?}; ", changes.all);
+                });
+            }
             if !touched.all {
                 let others = changes.children.iter().chain(&changes.elements);
                 touched.add(&document, changes.styles.iter().map(|(node, _)| node).chain(others));
