@@ -3,6 +3,7 @@
 
 use super::{Event, OBJECT_REPLACEMENT, end_edge, start_edge, transform};
 use crate::boxes::{BoxContent, BoxNode, InlineItem};
+use crate::counts::{Work, count};
 use icu_properties::CodePointMapData;
 use icu_properties::props::{EastAsianWidth, Script};
 use spook_css::text::{
@@ -767,7 +768,10 @@ pub fn breaks(text: &str, events: &[Event], smallest: bool, glued: &[usize]) -> 
                 _ => None,
             })
             .collect();
-        let is_manual = |at: &usize| manual.iter().any(|range| (range.start..=range.end).contains(at));
+        let is_manual = |at: &usize| {
+            let next = manual.partition_point(|range| range.end < *at);
+            manual.get(next).is_some_and(|range| range.start <= *at)
+        };
         let words = words.into_iter().filter(|at| !is_manual(at));
         found.extend(words.map(|at| (at, false)));
         tidy(&mut found);
@@ -782,6 +786,16 @@ fn tidy(found: &mut Vec<(usize, bool)>) {
         kept.1 |= same && next.1;
         same
     });
+}
+
+/// Finds the box that ends at a place, among those in the order of the text. There
+/// can be thousands in one paragraph, so not all of them are looked at.
+fn box_at<T>(boxes: &[T], at: usize, end: impl Fn(&T) -> usize) -> Option<&T> {
+    let found = boxes.binary_search_by_key(&at, |own| {
+        count(Work::Box);
+        end(own)
+    });
+    boxes.get(found.ok()?)
 }
 
 /// The letters that lines break like around a box, at its start and end, if it
@@ -890,7 +904,8 @@ fn line_breaks(
     let mut places: Vec<(usize, usize)> = Vec::new();
     let mut found = Vec::new();
     let length = OBJECT_REPLACEMENT.len_utf8();
-    for (end, _) in atomics.filter(|(end, letters)| letters.is_none() && !glued.contains(end)) {
+    let is_glued = |end: usize| box_at(glued, end, |own| *own).is_some();
+    for (end, _) in atomics.filter(|(end, letters)| letters.is_none() && !is_glued(*end)) {
         let start = end - length;
         // Except for what is there to prevent that.
         let glues = |c| {
@@ -909,11 +924,10 @@ fn line_breaks(
                     | '\u{feff}'
             )
         };
-        if start > 0 && !glued.contains(&start) && !text[..start].ends_with(glues) {
+        if start > 0 && !is_glued(start) && !text[..start].ends_with(glues) {
             found.push((start, false));
         }
-        let is_glued = glued.contains(&(end + length));
-        if end < text.len() && !is_glued && !text[end..].starts_with(|c| c == ' ' || glues(c)) {
+        if end < text.len() && !is_glued(end + length) && !text[end..].starts_with(|c| c == ' ' || glues(c)) {
             found.push((end, false));
         }
     }
@@ -921,15 +935,19 @@ fn line_breaks(
     let copy = |from: usize, to: usize, stand_in: &mut String, places: &mut Vec<(usize, usize)>| {
         for (at, c) in text[from..to].char_indices() {
             let end = from + at + c.len_utf8();
-            let own = letters.iter().find(|(own, _)| c == OBJECT_REPLACEMENT && *own == end);
-            match own {
+            if c != OBJECT_REPLACEMENT {
+                stand_in.push(c);
+                places.push((stand_in.len(), end));
+                continue;
+            }
+            match box_at(&letters, end, |(own, _)| *own) {
                 Some((_, [first, last])) if first != last => {
                     // Nothing ends between the two.
                     stand_in.extend([*first, '\u{2060}', *last]);
                 }
                 Some((_, [letter, _])) => stand_in.push(*letter),
                 // Lines can still end after a space next to it.
-                None if c == OBJECT_REPLACEMENT && glued.contains(&end) => stand_in.push('\u{a0}'),
+                None if is_glued(end) => stand_in.push('\u{a0}'),
                 None => stand_in.push(c),
             }
             places.push((stand_in.len(), end));

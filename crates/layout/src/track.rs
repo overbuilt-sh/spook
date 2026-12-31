@@ -104,7 +104,12 @@ impl Track {
     /// The point at a distance from the start, and the direction there in
     /// radians.
     pub fn at(&self, distance: f32) -> Option<(Point, f32)> {
-        let distance = f64::from(distance).clamp(0.0, f64::from(self.length()));
+        let length = f64::from(self.length());
+        // Points can be too far away for any number, and so nowhere.
+        if !length.is_finite() || distance.is_nan() {
+            return self.points.first().map(|(point, _)| (*point, 0.0));
+        }
+        let distance = f64::from(distance).clamp(0.0, length);
         let next = self.points.partition_point(|(_, length)| *length < distance);
         // The first piece after the point that is one.
         let end = (next.max(1)..self.points.len()).find(|n| self.points[*n].1 > self.points[n - 1].1);
@@ -131,5 +136,16 @@ mod tests {
         assert_eq!(track.at(5.0), Some(([5.0, 0.0], 0.0)));
         assert_eq!(track.at(15.0), Some(([20.0, 5.0], std::f32::consts::FRAC_PI_2)));
         assert_eq!(track.at(99.0).unwrap().0, [20.0, 10.0]);
+    }
+
+    #[test]
+    fn paths_that_go_too_far_stay_where_they_start() {
+        for path in ["M1 2h3e38h3e38h3e38", "M1 2h3e38h-3e38h-3e38", "M1 2C3e38 0-3e38 0 3e38 0"] {
+            let track = Track::new(&parse_path(path));
+            for distance in [0.0, 5.0, f32::INFINITY, f32::NAN, track.length()] {
+                assert_eq!(track.at(distance), Some(([1.0, 2.0], 0.0)), "{path} {distance}");
+            }
+        }
+        assert_eq!(Track::new(&parse_path("M1 2h9")).at(f32::NAN), Some(([1.0, 2.0], 0.0)));
     }
 }

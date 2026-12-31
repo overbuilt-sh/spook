@@ -391,7 +391,7 @@ pub fn scroll_size(fragment: &Fragment) -> [f32; 2] {
     let mut size =
         [fragment.rect.width - border.left - border.right, fragment.rect.height - border.top - border.bottom];
     for child in fragment.children.iter().filter(|child| !fragment.is_legend(child)) {
-        reach(child, -border.left, -border.top, &mut size);
+        reach(child, [-border.left, -border.top], false, &mut size);
         let is_text = matches!(child.content, FragmentContent::Text { .. });
         let is_nothing = child.is_piece() || child.is_empty_place() || child.is_empty_line();
         if !is_text && !is_nothing && !child.style.position.leaves_flow() {
@@ -408,13 +408,16 @@ pub fn scroll_size(fragment: &Fragment) -> [f32; 2] {
     size
 }
 
-fn reach(fragment: &Fragment, x: f32, y: f32, size: &mut [f32; 2]) {
-    if fragment.style.position == Position::Fixed || fragment.style.is_on_top || fragment.is_empty_line() {
+/// `hollow` is whether this is on a line that is not there, see
+/// [`Fragment::is_empty_line`].
+fn reach(fragment: &Fragment, [x, y]: [f32; 2], hollow: bool, size: &mut [f32; 2]) {
+    if fragment.style.position == Position::Fixed || fragment.style.is_on_top {
         return;
     }
+    let hollow = fragment.is_empty_line() || (hollow && fragment.is_empty_inline());
     let (x, y) = (x + fragment.rect.x, y + fragment.rect.y);
     // Pieces of inline boxes only stand for the blocks in them.
-    if !fragment.is_piece() && !fragment.is_empty_place() {
+    if !hollow && !fragment.is_piece() && !fragment.is_empty_place() {
         size[0] = size[0].max(x + fragment.rect.width);
         size[1] = size[1].max(y + fragment.rect.height);
     }
@@ -424,17 +427,17 @@ fn reach(fragment: &Fragment, x: f32, y: f32, size: &mut [f32; 2]) {
         let ends = [left + clip.rect.x + clip.rect.width, top + clip.rect.y + clip.rect.height];
         if ends[0] > x + fragment.rect.width || ends[1] > y + fragment.rect.height {
             let mut inside = [f32::NEG_INFINITY; 2];
-            fragment.children.iter().for_each(|child| reach(child, x, y, &mut inside));
+            fragment.children.iter().for_each(|child| reach(child, [x, y], hollow, &mut inside));
             *size = [0, 1].map(|axis| size[axis].max(inside[axis].min(ends[axis])));
         }
         return;
     }
     let inside = fragment.children.summary();
-    if inside.is_simple && !inside.has_hollow {
+    if inside.is_simple && !inside.has_hollow && !hollow {
         let [_, _, right, bottom] = inside.reach;
         *size = [size[0].max(x + right), size[1].max(y + bottom)];
     } else {
-        fragment.children.iter().for_each(|child| reach(child, x, y, size));
+        fragment.children.iter().for_each(|child| reach(child, [x, y], hollow, size));
     }
 }
 

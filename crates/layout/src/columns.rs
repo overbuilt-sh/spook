@@ -310,7 +310,9 @@ impl Columns {
     fn new(columns: &ColumnStyle, style: &ComputedStyle, width: f32) -> Self {
         let gap = column_gap(style, width);
         let most = MAX_COLUMNS as f32;
-        let fitting = |own: f32| ((width + gap) / (own.max(1.0) + gap)).floor().clamp(1.0, most) as usize;
+        // If both are infinite, there is no such number.
+        let fitting =
+            |own: f32| (((width + gap) / (own.max(1.0) + gap)).floor().clamp(1.0, most) as usize).max(1);
         let given = columns.count.map(|count| (count as usize).min(MAX_COLUMNS));
         let count = match (columns.width, given) {
             (Some(own), Some(given)) => fitting(own).min(given),

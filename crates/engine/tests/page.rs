@@ -4780,6 +4780,33 @@ fn padding_and_empty_tracks_count_for_scrolling() {
 }
 
 #[test]
+fn menus_in_empty_elements_beside_blocks_can_be_scrolled_to() {
+    let mut page = Page::new(200.0, 200.0);
+    let measured =
+        "[a.scrollWidth, a.scrollHeight, (a.scrollTo(999, 999), a.scrollLeft), a.scrollTop].join()";
+    let mut check = |inside: &str, expected: &str| {
+        page.load_html(
+            &format!(
+                "<!DOCTYPE html><style>#a {{ width: 100px; height: 50px; overflow: auto }} p {{ margin: 0;
+                height: 20px }} i {{ position: absolute; width: 150px; height: 90px }}</style>
+                <div id=a><p></p>{inside}</div>"
+            ),
+            None,
+        );
+        assert_eq!(page.evaluate(measured).unwrap(), expected, "{inside}");
+    };
+    check("<span style='position: relative'><i></i></span><p></p>", "150,110,50,60");
+    check("<b><span style='position: relative'><i></i></span></b><p></p>", "150,110,50,60");
+    // The elements themselves are nowhere.
+    check("<span></span><p></p>", "100,50,0,0");
+    check("<b><span style='position: relative; left: 300px'></span></b><p></p>", "100,50,0,0");
+    check(
+        "<p style='margin-bottom: 60px'></p><b><span></span></b><p style='margin-top: -80px'></p>",
+        "100,50,0,0",
+    );
+}
+
+#[test]
 fn frames_hear_that_scrolling_ended() {
     let mut page = Page::new(300.0, 300.0);
     let inner = "<!DOCTYPE html><p style='height: 900px'></p>

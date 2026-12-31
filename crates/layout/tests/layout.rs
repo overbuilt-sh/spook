@@ -1016,6 +1016,16 @@ fn lay_out_absurd_columns() {
     assert!(count > 100_000 && count < 1_000_000, "{count}");
 }
 
+#[test]
+fn infinitely_wide_boxes_have_a_column() {
+    // Each of these is ten million times as wide as the one around it.
+    let css = "div{width:1e9%;column-width:10px;column-gap:100%}";
+    for depth in 1..9 {
+        let html = format!("{}<p>x", "<div>".repeat(depth));
+        assert!(fragments(css, &html) > depth, "{depth}");
+    }
+}
+
 /// How many fragments a page has.
 fn fragments(css: &str, body: &str) -> usize {
     fn count(fragment: &Fragment) -> usize {
@@ -3230,6 +3240,16 @@ fn balanced_lines_are_about_equally_long() {
     let html = "<p>aaaa bbbb cccc dddd eeee ffff";
     let first = |css: &str| words(css, html).iter().filter(|word| word[1] == 0.0).count();
     assert_eq!((first("p{}"), first("p{text-wrap:balance}")), (4, 3));
+}
+
+#[test]
+fn balancing_absurdly_long_lines_ends() {
+    let css = "p{text-wrap:balance;letter-spacing:1e7px;width:1e9px}";
+    assert_eq!(texts(css, "<p>a b<br>c").len(), 3);
+    // Each of these is ten million times as wide as the one around it.
+    let css = "div{width:1e9%} p{text-wrap:balance}";
+    let html = format!("{}<p>a b<br>c", "<div>".repeat(9));
+    assert!(fragments(css, &html) > 9);
 }
 
 #[test]
