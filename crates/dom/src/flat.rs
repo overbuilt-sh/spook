@@ -64,7 +64,10 @@ impl Document {
         }
         let is_manual = matches!(self.data(self.root_of(node)),
             Some(NodeData::ShadowRoot { options, .. }) if options.manual_slots);
-        let slots = self.manual_slots.iter().filter(|_| is_manual).map(|(slot, _)| *slot);
+        if !is_manual {
+            return Vec::new();
+        }
+        let slots = self.manual_slots.iter().map(|(slot, _)| *slot);
         slots
             .filter(|slot| self.is_inclusive_descendant(*slot, node) && !self.slotted(*slot).is_empty())
             .collect()
