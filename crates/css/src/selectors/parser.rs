@@ -180,8 +180,8 @@ fn parse_selector(mut cursor: Cursor, place: Place) -> Option<Selector> {
 }
 
 fn parse_compound(cursor: &mut Cursor, place: Place, highlight: &mut Option<Rc<str>>) -> Option<Compound> {
-    let mut compound = Compound::default();
-    compound.no_namespace = parse_prefix(cursor)? == Prefix::Empty;
+    let no_namespace = parse_prefix(cursor)? == Prefix::Empty;
+    let mut compound = Compound { no_namespace, ..Compound::default() };
     let mut any = true;
     match cursor.peek() {
         Some(Token::Ident(name)) => compound.tag = Some(name.clone()),
