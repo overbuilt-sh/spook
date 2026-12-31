@@ -2,8 +2,9 @@
 //! request before a server is asked.
 //! <https://fetch.spec.whatwg.org/#http-fetch>
 
-use crate::{Error, Mode, Redirect, Request, Response, ResponseKind, Routed};
+use crate::{Error, Loading, Mode, Redirect, Request, Response, ResponseKind, Routed};
 use hyper::body::Bytes;
+use serde::{Deserialize, Serialize};
 use std::fmt;
 use std::sync::{Arc, Mutex, PoisonError};
 use tokio::sync::{mpsc, oneshot};
@@ -226,6 +227,62 @@ pub async fn ask(controller: &dyn Controller, request: &Request) -> Result<Asked
     }
     let (had_worker, made) = settle(answer, waiting, request)?;
     Ok(Asked { had_worker, made, routed, rival: None })
+}
+
+/// What a controller says, for a [`Reply`] in another process.
+#[derive(Debug, Serialize, Deserialize)]
+pub enum Said {
+    Routed(Routed),
+    /// See [`Reply::race`].
+    Race,
+    /// See [`Reply::pass`].
+    Pass,
+    /// See [`Reply::nobody`].
+    Nobody,
+    Fail(String),
+    /// Without the body, which follows.
+    Answer(Box<Response>),
+    Data(#[serde(with = "crate::wire::bytes")] Bytes),
+    End,
+}
+
+/// Asks for an answer, and tells what is said until [`Said::Pass`],
+/// [`Said::Nobody`], [`Said::Fail`] or [`Said::End`]. Nobody waits any more once
+/// the result is dropped.
+pub fn relay(
+    controller: Arc<dyn Controller>,
+    request: Request,
+    mut tell: impl FnMut(Said) + Send + 'static,
+) -> Loading {
+    Loading::of(async move {
+        let last = relay_until_last(&*controller, &request, &mut tell).await;
+        tell(last.unwrap_or_else(|error| Said::Fail(error.to_string())));
+    })
+}
+
+async fn relay_until_last(
+    controller: &dyn Controller,
+    request: &Request,
+    tell: &mut (impl FnMut(Said) + Send),
+) -> Result<Said, Error> {
+    let Asked { had_worker, mut made, routed, rival } = ask(controller, request).await?;
+    if let Some(routed) = routed {
+        tell(Said::Routed(routed));
+    }
+    if let Some(mut rival) = rival {
+        tell(Said::Race);
+        made = rival.wait(request).await?;
+    }
+    let Some((response, mut pieces)) = made else {
+        return Ok(if had_worker { Said::Pass } else { Said::Nobody });
+    };
+    // Whoever gets these has limits.
+    pieces.allow_any_size();
+    tell(Said::Answer(Box::new(response)));
+    while let Some(bytes) = pieces.next().await? {
+        tell(Said::Data(bytes));
+    }
+    Ok(Said::End)
 }
 
 /// Whether a worker was asked, and its answer unless it is up to the network.

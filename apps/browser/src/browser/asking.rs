@@ -3,7 +3,7 @@
 use super::{Browser, Effect, Field, Typing};
 use crate::commands::Command;
 use crate::edit::Edit;
-use crate::pages::{Answer, Order, Question, TabId, next_id};
+use crate::pages::{Answer, Answering, Order, Question, TabId, next_id};
 use crate::powers::{Power, Reply, Said, Want};
 use crate::tabs::name_of;
 use crate::ui::{Html, sheet};
@@ -464,9 +464,9 @@ impl Question {
         dialog: Dialog,
         url: Option<Url>,
         can_block: bool,
-        answer: std::sync::mpsc::Sender<Answer>,
+        answer: impl Into<Answering<Answer>>,
     ) -> Self {
-        Self { id: next_id(), dialog, url, can_block, answer }
+        Self { id: next_id(), dialog, url, can_block, answer: answer.into() }
     }
 }
 

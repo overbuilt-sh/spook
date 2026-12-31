@@ -1,0 +1,1534 @@
+//! The process that the pages are in, and what it and the browser say.
+//!
+//! The browser starts it, has all windows, cookies and connections, and opens all
+//! files. The pages only get what they ask for, see [`spook_remote`]. A page may
+//! have taken over that process, so what comes from there is only believed as far
+//! as it makes sense for the tabs that are there. Who breaks the rules is ended.
+//!
+//! Inside, pages are hosted as they are without it. What cannot be sent is taken
+//! out of each [`Order`] and [`News`] at one end and put back at the other.
+
+use crate::files::{self, Dropped};
+use crate::pages::{
+    self, Answer, Answering, Area, ClipboardKey, Frame, Host, News, Order, PaneId, PasteRequest, Question,
+    SpaceId, TabId, Waker, Whose, system_region,
+};
+use crate::painter::{self, FRAMES, Job};
+use crate::platform;
+use crate::powers::{Agreed, Power, Reply};
+use crate::sound::{self, Remote};
+use crate::trace::{self, Asked};
+use serde::{Deserialize, Serialize};
+use spook_engine::media::{Mixer, Moment, Sound};
+use spook_engine::{
+    Borders, ChosenFile, ClipItem, Dialog, Download, NoPlace, NoticeOrder, Noticed, Page, Permission, Permit,
+    Place, Region, Seeker, Services, SignIn, SiteData, Tell, TellItem, TellPermit, Url, is_file, is_web,
+    wire,
+};
+use spook_ipc::{Channel, Error, Handle, Memory, Receiver, Sender, VERSION};
+use spook_remote::flow::{Flow, Inlet, Piece, Taken, arriving};
+use spook_remote::{Challenges, Rules, connect, serve};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
+use std::io;
+use std::os::fd::AsFd;
+use std::path::PathBuf;
+use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{self, RecvTimeoutError, channel};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
+
+/// What makes this program the process of the pages.
+#[cfg(not(test))]
+pub const ARGUMENTS: &[&str] = &["--pages"];
+#[cfg(test)]
+pub const ARGUMENTS: &[&str] = &["process::tests::be_pages", "--exact", "--ignored", "--nocapture"];
+
+/// What has the browser start such processes. Without it, all pages are in its own.
+const SEPARATE: &str = "--separate-pages";
+
+/// Whether the user wants pages in processes of their own.
+pub fn is_wanted() -> bool {
+    if cfg!(test) {
+        // So that all tests can run both ways.
+        return std::env::var_os("SPOOK_APART").is_some();
+    }
+    std::env::args().skip(1).any(|argument| argument == SEPARATE)
+}
+
+/// For developers only, such as those who look at a process with other tools.
+const NO_SANDBOX: &str = "--no-sandbox";
+
+/// Keeps the allocator from starting a thread before the sandbox is there, as
+/// threads from before would be outside of it.
+const NO_THREADS: (&str, &str) = ("_RJEM_MALLOC_CONF", "background_thread:false");
+
+/// Whether pages are kept away from files and the system.
+pub fn has_sandbox() -> bool {
+    std::env::args().skip(1).all(|argument| argument != NO_SANDBOX)
+}
+
+/// Files that the user gave to a page come in one message.
+const MAX_TO_PAGES: usize = u32::MAX as usize;
+/// Pages on paper can be long.
+const MAX_FROM_PAGES: usize = 512 << 20;
+/// Tabs that pages open have the number of the process in front of theirs.
+const NUMBERS: u32 = 40;
+/// Pages that share a process. Those with other cookies and stored data never do,
+/// and neither do files of the user and the web.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct Group {
+    pub whose: Whose,
+    pub is_files: bool,
+}
+
+/// How many downloads can go on.
+const MAX_FILES: usize = 200;
+/// How many scripts can wait for the place of the user.
+const MAX_SEEKERS: usize = 1000;
+/// How much text the system is asked to show at once, in bytes.
+const MAX_NOTICE: usize = 2000;
+/// How many parts of a frame can be named as changed.
+const MAX_PARTS: usize = 64;
+/// How often to look whether they still do.
+const PAUSE: Duration = Duration::from_secs(1);
+/// How long the process has to end on its own.
+const PATIENCE: Duration = Duration::from_secs(2);
+/// How long after the user did something a page can have the screen or the mouse.
+const RECENT: Duration = Duration::from_secs(10);
+
+#[derive(Serialize, Deserialize)]
+enum ToPages {
+    /// The first message, along with the channel for [`spook_engine::Services`].
+    Start {
+        clock: i64,
+        region: Region,
+        first_tab: TabId,
+        /// Whether it shows files of the user, or the web.
+        is_files: bool,
+        /// What sites can ask for on this system.
+        can: Vec<Permission>,
+        /// Whether anybody can hear pages.
+        has_sound: bool,
+    },
+    Order(Order),
+    /// When the user did what the next order is about, if someone wants to know.
+    Asked(Asked),
+    /// Comes with the memory for frames of this size.
+    Canvas(PaneId, (u32, u32), Vec<u64>),
+    /// A frame is not needed any more.
+    Return(PaneId, u64),
+    /// Nothing if the user did something else instead.
+    Answer(u64, Option<Answer>),
+    /// What is in the clipboard, for who asked.
+    Paste(u64, Option<String>),
+    PasteItem(u64, Option<ClipItem>),
+    /// What the user said.
+    Permit(u64, Permit),
+    /// Where the user is.
+    Place(u64, Result<Place, NoPlace>),
+    /// Asks for this many moments of sound, the first of which will be heard then.
+    Mix(usize, #[serde(with = "wire::moment")] Instant),
+    TookFile(u64, usize),
+    StopFile(u64),
+    /// Has everything written, which is answered with the same number.
+    Save(u64),
+}
+
+#[derive(Serialize, Deserialize)]
+enum FromPages {
+    /// The first message.
+    Hello(u32),
+    News(News),
+    Frame {
+        pane: PaneId,
+        tab: TabId,
+        area: Area,
+        id: u64,
+        changed: Option<Vec<[u32; 4]>>,
+        asked: Option<Asked>,
+    },
+    Asks {
+        tab: TabId,
+        id: u64,
+        dialog: Dialog,
+        url: Option<Url>,
+        can_block: bool,
+    },
+    Wants {
+        tab: TabId,
+        power: Power,
+        url: Url,
+        id: u64,
+        /// Whether it wants all that is in the clipboard, and not only text.
+        is_item: bool,
+    },
+    /// The user pressed the key for that, and the page let it happen.
+    Pastes {
+        tab: TabId,
+        id: u64,
+    },
+    Seeks {
+        tab: TabId,
+        id: u64,
+        is_exact: bool,
+        after: f64,
+    },
+    /// Nobody waits for that any more.
+    StopsSeeking(u64),
+    /// There is something to hear.
+    Plays,
+    /// The next moments of it, and whether nothing comes after them.
+    Sound(Vec<Moment>, bool),
+    Download {
+        tab: TabId,
+        id: u64,
+        file: Result<(Url, String, Option<u64>), String>,
+    },
+    File(u64, #[serde(with = "wire::vec")] Vec<u8>),
+    EndFile(u64, Result<(), String>),
+    Saved(u64),
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+// The side of the pages.
+
+/// Who waits for something from the browser, by the number that it has there.
+#[derive(Default)]
+struct Waiting {
+    answers: HashMap<u64, Answering<Answer>>,
+    pastes: HashMap<u64, Tell>,
+    items: HashMap<u64, TellItem>,
+    /// These wait for what the user pastes.
+    keys: HashMap<u64, Answering<ClipItem>>,
+    permits: HashMap<u64, TellPermit>,
+    seekers: HashMap<u64, Seeker>,
+    files: HashMap<u64, Arc<Flow>>,
+}
+
+impl Waiting {
+    /// Those who sought the user, and do not any more.
+    fn stopped(&mut self) -> Vec<(u64, Seeker)> {
+        self.seekers.extract_if(|_, seeker| !seeker.is_wanted()).collect()
+    }
+}
+
+/// What the program does as the process of the pages. The channel is where others
+/// have their input.
+pub fn main() -> Result<(), Box<dyn std::error::Error>> {
+    if has_sandbox() {
+        // Elsewhere, whoever starts this process says what it can read.
+        let paths = if cfg!(target_os = "macos") { Vec::new() } else { spook_engine::font_paths() };
+        // Tests have a thread that waits for them.
+        if !cfg!(test) && !spook_sandbox::is_alone() {
+            return Err("there are threads outside of the sandbox".into());
+        }
+        spook_sandbox::enter(&paths)?;
+    }
+    // Memory is given back from now on, see [`NO_THREADS`].
+    #[cfg(target_os = "linux")]
+    tikv_jemalloc_ctl::background_thread::write(true).map_err(|error| error.to_string())?;
+    let handle = io::stdin().as_fd().try_clone_to_owned()?;
+    match host(Channel::from_handle(handle)?) {
+        // The browser is gone, or wants this to end, and the pages take too long.
+        Err(Error::Closed) | Ok(()) => std::process::exit(0),
+        Err(error) => Err(error.into()),
+    }
+}
+
+/// Ends the process along with the thread that has the pages.
+struct EndsProcess;
+
+impl Drop for EndsProcess {
+    fn drop(&mut self) {
+        std::process::exit(i32::from(std::thread::panicking()));
+    }
+}
+
+/// Says something to the browser, from any thread. If it is gone, so is this
+/// process in a moment, and nobody has to know here.
+#[derive(Clone)]
+struct Mouth(Arc<Mutex<Sender>>);
+
+impl Mouth {
+    fn say(&self, message: &FromPages) -> bool {
+        lock(&self.0).send(message, &[]).is_ok()
+    }
+}
+
+/// Memory of the browser that frames of a pane go to.
+struct Canvas {
+    size: (u32, u32),
+    memories: Vec<(u64, Memory)>,
+}
+
+/// Where frames go. The painter draws on memory of its own, which it gets back once
+/// the browser is done with the copy.
+#[derive(Default)]
+struct Canvases {
+    all: HashMap<PaneId, Canvas>,
+    /// What was drawn, by the number of the copy.
+    given: HashMap<u64, (PaneId, Vec<u8>)>,
+}
+
+impl Canvases {
+    /// Copies a frame, and returns the number of the copy. Those of a size that the
+    /// window no longer has come back.
+    fn put(&mut self, pane: PaneId, frame: &mut Frame) -> Result<u64, Vec<u8>> {
+        let pixels = std::mem::take(&mut frame.pixels);
+        let canvas = self.all.get(&pane).filter(|canvas| canvas.size == frame.area.pixels());
+        let free = canvas.and_then(|canvas| {
+            let free = canvas.memories.iter().find(|(id, _)| !self.given.contains_key(id));
+            free.filter(|(_, memory)| memory.write(0, &pixels).is_ok())
+        });
+        let Some((id, _)) = free else { return Err(pixels) };
+        self.given.insert(*id, (pane, pixels));
+        Ok(*id)
+    }
+}
+
+fn host(channel: Channel) -> Result<(), Error> {
+    let Channel { mut sender, mut receiver } = channel;
+    receiver.allow(MAX_TO_PAGES);
+    sender.send(&FromPages::Hello(VERSION), &[])?;
+    let (ToPages::Start { clock, region, first_tab, is_files, can, has_sound }, handles) =
+        receiver.receive()?
+    else {
+        return Err(Error::Broken("the first message is something else"));
+    };
+    wire::set_clock(clock);
+    pages::count_from(first_tab);
+    let services = services(handles)?;
+    let mouth = Mouth(Arc::new(Mutex::new(sender)));
+    let (orders, inbox) = mpsc::channel();
+    let (outbox, news) = mpsc::channel();
+    let waiting = Arc::<Mutex<Waiting>>::default();
+    let canvases = Arc::<Mutex<Canvases>>::default();
+    let plays = mouth.clone();
+    let mixer = Arc::new(Mixer::new(move || _ = plays.say(&FromPages::Plays)));
+    let speakers = has_sound.then(|| mixer.clone());
+    let (ready, jobs) = mpsc::channel();
+    let own = orders.clone();
+    let is_awaited = Arc::<AtomicBool>::default();
+    let awaited = is_awaited.clone();
+    let borders = if is_files { Borders::Files } else { Borders::Web };
+    let run = move || {
+        let _end = EndsProcess;
+        let mut first = Page::with_services(800.0, 600.0, services);
+        first.set_region(region);
+        first.set_borders(borders);
+        first.set_mixer(speakers);
+        first.set_awaited(awaited.clone());
+        let is_urgent = Arc::<AtomicBool>::default();
+        let drawn = painter::start(
+            first.rasterizer().on_threads(painter::threads()).for_frames(),
+            own.clone(),
+            outbox.clone(),
+            Arc::new(|| {}),
+            awaited.clone(),
+            is_urgent.clone(),
+        );
+        let jobs = match drawn {
+            Ok(jobs) => jobs,
+            Err(error) => {
+                eprintln!("pages do not work: {error}");
+                std::process::exit(1);
+            }
+        };
+        // This only fails once nobody hears the browser.
+        let _ = ready.send(jobs.clone());
+        let host = Host::new(first, jobs, own, outbox, can, (awaited, is_urgent));
+        Host { is_apart: true, ..host }.run(&inbox);
+    };
+    spook_engine::spawn_for_pages("pages", run)?;
+    let jobs: mpsc::Sender<Job> = jobs.recv().map_err(|_| Error::Closed)?;
+    let teller = Teller {
+        mouth: mouth.clone(),
+        waiting: waiting.clone(),
+        canvases: canvases.clone(),
+        jobs: jobs.clone(),
+    };
+    std::thread::Builder::new().name("to browser".into()).spawn(move || teller.tell_all(&news))?;
+    loop {
+        let (message, handles) = match receiver.receive() {
+            Err(Error::Closed) => {
+                // They end the process once everything is written.
+                let _ = orders.send(Order::Quit);
+                std::thread::sleep(PATIENCE);
+                return Ok(());
+            }
+            received => received?,
+        };
+        // Sending only fails once the pages are gone, and with them this process.
+        match message {
+            ToPages::Start { .. } => return Err(Error::Broken("it started already")),
+            ToPages::Order(order) => {
+                if let Order::Wheel(pane, turn, _) = &order {
+                    // Whoever draws has to know both at once.
+                    is_awaited.store(true, Ordering::Relaxed);
+                    let _ = jobs.send(Job::Wheel(*pane, *turn));
+                }
+                let is_input = order.is_input();
+                let _ = orders.send(order);
+                if is_input {
+                    is_awaited.store(true, Ordering::Relaxed);
+                }
+            }
+            ToPages::Asked(asked) => trace::sent(asked),
+            ToPages::Canvas(pane, size, ids) => {
+                let memory = |handle| Memory::from_handle(handle, bytes(size));
+                let memories = handles.into_iter().map(memory).collect::<Result<Vec<_>, _>>()?;
+                let mut canvases = lock(&canvases);
+                // Nobody looks at the copies on the last one any more.
+                for (_, (_, pixels)) in canvases.given.extract_if(|_, (of, _)| *of == pane) {
+                    let _ = jobs.send(Job::Return(pane, pixels));
+                }
+                if memories.is_empty() {
+                    canvases.all.remove(&pane);
+                } else {
+                    let memories = ids.into_iter().zip(memories).collect();
+                    canvases.all.insert(pane, Canvas { size, memories });
+                }
+            }
+            ToPages::Return(pane, id) => {
+                if let Some((_, pixels)) = lock(&canvases).given.remove(&id) {
+                    let _ = jobs.send(Job::Return(pane, pixels));
+                }
+            }
+            ToPages::Answer(id, answer) => {
+                let asker = lock(&waiting).answers.remove(&id);
+                if let (Some(asker), Some(answer)) = (asker, answer) {
+                    asker.send(answer);
+                }
+            }
+            ToPages::Paste(id, text) => {
+                let tell = lock(&waiting).pastes.remove(&id);
+                if let Some(tell) = tell {
+                    tell(text);
+                }
+            }
+            ToPages::PasteItem(id, item) => {
+                let (tell, key) = {
+                    let mut waiting = lock(&waiting);
+                    (waiting.items.remove(&id), waiting.keys.remove(&id))
+                };
+                match (tell, key, item) {
+                    (Some(tell), _, item) => tell(item),
+                    (None, Some(key), Some(item)) => key.send(item),
+                    _ => {}
+                }
+            }
+            ToPages::Permit(id, permit) => {
+                let tell = lock(&waiting).permits.remove(&id);
+                match tell {
+                    // The pages have to know it by then, so it may not overtake that.
+                    Some(tell) if permit == Permit::Granted => _ = orders.send(Order::Grant(tell)),
+                    Some(tell) => tell(permit),
+                    None => {}
+                }
+            }
+            ToPages::Place(id, place) => {
+                let seeker = lock(&waiting).seekers.remove(&id);
+                if let Some(seeker) = seeker {
+                    seeker.tell(place);
+                }
+            }
+            ToPages::Mix(count, heard) => {
+                let mut moments = vec![[0.0; 2]; count.min(sound::AHEAD)];
+                mixer.mix_into(&mut moments, heard);
+                let is_over = mixer.is_silent();
+                mouth.say(&FromPages::Sound(moments, is_over));
+                // Something may have begun before that was said.
+                if is_over && !mixer.is_silent() {
+                    mouth.say(&FromPages::Plays);
+                }
+            }
+            ToPages::TookFile(id, bytes) => {
+                if let Some(file) = lock(&waiting).files.get(&id) {
+                    file.hear(Taken::Bytes(bytes));
+                }
+            }
+            ToPages::StopFile(id) => {
+                if let Some(file) = lock(&waiting).files.get(&id) {
+                    file.hear(Taken::Stop);
+                }
+            }
+            ToPages::Save(id) => {
+                let (done, is_done) = channel();
+                let _ = orders.send(Order::Save(done));
+                let mouth = mouth.clone();
+                std::thread::Builder::new().name("saves".into()).spawn(move || {
+                    // It fails if the pages are gone, and then nothing is left to wait for.
+                    let _ = is_done.recv();
+                    mouth.say(&FromPages::Saved(id));
+                })?;
+            }
+        }
+    }
+}
+
+fn services(handles: Vec<Handle>) -> Result<Services, Error> {
+    let handle = handles.into_iter().next().ok_or(Error::Broken("a channel is missing"))?;
+    connect(Channel::from_handle(handle)?, |_| ())
+}
+
+/// How large a frame is.
+fn bytes((width, height): (u32, u32)) -> usize {
+    width as usize * height as usize * 4
+}
+
+/// Passes on what the pages say.
+struct Teller {
+    mouth: Mouth,
+    waiting: Arc<Mutex<Waiting>>,
+    canvases: Arc<Mutex<Canvases>>,
+    jobs: mpsc::Sender<Job>,
+}
+
+impl Teller {
+    fn tell_all(&self, news: &mpsc::Receiver<News>) {
+        loop {
+            let is_seeking = !lock(&self.waiting).seekers.is_empty();
+            let next = if is_seeking {
+                news.recv_timeout(PAUSE)
+            } else {
+                news.recv().map_err(|_| RecvTimeoutError::Disconnected)
+            };
+            match next {
+                Ok(news) => self.tell(news),
+                Err(RecvTimeoutError::Timeout) => {}
+                Err(RecvTimeoutError::Disconnected) => return,
+            }
+            if is_seeking {
+                let stopped = lock(&self.waiting).stopped();
+                for (id, seeker) in stopped {
+                    seeker.tell(Err(NoPlace::Unavailable));
+                    self.mouth.say(&FromPages::StopsSeeking(id));
+                }
+            }
+        }
+    }
+
+    fn tell(&self, news: News) {
+        // Whoever waits has to be there before the answer can come.
+        let message = match news {
+            News::Frame(pane, mut frame) => match lock(&self.canvases).put(pane, &mut frame) {
+                Ok(id) => {
+                    let Frame { tab, area, changed, asked, .. } = frame;
+                    FromPages::Frame { pane, tab, area, id, changed, asked }
+                }
+                Err(pixels) => {
+                    // This only fails along with everything else.
+                    let _ = self.jobs.send(Job::Return(pane, pixels));
+                    return;
+                }
+            },
+            News::Asks(tab, Question { id, dialog, url, can_block, answer }) => {
+                lock(&self.waiting).answers.insert(id, answer);
+                FromPages::Asks { tab, id, dialog, url, can_block }
+            }
+            News::PasteRequested(PasteRequest { tab, reply }) => {
+                let id = pages::next_id();
+                lock(&self.waiting).keys.insert(id, reply);
+                FromPages::Pastes { tab, id }
+            }
+            News::Wants(tab, power, url, reply) => {
+                let (id, mut waiting) = (pages::next_id(), lock(&self.waiting));
+                let is_item = matches!(reply, Reply::PasteItem(_));
+                match reply {
+                    Reply::Paste(tell) => _ = waiting.pastes.insert(id, tell),
+                    Reply::PasteItem(tell) => _ = waiting.items.insert(id, tell),
+                    Reply::Permit(tell) => _ = waiting.permits.insert(id, tell),
+                }
+                FromPages::Wants { tab, power, url, id, is_item }
+            }
+            News::Seeks(tab, seeker) => {
+                let (id, is_exact, after) = (pages::next_id(), seeker.is_exact, seeker.after);
+                lock(&self.waiting).seekers.insert(id, seeker);
+                FromPages::Seeks { tab, id, is_exact, after }
+            }
+            News::Download(tab, file) => {
+                let id = pages::next_id();
+                // It must not begin before the browser knows of it.
+                let (begin, has_begun) = channel();
+                let file = file.and_then(|file| self.send_file(id, file, has_begun));
+                self.mouth.say(&FromPages::Download { tab, id, file });
+                // Nobody waits if that failed.
+                let _ = begin.send(());
+                return;
+            }
+            news => FromPages::News(news),
+        };
+        self.mouth.say(&message);
+    }
+
+    fn send_file(
+        &self,
+        id: u64,
+        Download { url, name, size, body }: Download,
+        has_begun: mpsc::Receiver<()>,
+    ) -> Result<(Url, String, Option<u64>), String> {
+        let flow = Arc::<Flow>::default();
+        lock(&self.waiting).files.insert(id, flow.clone());
+        let (mouth, waiting) = (self.mouth.clone(), self.waiting.clone());
+        let send = move || {
+            let _ = has_begun.recv();
+            flow.send(body, |piece| match piece {
+                Piece::Data(data) => mouth.say(&FromPages::File(id, data)),
+                Piece::End(result) => mouth.say(&FromPages::EndFile(id, result)),
+            });
+            lock(&waiting).files.remove(&id);
+        };
+        let thread = std::thread::Builder::new().name("download".into()).spawn(send);
+        thread.map(|_| (url, name, size)).map_err(|error| error.to_string())
+    }
+}
+
+// The side of the browser.
+
+pub enum Event {
+    /// Comes with the number of the process.
+    News(u64, News),
+    /// The process with this number ended.
+    Gone(u64),
+    /// Nothing uses the files of a space anymore.
+    SpaceClosed(SpaceId),
+    /// The process with this number wrote everything that was asked for so.
+    Saved(u64, u64),
+}
+
+/// Says something to the process, without ever waiting for it.
+#[derive(Clone)]
+struct Voice(Arc<Mutex<Option<Sayings>>>);
+
+type Sayings = mpsc::Sender<(ToPages, Vec<Handle>)>;
+
+impl Voice {
+    fn say(&self, message: ToPages) {
+        self.say_with(message, Vec::new());
+    }
+
+    /// This only fails if the process is gone, which is told to the window.
+    fn say_with(&self, message: ToPages, handles: Vec<Handle>) {
+        if let Some(sender) = &*lock(&self.0) {
+            let _ = sender.send((message, handles));
+        }
+    }
+}
+
+/// Memory that frames of a pane come in.
+struct Slots {
+    size: (u32, u32),
+    memories: Vec<(u64, Arc<Memory>)>,
+    /// Whether the window did not get what was drawn before the next one.
+    is_behind: bool,
+    /// Frames that the window has, by where they are in memory, and memory for more.
+    given: HashMap<usize, u64>,
+    spare: Vec<Vec<u8>>,
+}
+
+/// What the browser knows of a tab in the process.
+struct Tab {
+    /// The files that were in its history when it came here.
+    files: HashSet<Url>,
+    whose: Whose,
+}
+
+/// What the browser knows of the pages in the process.
+#[derive(Default)]
+struct Known {
+    /// Those that are there.
+    tabs: HashMap<TabId, Tab>,
+    /// The panes that show one of them.
+    panes: HashMap<PaneId, TabId>,
+    /// The address of each that the user sees.
+    shown: HashMap<TabId, Url>,
+    /// How many files each saved since the user did something with it.
+    saved: HashMap<TabId, usize>,
+    /// When the user last did something with each.
+    acted: HashMap<TabId, Instant>,
+    /// Which have the whole screen, and which the mouse.
+    holds: HashMap<TabId, [bool; 2]>,
+    slots: HashMap<PaneId, Slots>,
+    /// Whether the user wants to copy something.
+    copies: bool,
+    /// Where the user pressed the key to paste, and nothing was asked for since.
+    pastes: HashSet<TabId>,
+    /// The files that the user dropped on each, and whether it can still say that it
+    /// wants them. It does not know their names before.
+    dropped: HashMap<TabId, (Vec<PathBuf>, bool)>,
+    /// Where the user asked what sites stored.
+    lists: VecDeque<PaneId>,
+    sign_ins: HashMap<TabId, SignIn>,
+    agreed: Agreed,
+    /// Pages that may know where the user is, although nobody can note that as
+    /// their addresses are not those of a site.
+    located: HashSet<(TabId, Url)>,
+    /// Who waits for the place of the user, and whether that is still so.
+    seekers: HashMap<u64, (TabId, Arc<AtomicBool>)>,
+}
+
+pub struct Process {
+    pub number: u64,
+    services: Services,
+    voice: Voice,
+    child: Arc<Mutex<Child>>,
+    known: Arc<Mutex<Known>>,
+    ear: Option<JoinHandle<()>>,
+    /// Hears once the process is in its sandbox.
+    begun: mpsc::Receiver<()>,
+}
+
+impl Process {
+    pub fn start(
+        number: u64,
+        group: Group,
+        services: Services,
+        speakers: Option<Arc<Mixer>>,
+        events: mpsc::Sender<Event>,
+        wake: Waker,
+    ) -> Result<Self, Error> {
+        let (Channel { sender, receiver }, handle) = Channel::pair()?;
+        let mut command = if has_sandbox() {
+            let paths = if cfg!(target_os = "macos") { spook_engine::font_paths() } else { Vec::new() };
+            spook_sandbox::command(&paths)?
+        } else {
+            let mut command = Command::new(std::env::current_exe()?);
+            command.arg(NO_SANDBOX);
+            command
+        };
+        command.args(ARGUMENTS).stdin(Stdio::from(handle));
+        if cfg!(target_os = "linux") {
+            command.env(NO_THREADS.0, NO_THREADS.1);
+        }
+        if cfg!(test) {
+            command.stdout(Stdio::null());
+        }
+        let child = Arc::new(Mutex::new(command.spawn()?));
+        let can = platform::permissions();
+        let agreed = Agreed::new(can.clone());
+        let known = Arc::new(Mutex::new(Known { agreed, ..Known::default() }));
+        let (say, sayings) = channel();
+        let voice = Voice(Arc::new(Mutex::new(Some(say))));
+        let (hello, has_begun) = channel();
+        let challenges = Challenges::default();
+        let rules = Rules { files: group.is_files, challenges: challenges.clone() };
+        let own = open_services(services.clone(), rules, &child)?;
+        let has_sound = speakers.is_some();
+        let (begin, begun) = channel();
+        let write = move || {
+            if has_begun.recv().is_ok() {
+                // Not everybody waits for it.
+                let _ = begin.send(());
+                // Nobody has to know here if this fails.
+                let _ = write(sender, (number, group, can, has_sound), own, &sayings);
+            }
+        };
+        std::thread::Builder::new().name("to pages".into()).spawn(write)?;
+        let ear = Ear {
+            number,
+            group,
+            services: services.clone(),
+            voice: voice.clone(),
+            child: child.clone(),
+            known: known.clone(),
+            events,
+            wake,
+            sound: asks_for_sound(&voice),
+            speakers,
+            files: HashMap::new(),
+            challenges,
+        };
+        let ear =
+            std::thread::Builder::new().name("from pages".into()).spawn(move || ear.run(receiver, &hello))?;
+        Ok(Self { number, services, voice, child, known, ear: Some(ear), begun })
+    }
+
+    /// Waits until the process is there and gave up everything that it must not
+    /// have. Returns whether it did.
+    pub fn has_begun(&self, limit: Duration) -> bool {
+        self.begun.recv_timeout(limit).is_ok()
+    }
+
+    #[cfg(test)]
+    pub fn kill(&self) {
+        lock(&self.child).kill().unwrap();
+    }
+
+    /// Lets another frame be drawn where this one came from.
+    pub fn give_back(&self, pane: PaneId, pixels: Vec<u8>) {
+        let mut known = lock(&self.known);
+        let Some(slots) = known.slots.get_mut(&pane) else { return };
+        // One of another size, or of another process, is of no use here.
+        if let Some(id) = slots.given.remove(&pixels.as_ptr().addr()) {
+            slots.spare.push(pixels);
+            drop(known);
+            self.voice.say(ToPages::Return(pane, id));
+        }
+    }
+
+    pub fn save(&self, id: u64) {
+        self.voice.say(ToPages::Save(id));
+    }
+
+    pub fn send(&self, order: Order) {
+        let mut known = lock(&self.known);
+        if let Order::Pressed(pane, ..) | Order::KeyPressed(pane, _) | Order::ClipboardKey(pane, ..) = &order
+            && let Some(tab) = known.panes.get(pane).copied()
+        {
+            known.saved.remove(&tab);
+        }
+        if let Order::Pressed(pane, ..)
+        | Order::Released(pane, ..)
+        | Order::KeyPressed(pane, _)
+        | Order::ClipboardKey(pane, ..)
+        | Order::Dropping(pane, _) = &order
+            && let Some(tab) = known.panes.get(pane).copied()
+        {
+            known.acted.insert(tab, Instant::now());
+        }
+        let order = match order {
+            Order::ExitFullscreen(tab, number) => {
+                known.let_go(tab, 0);
+                Order::ExitFullscreen(tab, number)
+            }
+            Order::PointerLock(tab, false) => {
+                known.let_go(tab, 1);
+                Order::PointerLock(tab, false)
+            }
+            Order::Open { tab, space, is_private, history } => {
+                let visits = history.iter().flat_map(|(visits, _)| visits);
+                let files = visits.map(|visit| &visit.url).filter(|url| is_file(url)).cloned();
+                let whose = if is_private { Whose::Private } else { Whose::Space(space) };
+                known.tabs.insert(tab, Tab { files: files.collect(), whose });
+                Order::Open { tab, space, is_private, history }
+            }
+            Order::Show(pane, Some(tab)) => {
+                known.panes.insert(pane, tab);
+                Order::Show(pane, Some(tab))
+            }
+            Order::Show(pane, None) => {
+                self.clear(&mut known, pane);
+                Order::Show(pane, None)
+            }
+            Order::PaneClosed(pane) => {
+                self.clear(&mut known, pane);
+                Order::PaneClosed(pane)
+            }
+            Order::Close(tab) => {
+                known.forget(tab);
+                Order::Close(tab)
+            }
+            Order::Area(pane, area) => {
+                if let Some((message, handles)) = known.canvas(pane, area) {
+                    self.voice.say_with(message, handles);
+                    self.voice.say(ToPages::Order(Order::Area(pane, area)));
+                    // Frames that were on their way had nowhere to go.
+                    Order::Missed(pane)
+                } else {
+                    Order::Area(pane, area)
+                }
+            }
+            Order::ClipboardKey(pane, key, action) => {
+                match action {
+                    ClipboardKey::Copy | ClipboardKey::Cut => known.copies = true,
+                    ClipboardKey::Paste => {
+                        let tab = known.panes.get(&pane).copied();
+                        known.pastes.extend(tab);
+                    }
+                }
+                Order::ClipboardKey(pane, key, action)
+            }
+            Order::Hovering(pane, Some(dropped)) => Order::Hovering(pane, Some(unnamed(dropped))),
+            Order::Dropping(pane, dropped) => {
+                if let Some(tab) = known.panes.get(&pane).copied() {
+                    known.dropped.insert(tab, (dropped.paths.clone(), true));
+                }
+                Order::Dropping(pane, unnamed(dropped))
+            }
+            Order::Drop(tab, dropped, files) => Order::Drop(tab, unnamed(dropped), files),
+            Order::Copy { pane, cut } => {
+                known.copies = true;
+                Order::Copy { pane, cut }
+            }
+            Order::Permits(whose, said) => {
+                known.agreed.note(whose, said.clone());
+                Order::Permits(whose, said)
+            }
+            Order::Download(tab, url) => {
+                known.saved.remove(&tab);
+                Order::Download(tab, url)
+            }
+            Order::SiteData(pane, whose) => {
+                known.lists.push_back(pane);
+                Order::SiteData(pane, whose)
+            }
+            Order::SignIn(tab, asked, name, password) => {
+                // Another server may ask by now. No page gets to know the rest.
+                if known.sign_ins.get(&tab) == Some(&asked) {
+                    known.sign_ins.remove(&tab);
+                    self.services.browser.sign_in(&asked.url, &name, &password);
+                }
+                Order::SignIn(tab, asked, String::new(), String::new())
+            }
+            order => order,
+        };
+        drop(known);
+        if let Some(asked) = trace::asked(&order) {
+            self.voice.say(ToPages::Asked(asked));
+        }
+        self.voice.say(ToPages::Order(order));
+    }
+}
+
+impl Process {
+    /// The pane shows nothing of this process any more.
+    fn clear(&self, known: &mut Known, pane: PaneId) {
+        known.panes.remove(&pane);
+        if known.slots.remove(&pane).is_some() {
+            self.voice.say(ToPages::Canvas(pane, (0, 0), Vec::new()));
+        }
+    }
+}
+
+/// Pages only hear of what kind files are before they get them.
+fn unnamed(dropped: Dropped) -> Dropped {
+    Dropped { paths: dropped.paths.iter().map(|path| files::stand_in(path)).collect(), ..dropped }
+}
+
+/// Reads what the user gave to a page, as its process cannot do that itself. It
+/// does not get to see folders yet.
+fn read_all(files: &mut Vec<ChosenFile>) {
+    files.retain_mut(|file| {
+        if file.bytes.memory().is_some() {
+            return true;
+        }
+        let read = match file.bytes.directory() {
+            Some(_) => Err(io::Error::other("pages in another process do not get folders")),
+            None => file.bytes.read(),
+        };
+        match read {
+            Ok(bytes) => file.bytes = bytes.into(),
+            Err(error) => {
+                eprintln!("a page did not get “{}”: {error}", file.name);
+                return false;
+            }
+        }
+        true
+    });
+}
+
+impl Drop for Process {
+    fn drop(&mut self) {
+        self.voice.say(ToPages::Order(Order::Quit));
+        lock(&self.voice.0).take();
+        let Some(ear) = self.ear.take() else { return };
+        let end = Instant::now() + PATIENCE;
+        while !ear.is_finished() && Instant::now() < end {
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        if !ear.is_finished() {
+            let _ = lock(&self.child).kill();
+        }
+        // This ends now that the process does, and only fails if that broke.
+        let _ = ear.join();
+    }
+}
+
+impl Known {
+    fn forget(&mut self, tab: TabId) {
+        self.tabs.remove(&tab);
+        self.sign_ins.remove(&tab);
+        self.shown.remove(&tab);
+        self.saved.remove(&tab);
+        self.acted.remove(&tab);
+        self.holds.remove(&tab);
+        self.pastes.remove(&tab);
+        self.dropped.remove(&tab);
+        self.located.retain(|(of, _)| *of != tab);
+        self.stop_seeking(|_, of| of == tab);
+    }
+
+    /// It only gets that back if the user does something there again.
+    fn let_go(&mut self, tab: TabId, which: usize) {
+        self.acted.remove(&tab);
+        if let Some(holds) = self.holds.get_mut(&tab) {
+            holds[which] = false;
+        }
+    }
+
+    /// Which of the screen and the mouse a page can have of those that it wants.
+    fn can_hold(&mut self, tab: TabId, wants: [bool; 2]) -> [bool; 2] {
+        let is_recent = self.acted.get(&tab).is_some_and(|acted| acted.elapsed() < RECENT);
+        let holds = self.holds.entry(tab).or_default();
+        *holds = std::array::from_fn(|which| wants[which] && (holds[which] || is_recent));
+        *holds
+    }
+
+    fn stop_seeking(&mut self, is_over: impl Fn(u64, TabId) -> bool) {
+        for (_, (_, is_wanted)) in self.seekers.extract_if(|id, (tab, _)| is_over(*id, *tab)) {
+            is_wanted.store(false, Ordering::Relaxed);
+        }
+    }
+
+    /// Whether the user sees that a tab shows the site of an address.
+    fn shows(&self, tab: TabId, url: &Url) -> bool {
+        self.shown.get(&tab).is_some_and(|shown| match url.origin() {
+            origin if origin.is_tuple() => shown.origin() == origin,
+            _ => shown == url,
+        })
+    }
+
+    fn may_locate(&self, tab: TabId, url: &Url) -> bool {
+        let Some(Tab { whose, .. }) = self.tabs.get(&tab) else { return false };
+        match self.agreed.permit(*whose, Permission::Location, url) {
+            Permit::Granted => true,
+            Permit::Ask => self.located.contains(&(tab, url.clone())),
+            Permit::Denied => false,
+        }
+    }
+
+    /// Memory for frames of a new size.
+    fn canvas(&mut self, pane: PaneId, area: Area) -> Option<(ToPages, Vec<Handle>)> {
+        let size = area.pixels();
+        if area.scale <= 0.0 || self.slots.get(&pane).is_some_and(|slots| slots.size == size) {
+            return None;
+        }
+        let make = || {
+            let memory = Memory::new(bytes(size))?;
+            let handle = memory.handle().try_clone_to_owned()?;
+            Ok::<_, Error>(((pages::next_id(), Arc::new(memory)), handle))
+        };
+        match (0..FRAMES).map(|_| make()).collect::<Result<Vec<_>, _>>() {
+            Ok(made) => {
+                let (memories, handles): (Vec<_>, Vec<_>) = made.into_iter().unzip();
+                let ids = memories.iter().map(|(id, _)| *id).collect();
+                self.slots.insert(
+                    pane,
+                    Slots { size, memories, is_behind: true, given: HashMap::new(), spare: Vec::new() },
+                );
+                Some((ToPages::Canvas(pane, size, ids), handles))
+            }
+            Err(error) => {
+                eprintln!("there is no memory for a page: {error}");
+                None
+            }
+        }
+    }
+}
+
+/// What the process plays, as it is needed.
+fn asks_for_sound(voice: &Voice) -> Arc<Remote> {
+    let voice = voice.clone();
+    Arc::new(Remote::new(move |count, heard| voice.say(ToPages::Mix(count, heard))))
+}
+
+/// Lets the process ask for things, and gives the other end of that.
+fn open_services(services: Services, rules: Rules, child: &Arc<Mutex<Child>>) -> Result<Handle, Error> {
+    let (own, other) = Channel::pair()?;
+    let child = child.clone();
+    std::thread::Builder::new().name("services".into()).spawn(move || match serve(own, services, rules) {
+        Error::Closed => {}
+        error => {
+            eprintln!("pages were ended: {error}");
+            let _ = lock(&child).kill();
+        }
+    })?;
+    Ok(other)
+}
+
+fn write(
+    mut sender: Sender,
+    (number, group, can, has_sound): (u64, Group, Vec<Permission>, bool),
+    services: Handle,
+    sayings: &mpsc::Receiver<(ToPages, Vec<Handle>)>,
+) -> Result<(), Error> {
+    let start = ToPages::Start {
+        clock: wire::clock(),
+        region: system_region(),
+        first_tab: (number << NUMBERS) + 1,
+        is_files: group.is_files,
+        can,
+        has_sound,
+    };
+    sender.send(&start, &[services.as_fd()])?;
+    for (mut message, handles) in sayings {
+        // This takes a while, which nobody notices here.
+        if let ToPages::Order(Order::Files(_, files) | Order::Drop(_, _, files)) = &mut message {
+            read_all(files);
+        }
+        let handles: Vec<_> = handles.iter().map(AsFd::as_fd).collect();
+        sender.send(&message, &handles)?;
+    }
+    Ok(())
+}
+
+/// Says something in any case, which is a no at first.
+struct Due(Voice, Option<ToPages>);
+
+impl Due {
+    fn say(mut self, message: ToPages) {
+        self.1 = Some(message);
+    }
+}
+
+impl Drop for Due {
+    fn drop(&mut self) {
+        if let Some(message) = self.1.take() {
+            self.0.say(message);
+        }
+    }
+}
+
+/// Hears what the process says.
+struct Ear {
+    number: u64,
+    group: Group,
+    services: Services,
+    voice: Voice,
+    child: Arc<Mutex<Child>>,
+    known: Arc<Mutex<Known>>,
+    events: mpsc::Sender<Event>,
+    wake: Waker,
+    /// What the pages play, which is over once this is gone.
+    sound: Arc<Remote>,
+    speakers: Option<Arc<Mixer>>,
+    /// Files that the pages want to save.
+    files: HashMap<u64, Inlet>,
+    challenges: Challenges,
+}
+
+impl Ear {
+    fn run(mut self, mut receiver: Receiver, hello: &mpsc::Sender<()>) {
+        let error = self.hear_all(&mut receiver, hello).unwrap_err();
+        for file in std::mem::take(&mut self.files).into_values() {
+            file.fail("the page is gone".to_owned());
+        }
+        lock(&self.voice.0).take();
+        lock(&self.known).stop_seeking(|_, _| true);
+        let mut child = lock(&self.child);
+        // It may only have closed the channel.
+        let _ = child.kill();
+        let status = child.wait();
+        if !matches!(error, Error::Closed) {
+            eprintln!("pages were ended: {error}");
+        } else if let Ok(status) = status
+            && !status.success()
+        {
+            eprintln!("the process of the pages broke: {status}");
+        }
+        drop(child);
+        self.tell(Event::Gone(self.number));
+    }
+
+    fn tell(&self, event: Event) {
+        // This only fails once the window is gone.
+        let _ = self.events.send(event);
+        (self.wake)();
+    }
+
+    fn hear_all(
+        &mut self,
+        receiver: &mut Receiver,
+        hello: &mpsc::Sender<()>,
+    ) -> Result<std::convert::Infallible, Error> {
+        receiver.allow(MAX_FROM_PAGES);
+        match receiver.receive()?.0 {
+            FromPages::Hello(VERSION) => _ = hello.send(()),
+            // The program may have been replaced since the browser started.
+            _ => return Err(Error::Broken("it is of another version")),
+        }
+        loop {
+            let (message, handles) = receiver.receive()?;
+            if !handles.is_empty() {
+                return Err(Error::Broken("pages have no files to give away"));
+            }
+            self.hear(message)?;
+        }
+    }
+
+    /// Whether a tab can have an address here.
+    fn may_show(&self, known: &Known, tab: TabId, url: &Url) -> bool {
+        self.group.is_files
+            || !is_file(url)
+            || known.tabs.get(&tab).is_some_and(|tab| tab.files.contains(url))
+    }
+
+    /// Whether the user can be asked about something for a page.
+    fn can_ask(&self, known: &Known, tab: TabId, url: &Url) -> bool {
+        known.tabs.contains_key(&tab) && self.may_show(known, tab, url) && known.shows(tab, url)
+    }
+
+    fn is_known(&self, tab: TabId) -> bool {
+        lock(&self.known).tabs.contains_key(&tab)
+    }
+
+    fn hear(&mut self, message: FromPages) -> Result<(), Error> {
+        let news = match message {
+            FromPages::Hello(_) => return Err(Error::Broken("it started already")),
+            FromPages::News(news) => match self.check(news)? {
+                Some(news) => news,
+                None => return Ok(()),
+            },
+            FromPages::Frame { pane, tab, area, id, changed, asked } => {
+                let mut known = lock(&self.known);
+                let is_there = known.tabs.contains_key(&tab);
+                // The window may have another size by now.
+                let Some(slots) = known.slots.get_mut(&pane) else { return Ok(()) };
+                let Some((_, memory)) = slots.memories.iter().find(|(known, _)| *known == id) else {
+                    return Ok(());
+                };
+                if area.pixels() != slots.size {
+                    return Err(Error::Broken("a frame has the wrong size"));
+                }
+                if !is_there {
+                    slots.is_behind = true;
+                    self.voice.say(ToPages::Return(pane, id));
+                    return Ok(());
+                }
+                if slots.given.values().any(|given| *given == id) {
+                    return Err(Error::Broken("a frame is where the window looks at another one"));
+                }
+                // The process can still change the shared memory, so the window gets a copy.
+                let mut pixels = slots.spare.pop().unwrap_or_default();
+                pixels.resize(bytes(slots.size), 0);
+                memory.read(0, &mut pixels)?;
+                slots.given.insert(pixels.as_ptr().addr(), id);
+                // Damage is only a hint. Fall back to a full repaint if it doesn't fit.
+                let is_behind = std::mem::take(&mut slots.is_behind);
+                let changed = changed.filter(|parts| {
+                    !is_behind
+                        && parts.len() <= MAX_PARTS
+                        && parts.iter().all(|&[x, y, w, h]| {
+                            x.checked_add(w).is_some_and(|end| end <= slots.size.0)
+                                && y.checked_add(h).is_some_and(|end| end <= slots.size.1)
+                        })
+                });
+                News::Frame(pane, Frame { tab, area, pixels, changed, asked })
+            }
+            FromPages::Asks { tab, id, dialog, url, can_block } => {
+                let due = Due(self.voice.clone(), Some(ToPages::Answer(id, None)));
+                let reply = Answering::new(move |answer| due.say(ToPages::Answer(id, Some(answer))));
+                // Dropping it is an answer too.
+                if !self.is_known(tab) {
+                    return Ok(());
+                }
+                News::Asks(tab, Question::new(dialog, url, can_block, reply))
+            }
+            FromPages::Pastes { tab, id } => {
+                let due = Due(self.voice.clone(), Some(ToPages::PasteItem(id, None)));
+                // Only the user can want that.
+                if !lock(&self.known).pastes.remove(&tab) {
+                    return Ok(());
+                }
+                let reply = Answering::new(move |item| due.say(ToPages::PasteItem(id, Some(item))));
+                News::PasteRequested(PasteRequest { tab, reply })
+            }
+            FromPages::Saved(id) => {
+                self.tell(Event::Saved(self.number, id));
+                return Ok(());
+            }
+            FromPages::Wants { tab, power, url, id, is_item } => {
+                let due = |no| Due(self.voice.clone(), Some(no));
+                let reply = match power {
+                    Power::Clipboard if is_item => {
+                        let due = due(ToPages::PasteItem(id, None));
+                        Reply::PasteItem(Box::new(move |item| due.say(ToPages::PasteItem(id, item))))
+                    }
+                    Power::Clipboard => {
+                        let due = due(ToPages::Paste(id, None));
+                        Reply::Paste(Box::new(move |text| due.say(ToPages::Paste(id, text))))
+                    }
+                    Power::Location | Power::Notifications => {
+                        let due = due(ToPages::Permit(id, Permit::Denied));
+                        let (known, own) = (self.known.clone(), url.clone());
+                        Reply::Permit(Box::new(move |permit| {
+                            let is_noted = own.origin().is_tuple();
+                            if permit == Permit::Granted && power == Power::Location && !is_noted {
+                                lock(&known).located.insert((tab, own));
+                            }
+                            due.say(ToPages::Permit(id, permit));
+                        }))
+                    }
+                };
+                // Dropping it is a no.
+                if !self.can_ask(&lock(&self.known), tab, &url) {
+                    return Ok(());
+                }
+                News::Wants(tab, power, url, reply)
+            }
+            FromPages::Seeks { tab, id, is_exact, after } => {
+                let due = Due(self.voice.clone(), Some(ToPages::Place(id, Err(NoPlace::Unavailable))));
+                let mut known = lock(&self.known);
+                if !known.tabs.contains_key(&tab) || known.seekers.len() >= MAX_SEEKERS {
+                    return Ok(());
+                }
+                // The page only says that it may, so this goes by what the user sees.
+                let shown = known.shown.get(&tab).cloned();
+                let may = |url: Url| self.can_ask(&known, tab, &url) && known.may_locate(tab, &url);
+                if !shown.is_some_and(may) {
+                    due.say(ToPages::Place(id, Err(NoPlace::Denied)));
+                    return Ok(());
+                }
+                let is_wanted = Arc::new(AtomicBool::new(true));
+                if known.seekers.insert(id, (tab, is_wanted.clone())).is_some() {
+                    return Err(Error::Broken("two scripts wait with the same number"));
+                }
+                drop(known);
+                let known = self.known.clone();
+                let answer = move |place| {
+                    lock(&known).seekers.remove(&id);
+                    due.say(ToPages::Place(id, place));
+                };
+                News::Seeks(tab, Seeker::new(is_exact, after, is_wanted, answer))
+            }
+            FromPages::StopsSeeking(id) => {
+                lock(&self.known).stop_seeking(|of, _| of == id);
+                return Ok(());
+            }
+            FromPages::Plays => {
+                self.sound.begin();
+                if let Some(speakers) = &self.speakers {
+                    speakers.start(&Sound::new(self.sound.clone()));
+                }
+                return Ok(());
+            }
+            FromPages::Sound(moments, is_over) => {
+                return if self.sound.take(moments, is_over) {
+                    Ok(())
+                } else {
+                    Err(Error::Broken("nobody asked for so much sound"))
+                };
+            }
+            FromPages::Download { tab, id, file } => {
+                {
+                    let mut known = lock(&self.known);
+                    let is_there = known.tabs.contains_key(&tab);
+                    let count = known.saved.get(&tab).copied().unwrap_or(0);
+                    if !is_there || count >= pages::MAX_FILES {
+                        self.voice.say(ToPages::StopFile(id));
+                        return Ok(());
+                    }
+                    known.saved.insert(tab, count + 1);
+                }
+                let file = match file {
+                    Err(error) => Err(error),
+                    Ok((url, name, size)) => {
+                        if self.files.contains_key(&id) || self.files.len() >= MAX_FILES {
+                            return Err(Error::Broken("there are too many downloads"));
+                        }
+                        let voice = self.voice.clone();
+                        let (inlet, body) = arriving(move |taken| {
+                            voice.say(match taken {
+                                Taken::Bytes(bytes) => ToPages::TookFile(id, bytes),
+                                Taken::Stop => ToPages::StopFile(id),
+                            });
+                        });
+                        self.files.insert(id, inlet);
+                        Ok(Download::arriving(url, &name, size, body))
+                    }
+                };
+                News::Download(tab, file)
+            }
+            FromPages::File(id, data) => {
+                return match self.files.get(&id) {
+                    Some(file) if !file.push(data) => Err(Error::Broken("a file comes too fast")),
+                    _ => Ok(()),
+                };
+            }
+            FromPages::EndFile(id, result) => {
+                if let (Some(file), Err(error)) = (self.files.remove(&id), result) {
+                    file.fail(error);
+                }
+                return Ok(());
+            }
+        };
+        self.tell(Event::News(self.number, news));
+        Ok(())
+    }
+
+    /// Only lets through what can be true.
+    fn check(&self, mut news: News) -> Result<Option<News>, Error> {
+        let mut known = lock(&self.known);
+        match &mut news {
+            News::Opened { opener, tab, .. } => {
+                if *tab >> NUMBERS != self.number || known.tabs.contains_key(tab) {
+                    return Err(Error::Broken("a tab has the number of another one"));
+                }
+                let Some(Tab { whose, .. }) = known.tabs.get(opener) else {
+                    self.voice.say(ToPages::Order(Order::Close(*tab)));
+                    return Ok(None);
+                };
+                let new = Tab { files: HashSet::new(), whose: *whose };
+                known.tabs.insert(*tab, new);
+            }
+            News::State(tab, state) if known.tabs.contains_key(tab) => {
+                let visits = state.visits.iter().map(|visit| &visit.url);
+                let mut urls = visits.chain(&state.url).chain(&state.target);
+                if !urls.all(|url| self.may_show(&known, *tab, url)) {
+                    return Err(Error::Broken("a page of the web says that it shows a file"));
+                }
+                match &state.url {
+                    Some(url) => known.shown.insert(*tab, url.clone()),
+                    None => known.shown.remove(tab),
+                };
+                let wants = [state.fullscreen, state.pointer_lock];
+                let holds = known.can_hold(*tab, wants);
+                [state.fullscreen, state.pointer_lock] = holds;
+                if wants[0] && !holds[0] {
+                    self.voice.say(ToPages::Order(Order::ExitFullscreen(*tab, state.left)));
+                }
+                if wants[1] && !holds[1] {
+                    self.voice.say(ToPages::Order(Order::PointerLock(*tab, false)));
+                }
+                let is_told = state.sign_in.is_some() && known.sign_ins.get(tab) == state.sign_in.as_ref();
+                let has_asked = |ask: &SignIn| self.challenges.has(&ask.url, Some(&ask.realm));
+                if !is_told && !state.sign_in.as_ref().is_some_and(has_asked) {
+                    state.sign_in = None;
+                }
+                match &state.sign_in {
+                    Some(sign_in) => known.sign_ins.insert(*tab, sign_in.clone()),
+                    None => known.sign_ins.remove(tab),
+                };
+            }
+            News::Leaves(tab, departure) if known.tabs.contains_key(tab) => {
+                let url = departure.url();
+                let is_fine = if self.group.is_files {
+                    is_web(url)
+                } else {
+                    // Only back or forward, to what was there before.
+                    departure.entry().is_some() && is_file(url) && self.may_show(&known, *tab, url)
+                };
+                if !is_fine {
+                    return Err(Error::Broken("a page leaves for where it may not go"));
+                }
+            }
+            // The browser goes by the names that it knows.
+            News::WantsDropped(tab, dropped) => {
+                let Some((paths, can_want)) = known.dropped.get_mut(tab) else { return Ok(None) };
+                if !std::mem::take(can_want) {
+                    return Ok(None);
+                }
+                dropped.paths.clone_from(paths);
+            }
+            News::LeavesDropped(tab, paths) => {
+                let Some((real, _)) = known.dropped.remove(tab) else { return Ok(None) };
+                *paths = real;
+            }
+            News::Copied(pane, _) => {
+                if !std::mem::take(&mut known.copies) || !known.panes.contains_key(pane) {
+                    return Ok(None);
+                }
+            }
+            News::SiteData(pane, all) => {
+                if known.lists.pop_front() != Some(*pane) {
+                    return Ok(None);
+                }
+                // Pages do not know of cookies.
+                let mut sites: BTreeMap<String, SiteData> =
+                    all.drain(..).map(|data| (data.site.clone(), SiteData { cookies: 0, ..data })).collect();
+                for (site, cookies) in self.services.browser.count_cookies() {
+                    let none = || SiteData { site: site.clone(), cookies: 0, bytes: 0 };
+                    sites.entry(site.clone()).or_insert_with(none).cookies = cookies;
+                }
+                all.extend(sites.into_values());
+            }
+            _ => {
+                if tab_of(&news).is_some_and(|tab| !known.tabs.contains_key(&tab))
+                    || pane_of(&news).is_some_and(|pane| !known.panes.contains_key(&pane))
+                {
+                    return Ok(None);
+                }
+                // The user cannot be led to files by the web.
+                let is_led = |url: &Url| !self.group.is_files && is_file(url);
+                match &mut news {
+                    News::Blocked(_, url) if is_led(url) => return Ok(None),
+                    News::Notices(tab, url, NoticeOrder::Show(notice)) => {
+                        let whose = known.tabs.get(tab).map(|tab| tab.whose);
+                        let permit = |whose| known.agreed.permit(whose, Permission::Notifications, url);
+                        if whose.map(permit) != Some(Permit::Granted) || !known.shows(*tab, url) {
+                            let no = Order::Noticed(*tab, notice.id, Noticed::Failed);
+                            self.voice.say(ToPages::Order(no));
+                            return Ok(None);
+                        }
+                        for text in [&mut notice.title, &mut notice.body] {
+                            let end = (0..=MAX_NOTICE).rev().find(|at| text.is_char_boundary(*at));
+                            text.truncate(end.unwrap_or(0));
+                        }
+                    }
+                    News::Menu(_, _, context) => {
+                        context.link.take_if(|url| is_led(url));
+                        context.picture.take_if(|url| is_led(url));
+                    }
+                    _ => {}
+                }
+                if let News::Broken(tab) = news {
+                    known.forget(tab);
+                }
+            }
+        }
+        Ok(Some(news))
+    }
+}
+
+/// The tab that something is about, if it is about one.
+pub fn tab_of(news: &News) -> Option<TabId> {
+    match news {
+        News::Inspected(tab, ..)
+        | News::State(tab, _)
+        | News::Broken(tab)
+        | News::Opened { opener: tab, .. }
+        | News::Blocked(tab, _)
+        | News::Closes(tab)
+        | News::Focuses(tab)
+        | News::Asks(tab, _)
+        | News::PasteRequested(PasteRequest { tab, .. })
+        | News::WantsDropped(tab, _)
+        | News::LeavesDropped(tab, _)
+        | News::WantsFiles(tab, _)
+        | News::Copies(tab, _)
+        | News::CopiesItem(tab, _)
+        | News::Wants(tab, ..)
+        | News::Seeks(tab, _)
+        | News::Notices(tab, ..)
+        | News::WantsChoice(tab, _)
+        | News::Download(tab, _)
+        | News::Prints(tab)
+        | News::Printed(tab, ..)
+        | News::Found(tab, _)
+        | News::Leaves(tab, _)
+        | News::Accessible(tab, _)
+        | News::Objects(tab, _) => Some(*tab),
+        News::Frame(_, frame) => Some(frame.tab),
+        News::Cursor(..)
+        | News::Copied(..)
+        | News::Caret(..)
+        | News::FreeKey(..)
+        | News::Link(..)
+        | News::Menu(..)
+        | News::SiteData(..)
+        | News::SpaceClosed(_)
+        | News::SpaceForgets(..) => None,
+    }
+}
+
+/// The pane that something is about, if a page in it says so.
+fn pane_of(news: &News) -> Option<PaneId> {
+    match news {
+        News::Cursor(pane, _)
+        | News::Copied(pane, _)
+        | News::Caret(pane, _)
+        | News::FreeKey(pane, _)
+        | News::Link(pane, _)
+        | News::Menu(pane, ..)
+        | News::Frame(pane, _) => Some(*pane),
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests;

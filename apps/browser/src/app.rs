@@ -1066,7 +1066,7 @@ impl ApplicationHandler<Wake> for App {
                 })
                 && let Ok(clip) = clipboard()
             {
-                let _ = request.reply.send(clip);
+                request.reply.send(clip);
             }
         }
         if self.is_heard {

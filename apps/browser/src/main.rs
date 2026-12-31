@@ -1,6 +1,10 @@
-//! `spook-browser [address or file]...`
+//! `spook-browser [--separate-pages] [address or file]...`
+//!
+//! With `--separate-pages`, web pages are in processes of their own that have
+//! neither files nor connections, see `docs/decisions/0015-process-isolation.md`.
 
 mod accessible;
+mod apart;
 mod app;
 mod bookmarks;
 mod browser;
@@ -19,6 +23,7 @@ mod painter;
 mod platform;
 mod powers;
 mod printing;
+mod process;
 mod search;
 mod session;
 mod settings;
@@ -78,6 +83,9 @@ fn start(
 fn main() -> Result<(), Box<dyn Error>> {
     if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--cli")) {
         return browser::cli::run();
+    }
+    if std::env::args().any(|argument| process::ARGUMENTS == [argument.as_str()]) {
+        return process::main();
     }
     #[cfg(feature = "replay")]
     if let Some(path) = std::env::var_os("SPOOK_TRUST_ONLY") {

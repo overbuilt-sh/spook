@@ -21,6 +21,7 @@ mod voiceover;
 
 pub use scene::{Place, SurfaceId, Window};
 
+use serde::{Deserialize, Serialize};
 use spook_engine::accessibility::{Id, Spot, Update};
 
 /// What changed in the documents of some surfaces.
@@ -45,7 +46,7 @@ pub enum Ask {
 }
 
 /// Something that a screen reader can do for the user.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum Act {
     Press,
     Focus,

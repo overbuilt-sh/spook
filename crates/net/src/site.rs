@@ -48,7 +48,10 @@ pub struct Place {
 impl Place {
     /// That of a page.
     pub fn top(url: &Url) -> Self {
-        Self { top: site(url), is_foreign: false }
+        // Files belong to nobody, but what sites store in frames there is apart from
+        // what they store elsewhere.
+        let file = || (url.scheme() == "file").then(|| "file://".to_owned());
+        Self { top: site(url).or_else(file), is_foreign: false }
     }
 
     /// That of a document inside of the one that is here.
@@ -93,6 +96,16 @@ impl Place {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn files_are_a_place_of_their_own() {
+        let url = |text: &str| Url::parse(text).unwrap();
+        let file = Place::top(&url("file:///home/a.html"));
+        assert!(!file.is_same_site(&url("file:///home/a.html")));
+        let frame = file.inside(&url("https://a.org/"));
+        assert_eq!(frame.storage_key(&url("https://a.org/").origin()).unwrap(), "https://a.org file://");
+        assert_eq!(frame.partition(&url("https://a.org/")).unwrap(), "file:// foreign");
+    }
 
     #[test]
     fn sites_are_above_hosts() {

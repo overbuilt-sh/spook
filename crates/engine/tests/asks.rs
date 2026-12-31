@@ -562,6 +562,17 @@ fn files_are_saved_while_the_page_stays() {
     check(&mut page, "mine.txt", "own");
     page.evaluate("blob.click()").unwrap();
     check(&mut page, "x.txt", "from a script");
+    page.evaluate(
+        "const detached = document.createElement('a');
+         detached.href = blob.href;
+         detached.download = 'detached.txt';
+         detached.addEventListener('click', e => e.preventDefault(), {once:true});
+         detached.click();
+         detached.download = 'saved.txt';
+         detached.click()",
+    )
+    .unwrap();
+    check(&mut page, "saved.txt", "from a script");
     page.navigate(url.join("nothing").unwrap());
     page.wait();
     assert_eq!(page.url(), Some(&url));

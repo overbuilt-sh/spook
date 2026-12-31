@@ -85,7 +85,7 @@ pub enum TextStep {
 }
 
 /// Something in the clipboard of the system.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Clip {
     pub text: String,
     /// The same with how it looks, if that is known.
@@ -109,7 +109,7 @@ impl From<String> for Clip {
 }
 
 /// All that pages can write to the clipboard at once, or get from it.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct ClipItem {
     pub text: Option<String>,
     pub html: Option<String>,
@@ -288,7 +288,7 @@ pub enum Navigation {
 }
 
 /// What scripts can ask, while everything on the page waits.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Dialog {
     Alert(String),
     Confirm(String),

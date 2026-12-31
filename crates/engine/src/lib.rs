@@ -77,8 +77,8 @@ pub use ahead::Ahead;
 pub use counts::Counts;
 pub use downloads::Download;
 pub use page::{
-    Arrivals, Asker, BlockKey, Context, Failure, FailureKind, Finding, NoticeOrder, Page, Permits, Picture,
-    SignIn, Visit, Waker, Wish,
+    Arrivals, Asker, BlockKey, Borders, Context, Departure, Failure, FailureKind, Finding, NoticeOrder, Page,
+    Permits, Picture, SignIn, Visit, Waker, Wish, is_file, is_web, realm,
 };
 pub use profile::FILES as PROFILE_FILES;
 pub use services::{Areas, Browser, Services};
@@ -98,12 +98,13 @@ pub use spook_graphics::{Rasterizer, Scene};
 pub use thread::spawn_for_pages;
 /// Where the sound of pages goes.
 pub mod media {
-    pub use spook_media::{Mixer, Output, RATE};
+    pub use spook_media::{Mixer, Moment, Output, RATE, Sound, Source};
 }
 pub use spook_net::{
     Contents, Cookie, Distrust, FILE_KINDS, SameSite, StartsAgain, Url, is_local, kind_of_file, trace,
-    trust_only,
+    trust_only, wire,
 };
+pub use spook_text::font_paths;
 pub use view::{Message, Sheet};
 
 /// Turns what someone typed into an address: a URL, a path to an existing

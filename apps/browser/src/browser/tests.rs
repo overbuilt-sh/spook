@@ -1,4 +1,5 @@
 use super::*;
+use crate::pages::Inspection;
 use crate::powers::Power;
 use crate::search::Engine;
 use crate::session::{SavedWindow, Session};
@@ -611,7 +612,7 @@ fn clipboard_shortcuts_finish_before_later_keys() {
             Some(News::Copied(_, clip)) => copied.push(clip.text),
             Some(News::PasteRequested(request)) => {
                 assert_eq!(request.tab, browser.tabs.active().id);
-                request.reply.send("pasted".to_owned().into()).unwrap();
+                request.reply.send("pasted".to_owned().into());
                 break;
             }
             Some(news) => _ = browser.receive(news),
@@ -627,16 +628,18 @@ fn clipboard_shortcuts_finish_before_later_keys() {
 #[test]
 fn edit_menu_replays_page_edits_without_sending_keys() {
     let mut browser = browser();
-    let read = |browser: &Browser| {
-        let (send, reply) = std::sync::mpsc::channel();
-        browser.send(Order::Inspect(
-            browser.tabs.active().id,
-            Box::new(move |page| {
-                let state = page.evaluate("[document.activeElement.tagName,document.title].join()");
-                send.send(state.unwrap()).unwrap();
-            }),
-        ));
-        reply.recv_timeout(LIMIT).unwrap()
+    let read = |browser: &mut Browser| {
+        let state = "[document.activeElement.tagName,document.title].join()".to_owned();
+        browser.send(Order::Inspect(browser.tabs.active().id, 1, Inspection::Evaluate(state)));
+        let end = Instant::now() + LIMIT;
+        while Instant::now() < end {
+            match browser.shared.pages.wait(Duration::from_millis(50)) {
+                Some(News::Inspected(_, 1, result)) => return result.unwrap(),
+                Some(news) => _ = browser.receive(news),
+                None => {}
+            }
+        }
+        panic!("the page did not answer")
     };
     for (tag, field) in
         [("INPUT", format!("<input {BUTTON}>")), ("DIV", format!("<div contenteditable {BUTTON}></div>"))]
@@ -655,11 +658,11 @@ fn edit_menu_replays_page_edits_without_sending_keys() {
         go(&mut browser, &address, tag);
         assert!(browser.is_page_in_use());
         browser.paste("draft".to_owned().into());
-        assert_eq!(read(&browser), format!("{tag},insertFromPaste,draft,0"));
+        assert_eq!(read(&mut browser), format!("{tag},insertFromPaste,draft,0"));
         browser.run(Command::Undo);
-        assert_eq!(read(&browser), format!("{tag},historyUndo,,0"));
+        assert_eq!(read(&mut browser), format!("{tag},historyUndo,,0"));
         browser.run(Command::Redo);
-        assert_eq!(read(&browser), format!("{tag},historyRedo,draft,0"));
+        assert_eq!(read(&mut browser), format!("{tag},historyRedo,draft,0"));
     }
 }
 
@@ -1330,7 +1333,7 @@ fn sites_read_pictures_only_if_the_user_agrees_and_copy_them_with_their_text() {
     until(&mut browser, title("words text/plain,text/html"));
 
     browser.effects.clear();
-    browser.shared.pages.send(Order::Inspect(id, Box::new(|page| _ = page.evaluate("step = copy"))));
+    browser.shared.pages.send(Order::Inspect(id, 1, Inspection::Evaluate("step = copy".into())));
     click_page(&mut browser);
     until(&mut browser, title("copied"));
     until(&mut browser, |browser| browser.effects.iter().any(|e| matches!(e, Effect::CopyItem(_))));
@@ -2701,8 +2704,15 @@ fn what_a_page_opens_stays_in_its_space() {
 
 /// A profile that was made up, with what is in it.
 fn start_with(directory: &std::path::Path) -> Rc<Shared> {
-    let pages = Pages::start(Arc::new(|| {}), Some(directory.to_owned()), None).unwrap();
-    assert!(pages.keeps_data);
+    // Other tests start processes, which have all open files for a moment.
+    let end = Instant::now() + LIMIT;
+    let pages = loop {
+        let pages = Pages::start(Arc::new(|| {}), Some(directory.to_owned()), None).unwrap();
+        if pages.keeps_data {
+            break pages;
+        }
+        assert!(Instant::now() < end, "something still uses it");
+    };
     Shared::new(pages, Store::new(Some(directory.to_owned())))
 }
 

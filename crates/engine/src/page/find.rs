@@ -6,7 +6,7 @@ use crate::view::View;
 use std::rc::Rc;
 
 /// What a search in a page has found.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Finding {
     /// The one that the user is at, from 1, or 0 if there is none.
     pub place: usize,

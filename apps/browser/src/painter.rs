@@ -18,7 +18,7 @@ use std::time::{Duration, Instant};
 /// Scenes can be nested deeply.
 const STACK: usize = 64 << 20;
 /// How many frames of a window can be under way.
-const FRAMES: usize = 2;
+pub const FRAMES: usize = 2;
 /// How long pages may take to scroll. That is a little more than a frame, so
 /// nothing is drawn twice for those that keep up.
 const PATIENCE: Duration = Duration::from_millis(20);
@@ -320,7 +320,7 @@ impl Painter {
         }
         let mut asked = shot.asked.take();
         if let Some(guess) = &mut easel.guess {
-            asked = asked.or(guess.asked.take().map(|at| (at, "ahead")));
+            asked = asked.or(guess.asked.take().map(Asked::ahead));
             guess.ahead.apply(&mut shot.scene);
             guess.is_shown = true;
         } else if let Some(ahead) = &mut shot.ahead {
@@ -634,7 +634,7 @@ mod tests {
         let mut page = Page::new(40.0, 40.0);
         page.load_html("<p>", None);
         let mut easel = Easel::default();
-        let asked = Some((Instant::now(), "key"));
+        let asked = Some(Asked::ahead(Instant::now()));
         easel.show(Shot { asked, is_answer: true, ..*shot(&mut page, None) });
         easel.show(*shot(&mut page, None));
         assert!(easel.shot.is_some_and(|shot| shot.asked == asked && shot.is_answer));

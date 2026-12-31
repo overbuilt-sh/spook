@@ -243,6 +243,19 @@ impl Bitmap {
         self
     }
 
+    /// The reverse of [`Bitmap::pixels`]. There is nothing if the size is wrong.
+    pub fn from_pixels(width: u32, height: u32, pixels: &[u8]) -> Option<Self> {
+        let size = IntSize::from_wh(width, height).filter(|_| width.max(height) <= MAX_SIDE)?;
+        let mut pixels = pixels.to_vec();
+        premultiply(&mut pixels);
+        Some(Self::ready(Pixmap::from_vec(pixels, size)?))
+    }
+
+    /// Whether another one looks the same.
+    pub fn is_same(&self, other: &Self) -> bool {
+        self.full.width() == other.full.width() && self.full.data() == other.full.data()
+    }
+
     pub(crate) fn of(picture: Pixmap) -> Self {
         static NEXT: AtomicU64 = AtomicU64::new(0);
         Self {

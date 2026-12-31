@@ -34,7 +34,7 @@ use steps::word_around;
 pub(super) use dragging::Carried;
 pub use dragging::Landing;
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Modifiers {
     pub shift: bool,
     pub control: bool,
@@ -75,7 +75,7 @@ impl Click {
 }
 
 /// <https://w3c.github.io/uievents-key/>
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
 pub struct Key {
     /// What the key means: a character, or a name such as "Enter".
     pub key: String,
