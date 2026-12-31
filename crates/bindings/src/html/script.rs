@@ -1086,6 +1086,7 @@ fn parse(cx: &mut Cx) {
                 };
                 super::selectedcontent::parser_stopped(cx, changes);
             }
+            Some(Step::Moves(node)) => mutation::leaving(cx, node),
             Some(Step::Starved) => {
                 if !read_more(cx) {
                     return;
@@ -1298,6 +1299,12 @@ fn step(cx: &mut Cx) -> Option<Step> {
     }
     drop(document);
     drop(borrowed);
+    note_changes(cx, changes);
+    Some(step)
+}
+
+/// Says what a parser changed.
+pub fn note_changes(cx: &mut Cx, changes: spook_html::Changes) {
     if !changes.records.is_empty() {
         observer::parsed(cx, changes.records);
     }
@@ -1307,7 +1314,6 @@ fn step(cx: &mut Cx) -> Option<Step> {
             shadow::slots_moved(cx, child);
         }
     }
-    Some(step)
 }
 
 /// <https://html.spec.whatwg.org/multipage/parsing.html#the-end>

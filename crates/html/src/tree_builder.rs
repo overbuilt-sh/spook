@@ -51,6 +51,9 @@ pub enum Step {
     /// The host has to update what shows the choice of a `<select>` before
     /// anything else is added. [`Parser::take_choices`] has the elements.
     Choices,
+    /// This element, which is somewhere already, is about to be taken from
+    /// there. The host updates what refers to places in it.
+    Moves(NodeId),
     /// More input has to come before it can go on.
     Starved,
     Done,
@@ -106,7 +109,8 @@ pub struct Parser {
     builder: TreeBuilder,
     /// Where `document.write` adds text, for each script that is running.
     insertion_points: Vec<Option<usize>>,
-    /// A token that waits until the host has dealt with [`Step::Choices`].
+    /// A token that waits until the host has dealt with [`Step::Choices`] or
+    /// [`Step::Moves`].
     deferred: Option<Token>,
     /// Where the text ends that scripts wrote at an insertion point.
     written: usize,
@@ -175,10 +179,16 @@ impl Parser {
 
     /// Report slot changes and, when requested, mutation records at each stop.
     pub fn run_for_scripts(&mut self, document: &mut Document, watching: bool) -> (Step, crate::Changes) {
-        self.builder.mutations.start(watching);
         self.builder.tells_choices = true;
-        let step = self.run(document);
+        let result = self.run_unseen(document, watching);
         self.builder.tells_choices = false;
+        result
+    }
+
+    /// The same without [`Step::Choices`], for documents that nobody sees.
+    pub fn run_unseen(&mut self, document: &mut Document, watching: bool) -> (Step, crate::Changes) {
+        self.builder.mutations.start(watching);
+        let step = self.run(document);
         (step, self.builder.mutations.take())
     }
 
@@ -195,6 +205,10 @@ impl Parser {
             if self.builder.closes_first(document, &token) {
                 self.deferred = Some(token);
                 return Step::Choices;
+            }
+            if let Some(node) = self.builder.moves_first(document, &token) {
+                self.deferred = Some(token);
+                return Step::Moves(node);
             }
             self.builder.had_duplicates = self.tokenizer.had_duplicates;
             let is_end = token == Token::Eof;
@@ -407,6 +421,8 @@ struct TreeBuilder {
     pause: Option<Step>,
     /// Whether the host wants to know of choices.
     tells_choices: bool,
+    /// Whether the host knows what the next token moves.
+    told_moves: bool,
     /// The open options and selects that the host has not heard of yet.
     open_choices: Vec<NodeId>,
     choices: Vec<ChoiceChange>,
@@ -450,6 +466,7 @@ impl TreeBuilder {
             content_model: None,
             pause: None,
             tells_choices: false,
+            told_moves: false,
             open_choices: Vec::new(),
             choices: Vec::new(),
         }
@@ -527,6 +544,26 @@ impl TreeBuilder {
             stopped: self.stopped,
             ..Self::new(root, self.options)
         }
+    }
+
+    /// The block that the adoption agency takes from where it is for a token,
+    /// once for each token.
+    fn moves_first(&mut self, document: &Document, token: &Token) -> Option<NodeId> {
+        if !self.mutations.is_told() || std::mem::take(&mut self.told_moves) {
+            return None;
+        }
+        let name = match token {
+            Token::EndTag(name) => name,
+            Token::StartTag { name, .. } if matches!(name.as_str(), "a" | "nobr") => name,
+            _ => return None,
+        };
+        let formatting = self.formatting_named(name)?;
+        let position = self.open.iter().position(|n| *n == formatting)?;
+        let is_block = |n: &NodeId| document.element(*n).is_some_and(is_special);
+        let block = self.open[position + 1..].iter().copied().find(is_block)?;
+        document.parent(block)?;
+        self.told_moves = true;
+        Some(block)
     }
 
     // Options, and what shows the selected one.

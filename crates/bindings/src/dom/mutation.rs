@@ -306,6 +306,21 @@ pub fn adopt(cx: &mut Cx, node: NodeId, target: NodeId) {
     }
 }
 
+/// A parser is about to take a node from where it is. It does that itself, so
+/// only what refers to places in there has to follow.
+pub fn leaving(cx: &mut Cx, node: NodeId) {
+    let (parent, was_connected) = {
+        let document = cx.world.document.borrow();
+        let Some(parent) = document.parent(node) else { return };
+        (parent, document.is_connected(parent))
+    };
+    super::range::removing(&cx.world, node, parent);
+    super::traversal::removing(cx, node);
+    if was_connected {
+        crate::html::removing(cx, node);
+    }
+}
+
 /// <https://dom.spec.whatwg.org/#concept-node-remove>
 pub fn remove(cx: &mut Cx, node: NodeId, records: bool) {
     remove_inner(cx, node, records, true);

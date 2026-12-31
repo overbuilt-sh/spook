@@ -54,6 +54,11 @@ impl Mutations {
         std::mem::take(&mut self.changes)
     }
 
+    /// Whether the host wants to hear what happens.
+    pub fn is_told(&self) -> bool {
+        self.scripting
+    }
+
     pub fn flush_text(&mut self) {
         self.text = None;
     }
@@ -88,13 +93,65 @@ impl Mutations {
         }
     }
 
+    /// Whether a node may go into another. Scripts can have changed what is
+    /// around both, so that one would be in itself or a document would get two
+    /// roots: <https://dom.spec.whatwg.org/#concept-node-ensure-pre-insertion-validity>
+    fn fits(document: &Document, parent: NodeId, node: NodeId) -> bool {
+        if let Some(NodeData::Document(_)) = document.data(parent) {
+            let (is_root, is_doctype) = match document.data(node) {
+                Some(NodeData::Element(_)) => (true, false),
+                Some(NodeData::Doctype { .. }) => (false, true),
+                _ => return true,
+            };
+            return !document.children(parent).filter(|child| *child != node).any(|child| {
+                match document.data(child) {
+                    Some(NodeData::Element(_)) => is_root || is_doctype,
+                    Some(NodeData::Doctype { .. }) => is_doctype,
+                    _ => false,
+                }
+            });
+        }
+        let extra = document.element(node).and_then(|element| element.extra.as_deref());
+        let has_tree = extra.is_some_and(|extra| extra.shadow_root.or(extra.content).is_some());
+        let is_empty = document.first_child(node).is_none() && !has_tree;
+        is_empty || !document.is_host_including_ancestor(node, parent)
+    }
+
+    /// Scripts can have moved one of two nodes to another document.
+    fn adopt(document: &mut Document, node: NodeId, owner: NodeId) {
+        let mut trees = vec![(node, owner)];
+        while let Some((root, owner)) = trees.pop() {
+            if document.owner(root) == owner {
+                continue;
+            }
+            for id in document.shadow_including_descendants(root) {
+                document.set_owner(id, owner);
+                let Some(extra) = document.element(id).and_then(|e| e.extra.as_deref()) else { continue };
+                let (content, attributes) = (extra.content, extra.attribute_nodes.clone());
+                for attribute in attributes {
+                    document.set_owner(attribute, owner);
+                }
+                if let Some(content) = content
+                    && matches!(document.data(content), Some(NodeData::Fragment))
+                {
+                    trees.push((content, document.template_owner(owner)));
+                }
+            }
+        }
+    }
+
+    /// Takes a node from where it is, and puts it somewhere else if it fits.
     pub fn insert(&mut self, document: &mut Document, parent: NodeId, node: NodeId, next: Option<NodeId>) {
+        if !Self::fits(document, parent, node) {
+            return self.detach(document, node);
+        }
         let slots = self.scripting && document.has_shadow_roots();
         let old = if slots { document.parent(node) } else { None };
         let removed = if self.watching { Self::removed(document, node) } else { None };
         if !document.insert_before(parent, node, next) {
             return;
         }
+        Self::adopt(document, node, document.owner(parent));
         if slots {
             if let Some(old) = old {
                 self.slot_change(document, old, node);
