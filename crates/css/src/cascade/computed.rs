@@ -1417,6 +1417,9 @@ impl ComputedStyle {
                 _ => {}
             }
         }
+        if let Some(overlay) = overlay {
+            overlay.apply(&mut style, |property| property == Longhand::ColorScheme);
+        }
         let zoomed;
         let mut parent = parent;
         let root_font_size = root.map_or(16.0, |root| root.font_size / root.scale);
@@ -3591,8 +3594,9 @@ impl ComputedStyle {
             Longhand::TouchAction => self.touch_action = from.touch_action,
             Longhand::Interactivity => self.interactivity_inert = from.interactivity_inert,
             Longhand::UserSelect => self.user_select = from.user_select,
-            // This was the first thing to do.
-            Longhand::ColorScheme => {}
+            Longhand::ColorScheme => {
+                self.color_scheme = from.color_scheme.on_page_of(&self.color_scheme);
+            }
             Longhand::ForcedColorAdjust => self.forced_color_adjust = from.forced_color_adjust,
             Longhand::Appearance => {
                 (self.appearance, self.appearance_name) = (from.appearance, from.appearance_name);

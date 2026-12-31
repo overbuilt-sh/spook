@@ -678,6 +678,11 @@ fn checked(name: &str, mut value: Cursor) -> Option<String> {
             return Some(decoration_parts(&text).map_or(text, |parts| decoration_text(&parts)));
         }
         "text-decoration-line" => return Some(decoration_lines(&text)),
+        "color-scheme" => {
+            if let Some(Declaration { value: Value::ColorScheme(scheme), .. }) = declarations.first() {
+                return Some(scheme.text().to_owned());
+            }
+        }
         "text-underline-position" => {
             let mut words = parts::words(&text);
             words.sort_by_key(|word| matches!(*word, "left" | "right"));
@@ -2342,6 +2347,9 @@ mod tests {
             ("text-decoration", "rgba(10, 20, 30, 0.4) dotted", "dotted rgba(10, 20, 30, 0.4)"),
             ("text-decoration-line", "line-through underline", "underline line-through"),
             ("text-underline-position", "right under", "under right"),
+            ("color-scheme", "only light purple", "light purple only"),
+            ("color-scheme", "Dark Light", "dark light"),
+            ("color-scheme", "inherit", "inherit"),
             ("box-shadow", "none", "none"),
             ("box-shadow", "inset 1px 0 red, 2px 3px rgb(0 0 0)", "red 1px 0px inset, rgb(0, 0, 0) 2px 3px"),
             ("text-shadow", "calc(1em + 2px) 0 lime", "lime calc(1em + 2px) 0px"),
