@@ -899,6 +899,13 @@ mod tests {
     }
 
     #[test]
+    fn pseudo_elements_without_content_take_nothing() {
+        let html = "<div><p>a</div>";
+        assert_eq!(extras("*,::before,::after{box-sizing:border-box}", html), 0);
+        assert!(extras("*,::before,::after{content:'x'}", html) > 0);
+    }
+
+    #[test]
     fn only_parts_look_for_their_hosts() {
         let html = |inside| format!("<x-a><template shadowrootmode=open><b>{inside}</b></template></x-a>");
         let css = "x-a::part(p){color:red}";

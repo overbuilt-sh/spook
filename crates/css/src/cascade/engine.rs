@@ -1287,7 +1287,19 @@ impl StyleEngine {
                 self.declarations(*rule, &mut parts[part]);
             }
         }
+        // Without content there is no box, whatever else is set. Many pages have
+        // rules for these that match every element.
+        if context.instead.is_none() {
+            for (part, matched) in PARTS.iter().zip(&mut parts) {
+                if matches!(part, PseudoElement::Before | PseudoElement::After)
+                    && !matched.iter().any(|(_, d)| d.property == Longhand::Content)
+                {
+                    matched.clear();
+                }
+            }
+        }
         if parts.iter().any(|part| !part.is_empty()) {
+            work::extra();
             let root = Some(root.unwrap_or(&style));
             let mut bases: [Option<Rc<ComputedStyle>>; PARTS.len()] = Default::default();
             let mut cue_sized = false;
@@ -1340,11 +1352,7 @@ impl StyleEngine {
                 if *part == PseudoElement::FirstLine {
                     matched.retain(|(_, d)| is_for_first_line(d.property));
                 }
-                // Without content there is no box, whatever else is set.
-                let boxless = context.instead.is_none()
-                    && matches!(part, PseudoElement::Before | PseudoElement::After)
-                    && !matched.iter().any(|(_, d)| d.property == Longhand::Content);
-                if matched.is_empty() || boxless {
+                if matched.is_empty() {
                     return None;
                 }
                 let effects = effects.map_or(&[][..], |effects| effects.of(*part));
