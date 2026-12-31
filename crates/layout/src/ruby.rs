@@ -4,7 +4,9 @@
 //! line like one letter.
 //!
 //! Known gaps: lines never end inside of a base, notes with the text of their
-//! base are not hidden, and `inter-character` is the same as `over`.
+//! base are not hidden and never hang over the text next to it, the marks of
+//! `text-emphasis` are below notes instead of above them, and `inter-character`
+//! is the same as `over`.
 
 use crate::block::{Contents, Intrinsic, LaidOut, Layout, Sizing, Space};
 use crate::boxes::{BoxContent, BoxNode, InlineItem, Item, contents};
@@ -281,8 +283,6 @@ impl Builder<'_> {
             (style.min_width, style.min_height) = (Size::Auto, Size::Auto);
             (style.max_width, style.max_height) = (Size::Auto, Size::Auto);
             (style.overflow_x, style.overflow_y) = (Overflow::Visible, Overflow::Visible);
-            let zero = Size::Fixed(LengthPercentage::ZERO);
-            (style.margin.top, style.margin.bottom) = (zero.clone(), zero);
             style.vertical_align = VerticalAlign::default();
             (style.columns, style.clamp, style.ellipsis) = (None, None, false);
             style.text_indent = TextIndent::default();
@@ -425,13 +425,18 @@ impl Layout<'_> {
         let mut placed = vec![(laid, -above)];
         for note in &column.notes {
             let laid = self.ruby_box(&note.node, width);
-            let height = laid.fragment.rect.height;
+            // The margins of notes keep them apart, those of bases do nothing.
+            let mut margin = [laid.margin.top, laid.margin.bottom];
+            if is_flipped {
+                margin.reverse();
+            }
+            let height = margin[0] + laid.fragment.rect.height + margin[1];
             let top = if note.node.style.text.ruby.position.is_under(note.level) {
                 below += height;
-                below - height
+                below - height + margin[0]
             } else {
                 above += height;
-                -above
+                margin[0] - above
             };
             placed.push((laid, top));
         }

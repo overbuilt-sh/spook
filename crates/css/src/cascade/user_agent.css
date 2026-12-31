@@ -72,7 +72,7 @@ rp { display: none }
 rbc { display: ruby-base-container }
 rtc { display: ruby-text-container }
 ruby, rb, rt, rbc, rtc { unicode-bidi: isolate }
-rt, rtc { white-space: nowrap; line-height: 1; text-emphasis: none; font-variant-east-asian: ruby }
+rt, rtc { white-space: nowrap; text-indent: 0; line-height: 1; text-emphasis: none; font-variant-east-asian: ruby }
 rtc, :not(rtc) > rt { font-size: 50% }
 mark { background-color: yellow; color: black }
 center { text-align: -webkit-center }

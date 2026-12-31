@@ -3035,6 +3035,8 @@ fn notes_go_over_and_under_their_bases() {
     let under = "ruby{ruby-position:under}";
     assert_eq!(boxes(under, html, "t")[0][3], 30.0);
     assert_eq!(boxes(under, html, "r"), [[0.0, 20.0, 20.0, 10.0]]);
+    assert_eq!(boxes("rt{margin-bottom:5px}", html, "t")[0][3], 35.0);
+    assert_eq!(boxes("rt{margin-bottom:5px}", html, "r"), [[0.0, 0.0, 20.0, 10.0]]);
     // There is room for one between lines that are far apart.
     assert_eq!(boxes("p{line-height:2}", html, "t")[0][3], 40.0);
     assert_eq!(boxes("p{line-height:2}", html, "r"), [[0.0, 0.0, 20.0, 10.0]]);
