@@ -898,14 +898,23 @@ impl Vm {
         }
         let Some(start) = self.lookup_start(value) else { return self.get_value(value, key) };
         if let Some((get, _)) = self.known_accessor(start, site, |vm| &vm.loads) {
+            if key == self.names.length
+                && get == Value::Object(self.intrinsics().typed_array_length)
+                && matches!(self.heap[start].kind, Kind::TypedArray(_))
+            {
+                return Ok(Value::from(self.typed_array_length(start).unwrap_or(0)));
+            }
             return if get.is_undefined() { Ok(Value::Undefined) } else { self.call(get, value, &[]) };
         }
         let (mut next, mut may_know) = (Some(start), false);
         while let Some(object) = next {
+            // Only names that could be numbers are special in typed arrays.
+            let is_typed = matches!(self.heap[object].kind, Kind::TypedArray(_))
+                && self.typed_array_index(key.into()).is_none();
             let data = &self.heap[object];
             may_know |= data.answers_for_missing();
-            let has_length = !matches!(data.kind, Kind::Ordinary | Kind::Host(_));
-            if !data.has_usual_names() || (key == self.names.length && has_length) {
+            let has_length = !is_typed && !matches!(data.kind, Kind::Ordinary | Kind::Host(_));
+            if !(is_typed || data.has_usual_names()) || (key == self.names.length && has_length) {
                 return self.get_with(start, key.into(), value);
             }
             if let Some((slot, flags)) = self.heap.find_property(object, key) {
@@ -1143,9 +1152,10 @@ impl Vm {
         let id = object.as_object()?;
         let object = &self.heap.objects[id];
         match (&object.kind, &object.elements) {
-            (Kind::TypedArray(_), _) => {
-                Some(self.typed_array_get(id, Some(index as usize)).unwrap_or_default().into())
-            }
+            (Kind::TypedArray(view), _) => match self.typed_number(view, index as usize) {
+                Some(value) => Some(value),
+                None => Some(self.typed_array_get(id, Some(index as usize)).unwrap_or_default().into()),
+            },
             (Kind::Array { .. } | Kind::Ordinary, Elements::Dense(values, _)) => {
                 values.get(index as usize).copied().filter(|v| !v.is_empty())
             }
@@ -1196,6 +1206,10 @@ impl Vm {
         let is_array = match object.kind {
             Kind::Array { .. } => true,
             Kind::Ordinary => false,
+            Kind::TypedArray(ref view) => {
+                let view = **view;
+                return value.as_number().is_some_and(|n| self.set_typed_number(&view, index as usize, n));
+            }
             _ => return false,
         };
         let Elements::Dense(values, flags) = &mut object.elements else { return false };
