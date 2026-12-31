@@ -354,6 +354,7 @@ pub fn launch_worklet(
         is_secure: window.is_secure,
         // Worklets cannot share memory yet.
         is_isolated: false,
+        is_keyed: window.is_keyed,
         place: window.view.place(),
         stores: window.view.stores(),
         services: window.view.service_workers(),

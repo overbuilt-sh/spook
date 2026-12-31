@@ -185,14 +185,7 @@ fn react(cx: &mut Cx, object: Value, socket: &Rc<Socket>, news: News) {
             socket.taken(message.size());
             if socket.ready.get() == OPEN {
                 let data = show(cx, socket, message);
-                deliver(
-                    cx,
-                    object,
-                    data,
-                    Vec::new(),
-                    &socket.url.origin().ascii_serialization(),
-                    Value::Null,
-                );
+                deliver(cx, object, data, Vec::new(), Some(socket.url.origin()), Value::Null);
             }
         }
         News::Sent(bytes) => socket.sent(bytes),
