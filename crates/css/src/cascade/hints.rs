@@ -253,6 +253,20 @@ pub fn hints(
             _ => Ok(()),
         };
     }
+    let number = |name: &str| element.attr(name).and_then(integer);
+    let is_reversed = tag == "ol" && element.attr("reversed").is_some();
+    if is_reversed || tag == "ol" && number("start").is_some() {
+        // https://html.spec.whatwg.org/multipage/rendering.html#lists
+        let name = if is_reversed { "reversed(list-item)" } else { "list-item" };
+        let before = if is_reversed { 1 } else { -1 };
+        let start = number("start").map(|start| start.saturating_add(before).to_string());
+        let _ = write!(css, "counter-reset:{name} {};", start.unwrap_or_default());
+    }
+    // Layout reads larger ones from the attribute, as numbers in CSS lose digits.
+    let is_exact = |value: &i64| value.unsigned_abs() <= 1 << 24;
+    if let Some(value) = number("value").filter(is_exact).filter(|_| tag == "li") {
+        let _ = write!(css, "counter-set:list-item {value};");
+    }
     if tag == "hr" {
         let is_flat = element.attr("color").or(element.attr("noshade")).is_some();
         if is_flat {
