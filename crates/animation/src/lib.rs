@@ -214,6 +214,16 @@ impl Animations {
         }
     }
 
+    /// Starts what began to wait for a frame since this one did, before that is
+    /// drawn.
+    pub fn start_waiting(&mut self) {
+        let waits = |one: &&Handle| one.borrow().is_pending() && one.borrow().line().is_none();
+        let all: Vec<Handle> = self.all().filter(waits).cloned().collect();
+        for handle in all {
+            self.change(&handle, |animation, now| animation.settle(now));
+        }
+    }
+
     /// Forgets one that nobody can reach any more.
     pub fn let_go(&mut self, handle: &Handle) {
         let target = handle.borrow().target;

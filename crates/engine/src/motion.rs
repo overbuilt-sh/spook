@@ -174,6 +174,39 @@ mod tests {
         assert!(near(there, 0.9), "{there}");
     }
 
+    /// What a script has put into `log` until that has a last `done`.
+    fn log(script: &str) -> String {
+        let mut page = Page::new(100.0, 100.0);
+        page.load_html("<!doctype html><body><p id=t></p><script></script>", None);
+        page.wait();
+        page.evaluate(&format!("window.log = []; {script}; 0")).unwrap();
+        let limit = std::time::Duration::from_secs(5);
+        page.run_until(limit, &mut |page| page.evaluate("log.at(-1) === 'done'").unwrap() == "true");
+        page.evaluate("log.join()").unwrap()
+    }
+
+    #[test]
+    fn what_a_frame_animates_starts_with_it() {
+        let script = "requestAnimationFrame(() => {
+            const now = document.timeline.currentTime;
+            const made = t.animate({ opacity: [0, 1] }, 1e5);
+            log.push(made.pending, made.startTime);
+            requestAnimationFrame(() => log.push(made.startTime === now, made.currentTime > 0));
+            made.ready.then(() => requestAnimationFrame(() => log.push('done')));
+        })";
+        assert_eq!(log(script), "true,,true,true,done");
+    }
+
+    #[test]
+    fn events_have_the_time_of_the_timeline() {
+        let script =
+            "const [a, b] = [1, 2].map(() => t.animate({ opacity: 1 }, { duration: 1, fill: 'forwards' }));
+            let end;
+            b.onfinish = event => end = event.timelineTime;
+            a.onremove = event => log.push(event.currentTime, event.timelineTime === end, 'done')";
+        assert_eq!(log(script), "1,true,done");
+    }
+
     #[test]
     fn elements_that_were_put_elsewhere_start_anew() {
         let mut page = Page::new(100.0, 100.0);
