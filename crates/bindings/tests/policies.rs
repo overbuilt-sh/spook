@@ -319,6 +319,17 @@ fn lines_count_from_the_start_of_the_page() {
 }
 
 #[test]
+fn lines_of_files_count_from_their_own_start() {
+    let listen = "<script nonce=n>document.addEventListener('securitypolicyviolation', e =>
+        console.log(e.lineNumber, e.columnNumber, e.sourceFile.split('/').pop()))</script>";
+    let markup = format!("\n\n{listen}\n<p><script nonce=n src=file.js></script>");
+    let start = "<head><meta http-equiv=Content-Security-Policy content=\"script-src 'nonce-n'\">";
+    let file = "\ntry { eval('1') } catch (e) { console.log(e.stack.includes('file.js:2:')) }";
+    let found = output(&format!("{start}{markup}"), &[("file.js", file)]);
+    assert!(found.contains("true") && found.contains("2 7 file.js"), "{found}");
+}
+
+#[test]
 fn frames_get_the_features_that_are_handed_on() {
     let child = "<script>const x = new XMLHttpRequest(); x.open('GET', 'child.html', false);
         let found = 'sent'; try { x.send() } catch (e) { found = e.name }

@@ -482,7 +482,8 @@ fn prepare_here(cx: &mut Cx, node: NodeId) {
     if no_module && !is_module && !is_map && !is_speculation {
         return;
     }
-    let start = if parser_inserted { scripts.parsed_at.get() } else { (0, 0) };
+    // A file has lines of its own.
+    let start = if parser_inserted && source.is_none() { scripts.parsed_at.get() } else { (0, 0) };
     let inline = if parser_inserted { Inline::Script } else { Inline::InsertedScript };
     if source.is_none() && !policy::allows_inline(cx, node, inline, &text) {
         return;
