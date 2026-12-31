@@ -61,6 +61,9 @@ pub const MAX_STOPS: u32 = 5;
 
 /// How long one task may wait for the network on top of that.
 const PATIENCE: Duration = Duration::from_secs(30);
+/// Milliseconds without a timer in which memory can be given back. More than
+/// that is a pause that one notices.
+const LONG_WAIT: f64 = 50.0;
 
 /// Something to do later, with values that are kept until then.
 pub type Action = Box<dyn FnOnce(&mut Cx, &[Value])>;
@@ -1346,6 +1349,13 @@ impl World {
             crate::html::policy::collect(self);
             if is_idle && !ran_idle && self.tasks.borrow().is_empty() && self.post.is_empty() {
                 let next = self.timers.borrow().next().map(|(due, _)| due);
+                // Documents of closed windows are large, and else stay until
+                // some script has to stop for this.
+                let has_time = next.is_none_or(|due| due - self.precise_now() >= LONG_WAIT);
+                if has_time && self.frames.borrow().is_empty() && vm.has_lost_much() {
+                    vm.collect_garbage();
+                    continue;
+                }
                 let timer =
                     next.map(|due| Duration::from_secs_f64((due - self.precise_now()).max(0.0) / 1000.0));
                 let timeout = vm.next_timeout().map(|end| end.saturating_duration_since(Instant::now()));

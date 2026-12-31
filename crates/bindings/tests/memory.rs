@@ -94,6 +94,26 @@ fn a_closed_page_leaves_nothing() {
 }
 
 #[test]
+fn closed_windows_go_while_the_page_waits() {
+    let mut page = Page::new("<iframe srcdoc='<p>text'></iframe>", &[]);
+    let realm = page.world.open_windows()[1].realm;
+    let garbage = "for (let i = 0; i < 100000; i++) [i, { i }];";
+    page.run(&format!("document.querySelector('iframe').remove(); {garbage}"));
+    page.settle();
+    assert!(page.world.window_in(realm).is_none(), "nobody has it any more");
+
+    // What scripts still have stays.
+    page.run("document.body.innerHTML = '<iframe srcdoc=\"<p>text\"></iframe>'");
+    page.settle();
+    page.run(&format!(
+        "globalThis.kept = document.querySelector('iframe').contentDocument;
+         document.querySelector('iframe').remove(); {garbage}"
+    ));
+    page.settle();
+    assert_eq!(page.eval("kept.querySelector('p').textContent"), "text");
+}
+
+#[test]
 fn a_reused_global_keeps_its_scheduler_but_not_the_old_documents_work() {
     let mut page = Page::new("<iframe></iframe>", &[]);
     let child = page.world.open_windows()[1].clone();

@@ -202,6 +202,8 @@ pub struct Vm {
     collect_at: usize,
     is_at_rest: bool,
     collect_fully_at: usize,
+    /// Whether a realm was released since everything was last looked at.
+    has_lost_realm: bool,
     /// Compiled or changed since the last collection, maybe for old functions.
     pub(crate) new_code: Vec<Rc<Code>>,
     stress: u32,
@@ -257,6 +259,7 @@ impl Vm {
             is_at_rest: false,
             collect_at: YOUNG,
             collect_fully_at: MIN_COLLECT,
+            has_lost_realm: false,
             new_code: Vec::new(),
             stress: 0,
             terminated: false,
@@ -293,6 +296,7 @@ impl Vm {
     /// Its index may then come back from `create_realm`.
     pub fn release_realm(&mut self, realm: u32) {
         self.realms[realm as usize].status = RealmStatus::Released;
+        self.has_lost_realm = true;
     }
 
     /// Keeps something of the host's as long as the current realm.
@@ -446,6 +450,13 @@ impl Vm {
         self.collect();
     }
 
+    /// Whether [`Self::collect_garbage`] is worth its pause while the host waits
+    /// for something, as a realm was released. The host may keep far more for
+    /// one than is counted here, and only looking at everything frees it.
+    pub fn has_lost_much(&self) -> bool {
+        self.has_lost_realm && self.entries == 0 && self.has_much_new()
+    }
+
     /// Like [`Self::collect_garbage`], for when nothing is going to happen soon:
     /// syntax trees go as well, even if functions were compiled from them lately.
     /// One that is needed after all is parsed again alone.
@@ -560,6 +571,7 @@ impl Vm {
             self.realms[index as usize] = Realm { status: RealmStatus::Gone, ..Realm::new() };
             self.modules.forget(index);
         }
+        self.has_lost_realm = false;
         self.new_code.clear();
         self.loads.clear();
         self.stores.clear();
