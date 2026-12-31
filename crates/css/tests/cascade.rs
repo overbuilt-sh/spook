@@ -1469,6 +1469,16 @@ fn layers_come_in_the_order_they_are_named() {
     assert_eq!(color("p{color:green} @layer{#t{color:red}}"), GREEN);
     assert_eq!(color("@layer a{p{color:green!important}} @layer b{p{color:red!important}}"), GREEN);
     assert_eq!(color("@layer a{p{color:green} @layer b{#t{color:red}}}"), GREEN);
+    // Those with a name that is not one are not there at all.
+    for name in ["1", "a.1", "-", "a . b", "a b", "a, b"] {
+        assert_eq!(
+            color(&format!("p{{color:green}} @layer {name} {{#t{{color:red!important}}}}")),
+            GREEN,
+            "{name}"
+        );
+        let css = format!("@layer b, c, {name} x; @layer c{{p{{color:red}}}} @layer b{{p{{color:green}}}}");
+        assert_eq!(color(&css), GREEN, "{name}");
+    }
 }
 
 #[test]
@@ -1482,6 +1492,7 @@ fn imports_come_first() {
         imports("@layer a, b.c; @import 'x.css'; @import 'y.css'; @layer d; @layer e; @import 'z.css';");
     let before: Vec<&str> = found.iter().map(|import| import.before.as_str()).collect();
     assert_eq!(before, ["@layer a, b.c;", "", "@layer d;@layer e;"]);
+    assert_eq!(imports("@import 'a.css' layer(a b);")[0].wrappers, ["media layer(a b)"]);
 }
 
 #[test]

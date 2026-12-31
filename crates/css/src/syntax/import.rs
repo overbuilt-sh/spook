@@ -1,6 +1,6 @@
 //! `@import`: <https://drafts.csswg.org/css-cascade/#at-import>
 
-use super::{Cursor, Token, tokenize};
+use super::{Cursor, Token, layer_name, tokenize};
 use std::fmt::Write;
 use std::mem::take;
 
@@ -64,8 +64,14 @@ fn import(mut cursor: Cursor) -> Option<Import> {
             wrappers.push("layer".to_owned());
         }
         Some(Token::Function(name)) if name.eq_ignore_ascii_case("layer") => {
-            cursor.next();
-            wrappers.push(format!("layer {}", write(cursor.block(&Token::CloseParen))));
+            let mut after = cursor;
+            after.next();
+            let name = after.block(&Token::CloseParen);
+            // Anything else is a media query that nobody knows.
+            if layer_name(name, &[]).is_some() {
+                wrappers.push(format!("layer {}", write(name)));
+                cursor = after;
+            }
         }
         _ => {}
     }
