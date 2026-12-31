@@ -163,7 +163,7 @@ impl Loads for Watched {
         let tell = move |event: Event| {
             match &event {
                 Event::Start(response) => failed.check(&asked, response.status),
-                Event::Data(_) => {}
+                Event::Sent(_) | Event::Data(_) => {}
                 Event::End(result) => failed.check_end(&asked, result),
             }
             tell(event);

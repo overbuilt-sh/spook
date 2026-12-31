@@ -208,6 +208,7 @@ pub(crate) fn complete(mut response: Response, events: &Receiver<Event>) -> Resu
     loop {
         match events.recv() {
             Ok(Event::Data(bytes)) => response.body.extend_from_slice(&bytes),
+            Ok(Event::Sent(_)) => {}
             Ok(Event::End(result)) => return result.map(|()| response),
             Ok(Event::Start(_)) | Err(_) => return Err(Error::Network("loading failed".to_owned())),
         }
@@ -255,6 +256,7 @@ fn read_batch(
     loop {
         match next {
             Ok(Event::Data(bytes)) => body.extend_from_slice(&bytes),
+            Ok(Event::Sent(_)) => {}
             Ok(Event::End(result)) => return Some(result),
             Err(RecvTimeoutError::Timeout) => return None,
             Ok(Event::Start(_)) | Err(RecvTimeoutError::Disconnected) => {

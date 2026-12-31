@@ -3,8 +3,8 @@
 use super::decode::Decoder;
 use super::pool::{Arriving, Connection};
 use super::{PATIENCE, network};
-use crate::Error;
 use crate::dictionaries::Dictionary;
+use crate::{Error, Upload};
 use hyper::body::{Body as _, Bytes, Frame, SizeHint};
 use std::convert::Infallible;
 use std::future::poll_fn;
@@ -16,15 +16,29 @@ use std::task::{Context, Poll, ready};
 use std::time::{Duration, Instant};
 
 /// The body of a request, which is there from the start.
-pub struct Once(Option<Bytes>);
+pub struct Once {
+    rest: Option<Bytes>,
+    passed: usize,
+    upload: Option<Upload>,
+}
 
 impl Once {
-    pub fn new(body: Option<Bytes>) -> Self {
-        Self(body.filter(|body| !body.is_empty()))
+    /// How much goes at once if somebody watches.
+    const PIECE: usize = 1 << 16;
+
+    pub fn new(body: Option<Bytes>, upload: Option<Upload>) -> Self {
+        Self { rest: body.filter(|body| !body.is_empty()), passed: 0, upload }
     }
 
-    pub fn into_bytes(self) -> Option<Bytes> {
-        self.0
+    /// The next piece, which counts as sent.
+    pub fn next_piece(&mut self) -> Option<Bytes> {
+        let Some(upload) = &self.upload else { return self.rest.take() };
+        let mut rest = self.rest.take()?;
+        let piece = rest.split_to(rest.len().min(Self::PIECE));
+        self.rest = Some(rest).filter(|rest| !rest.is_empty());
+        self.passed += piece.len();
+        upload.reached(self.passed);
+        Some(piece)
     }
 }
 
@@ -36,15 +50,15 @@ impl hyper::body::Body for Once {
         mut self: Pin<&mut Self>,
         _: &mut Context<'_>,
     ) -> Poll<Option<Result<Frame<Bytes>, Infallible>>> {
-        Poll::Ready(self.0.take().map(|bytes| Ok(Frame::data(bytes))))
+        Poll::Ready(self.next_piece().map(|bytes| Ok(Frame::data(bytes))))
     }
 
     fn is_end_stream(&self) -> bool {
-        self.0.is_none()
+        self.rest.is_none()
     }
 
     fn size_hint(&self) -> SizeHint {
-        SizeHint::with_exact(self.0.as_ref().map_or(0, |bytes| bytes.len() as u64))
+        SizeHint::with_exact(self.rest.as_ref().map_or(0, |bytes| bytes.len() as u64))
     }
 }
 
@@ -224,7 +238,7 @@ mod tests {
         });
         runtime().block_on(async {
             let (method, headers) = (Method::GET, HeaderMap::new());
-            let message = Message { method, url, headers, body: None, urgency: 3 };
+            let message = Message { method, url, headers, body: None, upload: None, urgency: 3 };
             let transport = Transport::default();
             let mut answer = transport.send(&message, &Group::default(), Space::Loopback).await.unwrap();
             // As long as before the answer, and as in other browsers.

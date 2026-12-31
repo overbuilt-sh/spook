@@ -620,6 +620,27 @@ fn requests_say_how_far_they_are() {
 }
 
 #[test]
+fn pages_hear_how_far_an_upload_is() {
+    let mut page = load(serve(&[("/", HTML, "page"), ("/slow", TEXT, "thanks")]));
+    let script = "const size = 3000000, xhr = new XMLHttpRequest(), heard = [], counts = [];
+        for (const kind of ['loadstart', 'progress', 'load', 'loadend', 'error', 'abort'])
+            xhr.upload.addEventListener(kind, event => {
+                if (kind == 'progress') counts.push(event.loaded);
+                if (heard.at(-1) != kind) heard.push(kind);
+                if (event.total != size) heard.push('wrong ' + event.total);
+            });
+        xhr.onreadystatechange = () => heard.push(xhr.readyState);
+        xhr.open('POST', '/slow');
+        xhr.send('a'.repeat(size));
+        await new Promise(done => xhr.onloadend = done);
+        const grows = counts.every((count, at) => !at || count > counts[at - 1]);
+        return [...heard, grows, counts.at(-1) == size, xhr.responseText].join(' ')";
+    let heard = run_async(&mut page, script);
+    // The answer can come in one piece or two.
+    assert_eq!(heard.replace("3 3", "3"), "1 loadstart progress load loadend 2 3 4 true true thanks");
+}
+
+#[test]
 fn service_workers_do_not_hide_who_asks() {
     // A server that trusts these cookies must not get them because of another site.
     let url = serve(&[

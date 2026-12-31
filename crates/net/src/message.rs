@@ -4,7 +4,7 @@ use crate::MimeType;
 use crate::metadata::Distance;
 use crate::server_timing::{self, Metric};
 use crate::wire::{count, moment, moment_or_none, names};
-use crate::{Control, Files, Place};
+use crate::{Control, Files, Place, Upload};
 use serde::{Deserialize, Serialize};
 use spook_policy::{Cause, Destination, Policies, ReferrerPolicy, Space};
 use std::fmt;
@@ -172,6 +172,9 @@ pub struct Request {
     /// Whether other origins are asked before this is sent in any case, as the
     /// page watches how far it is.
     pub asks_first: bool,
+    /// Counts what was sent of the body. Whoever sends it sets this.
+    #[serde(skip)]
+    pub upload: Option<Upload>,
     /// The last thing heard, if this is for a stream of messages, which can take
     /// as long as it wants. Without anything heard this is empty.
     pub events: Option<String>,
@@ -221,6 +224,7 @@ impl Request {
             policies: None,
             around: None,
             asks_first: false,
+            upload: None,
             events: None,
             version: None,
             files: Files::Never,

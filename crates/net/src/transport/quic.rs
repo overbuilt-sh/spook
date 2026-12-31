@@ -156,11 +156,11 @@ impl Sender {
         &mut self,
         request: hyper::Request<Once>,
     ) -> Result<hyper::Response<Incoming>, (bool, Error)> {
-        let (parts, body) = request.into_parts();
+        let (parts, mut body) = request.into_parts();
         let request = hyper::Request::from_parts(parts, ());
         let mut stream = self.requests.send_request(request).await.map_err(|e| (true, network(e)))?;
         let answer = async {
-            if let Some(bytes) = body.into_bytes() {
+            while let Some(bytes) = body.next_piece() {
                 stream.send_data(bytes).await?;
             }
             stream.finish().await?;

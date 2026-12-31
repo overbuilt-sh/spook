@@ -388,6 +388,38 @@ fn files_can_be_larger_than_other_answers() {
 }
 
 #[test]
+fn whoever_watches_hears_how_much_was_sent() {
+    // More than fits on the way to a server that does not read.
+    const SIZE: usize = 32 << 20;
+    let (url, _) = serve(|_, _, stream| {
+        std::thread::sleep(Duration::from_millis(300));
+        // Some of it may have been read with the headers.
+        stream.set_read_timeout(Some(Duration::from_millis(500))).unwrap();
+        while stream.read(&mut [0; 1 << 16]).is_ok_and(|count| count > 0) {}
+        send(stream, HELLO);
+        false
+    });
+    let client = Client::default();
+    let post = Request { method: "POST".into(), body: Some(vec![b'a'; SIZE]), ..Request::get(url, None) };
+    for asks_first in [true, false] {
+        let (sender, events) = channel();
+        let request = Request { asks_first, ..post.clone() };
+        let _loading = client.start(request, move |event| _ = sender.send(event));
+        let mut counts = Vec::new();
+        while let Event::Sent(count) = events.recv().unwrap() {
+            counts.push(count);
+        }
+        if asks_first {
+            assert!(counts.len() > 1 && counts.is_sorted_by(|a, b| a < b), "{counts:?}");
+            assert_eq!(counts.last(), Some(&SIZE));
+        } else {
+            assert_eq!(counts, []);
+        }
+        assert!(matches!(events.recv().unwrap(), Event::Data(_)));
+    }
+}
+
+#[test]
 fn files_go_on_where_the_connection_was_lost() {
     let (url, seen) = serve(|head, _, stream| {
         let head = head.to_ascii_lowercase();

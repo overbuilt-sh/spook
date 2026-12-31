@@ -438,11 +438,7 @@ fn send(cx: &mut Cx) -> JsResult {
             Ok(result) => result,
             Err(reason) => return fail(cx, this, if reason == STOPPED { "abort" } else { "error" }),
         };
-        if xhr.uploads.take() && xhr.is_watched.get() {
-            for kind in ["progress", "load", "loadend"] {
-                progress(cx, xhr.upload.get(), kind, size, size);
-            }
-        }
+        uploaded(cx, this, size);
         if xhr.turn.get() != turn {
             return;
         }
@@ -458,6 +454,14 @@ fn send(cx: &mut Cx) -> JsResult {
                 hear(cx, values[0], part, total);
             }
         });
+    });
+    cx.world.watch_upload(id, move |cx, values, sent| {
+        let xhr = cx.state_of::<Xhr>(values[0]).filter(|xhr| xhr.turn.get() == turn);
+        match xhr {
+            Some(_) if sent >= size => uploaded(cx, values[0], size),
+            Some(xhr) if xhr.uploads.get() => progress(cx, xhr.upload.get(), "progress", sent, size),
+            _ => {}
+        }
     });
     xhr.request.set(Some(id));
     if xhr.timeout.get() > 0 {
@@ -522,6 +526,16 @@ fn expire(cx: &mut Cx, values: &[Value], id: u64) {
     if let Some(xhr) = xhr {
         xhr.stop(cx);
         fail(cx, values[0], "timeout");
+    }
+}
+
+/// All of the body was sent, or there is an answer without that.
+fn uploaded(cx: &mut Cx, this: Value, size: usize) {
+    let Some(xhr) = cx.state_of::<Xhr>(this) else { return };
+    if xhr.uploads.take() && xhr.is_watched.get() {
+        for kind in ["progress", "load", "loadend"] {
+            progress(cx, xhr.upload.get(), kind, size, size);
+        }
     }
 }
 

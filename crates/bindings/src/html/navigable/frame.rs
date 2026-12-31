@@ -100,6 +100,7 @@ impl FrameStream {
     /// Whether another event for this request is still wanted.
     fn hear(&mut self, cx: &mut Cx, event: Event) -> bool {
         match event {
+            Event::Sent(_) => {}
             Event::Start(response) => {
                 cx.world.embedder.clear_as_asked();
                 // The player asks for what it needs itself, and files are not shown.

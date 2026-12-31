@@ -13,11 +13,15 @@ use std::rc::{Rc, Weak};
 
 type Start = Box<dyn FnOnce(&mut Cx, &[Value], Result<(Response, Rc<Arriving>), String>)>;
 
+type Sent = Rc<dyn Fn(&mut Cx, &[Value], usize)>;
+
 struct Streaming {
     window: Weak<Window>,
     values: Vec<Value>,
     /// Runs once the answer begins, or instead of that.
     start: Option<Start>,
+    /// Hears how much of the body of the request was sent.
+    sent: Option<Sent>,
     /// The answer, once it began.
     head: Option<Response>,
     body: Rc<Arriving>,
@@ -104,6 +108,7 @@ impl Cx<'_> {
             window: Rc::downgrade(&window),
             values,
             start: Some(Box::new(start)),
+            sent: None,
             head: None,
             body: body.clone(),
             size: 0,
@@ -132,6 +137,13 @@ fn hear(world: &Rc<World>, vm: &mut Vm, id: u64, event: Event) {
     let (window, values) = (own.window.clone(), own.values.clone());
     let body = own.body.clone();
     match event {
+        Event::Sent(count) => {
+            let sent = own.sent.clone();
+            drop(all);
+            if let Some(sent) = sent {
+                world.run_for(vm, Some(&window), &values, |cx| sent(cx, &values, count));
+            }
+        }
         Event::Start(response) => {
             world.embedder.clear_as_asked();
             own.head = Some((*response).clone());
@@ -208,6 +220,14 @@ pub fn stop(cx: &mut Cx) {
 }
 
 impl World {
+    /// Tells `sent` how much of the body of a request of [`Cx::stream`] was sent,
+    /// if [`Request::asks_first`] is set there.
+    pub fn watch_upload(&self, id: u64, sent: impl Fn(&mut Cx, &[Value], usize) + 'static) {
+        if let Some(own) = self.streams.0.borrow_mut().get_mut(&id) {
+            own.sent = Some(Rc::new(sent));
+        }
+    }
+
     /// Stops a request of [`Cx::stream`]. Whoever reads the body gets the reason.
     pub fn cancel_stream(&self, cx: &mut Cx, id: u64, reason: Value) {
         self.cancel(id);
