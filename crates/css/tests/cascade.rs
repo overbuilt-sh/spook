@@ -207,6 +207,14 @@ fn controls_lose_their_round_corners_with_a_border_or_background_of_the_page() {
         assert_eq!(radius("background: red", html), "0px", "{html}");
         assert_eq!(radius("border-color: red !important", html), "0px", "{html}");
         assert_eq!(radius("background: red; border-radius: 6px", html), "6px", "{html}");
+        // What is taken back again does not count.
+        assert_eq!(radius("background: red; border-color: red; all: revert", html), "4px", "{html}");
+        assert_eq!(radius("background: red; } #t#t { background: revert", html), "4px", "{html}");
+        assert_eq!(radius("background: red; } #t#t { background: revert-rule", html), "0px", "{html}");
+        assert_eq!(radius("all: revert; background: red", html), "0px", "{html}");
+        // Neither does what has nothing to do with the look.
+        assert_eq!(radius("background-repeat: no-repeat", html), "4px", "{html}");
+        assert_eq!(radius("background-blend-mode: normal", html), "4px", "{html}");
     }
     let inline = "<textarea id=t style='background-color: red'></textarea>";
     assert_eq!(radius("", inline), "0px");
