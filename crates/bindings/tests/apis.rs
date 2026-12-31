@@ -1261,6 +1261,33 @@ fn pointer_lock_waits_for_the_browser_and_keeps_coordinates_fixed() {
 }
 
 #[test]
+fn pointer_lock_ends_pointer_capture() {
+    let mut page = Page::new(
+        "<!doctype html><div id=a></div><div id=b></div><script>const log = [];
+         for (const type of ['gotpointercapture', 'lostpointercapture', 'pointermove'])
+             document.addEventListener(type, e => log.push(type + ':' + e.target.id), true);
+         a.onpointerdown = () => b.setPointerCapture(1);
+         b.onpointermove = () => a.requestPointerLock()</script>",
+        &[],
+    );
+    let world = page.world.clone();
+    let a = {
+        let document = page.world.document.borrow();
+        document.element_by_id(document.root(), "a")
+    };
+    page.host.under_mouse.set(a);
+    input::mouse_pressed(&mut page.vm, &world, Mouse::default(), None);
+    input::mouse_moved(&mut page.vm, &world, Mouse { x: 2.0, ..Mouse::default() });
+    assert_eq!(page.eval("log.splice(0).join()"), "gotpointercapture:b,pointermove:b");
+    spook_bindings::pointer_lock::answer(&mut page.vm, &world, true);
+    assert_eq!(page.eval("document.pointerLockElement.id + log.splice(0)"), "alostpointercapture:b");
+    let fails = "(() => { try { b.setPointerCapture(1) } catch (e) { return e.name } })()";
+    assert_eq!(page.eval(fails), "InvalidStateError");
+    input::relative_motion(&mut page.vm, &world, (1.0, 0.0), Default::default());
+    assert_eq!(page.eval("log.splice(0).join()"), "pointermove:a");
+}
+
+#[test]
 fn gamepad_buttons_and_disconnect() {
     let mut page = Page::new("<!doctype html><body>", &[]);
     let world = page.world.clone();

@@ -1,5 +1,6 @@
 //! <https://www.w3.org/TR/pointerlock-2/>
 
+use super::capture;
 use super::input::Mouse;
 use crate::dom::events;
 use crate::webidl::Cx;
@@ -111,6 +112,10 @@ fn finish(cx: &mut Cx, grant: bool) {
     } else {
         Pointer::At(x.into(), y.into())
     });
+    if granted {
+        // <https://w3c.github.io/pointerevents/#implicit-release-of-pointer-capture>
+        capture::end(cx, Mouse { x: x.into(), y: y.into(), ..Mouse::default() });
+    }
     if matches!(pointer, Pointer::Waiting(..)) {
         let Ok(owner) = cx.wrap(document) else { return };
         let Some(platform) = cx.world.platform(cx.vm, owner) else { return };
