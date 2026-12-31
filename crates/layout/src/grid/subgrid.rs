@@ -39,7 +39,9 @@ impl Layout<'_> {
             return;
         }
         let mut inner = (**style).clone();
-        let rows = &mut Rc::make_mut(&mut inner.grid).rows;
+        let own = Rc::make_mut(&mut inner.grid);
+        own.inherited_tracks[0] = true;
+        let rows = &mut own.rows;
         let names = rows.subgrid.take().unwrap_or_default().lines(span.len() + 1);
         rows.before = Sections::named(vec![(vec![Track::AUTO], span.len())], &names);
         let grid = Grid::new(children, &inner, [1, 1]);
@@ -107,7 +109,9 @@ pub(super) fn contribute<'a>(
         && !independent(style)
     {
         let mut inner = (**style).clone();
-        let template = &mut Rc::make_mut(&mut inner.grid).columns;
+        let own = Rc::make_mut(&mut inner.grid);
+        own.inherited_tracks[1] = true;
+        let template = &mut own.columns;
         template.subgrid = None;
         let names = names.lines(span.len() + 1);
         template.before = Sections::named(vec![(vec![Track::AUTO], span.len())], &names);

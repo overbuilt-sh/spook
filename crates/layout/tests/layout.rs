@@ -1324,6 +1324,19 @@ fn subgrid_clamps_missing_lines_to_the_nearest_edge() {
 }
 
 #[test]
+fn subgrid_items_past_the_edge_are_in_the_way_of_others() {
+    let html = "<div><section><i></i><i id=t></i></section></div>";
+    for line in ["5", "4 / 9", "2"] {
+        let css = format!(
+            "div{{display:grid;grid-template-columns:30px 60px}}\
+             section{{display:grid;grid-template-columns:subgrid;grid-column:1/-1}}\
+             i{{grid-column:2;height:10px}}#t{{grid-column:{line}}}"
+        );
+        assert_eq!(boxes(&css, html, "t")[0], [30.0, 10.0, 60.0, 10.0]);
+    }
+}
+
+#[test]
 fn packed_subgrid_transfers_the_selected_row_height_to_a_square() {
     let html = "<div><i></i><section><p id=t></p></section></div>";
     for placement in ["auto", "2"] {
@@ -3253,6 +3266,26 @@ fn turned_boxes_fit_their_lines() {
     let css = "#p{position:relative;height:90px;width:80px;writing-mode:vertical-rl}\
                #t{position:absolute;right:10px;top:20px;bottom:30px;width:15px;writing-mode:horizontal-tb}";
     assert_eq!(boxes(css, "<div id=p><div id=t></div></div>", "t"), [[55.0, 20.0, 15.0, 40.0]]);
+}
+
+#[test]
+fn turned_boxes_fit_in_their_parent_or_what_scrolls() {
+    // The lines would be 140 pixels long.
+    let body = "<section><div><p id=t>aa aa aa aa aa</p></div></section>";
+    let height = |css: &str| {
+        let css = format!("p{{margin:0;writing-mode:vertical-rl}}{css}");
+        boxes(&css, body, "t")[0][3]
+    };
+    let all = height("");
+    assert_eq!(height("div{max-height:90px}"), 90.0);
+    // The least height counts for more.
+    assert_eq!(height("div{max-height:50px;min-height:90px}"), 90.0);
+    // Boxes further out only count if they scroll,
+    assert_eq!(height("section{max-height:90px}"), all);
+    assert_eq!(height("section{max-height:90px;overflow:hidden}"), 90.0);
+    assert_eq!(height("section{height:90px;overflow:hidden}"), 90.0);
+    // and only the nearest one of those.
+    assert_eq!(height("section{height:90px;overflow:hidden} div{overflow:hidden}"), all);
 }
 
 #[test]

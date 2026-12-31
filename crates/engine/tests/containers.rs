@@ -116,6 +116,23 @@ fn styles_follow_the_size_of_containers() {
 }
 
 #[test]
+fn signs_go_by_the_size_of_the_container() {
+    let mut page = page(
+        "<!doctype html><style>
+        #outer { container-type: inline-size; width: 100px }
+        p { counter-reset: a calc(10 + sign(2cqw - 10px) * 5); tab-size: calc(10 + sign(2cqw - 10px) * 5) }
+        </style><div id=outer><p>x</p></div>",
+    );
+    let look = "(s => s.counterReset + ' ' + s.tabSize)(getComputedStyle(document.querySelector('p')))";
+    assert_eq!(page.evaluate(look).as_deref(), Ok("a 5 5"));
+    let wider = format!("outer.style.width = '600px'; {look}");
+    assert_eq!(page.evaluate(&wider).as_deref(), Ok("a 15 15"));
+    // Without a container they are parts of the window, which is 800 pixels wide.
+    let none = format!("outer.style = 'container-type: normal; width: 100px'; {look}");
+    assert_eq!(page.evaluate(&none).as_deref(), Ok("a 15 15"));
+}
+
+#[test]
 fn styles_follow_names_types_and_custom_properties() {
     let mut page = page(CARDS);
     let script = "outer.style.containerName = 'other'; look()";

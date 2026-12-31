@@ -364,16 +364,7 @@ fn replace_signs(tokens: &[Token], result: &dyn Fn(&Length) -> f32, depth: usize
             out.push(token.clone());
             continue;
         }
-        let mut body = replace_signs(cursor.block(&Token::CloseParen).tokens(), result, depth + 1)?;
-        // Known gap: there are no containers yet, and without one these are
-        // parts of the window.
-        for token in &mut body {
-            if let Token::Dimension(_, unit) = token
-                && let Some(side) = unit.strip_prefix("cq")
-            {
-                *unit = format!("v{side}");
-            }
-        }
+        let body = replace_signs(cursor.block(&Token::CloseParen).tokens(), result, depth + 1)?;
         let sign = match sum(Cursor::new(&body), 1)? {
             Term::Scalar(n, 0 | 1) => n,
             Term::Length(calc, 0) => {

@@ -18,6 +18,8 @@ pub struct Explicit {
     pub count: i32,
     /// How far away items can be.
     limit: usize,
+    /// Whether there are no other tracks, as in subgrids.
+    is_closed: bool,
     /// Lines by name, once something asks for them.
     named: RefCell<HashMap<String, Rc<[i32]>>>,
     areas: Vec<(Rc<str>, [usize; 2])>,
@@ -48,7 +50,21 @@ impl Explicit {
         let areas_in = areas.named.iter().map(|area| (area.name.clone(), lines(area))).collect();
         let from_areas = if by_row { areas.rows } else { areas.columns };
         let count = all.len().max(from_areas).min(limit) as i32;
-        Self { tracks: all, collapsing, count, limit, named: RefCell::default(), areas: areas_in }
+        Self {
+            tracks: all,
+            collapsing,
+            count,
+            limit,
+            is_closed: false,
+            named: RefCell::default(),
+            areas: areas_in,
+        }
+    }
+
+    /// Keeps items in the tracks of the template.
+    pub(super) fn close(&mut self) {
+        self.is_closed = true;
+        self.limit = self.tracks.len();
     }
 
     fn named(&self, name: &str) -> Rc<[i32]> {
@@ -145,7 +161,7 @@ impl Explicit {
                 };
             }
         };
-        let first = first.clamp(-limit, limit - 1);
+        let first = first.clamp(if self.is_closed { 0 } else { -limit }, limit - 1);
         (Some(first), last.clamp(first + 1, limit) - first)
     }
 

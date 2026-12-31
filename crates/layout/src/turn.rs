@@ -261,9 +261,13 @@ impl Layout<'_> {
         };
         // This is what percentages across the lines are of.
         let length = |intrinsic| self.within(width, false, || self.turned_length(inner, intrinsic));
-        // Lines are not longer than what fits on the screen.
-        let screen = self.window[usize::from(inner.style.writing.is_vertical())].min(self.room.get());
-        let room = space.height.unwrap_or(screen);
+        // Lines are not longer than what fits on the screen, and in the box around
+        // or else in what scrolls.
+        let window = self.window[usize::from(inner.style.writing.is_vertical())];
+        let [parent, scroller] = self.room.get();
+        let screen = window.min(if parent.is_finite() { parent } else { scroller });
+        let is_placed = style.is_item || style.position.leaves_flow();
+        let room = space.height.map_or(screen, |height| if is_placed { height } else { height.min(window) });
         let most = content_size(&style.max_height, space.height, vertical, style);
         let room = (room - margin.top - margin.bottom - vertical).max(0.0).min(most.unwrap_or(f32::INFINITY));
         let basis = Some(space.height.unwrap_or(screen));
@@ -327,17 +331,23 @@ impl Layout<'_> {
 
     /// How long the lines in there naturally are.
     pub fn turned_length(&self, inner: &BoxNode, intrinsic: Intrinsic) -> f32 {
-        match inner.node {
+        let room = self.room.replace([f32::INFINITY; 2]);
+        let length = match inner.node {
             None => self.intrinsic(inner, intrinsic),
             Some(_) => self.outer_intrinsic(inner, intrinsic),
-        }
+        };
+        self.room.set(room);
+        length
     }
 
     /// How much room the content takes up across its lines.
     pub fn turned_extent(&self, inner: &BoxNode, height: f32) -> f32 {
         let is_table = inner.node.is_some();
         let space = if is_table { table_space(height, None) } else { inner_space(height, None) };
-        self.measure(inner, space).height
+        let room = self.room.replace([f32::INFINITY; 2]);
+        let height = self.measure(inner, space).height;
+        self.room.set(room);
+        height
     }
 }
 

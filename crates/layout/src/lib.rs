@@ -210,7 +210,7 @@ fn start<'a>(root: &boxes::BoxNode, window: [f32; 2], input: &Input<'a>) -> bloc
         foreign,
         draw,
         window,
-        room: Cell::new(f32::INFINITY),
+        room: Cell::new([f32::INFINITY; 2]),
         retries: Default::default(),
         cutting: Default::default(),
         settling: Default::default(),
