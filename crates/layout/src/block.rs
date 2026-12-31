@@ -2,7 +2,7 @@
 
 use crate::align::{block_space, clamp_baseline, legend_space, static_part};
 use crate::anchors::{Anchors, Scrolls};
-use crate::boxes::{BoxContent, BoxNode, InlineItem, Marker, makes_line};
+use crate::boxes::{BoxContent, BoxNode, InlineItem, Marker, is_atomic, makes_line};
 use crate::breaks::{Breaking, Groups, LineSpan, move_lines, room_for_repeats};
 use crate::clamp::{Clamp, Escaped, Held, clip_floats};
 use crate::columns::{Strips, columns_of};
@@ -204,7 +204,8 @@ impl Needs {
 pub struct Cache {
     intrinsic: [Cell<Option<Known>>; 2],
     margins: Cell<Option<(Situation, Margins)>>,
-    pub measured: RefCell<Vec<(Space, Measured)>>,
+    /// Also whether that was a rough one, if it matters: see [`Layout::rough`].
+    pub measured: RefCell<Vec<(Space, Option<bool>, Measured)>>,
     laid: RefCell<Vec<Kept>>,
     /// The same box in the tracks that it shares with the grid around it.
     pub bound: RefCell<Vec<Rc<BoxNode>>>,
@@ -236,6 +237,8 @@ struct Kept {
     room: [f32; 2],
     retries: u32,
     trims: [bool; 5],
+    /// Whether it was a rough one, if it matters: see [`Layout::rough`].
+    rough: Option<bool>,
     /// How far up it looked for floats, from the top of the box.
     asked: f64,
     /// Those that it found there, and its own.
@@ -297,6 +300,15 @@ pub struct Layout<'a> {
     pub room: Cell<[f32; 2]>,
     /// How many boxes around the current one may be laid out again.
     pub retries: Cell<u32>,
+    /// Whether a grid around is only looking for how high its rows get, and will
+    /// lay its items out again. Grids in there do not size their columns again
+    /// then, as the work would double with each grid in another.
+    pub rough: Cell<bool>,
+    /// Whether there is a grid to which that matters in what was laid out.
+    pub follows: Cell<bool>,
+    /// Whether percentages in tables do not widen them, as in items and cells
+    /// that ask how wide their content is.
+    pub unwidened: Cell<bool>,
     /// Whether the content will be cut in pieces.
     pub cutting: Cell<bool>,
     pub settling: Cell<Settling>,
@@ -354,6 +366,8 @@ pub struct Contents {
     pub columns: Option<Box<Strips>>,
     /// How much narrower the box gets without columns that were removed.
     pub removed: f32,
+    /// The same for the height without rows that were removed.
+    pub lowered: f32,
     /// The width of a formula, which is only known once it is laid out.
     pub width: Option<f32>,
     pub formula: Metrics,
@@ -411,7 +425,11 @@ impl Layout<'_> {
 
     /// Lays out a box that establishes a formatting context.
     pub fn block(&self, node: &BoxNode, space: Space) -> LaidOut {
-        self.block_in(node, space, None)
+        // Only what asks for the width of content leaves out percentages.
+        let unwidened = self.unwidened.replace(false);
+        let laid = self.block_in(node, space, None);
+        self.unwidened.set(unwidened);
+        laid
     }
 
     /// `outer` has the floats around the box. It is at the parent's content
@@ -427,19 +445,23 @@ impl Layout<'_> {
         }
         if let Some(index) = self.kept(node, &space, trims, outer.as_deref()) {
             let kept = &node.cache.laid.borrow()[index];
+            self.follows.set(self.follows.get() || kept.rough.is_some());
             if let (Some(flow), Some(floats)) = (outer, &kept.floats) {
                 flow.add(floats);
             }
             return kept.laid.clone();
         }
         let before = outer.as_mut().map(|flow| flow.watch());
+        let follows = self.follows.replace(false);
         let laid = self.block_anew(node, space, trims, outer.as_deref_mut());
+        let rough = self.follows.get().then_some(self.rough.get());
+        self.follows.set(follows || rough.is_some());
         let asked = match outer.zip(before) {
             Some((flow, before)) => flow.finish(before),
             None => Some((f64::INFINITY, None)),
         };
         if let Some(floats) = asked {
-            self.keep(node, &space, trims, floats, &laid);
+            self.keep(node, &space, (trims, rough), floats, &laid);
         }
         laid
     }
@@ -451,6 +473,7 @@ impl Layout<'_> {
         let kept = node.cache.laid.borrow();
         kept.iter().position(|kept| {
             kept.space == *space
+                && kept.rough.is_none_or(|rough| rough == self.rough.get())
                 && (kept.room, kept.retries, kept.trims) == (room, retries, trims)
                 && match flow {
                     Some(flow) => flow.is_same(kept.asked, kept.floats.as_deref()),
@@ -464,18 +487,19 @@ impl Layout<'_> {
         &self,
         node: &BoxNode,
         space: &Space,
-        trims: [bool; 5],
+        (trims, rough): ([bool; 5], Option<bool>),
         (asked, floats): (f64, Option<Box<Seen>>),
         laid: &LaidOut,
     ) {
         let mut kept = node.cache.laid.borrow_mut();
         if kept.len() == MAX_KEPT {
-            kept.remove(0);
+            let index = kept.iter().position(|kept| kept.rough == Some(true)).unwrap_or(0);
+            kept.remove(index);
         }
         let (room, retries) = (self.room.get(), self.retries.get());
         // Most boxes never have a second one.
         kept.reserve_exact(1);
-        kept.push(Kept { space: *space, room, retries, trims, asked, floats, laid: laid.clone() });
+        kept.push(Kept { space: *space, room, retries, trims, rough, asked, floats, laid: laid.clone() });
     }
 
     #[inline(never)]
@@ -721,8 +745,8 @@ impl Layout<'_> {
             height = (natural + (fixed - natural) * mix.2).min(max_height).max(min_height);
         }
         if matches!(node.content, BoxContent::Table(_)) {
-            // Rows are never cut off.
-            height = height.max(contents.height);
+            // Rows are never cut off, and there is no room for those that were removed.
+            height = (height - contents.lowered).max(contents.height);
         }
         if height != contents.height {
             // The end of the last child is not that of the box then:
@@ -1731,6 +1755,15 @@ impl Layout<'_> {
 
     /// The natural width of a box's content.
     pub fn intrinsic(&self, node: &BoxNode, intrinsic: Intrinsic) -> f32 {
+        if intrinsic == Intrinsic::Max
+            && self.unwidened.get()
+            && let BoxContent::Table(table) = &node.content
+            && !node.style.containment(false).width
+        {
+            // The table itself is still as wide as it likes in the room it gets, so
+            // this is not what it remembers.
+            return self.within(None, false, || self.table_intrinsic(table, intrinsic, &node.style, true));
+        }
         let cached = &node.cache.intrinsic[intrinsic as usize];
         let height = self.basis.get();
         if let Some(known) = cached.get()
@@ -1741,6 +1774,14 @@ impl Layout<'_> {
         }
         counts::count(Work::Width);
         let relied = self.relied.replace(false);
+        // What is measured stays known.
+        let (rough, follows) = (self.rough.replace(false), self.follows.get());
+        let style = &node.style;
+        let is_open =
+            style.float == Float::None && !style.position.leaves_flow() && !is_atomic(style.display);
+        let holds = style.is_item || style.display == Display::Cell;
+        let unwidened = self.unwidened.get();
+        self.unwidened.set(holds || unwidened && is_open);
         let widest = |boxes: &[Rc<BoxNode>]| {
             boxes
                 .iter()
@@ -1784,7 +1825,7 @@ impl Layout<'_> {
                 Intrinsic::Max => self.widest_with_floats(blocks),
             },
             (BoxContent::Table(table), _) => {
-                alone(&|| self.table_intrinsic(table, intrinsic, node.style.is_item))
+                alone(&|| self.table_intrinsic(table, intrinsic, &node.style, node.style.is_item))
             }
             (BoxContent::Captioned(parts), _) => alone(&|| self.captioned_intrinsic(parts, intrinsic)),
             (BoxContent::Turned(inner, _), _) => match is_turned {
@@ -1853,6 +1894,9 @@ impl Layout<'_> {
         };
         cached.set(Some(Known { width, height: self.relied.get().then_some(height) }));
         self.relied.set(relied || self.relied.get());
+        self.rough.set(rough);
+        self.follows.set(follows);
+        self.unwidened.set(unwidened);
         width
     }
 
@@ -2000,9 +2044,10 @@ impl Layout<'_> {
         (around, fills): (Option<f32>, bool),
     ) -> f32 {
         let style = &node.style;
-        // Pictures do not keep a box from getting narrow if they follow its width:
+        // Pictures and controls do not keep a box from getting narrow if they
+        // follow its width:
         // https://drafts.csswg.org/css-sizing/#min-content-zero
-        let basis = (intrinsic == Intrinsic::Min && node.replaced.is_some() && !style.writing.is_vertical())
+        let basis = (intrinsic == Intrinsic::Min && node.is_compressible() && !style.writing.is_vertical())
             .then_some(0.0);
         let squeezed = |size: &Size, horizontal| {
             let basis = basis.filter(|_| size.has_percentage())?;
@@ -2020,7 +2065,7 @@ impl Layout<'_> {
             // see as their height:
             // <https://drafts.csswg.org/css-sizing-3/#compressible-replaced-elements>
             Size::Fixed(length)
-                if node.replaced.is_some()
+                if node.is_compressible()
                     && intrinsic == Intrinsic::Min
                     && style.writing.is_vertical() == style.upright.is_some() =>
             {

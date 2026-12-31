@@ -757,7 +757,11 @@ impl Layout<'_> {
                     least = if node.replaced.is_some() { least.min(size) } else { least.max(size) };
                 }
             }
-            let least = least.min(own_size.unwrap_or(f32::INFINITY)).min(main.max);
+            // Controls get as small as what is not in percent, as they need no room
+            // for any content.
+            let squeezed = (own_size.is_some() && node.is_sized_control() && size.has_percentage())
+                .then(|| content_size(size, Some(0.0), inset, style).unwrap_or(0.0) + inset);
+            let least = squeezed.unwrap_or(least.min(own_size.unwrap_or(f32::INFINITY))).min(main.max);
             main.min = main.min.max(least);
         }
         if matches!(node.content, BoxContent::Table(_) | BoxContent::Captioned(_)) {
@@ -801,17 +805,24 @@ impl Layout<'_> {
     }
 
     pub fn measure(&self, node: &BoxNode, space: Space) -> Measured {
-        if let Some((_, measured)) = node.cache.measured.borrow().iter().find(|(s, _)| *s == space) {
+        let is_same = |(of, rough, _): &&(Space, Option<bool>, Measured)| {
+            *of == space && rough.is_none_or(|rough| rough == self.rough.get())
+        };
+        if let Some((_, rough, measured)) = node.cache.measured.borrow().iter().find(is_same) {
+            self.follows.set(self.follows.get() || rough.is_some());
             return *measured;
         }
+        let follows = self.follows.replace(false);
         let laid = self.block(node, space);
+        let rough = self.follows.get().then_some(self.rough.get());
+        self.follows.set(follows || rough.is_some());
         let measured = Measured {
             height: laid.fragment.rect.height,
             natural: laid.natural,
             baseline: laid.first_baseline,
             last_baseline: laid.last_baseline,
         };
-        node.cache.measured.borrow_mut().push((space, measured));
+        node.cache.measured.borrow_mut().push((space, rough, measured));
         measured
     }
 

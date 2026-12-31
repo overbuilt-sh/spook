@@ -138,6 +138,17 @@ impl Clone for BoxNode {
 }
 
 impl BoxNode {
+    /// Whether it is a control with a size of its own that is not from any text.
+    pub fn is_sized_control(&self) -> bool {
+        self.control.is_some() || self.columns.is_some()
+    }
+
+    /// Whether it gets as narrow as it has to if it follows the width around it:
+    /// <https://drafts.csswg.org/css-sizing-3/#compressible-replaced-elements>
+    pub fn is_compressible(&self) -> bool {
+        self.replaced.is_some() || self.is_sized_control()
+    }
+
     /// The content of a box whose lines go across those around it.
     pub fn across(&self) -> Option<&Self> {
         match &self.content {
@@ -1520,7 +1531,7 @@ fn group_label(group: &Rc<ComputedStyle>, label: String) -> Rc<ComputedStyle> {
     style.into()
 }
 
-fn is_atomic(display: Display) -> bool {
+pub(crate) fn is_atomic(display: Display) -> bool {
     matches!(
         display,
         Display::InlineBlock

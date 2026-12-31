@@ -270,7 +270,7 @@ impl Escaped {
             BoxContent::Turned(inner, _) => self.inside(inner, held),
             BoxContent::Table(table) => {
                 table.cells.iter().for_each(|cell| self.look(&cell.node, held));
-                table.asides.iter().for_each(|(node, _)| self.look(node, held));
+                table.asides.iter().for_each(|aside| self.look(&aside.node, held));
             }
             BoxContent::Captioned(captioned) => {
                 all(&captioned.top);

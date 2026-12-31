@@ -1132,15 +1132,47 @@ fn borders_leave_room_for_a_legend() {
 
 #[test]
 fn blocks_that_moved_in_inline_boxes_scroll_as_far_as_others() {
-    let mut page = Page::new(800.0, 600.0);
-    page.load_html(
-        "<style>.a { width: 50px; height: 10px; overflow: hidden } p { margin: 0; height: 50px; position: relative }
-        </style><div class=a><span><p style=bottom:30px></p></span></div><div class=a><p style=bottom:30px></p></div>
-        <div class=a><span><p style=top:30px></p></span></div>",
-        None,
-    );
-    let heights = "[...document.querySelectorAll('.a')].map(e => e.scrollHeight).join()";
-    assert_eq!(page.evaluate(heights).unwrap(), "20,20,80");
+    let heights = |css: &str| {
+        let mut page = Page::new(800.0, 600.0);
+        page.load_html(
+            &format!(
+                "<style>.a {{ width: 50px; height: 10px; {css} }}
+                 p {{ margin: 0; height: 50px; position: relative }}</style>
+                 <div class=a><span><p style=bottom:30px></p></span></div><div class=a><p style=bottom:30px></p></div>
+                 <div class=a><span><p style=top:30px></p></span></div>"
+            ),
+            None,
+        );
+        page.evaluate("[...document.querySelectorAll('.a')].map(e => e.scrollHeight).join()").unwrap()
+    };
+    assert_eq!(heights(""), "20,20,80");
+    // What scrolls also gets to where they would be if they had not moved.
+    assert_eq!(heights("overflow: hidden"), "50,50,80");
+}
+
+#[test]
+fn positioned_boxes_without_a_size_leave_nothing_to_scroll_to() {
+    let sizes = |css: &str| {
+        let mut page = Page::new(800.0, 600.0);
+        page.load_html(
+            &format!(
+                "<!doctype html><style>.a {{ width: 50px; height: 10px; position: relative }}
+                 i {{ display: block; left: 70px; top: 30px }} b {{ display: block; width: 5px; height: 5px }}
+                 {css}</style><div class=a><i></i></div><div class=a><i><b></b></i></div>"
+            ),
+            None,
+        );
+        let sizes = "[...document.querySelectorAll('.a')].map(e => [e.scrollWidth, e.scrollHeight]).join()";
+        page.evaluate(sizes).unwrap()
+    };
+    for overflow in ["visible", "hidden", "clip"] {
+        for position in ["absolute", "relative"] {
+            let css =
+                format!(".a {{ overflow: {overflow} }} i {{ position: {position}; width: 0; height: 0 }}");
+            // What is in them still counts.
+            assert_eq!(sizes(&css), "50,10,75,35", "{css}");
+        }
+    }
 }
 
 #[test]
@@ -2486,6 +2518,39 @@ fn hidden_overflow_is_for_scripts() {
     assert!(!wheel(&mut page, 50.0, 50.0, 10.0));
     let scrolled = page.evaluate("box.scrollTo(0, 60); scrollTo(0, 70); [box.scrollTop, scrollY].join()");
     assert_eq!(scrolled.unwrap(), "60,70");
+}
+
+#[test]
+fn positioned_boxes_between_the_parts_of_a_table_are_below_what_comes_after_them() {
+    for part in ["cell", "row", "rows"] {
+        let mut page = Page::new(200.0, 200.0);
+        page.load_html(
+            &format!(
+                "<!doctype html><style>body {{ margin: 0 }} table {{ border-spacing: 0 }} td {{ padding: 0 }}
+                 p {{ margin: 0; width: 40px; height: 40px }}
+                 i {{ position: absolute; left: 0; top: 0; width: 40px; height: 40px; background: #00f }}
+                 #{part} {{ position: relative; left: 60px; background: #0f0 }}</style>
+                 <table><tbody id=rows><tr id=row><td id=cell><p></p></td></tr></tbody></table>"
+            ),
+            None,
+        );
+        let add =
+            format!("{part}.before(document.createElement('i')); {part}.previousSibling.style.left = '60px'");
+        page.evaluate(&add).unwrap();
+        assert_eq!(pixel(&mut page, 80, 20), [0, 255, 0, 255], "{part}");
+        page.evaluate(&format!("{part}.after({part}.previousSibling)")).unwrap();
+        assert_eq!(pixel(&mut page, 80, 20), [0, 0, 255, 255], "{part}");
+    }
+    // A row that is positioned is also what they are placed in.
+    let mut page = Page::new(200.0, 200.0);
+    page.load_html(
+        "<!doctype html><style>body { margin: 0 } #row { position: relative; top: 50px }</style>
+         <table><tr id=row><td>a</td></tr></table>",
+        None,
+    );
+    let place = "const i = document.createElement('i'); i.style = 'position: absolute; top: 0; left: 0';
+                 row.append(i); i.getBoundingClientRect().top - row.getBoundingClientRect().top";
+    assert_eq!(page.evaluate(place).unwrap(), "0");
 }
 
 #[test]

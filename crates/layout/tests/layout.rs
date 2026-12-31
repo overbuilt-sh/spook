@@ -2071,10 +2071,12 @@ fn controls_sized_as_if_empty_are_like_empty_ones() {
         (width, height)
     };
     let full = "<select id=t><option>abcdef</option></select>";
-    let empty = size("", "<select id=t></select>");
-    assert_eq!(size("contain:size", full), empty);
-    assert_eq!(size("contain:size;contain-intrinsic-size:none 0px", full), (empty.0, 0.0));
-    assert_eq!(size("contain:size;contain-intrinsic-size:30px none", full), (30.0, empty.1));
+    // The letter that keeps the line of an empty one has a width in this font, and
+    // none in others.
+    let line = size("", "<select id=t></select>").1;
+    assert_eq!(size("contain:size", full), (0.0, line));
+    assert_eq!(size("contain:size;contain-intrinsic-size:none 0px", full), (0.0, 0.0));
+    assert_eq!(size("contain:size;contain-intrinsic-size:30px none", full), (30.0, line));
     assert_eq!(size("contain:size;contain-intrinsic-size:30px 50px", full), (30.0, 50.0));
     let button = "<button id=t>abcdef</button>";
     assert_eq!(size("contain:size", button), (0.0, 0.0));
@@ -2927,6 +2929,34 @@ fn table_columns() {
 }
 
 #[test]
+fn percentages_of_columns_do_not_widen_items_and_cells_around_tables() {
+    let css = "table{border-spacing:0} td{padding:0} #f{display:flex;width:90px}";
+    let inner = "<table><tr><td style='width:100%'>aa<td>b</table>";
+    let width = |html: &str, id: &str| boxes(css, html, id)[0][2];
+    assert_eq!(width(&format!("<div id=f><div id=a style='flex:none'>{inner}</div></div>"), "a"), 30.0);
+    // Right in a block, there is as much room as the block has.
+    let html = format!("<div style='width:90px'><div id=a style='float:left'>{inner}</div></div>");
+    assert_eq!(width(&html, "a"), 90.0);
+
+    // The columns go by the content, and the table in there fills its cell.
+    let inner = "<div><table><tr><td id=c style='width:1%'>aa</table></div>";
+    let html = format!("<table style='width:90px'><tr><td id=a>{inner}<td id=b>b</table>");
+    assert_eq!(["a", "b", "c"].map(|id| width(&html, id)), [60.0, 30.0, 60.0]);
+}
+
+#[test]
+fn tables_with_fixed_columns_share_a_flex_container_if_they_follow_its_width() {
+    let css =
+        "table{border-spacing:0;table-layout:fixed;width:100%} td{padding:0} #f{display:flex;width:90px}";
+    let html =
+        "<div id=f><div id=a><table><tr><td>a</table></div><div id=b><table><tr><td>b</table></div></div>";
+    for id in ["a", "b"] {
+        let width = boxes(css, html, id)[0][2];
+        assert!((width - 45.0).abs() < 0.2, "{id}: {width}");
+    }
+}
+
+#[test]
 fn table_cell_intrinsic_width_constraints() {
     // The longest word needs 40px and the unwrapped line needs 140px.
     let width = |rule: &str| {
@@ -2964,6 +2994,22 @@ fn table_rows_and_spans() {
 }
 
 const FOUR_ROW: &str = "<table style='border-spacing:0'><tr><td>a";
+
+#[test]
+fn removed_rows_leave_no_room() {
+    let html = "<table id=t><tbody id=g><tr id=a><td>a<tr><td>b<tbody><tr id=c><td>c</table>";
+    let heights = |css: &str| {
+        let css = format!("table{{border-spacing:0 10px}} td{{padding:0}} {css}");
+        ["t", "a", "c"].map(|id| boxes(&css, html, id)[0][3])
+    };
+    assert_eq!(heights(""), [100.0, 20.0, 20.0]);
+    assert_eq!(heights("#g{visibility:collapse}"), [40.0, 0.0, 20.0]);
+    // Rows cannot be there without their section.
+    assert_eq!(heights("#g{visibility:collapse} tr{visibility:visible}"), [40.0, 0.0, 20.0]);
+    // The height that a table asks for is shared before rows are removed.
+    assert_eq!(heights("#t{height:160px}"), [160.0, 40.0, 40.0]);
+    assert_eq!(heights("#t{height:160px} #a{visibility:collapse}"), [110.0, 0.0, 40.0]);
+}
 
 #[test]
 fn table_borders_and_captions() {
@@ -4809,6 +4855,30 @@ fn pictures_with_percentages_shrink() {
 }
 
 #[test]
+fn controls_with_percentages_shrink() {
+    let css = "body,input,p{margin:0} input{border:0;padding:0;font:20px a} #f{display:flex;width:150px}";
+    let size = |html: &str| boxes(css, html, "a")[0][2];
+    // Text has room for twenty letters, and ranges are 130 pixels wide.
+    for kind in ["text", "range"] {
+        let item = |own: &str| {
+            size(&format!(
+                "<div id=f><p style='flex:0 0 100px'></p><input id=a type={kind} style='{own}'></div>"
+            ))
+        };
+        assert_eq!(item("width:100%"), 50.0, "{kind}");
+        assert_eq!(item("width:calc(80px + 100%)"), 80.0, "{kind}");
+        assert_eq!(item("width:120px"), 120.0, "{kind}");
+        let around = |width: u32| {
+            size(&format!(
+                "<div style='width:{width}px'><div style='display:table'><input id=a type={kind} style='width:100%'></div></div>"
+            ))
+        };
+        assert_eq!(around(20), 20.0, "{kind}");
+        assert_eq!(around(90), 90.0, "{kind}");
+    }
+}
+
+#[test]
 fn columns_do_not_stretch_boxes_past_their_limit() {
     let css = "#c{columns:2;column-gap:0;column-fill:auto;width:100px;height:100px} #a{height:50px} #b{height:150px;contain:size}";
     let html = |style: &str| {
@@ -5142,6 +5212,12 @@ fn columns_of_grids_follow_what_got_wider_inside_boxes_with_their_rows() {
     assert_eq!(across(narrow, "align-self:start"), [40.0, 40.0]);
     // Columns that do not follow what is in them stay.
     assert_eq!(across("width:0;grid:auto / 50px auto", ""), [50.0, 50.0]);
+    // That is so in all grids in others.
+    let css = "img{height:100%} section{display:grid;grid:auto / auto auto} #g{width:0} #o{height:100px;width:10px}";
+    let depth = 4;
+    let start = "<section><div><img></div>".repeat(depth);
+    let html = format!("<div id=g>{start}<div id=o></div>{}</div>", "</section>".repeat(depth));
+    assert_eq!(boxes(css, &html, "o")[0][0], 800.0);
 }
 
 #[test]

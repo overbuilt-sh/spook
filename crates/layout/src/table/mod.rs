@@ -10,6 +10,7 @@ pub use borders::Border;
 pub use structure::{Captioned, Cell, Column, Table, cells, columns, rows, table, wrap_parts};
 
 use self::columns::plain_percentage;
+use self::structure::{Aside, Parent};
 use crate::block::{Contents, Intrinsic, LaidOut, Layout, Sizing, Space, content_size, inset, spare_before};
 use crate::boxes::{BoxContent, BoxNode, InlineItem};
 use crate::position::{placeholder, relative_offset};
@@ -169,17 +170,23 @@ impl Layout<'_> {
             .map(|cell| self.measure_cell(table, cell, space(cell), height > 0.0))
             .collect();
         let mut rows = row_heights(table, &measured, height);
-        let kept = |row: usize| !table.rows[row].style.table.collapsed;
-        rows.iter_mut()
-            .zip(&table.rows)
-            .filter(|(_, node)| node.style.table.collapsed)
-            .for_each(|(row, _)| row.height = 0.0);
-        let gap = |row: usize| if kept(row) { down } else { 0.0 };
+        // All rows of a section go with it, whatever they say themselves.
+        let mut lost: Vec<bool> = table.rows.iter().map(|row| row.style.table.collapsed).collect();
+        for (section, range) in &table.sections {
+            if section.style.table.collapsed {
+                lost[range.clone()].fill(true);
+            }
+        }
+        let mut lowered = 0.0;
+        for (row, _) in rows.iter_mut().zip(&lost).filter(|(_, lost)| **lost) {
+            lowered += std::mem::take(&mut row.height) + down;
+        }
+        let gap = |row: usize| if lost[row] { 0.0 } else { down };
         let ys = starts(rows.iter().enumerate().map(|(index, row)| (gap(index), row.height)));
         let bottom = ys[rows.len()] + if rows.is_empty() { 0.0 } else { down };
 
         let width = width - removed;
-        let mut contents = Contents { height: bottom, removed, ..Contents::default() };
+        let mut contents = Contents { height: bottom, removed, lowered, ..Contents::default() };
         let (left, right) = (across, (width - across).max(across));
         let rtl = style.rtl;
         // Where things are: from the first to the last line, inside the spacing.
@@ -200,17 +207,36 @@ impl Layout<'_> {
         };
         column_backgrounds(table, &column_area, &cell_area, &mut contents);
 
-        let mut cells = table.cells.iter().zip(&mut measured).peekable();
-        for (section, range) in &table.sections {
+        // Those stay between the parts that they are between in the document, which
+        // is also the order to paint them in.
+        let mut asides = table.asides.iter().peekable();
+        let aside = |Aside { node, row, .. }: &Aside, x: f32, y: f32| {
+            let top = row_area(*row, *row).y;
+            let place = Rect { x: left - x, y: top - y, width: right - left, height: 0.0 };
+            placeholder(node, place, [f32::from(rtl), 0.0])
+        };
+        let mut cells = table.cells.iter().zip(&mut measured).enumerate().peekable();
+        for (number, (section, range)) in table.sections.iter().enumerate() {
+            while let Some(next) = asides.next_if(|next| next.parent == Parent::Table { section: number }) {
+                contents.fragments.push(aside(next, 0.0, 0.0));
+            }
             let section_area = row_area(range.start, range.end);
             let mut section_rects = Vec::new();
             let mut children = Vec::new();
             for index in range.clone() {
+                let is_here = |next: &&Aside| next.parent == Parent::Section { section: number, row: index };
+                while let Some(next) = asides.next_if(is_here) {
+                    children.push(aside(next, section_area.x, section_area.y));
+                }
                 let row = &table.rows[index];
                 let place = row_area(index, index + 1);
                 let mut rects = Vec::new();
                 let mut inside = Vec::new();
-                while let Some((cell, measured)) = cells.next_if(|(cell, _)| cell.row == index) {
+                while let Some((at, (cell, measured))) = cells.next_if(|(_, (cell, _))| cell.row == index) {
+                    let is_here = |next: &&Aside| next.parent == Parent::Row { row: index, cell: at };
+                    while let Some(next) = asides.next_if(is_here) {
+                        inside.push(aside(next, place.x, place.y));
+                    }
                     let area = cell_area(cell);
                     if gone[cell.column] && area.width <= 0.0 {
                         continue;
@@ -242,19 +268,25 @@ impl Layout<'_> {
                     }
                     inside.push(fragment);
                 }
+                let is_last = |next: &&Aside| matches!(next.parent, Parent::Row { row, .. } if row == index);
+                while let Some(next) = asides.next_if(is_last) {
+                    inside.push(aside(next, place.x, place.y));
+                }
                 let mut fragment =
                     track(row, place.translate(-section_area.x, -section_area.y), rects, inside);
                 fragment.shift(relative_offset(&row.style, width, told_height(&section.style), rtl));
                 children.push(fragment);
             }
+            let is_last =
+                |next: &&Aside| matches!(next.parent, Parent::Section { section, .. } if section == number);
+            while let Some(next) = asides.next_if(is_last) {
+                children.push(aside(next, section_area.x, section_area.y));
+            }
             let mut fragment = track(section, section_area, section_rects, children);
             fragment.shift(relative_offset(&section.style, width, told_height(style), rtl));
             contents.fragments.push(fragment);
         }
-        for (node, row) in &table.asides {
-            let place = Rect { x: left, y: row_area(*row, *row).y, width: right - left, height: 0.0 };
-            contents.fragments.push(placeholder(node, place, [f32::from(rtl), 0.0]));
-        }
+        contents.fragments.extend(asides.map(|next| aside(next, 0.0, 0.0)));
         if !table.lines.is_empty() {
             contents.fragments.push(lines(table, style, &xs, &ys));
         }

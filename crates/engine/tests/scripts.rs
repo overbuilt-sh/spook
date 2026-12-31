@@ -2523,6 +2523,13 @@ fn overflow_is_known_from_its_parts() {
         s.overflowX=s.overflowY=''; seen.push(s.overflow);
         s.overflow='scroll scroll'; seen.push(s.overflow, s.overflowX, s.overflowY); seen.join('|')";
     assert_eq!(page.evaluate(script).unwrap(), "|auto|auto hidden||scroll|scroll|scroll");
+    // Setting a part changes the whole that is there already.
+    let script = "s.overflow='auto'; s.overflowX='hidden'; seen.length=0;
+        seen.push(s.overflow, s.overflowX, s.overflowY, getComputedStyle(g).overflow);
+        s.overflowX=''; seen.push(s.overflow, s.overflowX, s.overflowY);
+        s.overflow='clip'; seen.push(s.overflow, s.overflowX, s.length, s.cssText); seen.join('|')";
+    let expected = "hidden auto|hidden|auto|hidden auto|||auto|clip|clip|2|overflow: clip;";
+    assert_eq!(page.evaluate(script).unwrap(), expected);
 }
 
 #[test]

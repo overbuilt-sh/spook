@@ -17,6 +17,7 @@ use crate::align::{Baseline, clamp_baseline, own_ends};
 use crate::block::{Contents, Intrinsic, Layout, Sizing, Space, asks_for_height, content_size, inset};
 use crate::boxes::BoxNode;
 use crate::breaks::{Groups, Row};
+use crate::counts::{self, Work};
 use crate::flex::{distribute, height_matters};
 use crate::fragment::UsedTracks;
 use crate::position::relative_offset;
@@ -572,6 +573,15 @@ impl Layout<'_> {
             shared_across = shared;
             (axis, sizes)
         };
+        // Pictures can get wider or narrower with their rows, and the columns
+        // with them, but only once:
+        // <https://drafts.csswg.org/css-grid/#algo-overview>
+        let follows = known.is_none()
+            && !across
+            && grid
+                .items
+                .iter()
+                .any(|item| item.follows_rows() && !axis.is_fixed(&axis.entries(&item.place[1])));
         let justify = packing::flow(flex.justify_content, reverse && !across);
         let columns = Lanes::new(&axis, &sizes, column_gap, (justify, style.rtl), Some(width))
             .inset(style.grid.subgrid_inset[1]);
@@ -582,6 +592,12 @@ impl Layout<'_> {
             let used = columns.used(before[1], column_repeats, inherited[1]);
             result.grid = Some(Rc::new([UsedTracks::default(), used]));
             return result;
+        }
+
+        let is_rough = self.rough.get();
+        if follows && !is_rough {
+            self.rough.set(true);
+            self.follows.set(false);
         }
 
         // Rows follow from how high the items are at the width they got.
@@ -762,18 +778,15 @@ impl Layout<'_> {
             return result;
         }
 
-        // Pictures can get wider or narrower with their rows, and the columns
-        // with them, but only once:
-        // <https://drafts.csswg.org/css-grid/#algo-overview>
-        let depth = self.retries.get();
-        if known.is_none() && depth < 2 && grid.items.iter().any(Item::follows_rows) {
+        let has_rough = follows && self.follows.replace(true);
+        if follows && !is_rough {
+            counts::count(Work::Again);
+            self.rough.set(false);
             let (_, again, _) =
                 self.column_sizes(&grid, style, Room::Exactly(width), column_gap, Some(&rows));
-            if again.iter().zip(&column_sizes).any(|(new, old)| (new - old).abs() > 0.01) {
-                self.retries.set(depth + 1);
-                let contents = self.grid_around(nodes, style, (width, height), limits, Some(&rows));
-                self.retries.set(depth);
-                return contents;
+            // Grids in there may still have to do the same.
+            if has_rough || again.iter().zip(&column_sizes).any(|(new, old)| (new - old).abs() > 0.01) {
+                return self.grid_around(nodes, style, (width, height), limits, Some(&rows));
             }
         }
 
@@ -1043,7 +1056,9 @@ impl Layout<'_> {
                     let is_picture = node.replaced.is_some();
                     // These follow the width of the area, however narrow:
                     // https://drafts.csswg.org/css-sizing-3/#compressible-replaced-elements
-                    if is_picture && (style.width.has_percentage() || style.max_width.has_percentage()) {
+                    if node.is_compressible()
+                        && (style.width.has_percentage() || style.max_width.has_percentage())
+                    {
                         return self.outer_intrinsic(node, Intrinsic::Min);
                     }
                     if !auto(&style.width) || style.min_width != Size::Auto {

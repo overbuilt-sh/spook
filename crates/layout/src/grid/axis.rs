@@ -152,6 +152,16 @@ impl Axis {
             && (self.count(entries) == 1 || !spanned.iter().any(flexible))
     }
 
+    /// Whether these have the same size whatever is in them, once the room for all
+    /// is known.
+    pub fn is_fixed(&self, entries: &Range<usize>) -> bool {
+        let spanned = &self.tracks[entries.clone()];
+        spanned.iter().all(|track| {
+            matches!(track.min, Breadth::Fixed(_))
+                && matches!(track.max, Breadth::Fixed(_) | Breadth::Fraction(_))
+        })
+    }
+
     /// The most that tracks of a fixed size have to offer.
     pub fn fixed_limit(&self, entries: &Range<usize>, room: Option<f32>) -> f32 {
         let size = |(track, times): (&Track<LengthPercentage>, &usize)| match &track.max {
