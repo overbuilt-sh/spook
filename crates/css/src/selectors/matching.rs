@@ -863,6 +863,39 @@ mod tests {
     }
 
     #[test]
+    fn attributes_are_looked_up_without_the_rest() {
+        let html = "<ul data-id=1><li data-id=1 class=a TITLE=X><li data-id=12 lang=en-us><li><input type=Text>\
+            <svg viewBox='0 0 1 1' data-id=1 xlink:href='#a'></svg></ul>";
+        let document = spook_html::parse(html);
+        let tree = crate::SelectorTree::scoped(&document, document.root());
+        let selectors = [
+            "[data-id='1']",
+            "li[data-id='1']",
+            "LI.a[DATA-ID='1'][title]",
+            "[data-id^='1']",
+            "[lang|=en]",
+            "[title=x]",
+            "[title=x i]",
+            "[type=text]",
+            "[viewBox]",
+            "[viewbox]",
+            "[*|href]",
+            "[href]",
+        ];
+        for css in selectors {
+            let list = crate::parse_selector_list(css).unwrap();
+            let all = || document.descendants(document.root()).elements();
+            let slow: Vec<_> = all().map(|(id, _)| id).filter(|id| list.matches(&tree, *id)).collect();
+            STEPS.set(0);
+            let plain = list.plain().expect(css);
+            let found: Vec<_> = all().filter(|(_, e)| plain.matches(e)).map(|(id, _)| id).collect();
+            assert_eq!((found, STEPS.get()), (slow, 0), "{css}");
+        }
+        assert!(crate::parse_selector_list("ul [data-id='1']").unwrap().plain().is_none());
+        assert!(crate::parse_selector_list("[data-id='1']:first-child").unwrap().plain().is_none());
+    }
+
+    #[test]
     fn has_is_not_quadratic() {
         let css = "b:has(i):has(~ b, u) i:has(b b ~ u):nth-child(odd of :has(b)){color:green}".repeat(3);
         let html = |size| format!("<p></p>{}{}", "<b><i>".repeat(size), "</i><u>".repeat(size));

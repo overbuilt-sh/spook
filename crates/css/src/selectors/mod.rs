@@ -300,18 +300,22 @@ pub struct Selector {
 #[derive(Clone, Debug, PartialEq)]
 pub struct SelectorList(pub Vec<Selector>);
 
-/// A selector such as `li.done`, which scripts look for all the time.
+/// A selector such as `li.done` or `[data-id="7"]`, which scripts look for all
+/// the time.
 pub struct Plain<'a> {
     tag: Option<&'a str>,
     /// What elements in HTML are compared with.
     lower: Option<String>,
     classes: &'a [String],
+    attributes: &'a [AttributeSelector],
 }
 
 impl Plain<'_> {
     pub fn matches(&self, element: &Element) -> bool {
         let tag = if element.namespace == Namespace::Html { self.lower.as_deref() } else { self.tag };
-        tag.is_none_or(|tag| tag == element.name) && self.classes.iter().all(|class| element.has_class(class))
+        tag.is_none_or(|tag| tag == element.name)
+            && self.classes.iter().all(|class| element.has_class(class))
+            && self.attributes.iter().all(|wanted| matching::matches_attribute(wanted, element))
     }
 }
 
@@ -349,18 +353,22 @@ impl SelectorList {
         around.find_map(|(_, compound)| compound.ids.first()).map(String::as_str)
     }
 
-    /// The same as a tag and classes, if this asks for nothing else.
+    /// The same as a tag, classes and attributes, if this asks for nothing else.
     pub fn plain(&self) -> Option<Plain<'_>> {
         let [Selector { subject, ancestry, .. }] = self.0.as_slice() else { return None };
         let is_plain = ancestry.is_empty()
             && subject.namespace.is_none()
             && subject.ids.is_empty()
-            && subject.attributes.is_empty()
             && subject.pseudo_classes.is_empty()
             && subject.reach.is_none()
             && subject.pseudo_element.is_none();
         let tag = subject.tag.as_deref();
-        is_plain.then(|| Plain { tag, lower: tag.map(str::to_ascii_lowercase), classes: &subject.classes })
+        is_plain.then(|| Plain {
+            tag,
+            lower: tag.map(str::to_ascii_lowercase),
+            classes: &subject.classes,
+            attributes: &subject.attributes,
+        })
     }
 
     /// Whether this is only about elements of its own tree.
