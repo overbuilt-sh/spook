@@ -71,7 +71,11 @@ fn is_cut_away(style: &ComputedStyle) -> bool {
 /// Whether anything of the letters shows.
 fn has_ink(style: &ComputedStyle) -> bool {
     style.svg.color(SvgProperty::TextFillColor, style.text_paint()).a > 0
-        || style.text_shadows.iter().flat_map(|list| list.iter()).any(|shadow| shadow.color.a > 0)
+        || style
+            .text_shadows
+            .iter()
+            .flat_map(|list| list.iter())
+            .any(|shadow| shadow.color.unwrap_or(style.color).a > 0)
         || style.svg.length(SvgProperty::TextStrokeWidth, 0.0).is_some_and(|width| width > 0.0)
             && style.svg.color(SvgProperty::TextStrokeColor, style.color).a > 0
 }
@@ -259,14 +263,15 @@ impl View {
         let is_near = |rect: &Rect| {
             rect.x < width && rect.y < height && rect.x + rect.width > 0.0 && rect.y + rect.height > 0.0
         };
-        let base = loader::base(document, self.root, self.url.borrow().as_ref(), self.encoding);
+        let base = loader::base(document, self.root, self.url.borrow().as_ref(), self.encoding.get());
         let address_of = |found: &Found| {
             if let Some(address) = &found.address {
                 return loader::resolve(base.as_ref(), link::split(address).0);
             }
             let element = document.element(found.node)?;
-            let resolve =
-                |address: &str| loader::resolve_in(self.encoding, base.as_ref(), link::split(address).0);
+            let resolve = |address: &str| {
+                loader::resolve_in(self.encoding.get(), base.as_ref(), link::split(address).0)
+            };
             match responsive::has_choice(document, found.node, element) {
                 true => resolve(&self.picture_choice(found.node)?.address),
                 false => resolve(images::source(element)?),
