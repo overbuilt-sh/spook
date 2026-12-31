@@ -849,6 +849,57 @@ fn style_sheets_tell_of_missing_imports_and_alternates() {
 }
 
 #[test]
+fn scripts_can_change_what_a_sheet_imports() {
+    let mut page = load(serve(&[
+        (
+            "/",
+            HTML,
+            "<!doctype html><style id=own>@import 'outer.css' screen;
+                @import 'inner.css' layer(low) supports(display: block); @import 'inner.css' supports(display: none-such);
+                @import 'missing.css'; p { text-indent: 1px }</style>
+             <link rel=stylesheet href=outer.css><p id=p>a</p>",
+        ),
+        ("/outer.css", "text/css", "@import 'inner.css'; p { margin-top: 2px }"),
+        ("/inner.css", "text/css", "p { margin-left: 3px }"),
+    ]));
+    page.evaluate(
+        "own = document.styleSheets[0]; rules = own.cssRules;
+         outer = rules[0].styleSheet; inner = outer.cssRules[0].styleSheet;
+         look = () => (s => [s.marginTop, s.marginLeft, s.textIndent].map(parseFloat).join())(getComputedStyle(p)); 0",
+    )
+    .unwrap();
+    for (script, expected) in [
+        ("look()", "2,3,1"),
+        (
+            "rules.length + ' ' + [...rules].slice(0, 4).map(rule => rule.styleSheet && rule.styleSheet.cssRules.length)",
+            "5 2,1,,",
+        ),
+        (
+            "[outer.parentStyleSheet == own, outer.ownerRule == rules[0], outer.ownerNode, outer.title,
+              outer.href.endsWith('/outer.css'), rules[0].styleSheet == outer, rules[0].media == outer.media,
+              outer.media.mediaText, inner.parentStyleSheet == outer].map(String).join()",
+            "true,true,null,null,true,true,true,screen,true",
+        ),
+        // Each import has a sheet of its own.
+        ("String(document.styleSheets[1].cssRules[0].styleSheet == inner)", "false"),
+        ("document.styleSheets[1].disabled = true; look()", "2,3,1"),
+        ("inner.insertRule('p { margin-left: 4px }', 1); look()", "2,4,1"),
+        ("outer.cssRules[1].style.marginTop = '5px'; look()", "5,4,1"),
+        // A layer stays below the rest.
+        ("rules[1].styleSheet.insertRule('#p { margin-left: 9px; text-indent: 9px }', 0); look()", "5,4,1"),
+        ("inner.disabled = true; look()", "5,9,1"),
+        ("inner.disabled = false; outer.media.mediaText = 'print'; look()", "16,9,1"),
+        ("rules[0].cssText", "@import url(\"outer.css\") print;"),
+        ("rules[0].media = 'all'; look()", "5,4,1"),
+        ("own.media.mediaText = 'print'; look()", "16,0,0"),
+        ("own.media.mediaText = ''; look()", "5,4,1"),
+        ("own.deleteRule(0); look() + outer.parentStyleSheet + outer.ownerRule", "16,9,1nullnull"),
+    ] {
+        assert_eq!(page.evaluate(script).as_deref(), Ok(expected), "{script}");
+    }
+}
+
+#[test]
 fn only_the_first_title_applies() {
     let mut page = load(serve(&[
         (

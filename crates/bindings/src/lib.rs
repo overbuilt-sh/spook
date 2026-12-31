@@ -34,7 +34,7 @@ mod world;
 mod wrappers;
 
 pub use cssom::highlights::HighlightRegistry;
-pub use cssom::sheets::ScriptSheet;
+pub use cssom::sheets::{ImportedSheet, ScriptSheet};
 pub use cssom::view::union;
 pub use dom::aria::default_of;
 pub use dom::range::{LiveRange, Point, compare_composed as compare_points};

@@ -1099,6 +1099,11 @@ pub fn import_text(prelude: &str) -> Option<ImportText> {
     import_parts(Cursor::new(&tokenize(prelude)))
 }
 
+/// The same import, but for other media.
+pub fn import_with_media(prelude: &str, media: String) -> Option<String> {
+    Some(write_import(&ImportText { media, ..import_text(prelude)? }))
+}
+
 fn import_parts(mut cursor: Cursor) -> Option<ImportText> {
     cursor.trim();
     let address = match cursor.next()? {

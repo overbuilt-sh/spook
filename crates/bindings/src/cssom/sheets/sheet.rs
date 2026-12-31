@@ -16,6 +16,8 @@ pub struct SheetObject {
     pub sheet: Rc<ScriptSheet>,
     /// The element that it is of.
     owner: Value,
+    /// The import that it is of.
+    import: Value,
     /// The objects of its rules, by the address of the rule.
     rules: RefCell<HashMap<*const Rule, (Rc<Rule>, Value)>>,
     /// Whether `replace` is at work.
@@ -27,13 +29,25 @@ pub struct SheetObject {
 impl State for SheetObject {
     fn trace(&self, tracer: &mut Tracer) {
         tracer.value(self.owner);
+        tracer.value(self.import);
         self.rules.borrow().values().for_each(|(_, object)| tracer.value(*object));
     }
 }
 
 impl SheetObject {
     fn new(sheet: Rc<ScriptSheet>, owner: Value) -> Self {
-        Self { sheet, owner, rules: RefCell::default(), is_locked: Cell::new(false), text: None }
+        let (rules, is_locked) = (RefCell::default(), Cell::new(false));
+        Self { sheet, owner, import: Value::Null, rules, is_locked, text: None }
+    }
+
+    /// The sheet that a rule imports.
+    pub fn imported(sheet: Rc<ScriptSheet>, rule: Value) -> Self {
+        Self { import: rule, ..Self::new(sheet, Value::Null) }
+    }
+
+    /// The import that it is of, if that is still in a sheet.
+    fn importer(&self, cx: &Cx) -> Option<Rc<RuleObject>> {
+        cx.state_of::<RuleObject>(self.import).filter(|rule| !rule.is_removed.get())
     }
 
     /// The object of a rule. `this` is that of the sheet.
@@ -51,7 +65,10 @@ impl SheetObject {
     /// Lets the page show what has changed.
     pub fn changed(&self, cx: &mut Cx) {
         self.sheet.touch();
-        if let Some(node) = self.sheet.constructor.or(cx.node_of(self.owner)) {
+        let around = self.importer(cx).and_then(|rule| cx.state_of::<Self>(rule.sheet));
+        if let Some(around) = around {
+            around.changed(cx);
+        } else if let Some(node) = self.sheet.constructor.or(cx.node_of(self.owner)) {
             cx.view_of(node).rules_changed(&self.sheet);
         }
     }
@@ -116,14 +133,7 @@ pub fn object_for(cx: &mut Cx, node: NodeId) -> JsResult {
             let sheet = sheet.unwrap_or_else(|| {
                 let media = crate::dom::mutation::attr(cx, node, "media").unwrap_or_default();
                 let base = Some(cx.world.base_url(node));
-                ScriptSheet::loaded(
-                    text.as_deref().unwrap_or("").into(),
-                    media,
-                    base,
-                    None,
-                    true,
-                    Rc::new([]),
-                )
+                ScriptSheet::loaded(text.as_deref().unwrap_or("").into(), media, base, None, true, Vec::new())
             });
             let state = SheetObject { text, ..SheetObject::new(sheet, owner) };
             let object = cx.in_realm(realm, |cx| cx.create("CSSStyleSheet", state));
@@ -281,6 +291,18 @@ pub fn of_module(cx: &mut Cx, text: &str, address: &str) -> JsResult {
     cx.create("CSSStyleSheet", SheetObject::new(sheet, Value::Null))
 }
 
+/// Those that are imported have the media of the import.
+fn with_media(cx: &mut Cx, act: fn(&mut Cx) -> JsResult) -> JsResult {
+    let import = cx.state::<SheetObject>()?.import;
+    if import == Value::Null {
+        return act(cx);
+    }
+    let sheet = std::mem::replace(&mut cx.this, import);
+    let result = act(cx);
+    cx.this = sheet;
+    result
+}
+
 pub const STYLE_SHEET: Interface = interface("StyleSheet").members(&[
     Get("type", |cx| cx.new_string("text/css")),
     Get("href", |cx| {
@@ -294,7 +316,10 @@ pub const STYLE_SHEET: Interface = interface("StyleSheet").members(&[
         let is_current = sheet.is_some_and(|sheet| Rc::ptr_eq(&sheet, &state.sheet));
         Ok(if is_current { state.owner } else { Value::Null })
     }),
-    Get("parentStyleSheet", |_| Ok(Value::Null)),
+    Get("parentStyleSheet", |cx| {
+        let state = cx.state::<SheetObject>()?;
+        Ok(state.importer(cx).map_or(Value::Null, |rule| rule.sheet))
+    }),
     Get("title", |cx| {
         let state = cx.state::<SheetObject>()?;
         // Those in shadow trees have none.
@@ -306,7 +331,7 @@ pub const STYLE_SHEET: Interface = interface("StyleSheet").members(&[
         let title = node.and_then(|node| crate::dom::mutation::attr(cx, node, "title"));
         cx.nullable(title.as_deref().filter(|title| !title.is_empty()))
     }),
-    Attr("media", lists::media, lists::set_media),
+    Attr("media", |cx| with_media(cx, lists::media), |cx| with_media(cx, lists::set_media)),
     Attr(
         "disabled",
         |cx| Ok(cx.state::<SheetObject>()?.sheet.is_disabled().into()),
@@ -343,7 +368,10 @@ pub const SHEET: Interface = interface("CSSStyleSheet")
         cx.construct(SheetObject::new(sheet, Value::Null))
     })
     .members(&[
-        Get("ownerRule", |_| Ok(Value::Null)),
+        Get("ownerRule", |cx| {
+            let state = cx.state::<SheetObject>()?;
+            Ok(state.importer(cx).map_or(Value::Null, |_| state.import))
+        }),
         Get("cssRules", rules),
         Get("rules", rules),
         Method("insertRule", 1, |cx| {
