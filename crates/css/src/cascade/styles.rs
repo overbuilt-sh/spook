@@ -1372,6 +1372,9 @@ impl Styles {
         // Parts of what left may have left it before or since, so what is gone
         // may be gone from any of these.
         let gone = Rc::new(gone);
+        // A list that is emptied loses all of them in one place.
+        losers.sort_unstable();
+        losers.dedup();
         events.places.extend(losers.into_iter().map(|id| (id, gone.clone())));
         for change in &changes {
             if let Change::Added { parent, child } = change
@@ -2127,7 +2130,8 @@ impl Styles {
                 if !self.is_known(document, place) {
                     continue;
                 }
-                let named = names.iter().flat_map(|name| dependencies.having(Feature::Name(*name), &[]));
+                let named = names.iter().inspect(|_| work::extra());
+                let named = named.flat_map(|name| dependencies.having(Feature::Name(*name), &[]));
                 let found: FastSet<usize> = named.chain(open.iter().copied()).collect();
                 for index in found {
                     let place = if dependencies.having[index].is_far { root } else { place };

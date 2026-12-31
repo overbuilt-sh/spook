@@ -1004,6 +1004,43 @@ mod tests {
     }
 
     #[test]
+    fn rows_that_leave_together_are_looked_for_once() {
+        let extras = |count: usize| {
+            let rows: String = (0..count).map(|index| format!("<li id=r{index} class=c{index}>")).collect();
+            let mut document = spook_html::parse(&format!("<ul>{rows}</ul>"));
+            // All rows have names that some rule asks for.
+            let names: String =
+                (0..count).map(|index| format!("#r{index}{{top:0}} .c{index}{{top:0}}")).collect();
+            let css = format!("{names} ul:has(li){{color:#100000}}");
+            let engine = Rc::new(StyleEngine::new([parse_stylesheet(&css).into()]));
+            let mut styles = Styles::default();
+            let mut red = |document: &spook_dom::Document, list| {
+                EXTRAS.set(0);
+                styles.update(&StyleInput {
+                    engine: &engine,
+                    document,
+                    root: document.root(),
+                    container: None,
+                    viewport: Viewport::screen(800.0, 600.0),
+                    units: &|font, _| font.size,
+                    fonts: 0,
+                });
+                (styles.map().get(&list).unwrap().color.r, EXTRAS.get())
+            };
+            let is_list = |id: &spook_dom::NodeId| document.element(*id).is_some_and(|e| e.name == "ul");
+            let list = document.descendants(document.root()).find(is_list).unwrap();
+            assert_eq!(red(&document, list).0, 16);
+            for row in document.children(list).collect::<Vec<_>>() {
+                document.detach(row);
+            }
+            let (red, extras) = red(&document, list);
+            assert_eq!(red, 0);
+            extras
+        };
+        is_linear(extras, 100);
+    }
+
+    #[test]
     fn a_window_that_is_dragged_matches_nothing_again() {
         use crate::{LengthPercentage, Size};
         let document = spook_html::parse(&format!("<div>{}</div>", "<p class=a>x</p>".repeat(20)));
