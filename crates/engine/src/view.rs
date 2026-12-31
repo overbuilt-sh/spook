@@ -4952,6 +4952,10 @@ impl Embedder for View {
         self.tabs.is_hidden.get()
     }
 
+    fn has_focus(&self) -> bool {
+        !self.tabs.is_unfocused.get()
+    }
+
     fn play_sound(&self, sound: &Sound, is_on: bool) -> bool {
         let mixer = self.session.mixer.borrow();
         let Some(mixer) = &*mixer else { return false };

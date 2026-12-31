@@ -21,10 +21,11 @@ const TOO_LARGE: &str = "This is too large for the clipboard";
 /// How many bytes a text can have.
 const MOST_TEXT: usize = 64 << 20;
 
-/// Whether a script may do it now. A page that nobody sees may not, even if the
-/// user was there just before.
+/// Whether a script may do it now. A page that nobody sees or whose window does
+/// not have the focus may not, even if the user was there just before.
 fn may(cx: &Cx, feature: Feature) -> bool {
-    cx.window().user.is_active() && !cx.world.embedder.is_hidden() && cx.policies().permits(feature, None)
+    let is_used = !cx.world.embedder.is_hidden() && cx.world.embedder.has_focus();
+    is_used && cx.window().user.is_active() && cx.policies().permits(feature, None)
 }
 
 /// Counts something that is copied. What was promised before is not written

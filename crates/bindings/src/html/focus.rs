@@ -416,8 +416,10 @@ fn update(cx: &mut Cx, new: Option<NodeId>, visible: bool, caret: Caret, superse
         active,
         ..current
     });
+    // In a window without the focus, nothing hears of it until that is back.
+    let is_used = cx.world.embedder.has_focus();
     let send = |cx: &mut Cx, target: Option<Value>, related: Option<Value>, kinds: [(&str, bool); 2]| {
-        let Some(target) = target else { return };
+        let Some(target) = target.filter(|_| is_used) else { return };
         let Some(node) = cx.node_of(target) else { return };
         for (kind, bubbles) in kinds {
             // The listener for the previous event can move or remove a frame.
@@ -437,7 +439,7 @@ fn update(cx: &mut Cx, new: Option<NodeId>, visible: bool, caret: Caret, superse
     let windows = [old, new].map(|node| window_with(&cx.world, node));
     let is_other = !Rc::ptr_eq(&windows[0], &windows[1]);
     let tell = |cx: &mut Cx, window: &Rc<Window>, kind: &str| {
-        if is_other && !window.is_closed.get() {
+        if is_used && is_other && !window.is_closed.get() {
             cx.in_realm(window.realm, |cx| {
                 let this = window.this.into();
                 let event = events::create(cx, "FocusEvent", kind, [false, false, true], &[("view", this)]);
@@ -485,6 +487,46 @@ fn update(cx: &mut Cx, new: Option<NodeId>, visible: bool, caret: Caret, superse
     service_workers::focus_moved(&cx.world);
     tell(cx, &windows[1], "focus");
     send(cx, targets[1], targets[0], [("focus", false), ("focusin", true)]);
+}
+
+/// Tells the page that its window got the focus or lost it. The element that has
+/// it in the page stays the same.
+pub fn window_changed(world: &Rc<World>, has_focus: bool) {
+    service_workers::focus_moved(world);
+    world.queue_for(None, Vec::new(), move |cx, _| {
+        let focused = cx.world.document.borrow().interaction().focused;
+        let window = window_with(&cx.world, focused);
+        // A frame has a window of its own to tell.
+        let is_own = |node: &NodeId| cx.world.window_for(*node).is_some_and(|own| Rc::ptr_eq(&own, &window));
+        let element = focused.filter(is_own).and_then(|node| cx.wrap(node).ok());
+        cx.hold(element.as_slice());
+        let this: Value = window.this.into();
+        let send = |cx: &mut Cx, target: Value, kind: &str, bubbles: bool| {
+            if window.is_closed.get() {
+                return;
+            }
+            cx.in_realm(window.realm, |cx| {
+                let event = events::create(cx, "FocusEvent", kind, [bubbles, false, true], &[("view", this)]);
+                events::dispatch(cx, target, event);
+            });
+        };
+        let send_inside = |cx: &mut Cx, kinds: [(&str, bool); 2]| {
+            for (kind, bubbles) in kinds {
+                // A listener may have moved it elsewhere, and that was told.
+                let is_there = cx.world.document.borrow().interaction().focused == focused;
+                if let Some(element) = element.filter(|_| is_there) {
+                    send(cx, element, kind, bubbles);
+                }
+            }
+        };
+        if has_focus {
+            send(cx, this, "focus", false);
+            send_inside(cx, [("focus", false), ("focusin", true)]);
+        } else {
+            send_inside(cx, [("blur", false), ("focusout", true)]);
+            send(cx, this, "blur", false);
+        }
+    });
 }
 
 /// A page waiting only for blur may have no animation callbacks or timers.

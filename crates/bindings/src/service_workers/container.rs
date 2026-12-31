@@ -143,8 +143,9 @@ pub fn focus_moved(world: &World) {
     let around = std::iter::successors(innermost.navigable.parent.clone(), |own| own.parent.clone());
     let around = around.filter_map(|navigable| navigable.window());
     let having: Vec<Rc<Window>> = std::iter::once(innermost).chain(around).collect();
+    let is_used = world.embedder.has_focus();
     let clients = world.open_windows().into_iter().filter_map(|window| {
-        let has_it = having.iter().any(|other| Rc::ptr_eq(other, &window));
+        let has_it = is_used && having.iter().any(|other| Rc::ptr_eq(other, &window));
         Some((window.services.client.get()?.clone(), has_it))
     });
     world.embedder.service_workers().focus(clients.collect());

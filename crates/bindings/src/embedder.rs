@@ -1379,6 +1379,12 @@ pub trait Embedder {
         false
     }
 
+    /// Whether keys go to the page, or would if it had something for them. They
+    /// do not while the user is in another window.
+    fn has_focus(&self) -> bool {
+        true
+    }
+
     /// Has a sound heard, or not anymore. Returns whether it is.
     fn play_sound(&self, _sound: &spook_media::Sound, _is_on: bool) -> bool {
         false
