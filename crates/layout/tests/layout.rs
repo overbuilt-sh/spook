@@ -1417,6 +1417,22 @@ fn gap_rules_ignore_collapsed_lanes_and_fragmentation_breaks() {
 }
 
 #[test]
+fn rules_between_balanced_columns_go_to_the_end_of_the_box() {
+    let css = "div{columns:2;column-gap:10px;width:200px;column-rule:4px solid}p{height:60px}";
+    let with = |more: &str, body: &str| gap_lines(&format!("{css}{more}"), body);
+    let body = "<div><p></p></div>";
+    assert_eq!(with("", body), [[98., 0., 4., 30.]]);
+    assert_eq!(with("div{height:80px}", body), [[98., 0., 4., 80.]]);
+    // Only the last columns do, below what goes across.
+    let more = "div{height:100px}b{display:block;column-span:all;height:10px}";
+    let lines = with(more, "<div><p></p><b></b><p></p></div>");
+    assert_eq!(lines, [[98., 0., 4., 30.], [98., 40., 4., 60.]]);
+    // In other columns, that is the end of each of those.
+    let more = "section{columns:3;column-gap:0;column-fill:auto;width:600px;height:50px}div{height:120px}";
+    assert_eq!(with(more, "<section><div><p></p></div></section>"), [[98., 0., 4., 50.]]);
+}
+
+#[test]
 fn gap_rules_follow_wrapped_columns() {
     let css = "div{columns:2;column-gap:0;width:200px;column-height:20px;row-gap:10px;row-rule:4px solid;column-rule:repeat(auto,2px solid)}p{height:50px}";
     let lines = gap_lines(css, "<div><p></p></div>");
