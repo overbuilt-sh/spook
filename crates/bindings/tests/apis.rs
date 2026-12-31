@@ -1988,13 +1988,14 @@ fn the_mouse_is_in_what_was_around_a_removed_element() {
     point(&page, "c");
     input::mouse_moved(&mut page.vm, &world, at(1.0));
     page.eval("told()");
-    // The mouse events go to what is left, which was entered before.
+    // The mouse events go to what is left, which was entered before. The mouse is
+    // told to be over that first, and the pointer with its next event.
     page.run("c.onpointerdown = () => c.remove()");
     input::mouse_pressed(&mut page.vm, &world, at(1.0), None);
-    assert_eq!(page.eval("told()"), "pointerdown:c mousedown:b");
+    assert_eq!(page.eval("told()"), "pointerdown:c mouseover:b mousedown:b");
     point(&page, "b");
     input::mouse_released(&mut page.vm, &world, at(1.0));
-    assert_eq!(page.eval("told()"), "pointerover:b mouseover:b pointerup:b mouseup:b");
+    assert_eq!(page.eval("told()"), "pointerover:b pointerup:b mouseup:b");
     // This goes on if that is removed as well.
     page.run("b.remove()");
     point(&page, "a");
@@ -2029,6 +2030,49 @@ fn the_mouse_is_in_what_was_around_a_removed_element() {
     page.host.under_mouse.set(None);
     input::mouse_moved(&mut page.vm, &world, at(3.0));
     assert_eq!(page.eval("told()"), "");
+}
+
+#[test]
+fn the_mouse_enters_what_pointer_events_leave_there() {
+    let mut page = Page::new("<body><div id=a><p id=b>x</p></div><p id=c>y</p>", &[]);
+    page.run(
+        "for (const type of ['down', 'move', 'up', 'over', 'out', 'enter', 'leave'])
+            for (const node of [a, b, c]) node.addEventListener('mouse' + type, e => {
+                if (e.target === node) log.push(type + ':' + node.id)
+            });
+        const log = [], told = () => log.splice(0).join(' '), kept = b;
+        const remove = type => (a.append(kept), kept.addEventListener(type, () => kept.remove(), { once: true }))",
+    );
+    let world = page.world.clone();
+    let point = |page: &Page, id: &str| {
+        let document = page.world.document.borrow();
+        page.host.under_mouse.set(document.element_by_id(document.root(), id));
+    };
+    let at = |x: f64| Mouse { x, ..Mouse::default() };
+    page.run("remove('pointermove')");
+    point(&page, "b");
+    input::mouse_moved(&mut page.vm, &world, at(1.0));
+    assert_eq!(page.eval("told()"), "over:b enter:a enter:b over:a move:a");
+    point(&page, "a");
+    input::mouse_moved(&mut page.vm, &world, at(2.0));
+    assert_eq!(page.eval("told()"), "move:a");
+
+    page.run("remove('pointerup')");
+    point(&page, "b");
+    input::mouse_moved(&mut page.vm, &world, at(3.0));
+    input::mouse_pressed(&mut page.vm, &world, at(3.0), None);
+    page.eval("told()");
+    input::mouse_released(&mut page.vm, &world, at(3.0));
+    assert_eq!(page.eval("told()"), "over:a up:a");
+
+    // One that goes as the pointer leaves it is not left for what is around it.
+    page.run("remove('pointerout')");
+    point(&page, "b");
+    input::mouse_moved(&mut page.vm, &world, at(4.0));
+    page.eval("told()");
+    point(&page, "c");
+    input::mouse_moved(&mut page.vm, &world, at(5.0));
+    assert_eq!(page.eval("told()"), "leave:a over:c enter:c move:c");
 }
 
 #[test]
