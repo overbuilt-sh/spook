@@ -2459,6 +2459,22 @@ fn boxes_in_svg() {
 const COLUMNS: &str = "#m{columns:2;column-gap:0;column-fill:auto;width:200px;height:100px}";
 
 #[test]
+fn margins_of_first_children_stay_after_forced_breaks() {
+    let css = format!("{COLUMNS}p{{height:20px}}#a{{break-after:column}}#t{{margin-top:15px}}");
+    let place = |own: &str, body: &str| boxes(&format!("{css}{own}"), body, "t")[0][..2].to_vec();
+    let html = "<div id=m><p id=a></p><div><section><p id=t></p></section></div></div>";
+    assert_eq!(place("", html), [100.0, 15.0]);
+    assert_eq!(place("section{margin-top:9px}", html), [100.0, 15.0]);
+    assert_eq!(place("section{margin-top:19px}", html), [100.0, 19.0]);
+    assert_eq!(place("section{padding-top:1px}", html), [100.0, 16.0]);
+    assert_eq!(place("#a{break-after:auto}#t{break-before:column}", html), [100.0, 15.0]);
+    // Other breaks take the margin away.
+    assert_eq!(place("#a{break-after:auto;height:95px}", html), [100.0, 0.0]);
+    let html = "<div id=m><details open><summary id=a></summary><p id=t></p></details></div>";
+    assert_eq!(place("summary{display:block;height:20px}", html), [100.0, 15.0]);
+}
+
+#[test]
 fn column_lanes_keep_start_margins_only_after_forced_breaks() {
     let body = "<div id=m><section><p id=a></p><p id=b></p><p id=c></p></section></div>";
     for span in [1, 2] {
