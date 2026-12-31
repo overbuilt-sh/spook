@@ -793,10 +793,11 @@ pub(crate) fn speaks(language: &str, range: &str) -> bool {
 }
 
 /// Counts the steps that matching takes, in tests of this crate.
-mod work {
+pub(crate) mod work {
     #[cfg(test)]
     thread_local! {
         pub static STEPS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+        pub static EXTRAS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
     }
 
     #[inline(always)]
@@ -804,11 +805,18 @@ mod work {
         #[cfg(test)]
         STEPS.set(STEPS.get() + 1);
     }
+
+    /// Counts work that plain pages should not cause.
+    #[inline(always)]
+    pub fn extra() {
+        #[cfg(test)]
+        EXTRAS.set(EXTRAS.get() + 1);
+    }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::work::STEPS;
+    use super::work::{EXTRAS, STEPS};
     use crate::{StyleEngine, StyleInput, Styles, Viewport, parse_stylesheet};
     use spook_dom::Interaction;
     use std::rc::Rc;
@@ -860,6 +868,7 @@ mod tests {
         for text in texts {
             document.set_interaction(Interaction { hovered: Some(text), ..Interaction::default() });
             STEPS.set(0);
+            EXTRAS.set(0);
             styles.update(&StyleInput {
                 engine: &engine,
                 document: &document,
@@ -880,5 +889,17 @@ mod tests {
         assert!(steps < 50, "{steps} steps");
         let steps = steps_of_a_move("div:hover .b{color:red}");
         assert!(steps >= 1000, "{steps} steps");
+    }
+
+    #[test]
+    fn our_rules_for_lists_do_not_matter_when_the_mouse_moves() {
+        let extras = |css| {
+            steps_of_a_move(css);
+            EXTRAS.get()
+        };
+        assert_eq!(extras("select:hover{color:red}"), 0);
+        for css in ["p:hover{color:red}", ":hover{color:red}", "div:has(:hover){color:red}"] {
+            assert!(extras(css) > 0, "{css}");
+        }
     }
 }

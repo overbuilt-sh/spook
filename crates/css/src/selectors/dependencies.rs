@@ -63,7 +63,9 @@ pub struct Having {
 
 #[derive(Default)]
 pub struct Dependencies {
-    features: FastSet<Feature>,
+    /// With a name that an element has to have for that to matter, which is one
+    /// of these. `None` if there are many, or if it matters for any element.
+    features: FastMap<Feature, Option<Vec<Name>>>,
     /// By what is asked of an element, and a name that it has to have for that
     /// to matter. For names there is none, as that one may change as well.
     targets: FastMap<(Feature, Option<Name>), FastSet<Target>>,
@@ -78,6 +80,9 @@ pub struct Dependencies {
     /// Selectors of outer rules that were looked at, and what for.
     seen: FastSet<(*const SelectorList, Goal)>,
 }
+
+/// More names than this take longer to compare than they save.
+const MAX_OWNERS: usize = 8;
 
 /// No name at all, and each of these.
 fn with_any(names: &[Name]) -> impl Iterator<Item = Option<Name>> + '_ {
@@ -106,7 +111,17 @@ impl Dependencies {
     }
 
     pub fn contains(&self, feature: Feature) -> bool {
-        self.features.contains(&feature)
+        self.features.contains_key(&feature)
+    }
+
+    /// Whether it may matter that an element with these names has another
+    /// feature.
+    pub fn concerns(&self, feature: Feature, names: &[Name]) -> bool {
+        match self.features.get(&feature) {
+            Some(Some(owners)) => owners.iter().any(|name| names.contains(name)),
+            Some(None) => true,
+            None => false,
+        }
     }
 
     pub fn add(&mut self, names: &Names, selector: &Selector) {
@@ -126,8 +141,19 @@ impl Dependencies {
     }
 
     fn note(&mut self, feature: Feature, goal: Goal) {
-        self.features.insert(feature);
         let by = (feature, goal.own.filter(|_| !matches!(feature, Feature::Name(_))));
+        match by.1 {
+            Some(name) => {
+                let owners = self.features.entry(feature).or_insert_with(|| Some(Vec::new()));
+                let has_room = owners.as_ref().is_some_and(|names| names.len() < MAX_OWNERS);
+                match owners {
+                    Some(names) if names.contains(&name) => {}
+                    Some(names) if has_room => names.push(name),
+                    _ => *owners = None,
+                }
+            }
+            None => _ = self.features.insert(feature, None),
+        }
         match goal.having {
             Some(having) => _ = self.having_by.entry(by).or_default().insert(having),
             None => _ = self.targets.entry(by).or_default().insert((goal.place, goal.key)),

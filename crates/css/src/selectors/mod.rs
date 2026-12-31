@@ -7,10 +7,10 @@ pub mod names;
 mod parser;
 pub mod scope;
 
-pub(crate) use matching::speaks;
 pub use matching::{
     Facts, Having, Known, Sought, Tree, having_state, matches, matches_around, matches_states,
 };
+pub(crate) use matching::{speaks, work};
 pub use parser::{
     named_view_pseudo, parse_nested_selectors, parse_scoped_selectors, parse_selector_list, parse_selectors,
     supports_selector, uses_has, valid_view_type,

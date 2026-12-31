@@ -12,7 +12,7 @@ use crate::selectors::PseudoElement;
 use crate::selectors::dependencies::Feature;
 use crate::selectors::marks::{Marks, Subject, mark};
 use crate::selectors::names::{Filter, Name};
-use crate::selectors::{Facts, Having, Known, Sought, State, Tree, having_state};
+use crate::selectors::{Facts, Having, Known, Sought, State, Tree, having_state, work};
 use crate::values::background::Shadow;
 use crate::values::content::ContentItem;
 use crate::values::{Color, Declaration, Display, LengthPercentage, Longhand};
@@ -2037,6 +2037,10 @@ impl Styles {
             let tree = Tree::sharing(document, known, &self.having);
             for (id, feature) in features {
                 let names = self.facts_of(id).map_or(&[][..], |facts| &facts.names);
+                if !dependencies.concerns(feature, names) {
+                    continue;
+                }
+                work::extra();
                 for (place, key) in dependencies.targets(feature, names) {
                     asked.entry(id).or_default()[place as usize].add(key);
                 }
