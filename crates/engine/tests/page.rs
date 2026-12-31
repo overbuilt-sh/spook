@@ -43,6 +43,30 @@ fn pixel(page: &mut Page, x: usize, y: usize) -> [u8; 4] {
 }
 
 #[test]
+fn pictures_that_come_with_an_error_are_shown() {
+    let url = serve(&[
+        (
+            "/",
+            HTML,
+            "<body style='margin:0'><script>const log = []; const say = e => log.push(e.target.id + e.type)</script>
+             <img id=gone src=gone onload=say(event) onerror=say(event)>
+             <img id=none src=none onload=say(event) onerror=say(event)>",
+        ),
+        (
+            "/gone",
+            "404 Not Found\r\nContent-Type: image/svg+xml",
+            "<svg xmlns='http://www.w3.org/2000/svg' width='20' height='20'><path fill='lime' d='M0 0h20v20H0z'/></svg>",
+        ),
+    ]);
+    let mut page = Page::new(200.0, 100.0);
+    page.navigate(url);
+    page.wait();
+    assert_eq!(page.evaluate("log.sort().join()").unwrap(), "goneload,noneerror");
+    assert_eq!(page.evaluate("[gone.naturalWidth, none.naturalWidth].join()").unwrap(), "20,0");
+    assert_eq!(pixel(&mut page, 5, 5), [0, 255, 0, 255]);
+}
+
+#[test]
 fn number_arrows_paint_on_the_hit_tested_side() {
     let mut page = Page::new(200.0, 100.0);
     page.load_html(
