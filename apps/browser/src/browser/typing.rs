@@ -27,7 +27,7 @@ pub enum Field {
     Bookmarks,
     BookmarkName,
     SpaceName,
-    /// In the settings: where new tabs go, and which sites are listed.
+    /// In the settings: where new tabs go, and which sites their views list.
     Home,
     Sites,
     /// The answer to a script.

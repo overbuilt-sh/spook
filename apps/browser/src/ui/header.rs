@@ -79,7 +79,9 @@ pub fn html(look: &Look) -> String {
     let button = |html: &mut String, id: &str, icon: &str, label: &str, is_enabled: bool| {
         Button { id, icon, label, is_enabled, is_down: *down == Some(id) }.write(html);
     };
-    button(&mut html, "back", icons::BACK, "Back", tab.state.can_go(-1) || !has_page && tab.state.can_go(0));
+    let has_parent = tab.screen.is_some_and(|screen| screen.parent().is_some());
+    let can_go_back = has_parent || tab.state.can_go(-1) || !has_page && tab.state.can_go(0);
+    button(&mut html, "back", icons::BACK, "Back", can_go_back);
     button(&mut html, "forward", icons::FORWARD, "Forward", has_page && tab.state.can_go(1));
     if tab.is_loading() {
         button(&mut html, "stop", icons::CROSS, "Stop", true);

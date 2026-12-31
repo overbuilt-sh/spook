@@ -2585,3 +2585,14 @@ fn canvases_show_emoji() {
             console.log(count() > 60, width > 10, actualBoundingBoxRight > 10) }";
     assert_eq!(page.run(source), ["true true true"; 4].join("\n"));
 }
+
+#[test]
+fn the_name_of_the_browser_has_the_form_that_sites_know() {
+    let mut page = Page::new("", &[]);
+    let name = page.eval("navigator.userAgent");
+    assert_eq!(name, spook_net::USER_AGENT);
+    assert!(name.starts_with("Mozilla/5.0 (") && name.contains(" AppleWebKit/"), "{name}");
+    assert!(name.ends_with(concat!(" Spook/", env!("CARGO_PKG_VERSION"))), "{name}");
+    assert_eq!(page.eval("navigator.userAgent === 'Mozilla/' + navigator.appVersion"), "true");
+    assert_eq!(page.eval("navigator.vendor"), "Apple Computer, Inc.");
+}

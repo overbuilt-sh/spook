@@ -74,7 +74,30 @@ use std::borrow::Cow;
 use std::fmt;
 use std::io::Read;
 
-pub const USER_AGENT: &str = concat!("Mozilla/5.0 (compatible; Spook/", env!("CARGO_PKG_VERSION"), ")");
+/// The same on each Mac: nobody has to know more about the computer.
+#[cfg(target_os = "macos")]
+macro_rules! platform {
+    () => {
+        "Macintosh; Intel Mac OS X 10_15_7"
+    };
+}
+#[cfg(not(target_os = "macos"))]
+macro_rules! platform {
+    () => {
+        "X11; Linux x86_64"
+    };
+}
+
+/// What sites get as the name of the browser. Some large ones send a page for
+/// very old browsers to any name that they do not know, whatever it can do, so
+/// this has the form of Safari's, as in the "WebKit" mode of the HTML standard.
+/// Our own name is at its end.
+pub const USER_AGENT: &str = concat!(
+    "Mozilla/5.0 (",
+    platform!(),
+    ") AppleWebKit/605.1.15 (KHTML, like Gecko) Version/27.3 Safari/605.1.15 Spook/",
+    env!("CARGO_PKG_VERSION")
+);
 
 /// The largest response body accepted.
 pub const MAX_BODY: u64 = 32 * 1024 * 1024;

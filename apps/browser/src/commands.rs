@@ -119,6 +119,9 @@ pub enum Command {
     NeverAllow,
     /// Forgets what the user said about a site, by its origin.
     ForgetPermissions(String),
+    ClearPermissionsMenu,
+    /// Forgets what the user said about all of them.
+    ClearPermissions,
     /// Has the page ask nothing anymore.
     BlockDialogs,
     /// Chooses an option of a page.

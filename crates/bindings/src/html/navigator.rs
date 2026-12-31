@@ -39,7 +39,8 @@ pub const EVERYWHERE: &[Member] = &[
 pub const NAVIGATOR: Interface = interface("Navigator")
     .members(&[
         Get("productSub", |cx| cx.new_string("20030107")),
-        Get("vendor", |cx| cx.new_string("")),
+        // This and the one before go with the name in `userAgent`.
+        Get("vendor", |cx| cx.new_string("Apple Computer, Inc.")),
         Get("vendorSub", |cx| cx.new_string("")),
         Get("cookieEnabled", |_| Ok(Value::TRUE)),
         Get("maxTouchPoints", |_| Ok(0.0.into())),
