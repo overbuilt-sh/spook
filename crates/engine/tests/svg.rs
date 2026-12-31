@@ -683,3 +683,22 @@ fn style_sheets_in_svg_say_that_they_loaded() {
     page.wait();
     assert_eq!(page.evaluate("document.title").as_deref(), Ok("loaded"));
 }
+
+/// They come from what the document knows of its elements, not from all of it.
+#[test]
+fn ids_are_those_of_the_first_element_that_has_them_now() {
+    let svg = "<defs id=defs><g name=r><rect width=50 height=50 fill=red /></g>\
+        <g id=r><rect width=50 height=50 fill=lime /></g><g id=r><rect width=50 height=50 fill=red /></g></defs>\
+        <use id=use href=#r /><use href=%23r x=50 /><use href='#%72' x=100 />";
+    let mut page = open("", svg);
+    let mut colors = |script: &str| {
+        page.evaluate(script).unwrap();
+        let mut pixels = vec![0; WIDTH * HEIGHT * 4];
+        assert!(page.render(&mut pixels, WIDTH as u32, HEIGHT as u32, 1.0));
+        [25, 75, 125].map(|x| Drawing(pixels.clone()).at(x, 25))
+    };
+    assert_eq!(colors("0"), [LIME, WHITE, LIME]);
+    assert_eq!(colors("defs.children[1].id = 'other'; 0"), [RED, WHITE, RED]);
+    assert_eq!(colors("defs.prepend(defs.children[1]); defs.firstChild.id = 'r'; 0"), [LIME, WHITE, LIME]);
+    assert_eq!(colors("defs.innerHTML = ''; 0"), [WHITE; 3]);
+}

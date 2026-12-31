@@ -84,7 +84,7 @@ pub struct Scene<'a> {
     pub fonts: &'a Fonts,
     host: &'a dyn Host,
     /// By the root of the tree.
-    ids: RefCell<HashMap<NodeId, HashMap<&'a str, NodeId>>>,
+    ids: RefCell<HashMap<NodeId, HashMap<Box<str>, Option<NodeId>>>>,
     /// See [`Self::reached_out`].
     reaches: Cell<bool>,
 }
@@ -152,18 +152,14 @@ impl<'a> Scene<'a> {
         let mut trees = self.ids.borrow_mut();
         let mut root = self.document.root_of(from);
         loop {
-            let ids = trees.entry(root).or_insert_with(|| {
-                let mut ids = HashMap::new();
-                for node in self.document.descendants(root) {
-                    if let Some(id) = self.document.element(node).and_then(|element| element.attr("id")) {
-                        // The first one counts.
-                        ids.entry(id).or_insert(node);
-                    }
-                }
-                ids
-            });
-            if let Some(node) = ids.get(id) {
-                return Some(*node);
+            let ids = trees.entry(root).or_default();
+            let known = match ids.get(id) {
+                Some(known) => *known,
+                // The document knows where they are, so nobody has to go through it.
+                None => *ids.entry(id.into()).or_insert(self.document.element_by_id(root, id)),
+            };
+            if known.is_some() {
+                return known;
             }
             root = self.document.root_of(self.document.host(root)?);
         }
