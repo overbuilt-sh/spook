@@ -2280,6 +2280,8 @@ impl<'a> Lines<'a> {
     /// Removes all spaces and tabs at the end of a line that collapse or would
     /// hang. Those that take room like letters stay.
     fn drop_spaces(&self, pieces: &mut [Piece]) {
+        // Whether the text before was closer to a space that is gone.
+        let mut was_near = false;
         for piece in pieces.iter_mut().rev() {
             match piece {
                 Piece::Text { text, .. } if text.is_empty() => {}
@@ -2288,16 +2290,17 @@ impl<'a> Lines<'a> {
                 {
                     return;
                 }
-                Piece::Text { text, shaped, style, level, space, .. } => {
+                Piece::Text { text, shaped, style, level, space, joined, .. } => {
                     let kept = text.trim_end_matches(|c| c == '\t' || text::hangs(c)).len();
                     *space = 0.0;
-                    if kept < text.len() {
+                    if kept < text.len() || was_near {
                         text.truncate(kept);
                         *shaped = self.layout.shape(style, text, *level);
                     }
                     if kept > 0 {
                         return;
                     }
+                    was_near = *joined;
                 }
                 Piece::Atomic(atomic) => {
                     atomic.space = 0.0;
@@ -2323,13 +2326,21 @@ impl<'a> Lines<'a> {
     /// Removes the spaces at the end of a line, so that alignment and
     /// underlines ignore them.
     fn trim_end(&self, pieces: &mut [Piece]) {
+        // Whether the text before was closer to a space that is gone.
+        let mut was_near = false;
         for piece in pieces.iter_mut().rev() {
             match piece {
                 Piece::Text { text, .. } if text.is_empty() => {}
-                Piece::Text { text, shaped, style, level, space, .. } => {
+                Piece::Text { text, shaped, style, level, space, joined, .. } => {
                     *space = 0.0;
                     if style.white_space.collapses_spaces() && text.ends_with(' ') {
                         text.truncate(text.trim_end_matches(text::hangs).len());
+                        *shaped = self.layout.shape(style, text, *level);
+                        if text.is_empty() && *joined {
+                            was_near = true;
+                            continue;
+                        }
+                    } else if was_near {
                         *shaped = self.layout.shape(style, text, *level);
                     }
                     return;
