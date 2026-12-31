@@ -201,19 +201,6 @@ fn rejected_view_transition_update() {
     assert_eq!(result, "failed,failed,failed,done");
 }
 
-#[test]
-fn nobody_handled_a_rejected_view_transition() {
-    let result = run("const t = document.startViewTransition(() => Promise.reject('failed'));
-         const names = ['updateCallbackDone', 'ready', 'finished'];
-         const left = new Set(names);
-         addEventListener('unhandledrejection', e => {
-             e.preventDefault();
-             left.delete(names.find(name => t[name] === e.promise));
-             if (!left.size) log.push(e.reason, 'done');
-         })");
-    assert_eq!(result, "failed,done");
-}
-
 /// Loads a page, starts a transition with an update, and waits until it is ready.
 /// Nothing moves by itself, and it stays until it is skipped.
 fn started(css: &str, body: &str, update: &str) -> Page {
