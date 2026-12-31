@@ -1545,6 +1545,53 @@ impl ComputedStyle {
         }
     }
 
+    /// The value of `font`, or nothing if that cannot say all of it:
+    /// <https://drafts.csswg.org/css-fonts-4/#font-prop>
+    fn font_shorthand(&self) -> String {
+        const WIDTHS: [(f32, &str); 9] = [
+            (50.0, "ultra-condensed"),
+            (62.5, "extra-condensed"),
+            (75.0, "condensed"),
+            (87.5, "semi-condensed"),
+            (100.0, "normal"),
+            (112.5, "semi-expanded"),
+            (125.0, "expanded"),
+            (150.0, "extra-expanded"),
+            (200.0, "ultra-expanded"),
+        ];
+        const RESET: [(&str, &str); 10] = [
+            ("font-variant-ligatures", "normal"),
+            ("font-variant-alternates", "normal"),
+            ("font-variant-numeric", "normal"),
+            ("font-variant-east-asian", "normal"),
+            ("font-variant-position", "normal"),
+            ("font-size-adjust", "none"),
+            ("font-kerning", "auto"),
+            ("font-optical-sizing", "auto"),
+            ("font-feature-settings", "normal"),
+            ("font-variation-settings", "normal"),
+        ];
+        let text = |name: &str| self.value_text(name).unwrap_or_default();
+        let width = WIDTHS.iter().find(|(width, _)| *width == self.font_stretch).map(|(_, name)| *name);
+        let caps = text("font-variant-caps");
+        let (Some(width), "normal" | "small-caps") = (width, &*caps) else { return String::new() };
+        if RESET.iter().any(|(name, value)| text(name) != *value) {
+            return String::new();
+        }
+        let weight = if self.font_weight == 400.0 { "normal".to_owned() } else { number(self.font_weight) };
+        let mut all = String::new();
+        for part in [&*text("font-style"), &caps, &weight, width] {
+            if part != "normal" {
+                all = all + part + " ";
+            }
+        }
+        all += &px(self.font_size);
+        if self.line_height != LineHeight::Normal {
+            all = all + " / " + &text("line-height");
+        }
+        all + " " + &text("font-family")
+    }
+
     fn declared_clamp(&self) -> LineClamp {
         self.declared_clamp.as_deref().cloned().unwrap_or_default()
     }
@@ -2055,6 +2102,7 @@ impl ComputedStyle {
                 }
             }
             "font-stretch" | "font-width" => format!("{}%", number(self.font_stretch)),
+            "font" => self.font_shorthand(),
             "font-variant" => variant_text(FeatureGroup::VARIANTS.map(|group| self.features_text(group))),
             "font-kerning" => self.features_text(FeatureGroup::Kerning),
             "font-feature-settings" => {
