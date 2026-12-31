@@ -1,6 +1,6 @@
 //! <https://html.spec.whatwg.org/multipage/canvas.html#2dcontext>
 
-use super::ink::{self, Style};
+use super::ink::{self, Style, Tint};
 use super::path::{IDENTITY, Matrix, Outline, PATH, Path2D, Point, apply, multiply, numbers};
 use super::{Backing, Source, pixels, source_at};
 use crate::cssom::geometry;
@@ -36,6 +36,8 @@ pub struct Settings {
     alpha: f64,
     blend: Blend,
     shadow: Shadow,
+    /// The color of the shadow as it was written.
+    shadow_color: Tint,
     font: Rc<Font>,
     /// What text is drawn with, made of the font and what follows.
     request: Rc<FontRequest>,
@@ -87,12 +89,13 @@ impl Default for Settings {
         Self {
             transform: IDENTITY,
             clip: None,
-            fill: Style::Color(Color::BLACK),
-            stroke: Style::Color(Color::BLACK),
+            fill: Style::Color(Color::BLACK.into()),
+            stroke: Style::Color(Color::BLACK.into()),
             line,
             alpha: 1.0,
             blend: Blend::OVER,
             shadow: Shadow { color: Color::TRANSPARENT, offset: [0.0; 2], blur: 0.0 },
+            shadow_color: Color::TRANSPARENT.into(),
             font: Rc::new(Font { text, around: 10.0, is_thin: false, style }),
             request,
             letter_spacing: "0px".into(),
@@ -298,13 +301,14 @@ fn transform(cx: &mut Cx, inner: Option<Matrix>) -> JsResult {
 }
 
 /// A color as given for a canvas, where `currentcolor` is that of its text.
-fn parse_color(cx: &Cx, context: &Context, text: &str) -> Option<Color> {
-    if !text.trim().eq_ignore_ascii_case("currentcolor") {
-        return Color::from_css(text);
-    }
-    let Some(node) = cx.node_of(context.canvas) else { return Some(Color::BLACK) };
-    let color = cx.view_of(node).computed_value(node, None, "color");
-    Some(color.and_then(|color| Color::from_css(&color)).unwrap_or(Color::BLACK))
+fn parse_color(cx: &Cx, context: &Context, text: &str) -> Option<Tint> {
+    let is_relative = text.to_ascii_lowercase().contains("currentcolor");
+    let node = cx.node_of(context.canvas).filter(|_| is_relative);
+    let current = node.and_then(|node| {
+        let color = cx.view_of(node).computed_value(node, None, "color")?;
+        Color::from_css(&color)
+    });
+    Tint::from_css(text, current.unwrap_or(Color::BLACK))
 }
 
 fn set_style(cx: &mut Cx, set: fn(&mut Settings, Style)) -> JsResult {
@@ -366,7 +370,7 @@ fn fill_pixels(cx: &mut Cx) -> JsResult<bool> {
     }
     let context = cx.state::<Context>()?;
     let settings = context.settings.borrow();
-    let Style::Color(color) = settings.fill else { return Ok(false) };
+    let Style::Color(Tint { shown: color, .. }) = settings.fill else { return Ok(false) };
     let [a, b, c, d, e, f] = settings.transform;
     let is_plain = color.a == 255
         && settings.alpha == 1.0
@@ -1045,13 +1049,17 @@ const MEMBERS: &[Member] = &[
     Attr(
         "shadowColor",
         |cx| {
-            let color = setting(cx, |s| s.shadow.color)?;
-            cx.new_string(&ink::serialize(color))
+            let color = setting(cx, |s| s.shadow_color)?;
+            cx.new_string(&color.text())
         },
         |cx| {
             let (text, context) = (cx.string(0)?, cx.state::<Context>()?);
             let color = parse_color(cx, &context, &text);
-            settings(cx, |s| s.shadow.color = color.unwrap_or(s.shadow.color))
+            settings(cx, |s| {
+                if let Some(color) = color {
+                    (s.shadow.color, s.shadow_color) = (color.shown, color);
+                }
+            })
         },
     ),
     // Rectangles.

@@ -701,6 +701,24 @@ pub fn color_text(Color { r, g, b, a }: Color) -> String {
     format!("rgba({r}, {g}, {b}, {})", number(alpha))
 }
 
+impl crate::color_space::AnyColor {
+    /// The color as a function of its own space:
+    /// <https://drafts.csswg.org/css-color/#serializing-color-function-values>
+    pub fn text(self) -> String {
+        use crate::color_space::Space;
+        let color =
+            if matches!(self.space, Space::Hsl | Space::Hwb) { self.convert(Space::Srgb) } else { self };
+        let part = |value: f64| if value.is_nan() { "none".to_owned() } else { number(value as f32) };
+        let [a, b, c] = color.values.map(part);
+        let alpha = if color.alpha == 1.0 { String::new() } else { format!(" / {}", part(color.alpha)) };
+        let name = color.space.name();
+        if matches!(color.space, Space::Lab | Space::Lch | Space::Oklab | Space::Oklch) {
+            return format!("{name}({a} {b} {c}{alpha})");
+        }
+        format!("color({name} {a} {b} {c}{alpha})")
+    }
+}
+
 fn px(n: f32) -> String {
     format!("{}px", number(n))
 }

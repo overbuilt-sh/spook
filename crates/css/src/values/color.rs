@@ -74,6 +74,19 @@ impl Color {
     }
 }
 
+impl AnyColor {
+    /// Parses text that is a single color in any space and nothing else, where `currentcolor` is `current`.
+    pub fn from_css(text: &str, current: Color) -> Option<Self> {
+        let tokens = tokenize(text.trim());
+        let mut color = whole(Cursor::new(&tokens), Some(current), 0)?;
+        // Mixing makes a color of the new kind, even from old ones.
+        let is_mixed =
+            matches!(tokens.first(), Some(Token::Function(name)) if name.eq_ignore_ascii_case("color-mix"));
+        color.legacy &= !is_mixed;
+        Some(color)
+    }
+}
+
 /// Whether a name is one of the browser's system colors.
 pub fn is_system_color(name: &str) -> bool {
     SYSTEM.iter().any(|(known, _)| known.eq_ignore_ascii_case(name))

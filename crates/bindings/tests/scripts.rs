@@ -307,6 +307,32 @@ fn endless_scripts_are_stopped() {
 }
 
 #[test]
+fn canvas_colors_keep_their_space() {
+    let mut page = Page::new("<canvas id=c width=2 height=2 style='color: magenta'></canvas>", &[]);
+    page.run(
+        "const g = c.getContext('2d');
+         const all = ['fillStyle', 'strokeStyle', 'shadowColor'];
+         const set = v => { for (const n of all) g[n] = v; return new Set(all.map(n => g[n])).size === 1 ? g.fillStyle : 'mixed'; };",
+    );
+    for (written, expected) in [
+        ("color-mix(in srgb, red, blue)", "color(srgb 0.5 0 0.5)"),
+        ("color-mix(in srgb, black, currentcolor)", "color(srgb 0.5 0 0.5)"),
+        ("rgb(from currentcolor g r b)", "color(srgb 0 1 1)"),
+        ("color(srgb none -1 2 / 3)", "color(srgb none -1 2)"),
+        ("color(display-p3 0.96 0.76 0.79 / 0.5)", "color(display-p3 0.96 0.76 0.79 / 0.5)"),
+        ("lab(29% 39 20)", "lab(29 39 20)"),
+        ("CurrentColor", "#ff00ff"),
+        ("rgb(300 none 400)", "#ff00ff"),
+        ("color-mix(in srgb, red)x", "#ff00ff"),
+        ("transparent", "rgba(0, 0, 0, 0)"),
+    ] {
+        assert_eq!(page.eval(&format!("set('{written}')")), expected, "{written}");
+    }
+    page.run("g.fillStyle = 'color-mix(in srgb, red, blue)'; g.fillRect(0, 0, 2, 2)");
+    assert_eq!(page.eval("[...g.getImageData(0, 0, 1, 1).data]"), "128,0,128,255");
+}
+
+#[test]
 fn canvases_check_what_they_are_given() {
     let mut page =
         Page::new("<canvas id=c width=20 height=20><button id=b>b</button></canvas><button id=o>o", &[]);
