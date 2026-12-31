@@ -796,7 +796,7 @@ fn parse_pseudo(cursor: &mut Cursor, place: Place) -> Option<PseudoClass> {
             Some(match name.as_str() {
                 "root" => PseudoClass::Root,
                 "empty" => PseudoClass::Empty,
-                "link" | "any-link" => PseudoClass::Link,
+                "link" | "any-link" | "-webkit-any-link" => PseudoClass::Link,
                 "first-child" => nth(0, 1, false, false),
                 "last-child" => nth(0, 1, true, false),
                 "first-of-type" => nth(0, 1, false, true),
@@ -832,7 +832,7 @@ fn parse_pseudo(cursor: &mut Cursor, place: Place) -> Option<PseudoClass> {
                 "popover-open" => PseudoClass::State(State::PopoverOpen),
                 "active-view-transition" => PseudoClass::ViewTypes(None),
                 "modal" => PseudoClass::State(State::Modal),
-                "fullscreen" => PseudoClass::State(State::Fullscreen),
+                "fullscreen" | "-webkit-full-screen" => PseudoClass::State(State::Fullscreen),
                 "open" => PseudoClass::State(State::Open),
                 "playing" => PseudoClass::State(State::Playing),
                 "paused" => PseudoClass::State(State::Paused),
@@ -840,6 +840,8 @@ fn parse_pseudo(cursor: &mut Cursor, place: Place) -> Option<PseudoClass> {
                 "muted" => PseudoClass::State(State::Muted),
                 "buffering" => PseudoClass::State(State::Buffering),
                 "stalled" => PseudoClass::State(State::Stalled),
+                // Nothing fills in forms for users, or shows videos on their own.
+                "autofill" | "-webkit-autofill" | "picture-in-picture" => PseudoClass::Never,
                 // Pages can always change it here.
                 "volume-locked" => PseudoClass::Never,
                 "defined" => PseudoClass::State(State::Defined),
@@ -909,6 +911,8 @@ fn parse_pseudo(cursor: &mut Cursor, place: Place) -> Option<PseudoClass> {
                 }
                 "not" => PseudoClass::Not(parse_nested(body, alternative)?),
                 "is" => PseudoClass::Is(parse_forgiving(body, alternative)?),
+                // What there was before it, which forgives nothing.
+                "-webkit-any" => PseudoClass::Is(parse_nested(body, alternative)?),
                 "where" => PseudoClass::Where(parse_forgiving(body, alternative)?),
                 "has" if !place.in_has => {
                     let inside = Place { in_has: true, ..inside };

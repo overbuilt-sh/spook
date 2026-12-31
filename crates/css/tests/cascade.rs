@@ -3080,3 +3080,25 @@ fn outlines_can_have_the_color_of_the_focus() {
     let style = style_of("p { color-scheme: dark; color: -webkit-link }", "<p id=t>");
     assert_eq!(style.color, style_of("p { color-scheme: dark; color: LinkText }", "<p id=t>").color);
 }
+
+#[test]
+fn old_names_of_pseudo_classes_leave_the_other_selectors_of_a_rule_valid() {
+    let is_red = |selector: &str| {
+        style_of(&format!("{selector} {{ color: red }}"), "<a id=t class=c href=x>").color == RED
+    };
+    for selector in [
+        "a:-webkit-any-link",
+        ":-webkit-any(b, .c)",
+        "a, input:-webkit-autofill",
+        "a, input:autofill:hover",
+        "a, video:-webkit-full-screen",
+        "a, video:picture-in-picture",
+    ] {
+        assert!(is_red(selector), "{selector}");
+    }
+    for selector in
+        ["a:-webkit-autofill", "a:-webkit-full-screen", ":-webkit-any(b)", ":-webkit-any(a, :nothing)"]
+    {
+        assert!(!is_red(selector), "{selector}");
+    }
+}
