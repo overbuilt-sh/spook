@@ -4135,6 +4135,8 @@ fn scroll_snap_follows_the_better_of_two_boxes_that_go_apart() {
         let script = format!("{script}; port.scrollLeft + ',' + port.scrollTop");
         page.evaluate(&script).unwrap()
     };
+    // Only boxes that were laid out can go apart.
+    assert_eq!(run(""), "0,0");
     assert_eq!(run("a.style.left = '300px'"), "300,0");
     let back = "a.style.left = ''; port.scrollTo(0, 0)";
     assert_eq!(run(&format!("{back}; b.focus({{ preventScroll: true }}); a.style.left = '300px'")), "0,150");
