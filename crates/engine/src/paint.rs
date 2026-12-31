@@ -2325,7 +2325,7 @@ fn letters_shadow(
         index += run.glyphs.len();
         let range = first.clamp(begin, index) - begin..last.clamp(begin, index) - begin;
         let glyphs = run.glyphs.get(range)?.to_vec();
-        (!glyphs.is_empty()).then_some(GlyphRun { glyphs, ..*run })
+        (!glyphs.is_empty()).then_some(GlyphRun { glyphs, held: run.held.clone(), ..*run })
     });
     let runs: Vec<_> = runs.collect();
     if runs.is_empty() {

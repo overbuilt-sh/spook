@@ -111,11 +111,19 @@ pub fn select<'a>(
 
 #[cfg(test)]
 mod tests {
-    use crate::{Fonts, TextShaper};
+    use crate::fonts::look_of;
+    use crate::{FaceId, FontData, Fonts, TextShaper};
     use spook_css::font::FontOptions;
     use spook_css::{ComputedStyle, FontFamily, FontRequest, StyleEngine, Viewport, parse_stylesheet};
     use std::rc::Rc;
     use std::sync::Arc;
+
+    /// A font that has letters.
+    fn usual(fonts: &Fonts) -> Option<FontData> {
+        let look = look_of(&ComputedStyle::default().font());
+        let face = fonts.database.select(&FontFamily::SansSerif, look).into_iter().next();
+        fonts.database.data(face.or(fonts.database.first())?)
+    }
 
     #[test]
     fn words_stay_when_other_fonts_come() {
@@ -152,8 +160,7 @@ mod tests {
             let engine = StyleEngine::new([parse_stylesheet(css).into()]);
             let faces: Vec<_> =
                 engine.font_faces(viewport).map(|rule| fonts.web_face(rule.clone())).collect();
-            let data = fonts.database.first().and_then(|face| fonts.database.data(face));
-            faces[0].finish(data);
+            faces[0].finish(usual(&fonts));
             fonts.use_web_faces(&faces, &[]);
             fonts.shape(&named("other"), "word");
             gone.push(Rc::downgrade(&faces[0]));
@@ -180,5 +187,38 @@ mod tests {
         }
         assert!(fonts.cache.borrow().selections.len() < 2500);
         assert!(!fonts.shape(&request, "word").runs.is_empty());
+    }
+
+    #[test]
+    fn numbers_of_fonts_that_are_gone_find_no_others() {
+        let fonts = Fonts::new();
+        let css = "@font-face { font-family: other; src: url(data:,) }";
+        let request = FontRequest {
+            families: [FontFamily::Named("other".into())].into(),
+            ..ComputedStyle::default().font()
+        };
+        let mut old: Vec<FaceId> = Vec::new();
+        for _ in 0..20 {
+            let engine = StyleEngine::new([parse_stylesheet(css).into()]);
+            let faces: Vec<_> = engine
+                .font_faces(Viewport::screen(100.0, 100.0))
+                .map(|rule| fonts.web_face(rule.clone()))
+                .collect();
+            faces[0].finish(usual(&fonts));
+            fonts.use_web_faces(&faces, &[]);
+            let shaped = fonts.shape(&request, "word");
+            let run = &shaped.runs[0];
+            let (face, glyph) = (run.face, run.glyphs[0].id);
+            assert!(fonts.outline(face, glyph).is_some());
+            // The slot is the same each time, and what had it before is not found.
+            for old in &old {
+                assert_ne!(*old, face);
+                assert_eq!(old.slot(), face.slot());
+                assert!(fonts.outline(*old, glyph).is_none());
+                assert!(fonts.cache.borrow().get(*old).is_none());
+            }
+            old.push(face);
+            fonts.forget(&faces);
+        }
     }
 }

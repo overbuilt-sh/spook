@@ -880,7 +880,7 @@ fn part(shaped: &ShapedText, origins: &[Cluster], text: Range<usize>, [left, rig
             glyph.x -= left;
             glyph.start -= text.start as u32;
         }
-        (!glyphs.is_empty()).then_some(GlyphRun { glyphs, ..*run })
+        (!glyphs.is_empty()).then_some(GlyphRun { glyphs, held: run.held.clone(), ..*run })
     });
     let runs = runs.collect();
     let letters = shaped.text.get(text).unwrap_or_default().into();
@@ -1013,7 +1013,7 @@ impl Painter<'_, '_> {
                     text: piece.shaped.text.clone(),
                     is_thin: piece.shaped.is_thin,
                     width: piece.shaped.width,
-                    runs: vec![GlyphRun { glyphs: group.to_vec(), ..*run }],
+                    runs: vec![GlyphRun { glyphs: group.to_vec(), held: run.held.clone(), ..*run }],
                     ..Default::default()
                 };
                 let size = piece.style.font_size;
