@@ -1385,6 +1385,43 @@ fn requests_and_bodies() {
 }
 
 #[test]
+fn copies_of_buffers_can_be_resized_too() {
+    let mut page = Page::new("<input id=f type=file>", &[]);
+    let log = page.run(
+        "const name = make => { try { make(); return 'none' } catch (e) { return e.name } };
+         const make = () => new ArrayBuffer(4, { maxByteLength: 16 });
+         const buffer = make(), view = structuredClone(new Uint8Array(buffer));
+         view.buffer.resize(9);
+         console.log(view.length, view.buffer.maxByteLength, buffer.byteLength);
+         const moved = structuredClone(buffer, { transfer: [buffer] });
+         console.log(moved.byteLength, moved.maxByteLength, moved.resizable, buffer.detached,
+                     structuredClone(new ArrayBuffer(4)).resizable);
+         const other = make(), views = [new Uint8Array(other, 2), new DataView(other, 2)];
+         other.resize(1);
+         console.log(...views.map(view => name(() => structuredClone(view))));
+         const files = structuredClone([f.files])[0];
+         console.log(files instanceof FileList, files.length, files !== f.files);",
+    );
+    assert_eq!(log, "9 16 4\n4 16 true true false\nDataCloneError DataCloneError\ntrue 0 true");
+}
+
+#[test]
+fn what_has_moved_cannot_move_again() {
+    let mut page = Page::new("", &[]);
+    let log = page.run(
+        "const name = make => { try { make(); return 'none' } catch (e) { return e.name } };
+         for (const make of [() => new ArrayBuffer(1), () => new MessageChannel().port1, () => new OffscreenCanvas(1, 1)]) {
+             const one = make(), other = make(), post = (message, what) => postMessage(message, '*', [what]);
+             post(null, one);
+             console.log(name(() => post(null, one)),
+                         name(() => post({ get a() { throw new RangeError() } }, one)),
+                         name(() => post({ get a() { post(null, other) } }, other)));
+         }",
+    );
+    assert_eq!(log, ["DataCloneError RangeError DataCloneError"; 3].join("\n"));
+}
+
+#[test]
 fn copies_of_values() {
     check(&[
         (

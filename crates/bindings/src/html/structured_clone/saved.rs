@@ -119,6 +119,13 @@ impl Writer {
         }
     }
 
+    fn blob(&mut self, blob: &Blob) {
+        self.bytes(&blob.bytes);
+        self.bytes(blob.kind.as_bytes());
+        self.optional(blob.name.as_ref(), |out, name| out.bytes(name.as_bytes()));
+        self.number(blob.modified);
+    }
+
     fn object(&mut self, object: &Object) {
         match object {
             Object::Plain(properties) => {
@@ -162,8 +169,13 @@ impl Writer {
                 self.optional(message.as_ref(), Self::text);
                 self.optional(cause.as_ref(), Self::part);
             }
-            Object::Buffer(bytes) => {
+            Object::Buffer(bytes, None) => {
                 self.0.push(8);
+                self.bytes(bytes);
+            }
+            Object::Buffer(bytes, Some(max_length)) => {
+                self.0.push(18);
+                self.count(*max_length);
                 self.bytes(bytes);
             }
             Object::View { kind, buffer, offset, length } => {
@@ -182,10 +194,12 @@ impl Writer {
             }
             Object::Blob(blob) => {
                 self.0.push(11);
-                self.bytes(&blob.bytes);
-                self.bytes(blob.kind.as_bytes());
-                self.optional(blob.name.as_ref(), |out, name| out.bytes(name.as_bytes()));
-                self.number(blob.modified);
+                self.blob(blob);
+            }
+            Object::Files(files) => {
+                self.0.push(19);
+                self.count(files.len());
+                files.iter().for_each(|file| self.blob(file));
             }
             Object::Image(pixels) => {
                 self.space(pixels.space);
@@ -310,6 +324,15 @@ impl<'a> Reader<'a> {
         }
     }
 
+    fn blob(&mut self) -> Option<Blob> {
+        Some(Blob {
+            bytes: self.bytes()?.into(),
+            kind: self.string()?,
+            name: self.optional(Self::string)?,
+            modified: self.number()?,
+        })
+    }
+
     fn object(&mut self) -> Option<Object> {
         Some(match self.byte()? {
             0 => Object::Plain(self.properties()?),
@@ -324,7 +347,7 @@ impl<'a> Reader<'a> {
                 message: self.optional(Self::text)?,
                 cause: self.optional(Self::part)?,
             },
-            8 => Object::Buffer(self.bytes()?.to_vec()),
+            8 => Object::Buffer(self.bytes()?.to_vec(), None),
             9 => Object::View {
                 kind: VIEWS.get(usize::from(self.byte()?))?,
                 buffer: self.count()?,
@@ -340,12 +363,7 @@ impl<'a> Reader<'a> {
                     requested: self.optional(Self::number)?,
                 },
             }),
-            11 => Object::Blob(Blob {
-                bytes: self.bytes()?.into(),
-                kind: self.string()?,
-                name: self.optional(Self::string)?,
-                modified: self.number()?,
-            }),
+            11 => Object::Blob(self.blob()?),
             kind @ (12 | 13) => self.picture(kind, Space::Srgb)?,
             14 => {
                 let (interface, is_flat) = (self.byte()?, self.flag()?);
@@ -362,6 +380,11 @@ impl<'a> Reader<'a> {
                 let kind = self.byte()?;
                 self.picture(kind, space)?
             }
+            18 => {
+                let (max_length, bytes) = (self.count()?, self.bytes()?);
+                Object::Buffer(bytes.to_vec(), Some(max_length).filter(|most| *most >= bytes.len()))
+            }
+            19 => Object::Files(self.list(Self::blob)?),
             _ => return None,
         })
     }
@@ -400,7 +423,7 @@ impl Stored {
         let (root, objects) = (from.part()?, from.list(Reader::object)?);
         let is_there = |part: &Part| !matches!(part, Part::Object(at) if *at >= objects.len());
         let is_whole = objects.iter().all(|object| match object {
-            Object::View { buffer, .. } => matches!(objects.get(*buffer), Some(Object::Buffer(_))),
+            Object::View { buffer, .. } => matches!(objects.get(*buffer), Some(Object::Buffer(..))),
             object => object.parts().into_iter().all(is_there),
         });
         (is_whole && is_there(&root)).then_some(Self { root, objects })
@@ -425,10 +448,17 @@ mod tests {
                     (text("self"), Part::Object(0)),
                     (text("view"), Part::Object(2)),
                 ]),
-                Object::Buffer(vec![7; 200]),
+                Object::Buffer(vec![7; 200], None),
                 Object::View { kind: "Int16Array", buffer: 1, offset: 2, length: None },
                 Object::Map(vec![(Part::BigInt("12".into()), Part::Undefined)]),
                 Object::Error { name: "TypeError".into(), message: None, cause: Some(Part::Null) },
+                Object::Buffer(vec![1, 2], Some(300)),
+                Object::Files(vec![Blob {
+                    bytes: [3, 4].into(),
+                    kind: "text/plain".into(),
+                    name: Some("a.txt".into()),
+                    modified: 5.0,
+                }]),
                 Object::Image(image(Space::DisplayP3)),
                 Object::Image(image(Space::Srgb)),
                 Object::Bitmap(Bitmap { picture, is_clean: true }),

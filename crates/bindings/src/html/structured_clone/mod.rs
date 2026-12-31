@@ -72,7 +72,8 @@ enum Object {
         message: Option<Text>,
         cause: Option<Part>,
     },
-    Buffer(Vec<u8>),
+    /// With how long it can become, if scripts can resize it.
+    Buffer(Vec<u8>, Option<usize>),
     /// With the agent cluster that may have it.
     Shared(Arc<SharedMemory>, String),
     View {
@@ -83,6 +84,8 @@ enum Object {
     },
     Exception(DomException),
     Blob(Blob),
+    /// Those in a `FileList`.
+    Files(Vec<Blob>),
     Key(Arc<spook_crypto::Key>),
     /// A handle of a file or directory.
     File(files::Locator),
@@ -103,6 +106,7 @@ impl Object {
         matches!(
             self,
             Self::Blob(_)
+                | Self::Files(_)
                 | Self::Key(_)
                 | Self::File(_)
                 | Self::Image(_)
@@ -320,7 +324,13 @@ impl Writer {
                 };
                 Object::Shared(memory, cluster(cx))
             }
-            Shape::ArrayBuffer => Object::Buffer(cx.vm.buffer_source_bytes(value).unwrap_or_default()),
+            Shape::ArrayBuffer => {
+                let bytes = cx.vm.buffer_source_bytes(value).unwrap_or_default();
+                Object::Buffer(bytes, cx.vm.max_length_of(object))
+            }
+            Shape::View(..) if cx.vm.is_out_of_bounds(object) => {
+                return cx.throw("DataCloneError", "Views beyond the end of their buffer cannot be cloned");
+            }
             Shape::View(kind, buffer, offset, length) => match self.part(cx, buffer.into())? {
                 Part::Object(buffer) => Object::View { kind, buffer, offset, length },
                 _ => Object::Open,
@@ -330,6 +340,8 @@ impl Writer {
                     Object::Exception((*exception).clone())
                 } else if let Some(blob) = cx.state_of::<Blob>(value) {
                     Object::Blob((*blob).clone())
+                } else if let Some(files) = super::files::listed(cx, value) {
+                    Object::Files(files)
                 } else if let Some(key) = cx.state_of::<CryptoKey>(value) {
                     Object::Key(key.0.clone())
                 } else if let Some(file) = files::locator(cx, value) {
@@ -419,10 +431,25 @@ pub fn load_with(cx: &mut Cx, stored: &Stored, moved: &[Value]) -> JsResult {
                 }
                 error.into()
             }
-            Object::Buffer(bytes) => new_buffer(cx, bytes.clone())?,
+            Object::Buffer(bytes, max_length) => {
+                let buffer = new_buffer(cx, bytes.clone())?;
+                if let (Value::Object(buffer), Some(max_length)) = (buffer, max_length) {
+                    cx.vm.make_resizable(buffer, *max_length);
+                }
+                buffer
+            }
             Object::View { .. } | Object::Open => Value::Null,
             Object::Exception(exception) => exception.clone().make(cx)?,
             Object::Blob(data) => blob::object(cx, data.clone())?,
+            Object::Files(files) => {
+                let mut list = Vec::with_capacity(files.len());
+                for file in files {
+                    let file = blob::object(cx, file.clone())?;
+                    cx.hold(&[file]);
+                    list.push(file);
+                }
+                super::files::list_with(cx, list)?
+            }
             Object::Key(key) => key_object(cx, key)?,
             Object::File(file) => files::restore(cx, file)?,
             Object::Image(pixels) => pixels::image(cx, pixels.clone())?,
