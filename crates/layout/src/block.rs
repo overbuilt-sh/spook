@@ -13,7 +13,7 @@ use crate::floats::{Flow, Seen, room_beside};
 use crate::fragment::{Cut, OverBorder, Scrolling};
 use crate::inline::Extent;
 use crate::math::{Metrics, Stretch};
-use crate::position::{placeholder, relative_offset};
+use crate::position::{Hold, Surroundings, placeholder, relative_offset};
 use crate::replaced::{Proportion, stretched, transferred};
 use crate::shapes::Outline;
 use crate::{Drawing, Foreign, Fragment, FragmentContent, Rect};
@@ -358,6 +358,16 @@ pub struct Contents {
 impl Layout<'_> {
     /// Lays out the root box, returning it and the bottom of its margin box.
     pub fn root(&self, node: &BoxNode, [width, height]: [f32; 2]) -> (Fragment, f32) {
+        if node.style.position.leaves_flow() {
+            // What is in the flow of the page ends at its top then.
+            let page = Rect { x: 0.0, y: 0.0, width, height };
+            let flow = spook_css::anchor::Flow { writing: node.style.writing, rtl: node.style.rtl };
+            let around = Surroundings::new(page, flow);
+            let align = [f32::from(u8::from(node.style.rtl)), 0.0];
+            let containing = (around.window(), flow.writing);
+            let place = Rect { height: 0.0, ..page };
+            return (self.absolute(node, containing, place, align, &Hold::default()), 0.0);
+        }
         let float = node.style.float;
         let sizing = if float == Float::None { Sizing::Stretch } else { Sizing::ShrinkToFit };
         let mut space = Space::new(width, Some(height), sizing, true);
@@ -369,6 +379,7 @@ impl Layout<'_> {
         };
         laid.fragment.rect.y = laid.margin.top;
         let bottom = laid.margin.top + laid.fragment.rect.height + laid.margin.bottom;
+        laid.fragment.relate(relative_offset(&node.style, width, Some(height), node.style.rtl));
         (laid.fragment, bottom)
     }
 

@@ -1417,6 +1417,30 @@ fn gap_rules_ignore_collapsed_lanes_and_fragmentation_breaks() {
 }
 
 #[test]
+fn the_root_can_be_positioned() {
+    let root = |css: &str| {
+        let (_, tree) = run(&format!("html{{{css}}} p{{width:40px;height:20px}}"), "<p></p>");
+        let rect = tree.root.unwrap().rect;
+        ([rect.x, rect.y, rect.width, rect.height], tree.height)
+    };
+    let edge = "border:10px solid;left:30px;top:20px";
+    for position in ["absolute", "fixed"] {
+        let own = |css: &str| root(&format!("position:{position};{css}"));
+        assert_eq!(own(&format!("{edge};width:50px;height:40px")), ([30.0, 20.0, 70.0, 60.0], 100.0));
+        // Percentages are of the window, and without a width it fits its content.
+        assert_eq!(own(&format!("{edge};width:50%;height:50%")), ([30.0, 20.0, 120.0, 70.0], 100.0));
+        assert_eq!(own(""), ([0.0, 0.0, 40.0, 20.0], 100.0));
+        assert_eq!(own("direction:rtl"), ([160.0, 0.0, 40.0, 20.0], 100.0));
+        assert_eq!(own("inset:0;margin:5px"), ([5.0, 5.0, 190.0, 90.0], 100.0));
+    }
+    assert_eq!(root(&format!("position:relative;{edge}")), ([30.0, 20.0, 200.0, 40.0], 100.0));
+    // Only a fixed one does not scroll.
+    assert_eq!(root("position:absolute;height:300px").1, 300.0);
+    assert_eq!(root("position:fixed;height:300px").1, 100.0);
+    assert_eq!(root("position:relative;top:20px;height:300px").1, 320.0);
+}
+
+#[test]
 fn rules_between_balanced_columns_go_to_the_end_of_the_box() {
     let css = "div{columns:2;column-gap:10px;width:200px;column-rule:4px solid}p{height:60px}";
     let with = |more: &str, body: &str| gap_lines(&format!("{css}{more}"), body);
