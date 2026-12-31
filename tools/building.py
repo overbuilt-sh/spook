@@ -44,7 +44,7 @@ def size(folder):
 
 def make_room():
     """Removes the build files that were not used for longest, a whole profile at a time, until the rest fits."""
-    profiles = [p.parent for p in TARGET.glob("**/.fingerprint") if len(p.relative_to(TARGET).parts) < 4]
+    profiles = [p.parent for p in TARGET.glob("*/.cargo-lock")]
     sizes = {p: size(p) for p in profiles}
     used = lambda p: (p / ".used").stat().st_mtime if (p / ".used").exists() else 0
     for profile in sorted(profiles, key=used):

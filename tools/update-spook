@@ -2,6 +2,8 @@
 # update-spook: brings ~/Applications/Spook.app to the newest version. Only what changed is compiled, on this Mac.
 #
 #   tools/update-spook [COMMIT]   build main, or this commit or branch of GitHub, and install it
+#   tools/update-spook --prepare [COMMIT]   only build it, so that the update itself takes seconds later
+#   tools/update-spook --now [COMMIT]       build on the fast cores too, still with a low priority and 4 jobs
 #   tools/update-spook --check    only say what it would install
 #   tools/update-spook --github   build nothing: take the newest build that GitHub has ready
 #   tools/update-spook --undo     go back to the version before
@@ -56,13 +58,15 @@ undo() {
   say "went back to $(plist "$APP" SpookCommit | cut -c1-9). There are no updates until $D/hold is removed"
 }
 
-check= github= wanted= nothing=
+check= github= wanted= nothing= prepare= slow=(taskpolicy -b)
 for arg; do
   case $arg in
     --undo) undo; exit ;;
     --check) check=1 ;;
     --github) github=1 ;;
     --from-nothing) nothing=1 ;;
+    --prepare) prepare=1 ;;
+    --now) slow=() ;;
     -*) sed -n '2,/^export/s/^# \{0,1\}//p' $0; exit 2 ;;
     *) wanted=$arg ;;
   esac
@@ -126,16 +130,17 @@ from_here() {
     rm -rf $B/*/incremental(N); too_big && rm -rf $B/*(N/)
     say "removed old build files"
   fi
-  [[ -n $nothing || -d $B/$PROFILE/.fingerprint ]] \
+  [[ -n $nothing || -e $B/$PROFILE/spook-browser ]] \
     || fail "nothing is built here yet, so all of the browser would have to be compiled: use --github, or --from-nothing if the Mac is free for it"
   # Only the files that differ are written, so the crates of all others stay built.
   git checkout -q --force --detach $sha || fail "could not check out $sha"
   if ! TRIAL=1 PROFILE=$PROFILE CARGO_TARGET_DIR=$B RUSTUP_TOOLCHAIN=$TOOLCHAIN CARGO_BUILD_JOBS=4 \
-    taskpolicy -b nice -n 19 sh apps/browser/macos/bundle.sh > $B/log 2>&1; then
+    $slow nice -n 19 sh apps/browser/macos/bundle.sh > $B/log 2>&1; then
     grep -A8 '^error' $B/log | head -40 >&2
     fail "the build of ${sha[1,9]} failed, see $B/log"
   fi
   say "built: $(grep -c Compiling $B/log) crates compiled"
+  [[ -n $prepare ]] && exit 0
   cp -Rc $B/Spook.app $W/Spook.app || exit 1
   rm -r $B/.busy; building=
   name=spook-trial-$sha
