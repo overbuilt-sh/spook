@@ -318,6 +318,8 @@ pub enum Value {
     ContentSize,
     FitContent,
     FitContentLimit(Length),
+    /// Automatic, but at least the largest of these.
+    AutoAtLeast(Rc<[Length]>),
     Length(Length),
     Color(Color),
     /// Resolved from a system keyword, which survives forced color adjustment.
@@ -1626,6 +1628,10 @@ pub(super) fn single(mut cursor: Cursor, property: Longhand) -> Option<Value> {
         Longhand::Width | Longhand::Height | Longhand::MinWidth | Longhand::MinHeight => {
             if let Some(value) = non_negative(&mut cursor) {
                 value
+            } else if matches!(property, Longhand::MinWidth | Longhand::MinHeight)
+                && let Some(value) = automatic_but_at_least(&mut cursor)
+            {
+                value
             } else {
                 size_keyword(&mut cursor, "auto")?
             }
@@ -1878,6 +1884,46 @@ pub(super) fn single(mut cursor: Cursor, property: Longhand) -> Option<Value> {
         }
     }
     Some(value)
+}
+
+/// `calc-size(auto, max(size, …))` for a least size, the only kind of
+/// `calc-size()` there is so far:
+/// <https://drafts.csswg.org/css-values-5/#calc-size>
+fn automatic_but_at_least(cursor: &mut Cursor) -> Option<Value> {
+    /// What comes after the first argument of a function, and a comma.
+    fn function<'a>(cursor: &mut Cursor<'a>, wanted: &str, first: &str) -> Option<Cursor<'a>> {
+        let Some(Token::Function(name)) = cursor.next() else { return None };
+        let mut inside = cursor.block(&Token::CloseParen);
+        inside.trim();
+        let is_first = matches!(inside.next(), Some(Token::Ident(word)) if word.eq_ignore_ascii_case(first));
+        inside.skip_whitespace();
+        let is_known = name.eq_ignore_ascii_case(wanted) && is_first;
+        (is_known && matches!(inside.next(), Some(Token::Comma))).then(|| {
+            inside.skip_whitespace();
+            inside
+        })
+    }
+    let mut ahead = *cursor;
+    let mut calculation = function(&mut ahead, "calc-size", "auto")?;
+    let mut sizes = function(&mut calculation, "max", "size")?;
+    calculation.skip_whitespace();
+    if !calculation.is_empty() {
+        return None;
+    }
+    let mut lengths = Vec::new();
+    loop {
+        lengths.push(length(&mut sizes)?);
+        sizes.skip_whitespace();
+        match sizes.next() {
+            None => break,
+            Some(Token::Comma) => {
+                sizes.skip_whitespace();
+            }
+            Some(_) => return None,
+        }
+    }
+    *cursor = ahead;
+    Some(Value::AutoAtLeast(lengths.into()))
 }
 
 /// `none` is what the property calls having no size of its own.

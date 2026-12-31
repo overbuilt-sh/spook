@@ -660,6 +660,23 @@ fn text_autospace_grammar_and_cssom() {
 }
 
 #[test]
+fn least_sizes_can_be_automatic_but_no_less_than_some_lengths() {
+    let own = "Calc-Size( auto , max(size, 10px,2px) )";
+    assert_eq!(value_text("min-width", own).as_deref(), Some("calc-size(auto, max(size, 10px))"));
+    assert_eq!(value_text("min-height", own).as_deref(), Some("calc-size(auto, max(size, 10px))"));
+    assert_eq!(value_text("width", own), None);
+    for bad in [
+        "auto, size",
+        "auto, max(size)",
+        "auto, max(size, )",
+        "10px, max(size, 1px)",
+        "auto, max(size, 1px) 2px",
+    ] {
+        assert_eq!(value_text("min-width", &format!("calc-size({bad})")), None, "{bad}");
+    }
+}
+
+#[test]
 fn ruby_grammar_and_cssom() {
     for (name, input, output) in [
         ("display", "ruby", "ruby"),

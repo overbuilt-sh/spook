@@ -935,6 +935,15 @@ fn columns() {
 }
 
 #[test]
+fn columns_are_no_higher_for_a_thousandth_of_a_pixel() {
+    let css = "#m{columns:3;column-gap:0;width:150px} s{display:block;column-span:all;height:10px}\
+               div div{position:relative} p{position:absolute;top:100px;width:50px;height:66.667%} i{display:block;height:300px}";
+    let html = "<div id=m><div><p id=p></p><i></i></div><s id=t></s></div>";
+    assert_eq!(boxes(css, html, "t"), [[0.0, 100.0, 150.0, 10.0]]);
+    assert_eq!(boxes(css, html, "p"), [[50.0, 0.0, 50.0, 100.0], [100.0, 0.0, 50.0, 100.0]]);
+}
+
+#[test]
 fn boxes_across_all_columns_go_below_what_is_before_them() {
     let place = |body: &str| {
         let css = "#m{columns:2;column-gap:0;width:200px} s{display:block;column-span:all;height:10px}";
@@ -1671,6 +1680,38 @@ fn turned_subgrids_share_baselines_with_the_rows_around_them() {
 }
 
 #[test]
+fn turned_subgrids_share_tracks_and_baselines_in_lanes_as_in_grids() {
+    // `axis` is the one that has the lanes.
+    let place = |css: &str, html: &str, axis: usize| {
+        let [lanes, grid] = ["grid-lanes", "grid"].map(|display| {
+            let css = format!(
+                "div{{display:{display};width:200px;place-content:start}} section{{display:grid}} i{{min-height:1px}}
+                 p{{width:30px;height:10px}} #b{{width:50px;height:25px}}{css}"
+            );
+            ["a", "b", "t", "u"].map(|id| {
+                let area = boxes(&css, &format!("<div>{html}</div>"), id)[0];
+                [area[axis], area[axis + 2]]
+            })
+        });
+        assert_eq!(lanes, grid, "{css}");
+        lanes
+    };
+    let items = "<section><p id=a></p><p id=b></p></section><i id=t></i><i id=u></i>";
+    let css = "div{grid-template-columns:auto auto}\
+               section{writing-mode:vertical-lr;grid-template-rows:subgrid;grid-column:span 2;padding-left:5px}";
+    assert_eq!(place(css, items, 0), [[5.0, 30.0], [35.0, 50.0], [0.0, 35.0], [35.0, 50.0]]);
+    let css = "div{grid-template-rows:auto auto}\
+               section{writing-mode:vertical-lr;grid-template-columns:subgrid;grid-row:span 2} i{grid-column:2}";
+    assert_eq!(place(css, items, 1), [[0.0, 10.0], [10.0, 25.0], [0.0, 10.0], [10.0, 25.0]]);
+    // Baselines of letters that go down are across.
+    let items = "<i id=t>a</i><section><i id=a>b</i><i id=b>c</i></section><i id=u>d</i>";
+    let css = "div,section{justify-items:baseline} section{grid-template-columns:subgrid;margin-left:10px}\
+               i{writing-mode:vertical-lr} #b{width:auto;height:auto;padding-left:7px} #t{padding-left:40px}";
+    let [a, b, t, u] = place(css, items, 0);
+    assert_eq!([a[0], b[0], t[0], u[0]], [40.0, 33.0, 0.0, 40.0]);
+}
+
+#[test]
 fn subgrids_fill_the_tracks_that_they_share() {
     let size = |css: &str| {
         let css = format!("div{{display:grid;grid-template:100px/100px}} section{{display:grid;{css}}}");
@@ -2372,6 +2413,9 @@ fn inline_blocks_do_not_line_up_by_tables() {
         assert_eq!(line(&format!("<p>a</p>{table}")), first, "{table}");
         assert!(line(&format!("<div style=display:flex>{table}</div>")) < bottom, "{table}");
     }
+    // Those that ask for their last baseline do.
+    let last = "<style>#i{baseline-source:last}</style><table><tr><td></table><table><tr><td>a</table>";
+    assert_eq!(line(last), line("<p style=height:20px></p><p>a</p>"));
 }
 
 #[test]
@@ -2525,6 +2569,26 @@ fn tables_do_not_shrink_below_their_content() {
     assert_eq!(size("#f{width:20px}")[0], 50.0);
     assert_eq!(size("#a{flex:0 0 10px}")[0], 50.0);
     assert_eq!(size("#f{flex-direction:column;height:10px}")[1], 20.0);
+}
+
+#[test]
+fn least_sizes_can_follow_the_content_and_still_have_a_limit() {
+    let size = |css: &str, text: &str| {
+        let css = format!(
+            "div{{width:30px;height:10px}} p{{min-width:calc-size(auto,max(size,24px));\
+             min-height:calc-size(auto,max(size,24px))}}{css}"
+        );
+        let found = boxes(&css, &format!("<div><p id=t>{text}</p><p>bbbbbb</p></div>"), "t")[0];
+        [found[2], found[3]]
+    };
+    for display in ["flex", "inline-flex"] {
+        assert_eq!(size(&format!("div{{display:{display}}}"), "aaaa"), [40.0, 24.0]);
+        assert_eq!(size(&format!("div{{display:{display}}}"), "a"), [24.0, 24.0]);
+        let column = format!("div{{display:{display};flex-direction:column}}");
+        assert_eq!(size(&column, "a<br>a<br>a"), [30.0, 60.0]);
+    }
+    // Anywhere else there is only the limit.
+    assert_eq!(size("p{width:0}", "aaaa"), [24.0, 24.0]);
 }
 
 #[test]
@@ -2869,8 +2933,9 @@ fn counters_stay_where_they_are_if_a_step_goes_too_far() {
         let said = with(&doc, &css, &|input| spoken(&doc, doc.root(), input.styles, input.counter_styles));
         said[&(doc.element_by_id(doc.root(), "x").unwrap(), Part::Before)].clone()
     };
-    assert_eq!(last("2000000000", "50000000"), "2100000000");
-    assert_eq!(last("-2000000000", "-50000000"), "-2100000000");
+    // The numbers in CSS itself end at 1e9, so only the third step goes too far.
+    assert_eq!(last("1000000000", "500000000"), "2000000000");
+    assert_eq!(last("-1000000000", "-500000000"), "-2000000000");
 }
 
 #[test]
@@ -3143,7 +3208,7 @@ const FOUR_ROW: &str = "<table style='border-spacing:0'><tr><td>a";
 
 #[test]
 fn removed_rows_leave_no_room() {
-    let html = "<table id=t><tbody id=g><tr id=a><td>a<tr><td>b<tbody><tr id=c><td>c</table>";
+    let html = "<table id=t><tbody id=g><tr id=r><td id=a>a<tr><td>b<tbody><tr><td id=c>c</table>";
     let heights = |css: &str| {
         let css = format!("table{{border-spacing:0 10px}} td{{padding:0}} {css}");
         ["t", "a", "c"].map(|id| boxes(&css, html, id)[0][3])
@@ -3154,7 +3219,7 @@ fn removed_rows_leave_no_room() {
     assert_eq!(heights("#g{visibility:collapse} tr{visibility:visible}"), [40.0, 0.0, 20.0]);
     // The height that a table asks for is shared before rows are removed.
     assert_eq!(heights("#t{height:160px}"), [160.0, 40.0, 40.0]);
-    assert_eq!(heights("#t{height:160px} #a{visibility:collapse}"), [110.0, 0.0, 40.0]);
+    assert_eq!(heights("#t{height:160px} #r{visibility:collapse}"), [110.0, 0.0, 40.0]);
 }
 
 #[test]
@@ -3873,6 +3938,74 @@ fn notes_are_paired_with_their_bases() {
     // More notes than bases get empty ones.
     let html = "<p><ruby>ab<rt>x</rt><rt id=d>yy</rt></ruby>";
     assert_eq!(boxes("", html, "d"), [[20.0, 0.0, 10.0, 10.0]]);
+}
+
+#[test]
+fn parts_of_ruby_have_no_containment_and_no_transform() {
+    let html = "<p id=t><ruby>ab<rt id=r>cdef<i id=i>g</i></rt></ruby>";
+    let plain = "p{position:relative} #i{position:absolute;left:3px;top:4px}";
+    let show = |css: &str| {
+        let css = format!("{plain} rt{{{css}}}");
+        ["t", "r", "i"].map(|id| boxes(&css, html, id))
+    };
+    assert_eq!(show("")[2][0][..2], [3.0, 4.0]);
+    for css in ["contain:size", "contain:strict", "container-type:size", "transform:scale(1)", "rotate:9deg"]
+    {
+        assert_eq!(show(css), show(""), "{css}");
+    }
+}
+
+#[test]
+fn notes_go_where_what_holds_them_says() {
+    let y = |css: &str, note: &str| boxes(css, &format!("<p><ruby>ab{note}</ruby>"), "r")[0][1];
+    let note = "<rt id=r>x</rt>";
+    assert_eq!(y("rt{ruby-position:under}", note), 0.0);
+    assert_eq!(y("ruby{ruby-position:under} rt{ruby-position:over}", note), 20.0);
+    let held = "<rtc><rt id=r>x</rt></rtc>";
+    assert_eq!(y("rtc{ruby-position:under} rt{ruby-position:over}", held), 20.0);
+    assert_eq!(y("ruby{ruby-position:under} rtc{ruby-position:over} rt{ruby-position:under}", held), 0.0);
+}
+
+#[test]
+fn empty_containers_of_notes_are_a_level() {
+    let y = |empty: &str| boxes("", &format!("<p><ruby>ab{empty}<rt id=r>x</rt></ruby>"), "r")[0][1];
+    assert_eq!(y(""), 0.0);
+    assert_eq!(y("<rtc></rtc>"), 20.0);
+    assert_eq!(y("<rtc> <i style=position:absolute>a</i></rtc>"), 20.0);
+    // They alone change nothing.
+    assert_eq!(boxes("", "<p id=t><ruby>ab<rtc></rtc></ruby>", "t")[0][3], 20.0);
+}
+
+#[test]
+fn notes_among_bases_are_over_nothing() {
+    let html = "<p><ruby><rbc>ab<rt id=r>xx</rt>cd</rbc></ruby>";
+    assert_eq!(boxes("p{ruby-overhang:none}", html, "r"), [[20.0, 0.0, 10.0, 10.0]]);
+    let last = *texts("p{ruby-overhang:none}", html).last().unwrap();
+    assert_eq!(last, [30.0, 10.0, 20.0, 20.0]);
+}
+
+#[test]
+fn floats_in_ruby_go_to_the_side_of_the_line() {
+    let css = "i{width:30px;height:5px}";
+    for (side, at, text) in [("left", 0.0, 30.0), ("right", 170.0, 0.0)] {
+        let float = format!("<i id=f style=float:{side}></i>");
+        for html in [
+            format!("<p><ruby>{float}ab<rt>x</rt></ruby>"),
+            format!("<p><ruby>ab<rt>x{float}</rt></ruby>"),
+            format!("<p><ruby><rb>a</rb><rb>b</rb><rtc>x{float}</rtc></ruby>"),
+        ] {
+            assert_eq!(boxes(css, &html, "f"), [[at, 0.0, 30.0, 5.0]], "{html}");
+            assert_eq!(texts(css, &html).iter().map(|t| t[0]).fold(200.0, f32::min), text, "{html}");
+        }
+    }
+}
+
+#[test]
+fn positioned_containers_of_bases_hold_absolute_boxes() {
+    let html = "<p>ab<ruby><rbc><rb><i id=i>x</i>cd</rb></rbc></ruby>";
+    let css = "i{position:absolute;left:1px;top:2px}";
+    assert_eq!(boxes(css, html, "i")[0][..2], [1.0, 2.0]);
+    assert_eq!(boxes(&format!("{css} rbc{{position:relative}}"), html, "i")[0][..2], [21.0, 2.0]);
 }
 
 #[test]
@@ -5410,6 +5543,117 @@ fn columns_of_grids_follow_what_got_wider_inside_boxes_with_their_rows() {
     let start = "<section><div><img></div>".repeat(depth);
     let html = format!("<div id=g>{start}<div id=o></div>{}</div>", "</section>".repeat(depth));
     assert_eq!(boxes(css, &html, "o")[0][0], 800.0);
+}
+
+#[test]
+fn subgrids_in_subgrids_go_by_the_gap_right_around_them() {
+    // <https://wpt.live/css/css-grid/subgrid/subgrid-baseline-005.html>
+    let html = "<div><section><section id=s><i id=a></i><i id=b></i><i id=c></i><i id=d></i></section></section>\
+                <b id=x></b><b id=y></b></div>";
+    let place = |css: &str, id: &str| {
+        let css = format!(
+            "div,section{{display:grid}} div{{width:max-content;grid-template-columns:repeat(4,50px)}} \
+             section{{grid-area:1/1/span 2/span 2;grid-template:subgrid/subgrid;gap:10px}} #s{{gap:20px}} \
+             i,b{{display:block;height:20px;align-self:last baseline}}{css}"
+        );
+        boxes(&css, html, id)[0]
+    };
+    // Each subgrid takes five more at each side of the line between its rows.
+    let known = "div{grid-template-rows:50px 50px}";
+    assert_eq!(["a", "b", "x"].map(|id| place(known, id)[1]), [20.0; 3]);
+    assert_eq!(["a", "b"].map(|id| place(known, id)[2]), [40.0; 2]);
+    assert_eq!(["c", "d"].map(|id| place(known, id)[1]), [80.0; 2]);
+}
+
+#[test]
+fn rows_are_no_higher_for_subgrids_that_share_columns_in_a_subgrid() {
+    // <https://wpt.live/css/css-grid/subgrid/subgrid-baseline-007.html>
+    let html = "<div><section><section id=s><i id=a></i><i id=b></i><i id=c></i><i id=d></i></section></section></div>";
+    let css = "div,section{display:grid} div{width:max-content;grid-template-columns:repeat(2,50px)}\
+               section{grid-area:1/1/span 2/span 2;grid-template:subgrid/subgrid;gap:10px} #s{gap:20px}\
+               i{display:block;height:20px}";
+    let place = |id: &str| boxes(css, html, id)[0];
+    // Not all of the items are in one column.
+    assert_eq!(place("s")[3], 60.0);
+    assert_eq!(["a", "b", "c", "d"].map(|id| place(id)[1]), [0.0, 0.0, 40.0, 40.0]);
+}
+
+#[test]
+fn safe_alignment_keeps_large_absolute_boxes_at_the_start_of_containers() {
+    // <https://wpt.live/css/css-flexbox/abspos/flex-abspos-staticpos-align-self-safe-001.html>
+    let place = |css: &str| {
+        let css = format!(
+            "div{{display:flex;position:relative;width:50px;height:50px}} \
+             #t{{position:absolute;width:70px;height:70px;align-self:safe center}}{css}"
+        );
+        let [x, y, ..] = boxes(&css, "<div><p id=t></p></div>", "t")[0];
+        [x, y]
+    };
+    assert_eq!(place(""), [0.0, 0.0]);
+    assert_eq!(place("div{flex-direction:column}"), [0.0, 0.0]);
+    assert_eq!(place("div{flex-direction:column;direction:rtl}"), [-20.0, 0.0]);
+    assert_eq!(place("div{justify-content:safe center}"), [0.0, 0.0]);
+    assert_eq!(place("div{display:grid;justify-items:safe end}"), [0.0, 0.0]);
+    // It is in the middle if it fits, or does not ask for that.
+    assert_eq!(place("#t{height:30px}"), [0.0, 10.0]);
+    assert_eq!(place("#t{align-self:center}"), [0.0, -10.0]);
+    // Its margins have to fit as well.
+    assert_eq!(place("#t{height:40px;margin:10px 0}"), [0.0, 10.0]);
+}
+
+#[test]
+fn limits_of_absolute_boxes_stretch_between_their_insets() {
+    // <https://wpt.live/css/css-sizing/stretch/stretch-max-block-size-001.html>
+    let height = |css: &str| {
+        let css = format!(
+            "div{{position:relative;height:50px;padding:5px 0}} \
+             #t{{position:absolute;margin:2px 0 3px;border:3px solid;width:30px;{css}}}"
+        );
+        boxes(&css, "<div><p id=t>a</p></div>", "t")[0][3]
+    };
+    for (insets, room) in [("top:0;bottom:0", 55.0), ("", 50.0), ("top:10px", 45.0), ("bottom:10px", 45.0)] {
+        assert_eq!(height(&format!("height:90px;max-height:stretch;{insets}")), room, "{insets}");
+        assert_eq!(height(&format!("height:1px;min-height:stretch;{insets}")), room, "{insets}");
+    }
+    assert_eq!(height("height:90px;max-height:stretch;bottom:57px"), 6.0);
+    // What is up to the content only gets as high as that.
+    assert_eq!(height("max-height:stretch;top:10px"), 26.0);
+    assert_eq!(height("max-height:stretch;top:40px"), 15.0);
+    assert_eq!(height("min-height:stretch;top:10px"), 45.0);
+}
+
+#[test]
+fn turned_grid_items_have_lines_as_long_as_their_rows() {
+    // <https://wpt.live/css/css-grid/alignment/grid-content-alignment-second-pass-001.html>
+    let place = |css: &str| {
+        let css = format!("#g{{display:grid;width:100px;height:40px;{css}}} #t{{writing-mode:vertical-lr}}");
+        boxes(&css, "<div id=g><div id=t>aaaa aa</div></div>", "t")[0]
+    };
+    // Letters are half as wide as lines are high.
+    assert_eq!(place(""), [0.0, 0.0, 100.0, 40.0]);
+    assert_eq!(place("place-content:start"), [0.0, 0.0, 40.0, 40.0]);
+    assert_eq!(place("place-content:center"), [30.0, 0.0, 40.0, 40.0]);
+    assert_eq!(place("place-content:start;align-items:start"), [0.0, 0.0, 40.0, 40.0]);
+    assert_eq!(place("place-content:start;height:200px"), [0.0, 0.0, 20.0, 70.0]);
+    assert_eq!(place("place-content:start;height:200px;grid-auto-rows:min-content"), [0.0, 0.0, 40.0, 40.0]);
+    // No line is shorter than the longest word.
+    assert_eq!(place("place-content:start;height:30px"), [0.0, 0.0, 40.0, 40.0]);
+}
+
+#[test]
+fn grids_are_as_wide_as_turned_items_in_their_rows() {
+    // <https://wpt.live/css/css-grid/layout-algorithm/grid-intrinsic-size-with-orthogonal-items.html>
+    let sizes = |css: &str| {
+        let css = format!("#g{{display:inline-grid;height:60px;{css}}} #t{{writing-mode:vertical-lr}}");
+        ["g", "t"].map(|id| {
+            let found = boxes(&css, "<div id=g><div id=t>aaa aa a aaa aa a</div></div>", id)[0];
+            [found[2], found[3]]
+        })
+    };
+    assert_eq!(sizes(""), [[60.0, 60.0]; 2]);
+    assert_eq!(sizes("grid:minmax(40px,80px)/auto"), [[60.0, 60.0]; 2]);
+    assert_eq!(sizes("grid:minmax(auto,40px)/auto"), [[80.0, 60.0], [80.0, 40.0]]);
+    assert_eq!(sizes("height:auto;min-height:0;grid:60px/auto"), [[60.0, 60.0]; 2]);
 }
 
 #[test]

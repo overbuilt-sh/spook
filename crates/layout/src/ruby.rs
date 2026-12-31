@@ -12,10 +12,10 @@ use crate::block::{Contents, Intrinsic, LaidOut, Layout, Sizing, Space};
 use crate::boxes::{BoxContent, BoxNode, InlineItem, Item, contents};
 use crate::turn::change;
 use crate::{Fragment, FragmentContent};
-use spook_css::ruby::{Align, Merge, Overhang, Role};
+use spook_css::ruby::{Align, Merge, Overhang, Position, Role};
 use spook_css::text::{Justify, TextIndent};
 use spook_css::{
-    ComputedStyle, Display, LengthPercentage, Overflow, Size, TextAlign, UnicodeBidi, VerticalAlign,
+    ComputedStyle, Display, Edges, LengthPercentage, Overflow, Size, TextAlign, UnicodeBidi, VerticalAlign,
 };
 use spook_dom::{Document, NodeId};
 use std::rc::Rc;
@@ -42,7 +42,8 @@ pub struct Column {
 #[derive(Clone)]
 pub struct Note {
     pub node: Rc<BoxNode>,
-    pub level: usize,
+    /// Whether this goes below the base.
+    pub is_under: bool,
 }
 
 struct Base {
@@ -53,13 +54,21 @@ struct Base {
     is_space: bool,
 }
 
-#[derive(Default)]
 struct Level {
     texts: Vec<Part>,
     /// Whether this has the notes that are in no container.
     is_open: bool,
     /// Whether one note is for all bases.
     spans: bool,
+    /// What the container says, as this does not apply to the notes themselves:
+    /// <https://drafts.csswg.org/css-ruby/#rubypos>
+    position: Position,
+}
+
+impl Level {
+    fn new(position: Position) -> Self {
+        Self { texts: Vec::new(), is_open: false, spans: false, position }
+    }
 }
 
 /// Collects what is in a ruby element.
@@ -70,6 +79,8 @@ struct Builder<'a> {
     /// What is in no part of ruby.
     loose: Vec<Item>,
     bases: Vec<Base>,
+    /// The container of those, if it matters for what is in it.
+    around: Option<(NodeId, Rc<ComputedStyle>)>,
     /// Whether the container of those has ended.
     is_full: bool,
     levels: Vec<Level>,
@@ -88,6 +99,7 @@ pub fn columns(document: &Document, style: &Rc<ComputedStyle>, items: Vec<Item>)
         out: Vec::new(),
         loose: Vec::new(),
         bases: Vec::new(),
+        around: None,
         is_full: false,
         levels: Vec::new(),
     };
@@ -109,7 +121,8 @@ impl Builder<'_> {
         match part.role {
             Role::Text => {
                 if !self.levels.last().is_some_and(|level| level.is_open) {
-                    self.levels.push(Level { is_open: true, ..Level::default() });
+                    let position = self.style.text.ruby.position;
+                    self.levels.push(Level { is_open: true, ..Level::new(position) });
                 }
                 self.levels.last_mut().expect("there is one now").texts.push(part);
             }
@@ -119,11 +132,26 @@ impl Builder<'_> {
             }
             Role::Bases => {
                 self.finish();
-                for item in part.items {
-                    match item {
-                        Item::Ruby(inner) if inner.role == Role::Text => {}
-                        item => self.add(item),
+                if part.style.position != spook_css::Position::Static {
+                    let style = change(&part.style, |style| {
+                        // These do not apply to it.
+                        style.margin = Edges::all(Size::Fixed(LengthPercentage::ZERO));
+                        style.padding = Edges::all(LengthPercentage::ZERO);
+                        style.border_width = Edges::default();
+                    });
+                    self.around = Some((part.node, style));
+                }
+                let is_note = |item: &Item| matches!(item, Item::Ruby(inner) if inner.role == Role::Text);
+                let mut items = part.items.into_iter().peekable();
+                while let Some(item) = items.next() {
+                    if !is_note(&item) {
+                        self.add(item);
+                        continue;
                     }
+                    // They belong to an empty base, not to those around them.
+                    let mut notes = vec![item];
+                    notes.extend(std::iter::from_fn(|| items.next_if(is_note)));
+                    self.loose.extend(columns(self.document, self.style, notes));
                 }
                 self.flush(false);
                 self.is_full = true;
@@ -160,7 +188,7 @@ impl Builder<'_> {
 
     /// The notes in a container of their own.
     fn container(&mut self, part: Part) -> Level {
-        let mut level = Level::default();
+        let mut level = Level::new(part.style.text.ruby.position);
         let mut loose = Vec::new();
         for item in part.items {
             match item {
@@ -186,10 +214,19 @@ impl Builder<'_> {
 
     /// Makes the columns of the bases and notes so far.
     fn finish(&mut self) {
+        let Some((node, style)) = self.around.take() else { return self.pair() };
+        let before = std::mem::take(&mut self.out);
+        self.pair();
+        let inside = std::mem::replace(&mut self.out, before);
+        self.out.push(Item::Inline(InlineItem::Open { node, style, start: true }));
+        self.out.extend(inside);
+        self.out.push(Item::Inline(InlineItem::Close { end: true }));
+    }
+
+    fn pair(&mut self) {
         self.is_full = false;
         let (bases, levels) = (std::mem::take(&mut self.bases), std::mem::take(&mut self.levels));
-        let levels: Vec<_> = levels.into_iter().filter(|level| !level.texts.is_empty()).collect();
-        if levels.is_empty() {
+        if levels.iter().all(|level| level.texts.is_empty()) {
             for base in bases {
                 self.plain(base);
             }
@@ -200,15 +237,18 @@ impl Builder<'_> {
         let count = separate.chain([count, 1]).max().unwrap_or(1);
         let mut notes: Vec<Vec<Note>> = (0..count).map(|_| Vec::new()).collect();
         let mut wide = Vec::new();
-        for (index, level) in levels.into_iter().enumerate() {
+        // Those that are empty still have a side, so that the next is on the other.
+        let levels = levels.into_iter().enumerate();
+        for (index, level) in levels.filter(|(_, level)| !level.texts.is_empty()) {
+            let is_under = level.position.is_under(index);
             if !level.spans {
                 for (notes, part) in notes.iter_mut().zip(level.texts) {
-                    notes.push(Note { node: self.note(part).into(), level: index });
+                    notes.push(Note { node: self.note(part).into(), is_under });
                 }
             } else {
                 let node = self.joined(level.texts).into();
                 let place = if count == 1 { &mut notes[0] } else { &mut wide };
-                place.push(Note { node, level: index });
+                place.push(Note { node, is_under });
             }
         }
         let around = (!wide.is_empty()).then(|| std::mem::take(&mut self.out));
@@ -245,6 +285,7 @@ impl Builder<'_> {
         if !notes.is_empty() {
             items.iter_mut().for_each(lift_marks);
         }
+        self.lift_floats(&mut items);
         let ends = ends(&items);
         let base = match part {
             Some((node, style)) => self.boxed(Some(node), &style, items),
@@ -258,18 +299,26 @@ impl Builder<'_> {
         self.out.push(Item::Inline(InlineItem::Atomic(node.into())));
     }
 
-    fn note(&self, part: Part) -> BoxNode {
+    /// The boxes of columns hold no floats, as parts of ruby would not either.
+    fn lift_floats(&mut self, items: &mut Vec<Item>) {
+        let is_float = |item: &mut Item| matches!(item, Item::Inline(InlineItem::Float(_)));
+        self.out.extend(items.extract_if(.., is_float));
+    }
+
+    fn note(&mut self, mut part: Part) -> BoxNode {
+        self.lift_floats(&mut part.items);
         self.boxed(Some(part.node), &part.style, part.items)
     }
 
     /// Makes one box of all notes in a level.
-    fn joined(&self, mut texts: Vec<Part>) -> BoxNode {
+    fn joined(&mut self, mut texts: Vec<Part>) -> BoxNode {
         if texts.len() == 1 {
             return self.note(texts.remove(0));
         }
         let style = anonymous(&texts[0].style);
         let mut items = Vec::new();
-        for part in texts {
+        for mut part in texts {
+            self.lift_floats(&mut part.items);
             items.push(Item::Inline(InlineItem::Open { node: part.node, style: part.style, start: true }));
             items.extend(part.items);
             items.push(Item::Inline(InlineItem::Close { end: true }));
@@ -293,6 +342,7 @@ impl Builder<'_> {
             style.text_align = TextAlign::Start;
             style.text.align_last = None;
             style.text.ruby.is_tight = true;
+            style.drop_box_effects();
         });
         let items = items.into_iter().map(tight).collect();
         let content = contents(self.document, items, &style);
@@ -524,7 +574,7 @@ impl Layout<'_> {
                 margin.reverse();
             }
             let height = margin[0] + laid.fragment.rect.height + margin[1];
-            let top = if note.node.style.text.ruby.position.is_under(note.level) {
+            let top = if note.is_under {
                 below += height;
                 below - height + margin[0]
             } else {

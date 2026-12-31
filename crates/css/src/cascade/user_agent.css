@@ -3,9 +3,9 @@
 
 /* https://html.spec.whatwg.org/multipage/rendering.html */
 
-html, body, address, article, aside, blockquote, center, details, dialog, dd, div, dl, dt,
+html, body, address, article, aside, blockquote, center, details, dialog, dd, dir, div, dl, dt,
 fieldset, figcaption, figure, footer, form, h1, h2, h3, h4, h5, h6, header, hgroup, hr, legend,
-main, menu, nav, ol, dir, p, pre, listing, plaintext, xmp, search, section, summary, ul, optgroup, option { display: block }
+main, menu, nav, ol, p, pre, listing, plaintext, xmp, search, section, summary, ul, optgroup, option { display: block }
 
 table { display: table; box-sizing: border-box; border-spacing: 2px; border-collapse: separate; text-indent: 0 }
 caption { display: table-caption }
@@ -27,20 +27,23 @@ input[type="hidden" i] { display: none !important }
 [hidden="until-found" i] { content-visibility: hidden }
 /* Some pages have it cover everything, as it only shows without scripts. */
 noscript { display: none !important }
-marquee { overflow: hidden !important; text-align: initial }
+marquee { overflow: hidden !important; text-align: start }
 
 body { margin: 8px }
-p, blockquote, figure, dl, ul, ol, menu, dir, pre, listing, plaintext, xmp { margin-block: 1em }
+p, blockquote, figure, dir, dl, ul, ol, menu, pre, listing, plaintext, xmp { margin-block: 1em }
 blockquote, figure { margin-inline: 40px }
 dd { margin-inline-start: 40px }
-ul, ol, menu, dir { padding-inline-start: 40px }
-:is(dir, dl, menu, ol, ul) :is(dir, dl, menu, ol, ul) { margin-block: 0 }
+dir, ul, ol, menu { padding-inline-start: 40px }
+:is(dir, dl, menu, ol, ul) dir, :is(dir, dl, menu, ol, ul) dl, :is(dir, dl, menu, ol, ul) menu,
+:is(dir, dl, menu, ol, ul) ol, :is(dir, dl, menu, ol, ul) ul { margin-block: 0 }
 li { display: list-item; text-align: match-parent }
 li::marker { unicode-bidi: isolate; font-variant-numeric: tabular-nums; text-transform: none }
-ul, menu, dir { list-style-type: disc }
+ol, ul, menu { counter-reset: list-item }
+dir, ul, menu { list-style-type: disc }
 ol { list-style-type: decimal }
-:is(dir, menu, ol, ul) :is(dir, menu, ul) { list-style-type: circle }
-:is(dir, menu, ol, ul) :is(dir, menu, ol, ul) :is(dir, menu, ul) { list-style-type: square }
+:is(dir, menu, ol, ul) dir, :is(dir, menu, ol, ul) menu, :is(dir, menu, ol, ul) ul { list-style-type: circle }
+:is(dir, menu, ol, ul) :is(dir, menu, ol, ul) dir, :is(dir, menu, ol, ul) :is(dir, menu, ol, ul) menu,
+:is(dir, menu, ol, ul) :is(dir, menu, ol, ul) ul { list-style-type: square }
 
 h1 { font-size: 2em; margin-block: .67em }
 h2 { font-size: 1.5em; margin-block: .83em }
@@ -117,6 +120,7 @@ button, input, select, textarea {
   background-color: Field; text-align: start; min-block-size: 1.3em; overflow: clip
 }
 input { white-space: pre; cursor: text }
+input[type="search" i] { box-sizing: border-box }
 textarea { white-space: pre-wrap; font-family: monospace; block-size: 2lh; cursor: text }
 select { box-sizing: border-box; min-block-size: auto; padding-inline-end: 20px; white-space: pre }
 select selectedcontent > option:not(:checked) { display: none }
@@ -125,7 +129,6 @@ button, input[type="submit" i], input[type="button" i], input[type="reset" i] {
   background-color: ButtonFace; color: ButtonText; text-align: center; box-sizing: border-box; cursor: default
 }
 button, input, select, textarea, meter, progress { appearance: auto }
-input[type="search" i] { box-sizing: border-box }
 button { overflow: visible }
 input[type="color" i] {
   box-sizing: border-box; inline-size: 50px; block-size: 27px; padding: 3px; background-color: ButtonFace;

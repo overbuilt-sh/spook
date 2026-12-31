@@ -903,7 +903,8 @@ fn balanced<'a>(
     let before = cuts.last_row();
     let with = |height: f32| cuts.with_last(cuts.len() - 1, height);
     let whole = lowest(strip, 0.0).max(tall).max(1.0);
-    let round = |height: f32| (height * 64.0).ceil() / 64.0;
+    // What percentages leave of a pixel would show as a faint line otherwise.
+    let round = |height: f32| ((height - 0.001) * 64.0).ceil() / 64.0;
     // As tall as all the content, only forced breaks matter.
     let (planner, _) = plan(strip, &with(whole));
     let is_forced = planner.forced > 0;

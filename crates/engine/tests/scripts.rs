@@ -1487,9 +1487,9 @@ fn scripts_load_fonts() {
 #[test]
 fn every_document_has_its_own_target_before_it_is_loaded() {
     const INSIDE: &str = "<style>:target { width: 7px }</style><script>onload = () => parent.log.push(
-        document.querySelectorAll(':target').length + document.querySelector(':target')?.id)</script>
+        String(document.querySelectorAll(':target').length) + document.querySelector(':target')?.id)</script>
         <div id=a></div><div id=b></div>";
-    const SOURCE: &str = "<script>const log = []; onload = () => log.push(document.querySelector(':target')?.id)</script>
+    const SOURCE: &str = "<script>var log = []; onload = () => log.push(document.querySelector(':target')?.id)</script>
         <p id=own></p><iframe src=/inside#a></iframe><iframe src=/inside#b></iframe><iframe src=/inside></iframe>";
     let server = serve(&[("/", HTML, SOURCE), ("/inside", HTML, INSIDE)]);
     let mut page = load(server.join("#own").unwrap());
@@ -2466,6 +2466,26 @@ fn mouse_events_are_events_of_the_user_interface() {
         page.evaluate("p.title + (MouseEvent.prototype instanceof UIEvent)").as_deref(),
         Ok("1,11,12,12,1true")
     );
+}
+
+#[test]
+fn old_lists_and_controls_have_the_styles_of_the_standard() {
+    let html = "<div style=text-align:right><dir><li>a<ul id=u><li><menu id=m></menu></ul></dir>\
+                <ol id=o start=10x><li id=l value=' 7'>b</ol><ol id=r reversed start=20></ol>\
+                <input id=s type=search><marquee id=q></marquee></div>";
+    let mut page = load(serve(&[("/", HTML, html)]));
+    page.evaluate("const of = (e, ...names) => names.map(name => getComputedStyle(e)[name]).join()").unwrap();
+    let mut style = |ask: &str| page.evaluate(&format!("of({ask})")).unwrap();
+    let list = "'display', 'marginTop', 'paddingLeft', 'listStyleType'";
+    assert_eq!(style(&format!("u.parentNode.parentNode, {list}")), "block,16px,40px,disc");
+    assert_eq!(style(&format!("u, {list}")), "block,0px,40px,circle");
+    assert_eq!(style(&format!("m, {list}")), "block,0px,40px,square");
+    assert_eq!(style("u, 'counterReset'"), "list-item 0");
+    assert_eq!(style("o, 'counterReset'"), "list-item 9");
+    assert_eq!(style("r, 'counterReset'"), "reversed(list-item) 21");
+    assert_eq!(style("l, 'counterSet'"), "list-item 7");
+    assert_eq!(style("s, 'boxSizing'"), "border-box");
+    assert_eq!(style("q, 'textAlign', 'overflowX'"), "start,hidden");
 }
 
 #[test]

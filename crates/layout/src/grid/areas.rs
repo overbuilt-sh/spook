@@ -4,7 +4,7 @@
 use super::{Explicit, Lanes, lines};
 use crate::align::own_ends;
 use crate::boxes::BoxNode;
-use crate::position::placeholder;
+use crate::position::{keep_safe, placeholder};
 use crate::{Fragment, FragmentContent, Rect};
 use spook_css::align::Direction;
 use spook_css::grid::GridStyle;
@@ -85,10 +85,13 @@ pub(super) fn placeholders<'a>(
         let ends = own_ends(&node.style, style.writing);
         let down = Direction { item_rtl: ends[1], ..Direction::default() };
         let direction = Direction { rtl: style.rtl, item_rtl: ends[0], reversed: false };
-        let across = factor(style.flex.justify_of(own).item(direction, 0.0));
-        let down = factor(style.flex.align_of(own).item(down, 0.0));
+        let (justify, align) = (style.flex.justify_of(own), style.flex.align_of(own));
+        let across = factor(justify.item(direction, 0.0));
+        let down = factor(align.item(down, 0.0));
+        let safe = [justify, align].map(|how| how.safe == Some(true));
         let align = [if style.rtl { 1.0 - across } else { across }, down];
         let mut fragment = placeholder(node, whole, align);
+        keep_safe(&mut fragment, safe, style);
         let contains = match node.style.position {
             Position::Fixed => style.contains_fixed(),
             _ => style.contains_absolute(),

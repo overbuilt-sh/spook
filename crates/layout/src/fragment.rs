@@ -116,6 +116,9 @@ pub struct OutOfFlow {
     /// Which part of the box lines up with the same part of the rectangle: 0
     /// is the start and 1 the end.
     pub(crate) align: [f32; 2],
+    /// The same for a box that is larger than the rectangle, if it asks to be
+    /// aligned safely.
+    pub(crate) safe: [Option<f32>; 2],
     /// The edges of a grid area that is the containing block, each as start and
     /// end from the rectangle's origin. A missing one is that of the grid.
     pub(crate) area: Option<Box<[[Option<f32>; 2]; 2]>>,

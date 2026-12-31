@@ -340,6 +340,31 @@ impl Layout<'_> {
         length
     }
 
+    /// How high a turned box is at least, without its margins, if its height is
+    /// up to its lines.
+    pub fn turned_least(&self, node: &BoxNode, inner: &BoxNode, basis: f32) -> f32 {
+        let style = &node.style;
+        let edges = inset(style, basis);
+        let vertical = edges.top + edges.bottom;
+        let limit = |size: &Size| content_size(size, None, vertical, style);
+        self.within(None, false, || self.turned_length(inner, Intrinsic::Min))
+            .min(limit(&style.max_height).unwrap_or(f32::INFINITY))
+            .max(limit(&style.min_height).unwrap_or(0.0))
+            + vertical
+    }
+
+    /// How much of `room` such a box takes, with its margins, if it does not
+    /// have to fill that.
+    pub fn turned_fit(&self, node: &BoxNode, inner: &BoxNode, room: f32) -> f32 {
+        let edges = inset(&node.style, 0.0);
+        let margins = [&node.style.margin.top, &node.style.margin.bottom];
+        let margins: f32 = margins.iter().filter_map(|margin| margin.resolve(0.0)).sum();
+        let around = edges.top + edges.bottom + margins;
+        let length = |kind| self.within(None, false, || self.turned_length(inner, kind));
+        let longest = length(Intrinsic::Max) + around;
+        if longest <= room { longest } else { room.max(length(Intrinsic::Min) + around) }
+    }
+
     /// How much room the content takes up across its lines.
     pub fn turned_extent(&self, inner: &BoxNode, height: f32) -> f32 {
         let is_table = inner.node.is_some();

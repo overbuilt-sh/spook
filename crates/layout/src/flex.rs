@@ -13,7 +13,7 @@ use crate::block::{
 use crate::boxes::{BoxContent, BoxNode, InlineItem};
 use crate::breaks::{Groups, Row};
 use crate::flex_lines::{balanced, filled};
-use crate::position::{placeholder, relative_offset};
+use crate::position::{keep_safe, placeholder, relative_offset};
 use crate::replaced::{Proportion, stretched};
 use crate::{Fragment, FragmentContent, Rect};
 use spook_css::align::{Alignment, Direction, Place};
@@ -426,7 +426,11 @@ impl Layout<'_> {
         contents.height = if row { inner_cross } else { inner_main };
         let area = Rect { x: 0.0, y: 0.0, width, height: contents.height };
         for (index, node) in nodes.iter().enumerate().filter(|(_, node)| node.style.position.leaves_flow()) {
-            fragments.push((index, placeholder(node, area, static_alignment(node, style))));
+            let mut fragment = placeholder(node, area, static_alignment(node, style));
+            let is_safe = |how: Alignment| how.safe == Some(true);
+            let [along, across] = [is_safe(justified(style)), is_safe(flex.align_of(&node.style.flex))];
+            keep_safe(&mut fragment, if row { [along, across] } else { [across, along] }, style);
+            fragments.push((index, fragment));
         }
         // Lines may be in reverse, but painting follows the order of the items.
         fragments.sort_by_key(|(index, _)| *index);
@@ -744,7 +748,7 @@ impl Layout<'_> {
             }
         });
         let overflow = if row { style.overflow_x } else { style.overflow_y };
-        if *min_size == Size::Auto && !overflow.scrolls() && !container.style.is_old_box() {
+        if min_size.is_automatic() && !overflow.scrolls() && !container.style.is_old_box() {
             // <https://drafts.csswg.org/css-flexbox/#min-size-auto>
             let mut least = content(Intrinsic::Min);
             if let Some(proportion) = proportion {
@@ -870,7 +874,7 @@ impl Layout<'_> {
         // The basis is a limit in whichever direction the item cannot flex.
         let own = if flex.grow == 0.0 { own.min(basis) } else { own };
         let own = if flex.shrink == 0.0 { own.max(basis) } else { own };
-        if node.style.min_width != Size::Auto || node.style.overflow_x.scrolls() || container.is_old_box() {
+        if !node.style.min_width.is_automatic() || node.style.overflow_x.scrolls() || container.is_old_box() {
             return own;
         }
         // <https://drafts.csswg.org/css-flexbox/#min-size-auto>
