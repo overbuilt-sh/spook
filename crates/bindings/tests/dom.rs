@@ -2999,6 +2999,26 @@ fn rows_of_tables_are_counted_over_all_sections() {
 }
 
 #[test]
+fn scripts_see_the_descriptors_of_a_font() {
+    let mut page = page("");
+    let log = page.run(
+        r"const sheet = new CSSStyleSheet();
+          sheet.replaceSync('@font-face { font-family: a; src: url(b); font-display: swap; size-adjust: 90% }');
+          const style = sheet.cssRules[0].style;
+          console.log(style instanceof CSSFontFaceDescriptors, style instanceof CSSStyleDeclaration);
+          console.log(style.fontDisplay, style['font-display'], style.sizeAdjust, style.fontFamily);
+          style.fontDisplay = 'optional'; style.fontDisplay = 'never'; style.ascentOverride = '80%';
+          style.unicodeRange = 'U+61-7a'; style.fontWeight = '100 900'; style.setProperty('color', 'red');
+          console.log(style.fontDisplay, style.ascentOverride, style.fontWeight, style.color === '');
+          style.fontDisplay = ''; style.sizeAdjust = '-1%';
+          console.log(style.fontDisplay === '', style.sizeAdjust, style.length);
+          style.cssText = 'font-family: b; src: url(c); font-display: block; color: red !important';
+          console.log(style.fontDisplay, style.fontFamily, style.sizeAdjust === '');",
+    );
+    assert_eq!(log, "true true\nswap swap 90% a\noptional 80% 100 900 true\ntrue 90% 6\nblock b true");
+}
+
+#[test]
 fn scripts_see_the_functions_of_a_style_sheet() {
     let mut page = page("");
     let log = page.run(

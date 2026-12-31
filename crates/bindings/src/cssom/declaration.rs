@@ -6,8 +6,9 @@ use crate::dom::mutation;
 use crate::webidl::Member::{ArrayLike, Attr, Get, Method};
 use crate::webidl::{Cx, Interface, State, interface, world_of};
 use spook_css::{
-    DeclarationText, current_name, declaration_texts, declared_names, find_sided, function_value_text,
-    is_property, remove_declaration, value_text, value_without_quirks, without_quirks, write_declarations,
+    DeclarationText, current_name, declaration_texts, declared_names, find_sided, font_face_value_text,
+    function_value_text, is_property, remove_declaration, value_text, value_without_quirks, without_quirks,
+    write_declarations,
 };
 use spook_dom::{Document, Mode, NodeId};
 use spook_js::{FastMap, Flags, HostClass, JsResult, JsString, ObjectId, PropertyKey, Tracer, Value, Vm};
@@ -58,6 +59,8 @@ pub fn rule_style(cx: &mut Cx) -> JsResult {
         "CSSPositionTryDescriptors"
     } else if state.is_function() {
         "CSSFunctionDescriptors"
+    } else if state.is_font_face() {
+        "CSSFontFaceDescriptors"
     } else {
         "CSSStyleDeclaration"
     };
@@ -477,11 +480,14 @@ impl Declaration {
         if value.trim().is_empty() && !(name.starts_with("--") && !value.is_empty()) {
             remove_declaration(&mut list, name);
         } else {
-            let is_function = cx.state_of::<RuleObject>(self.element).is_some_and(|rule| rule.is_function());
+            let rule = cx.state_of::<RuleObject>(self.element);
+            let is_function = rule.as_ref().is_some_and(|rule| rule.is_function());
+            let is_font_face = rule.is_some_and(|rule| rule.is_font_face());
             let is_lax = self.node(cx).is_some_and(|node| is_quirky(&cx.world.document.borrow(), node));
             let value = match is_function {
                 // Nothing in there can be important.
-                true if important => None,
+                _ if important && (is_function || is_font_face) => None,
+                _ if is_font_face => font_face_value_text(name, value),
                 true => function_value_text(name, value),
                 false if is_lax => value_text(name, &value_without_quirks(name, value)),
                 false => value_text(name, value),
@@ -586,6 +592,46 @@ pub const FUNCTION_DESCRIPTORS: Interface = interface("CSSFunctionDescriptors")
             Ok(Value::Undefined)
         },
     )]);
+
+macro_rules! descriptor {
+    ($attribute:literal, $name:literal) => {
+        Attr(
+            $attribute,
+            |cx| {
+                let value = cx.state::<Declaration>()?.value(cx, $name);
+                cx.new_string(&value)
+            },
+            |cx| {
+                let text = cx.string_not_null(0)?;
+                cx.state::<Declaration>()?.set(cx, $name, &text, false)?;
+                Ok(Value::Undefined)
+            },
+        )
+    };
+}
+
+/// <https://drafts.csswg.org/css-fonts/#om-fontface>, without those that are
+/// also the names of properties.
+pub const FONT_FACE_DESCRIPTORS: Interface = interface("CSSFontFaceDescriptors")
+    .extends("CSSStyleDeclaration")
+    .class(|| Rc::<Properties>::default())
+    .members(&[
+        descriptor!("src", "src"),
+        descriptor!("unicodeRange", "unicode-range"),
+        descriptor!("unicode-range", "unicode-range"),
+        descriptor!("fontNamedInstance", "font-named-instance"),
+        descriptor!("font-named-instance", "font-named-instance"),
+        descriptor!("fontDisplay", "font-display"),
+        descriptor!("font-display", "font-display"),
+        descriptor!("ascentOverride", "ascent-override"),
+        descriptor!("ascent-override", "ascent-override"),
+        descriptor!("descentOverride", "descent-override"),
+        descriptor!("descent-override", "descent-override"),
+        descriptor!("lineGapOverride", "line-gap-override"),
+        descriptor!("line-gap-override", "line-gap-override"),
+        descriptor!("sizeAdjust", "size-adjust"),
+        descriptor!("size-adjust", "size-adjust"),
+    ]);
 
 pub const STYLE_DECLARATION: Interface = interface("CSSStyleDeclaration")
     .aliases(&["CSSStyleProperties"])

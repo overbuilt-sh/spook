@@ -854,6 +854,26 @@ pub fn is_known_tech(cursor: Cursor) -> bool {
     })
 }
 
+/// What scripts can set in a `@font-face` rule.
+pub(crate) const DESCRIPTORS: [&str; 16] = [
+    "ascent-override",
+    "descent-override",
+    "font-display",
+    "font-family",
+    "font-feature-settings",
+    "font-language-override",
+    "font-named-instance",
+    "font-stretch",
+    "font-style",
+    "font-variation-settings",
+    "font-weight",
+    "font-width",
+    "line-gap-override",
+    "size-adjust",
+    "src",
+    "unicode-range",
+];
+
 /// Whether a `@font-face` rule can have a descriptor with this value. Those
 /// that nobody knows count, too.
 pub(crate) fn is_descriptor(name: &str, value: Cursor) -> bool {

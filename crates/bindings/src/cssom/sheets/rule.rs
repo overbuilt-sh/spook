@@ -90,10 +90,16 @@ impl RuleObject {
         self.rule.kind == RuleKind::FunctionDeclarations
     }
 
+    /// Whether it has the descriptors of a font.
+    pub fn is_font_face(&self) -> bool {
+        self.rule.kind == RuleKind::FontFace
+    }
+
     /// The declarations in a text that the rule can have.
     pub fn read(&self, text: &str) -> Vec<DeclarationText> {
         match self.is_function() {
             true => spook_css::function_declaration_texts(text),
+            false if self.is_font_face() => spook_css::font_face_declaration_texts(text),
             false => spook_css::declaration_texts(text),
         }
     }

@@ -746,6 +746,22 @@ pub fn function_value_text(name: &str, value: &str) -> Option<String> {
     cursor.is_empty().then(|| write_tokens(value.tokens()))
 }
 
+/// The descriptors of a `@font-face` rule in a text without anything else.
+pub fn font_face_declaration_texts(css: &str) -> Vec<DeclarationText> {
+    read_descriptors(RuleKind::FontFace, Cursor::new(&tokenize(css)))
+}
+
+/// The value of such a descriptor as scripts see it, or `None` if it is not
+/// valid.
+pub fn font_face_value_text(name: &str, value: &str) -> Option<String> {
+    if !font::DESCRIPTORS.contains(&name) {
+        return None;
+    }
+    // How ranges of characters are read depends on the name before them.
+    let mut all = font_face_declaration_texts(&format!("{name}: {value}")).into_iter();
+    all.next().filter(|own| own.name == name && all.next().is_none()).map(|own| own.value)
+}
+
 /// Reads the declarations at the start of a block, and the rules after them.
 fn read_block(mut cursor: Cursor, around: &Around) -> (Vec<DeclarationText>, Vec<RuleText>) {
     if around.is_function {
