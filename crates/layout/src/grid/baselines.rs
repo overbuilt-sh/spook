@@ -46,7 +46,7 @@ impl Item<'_> {
     }
 
     /// The track at the edge that those in a group keep to.
-    fn track(&self, axis: usize, group: usize) -> usize {
+    pub(super) fn track(&self, axis: usize, group: usize) -> usize {
         let place = &self.place[axis];
         let is_start = (group == 0) != (axis == 1 && self.rtl);
         if is_start { place.start } else { place.end - 1 }
@@ -85,10 +85,18 @@ impl Grid<'_> {
     }
 }
 
+/// How far the furthest baseline of each group is from the edge of its track.
+pub(super) type Reaches = BTreeMap<(usize, usize), f32>;
+
 /// How far each item has to move from its edge to meet the others in its
-/// group. `reach` is how far a baseline is from that edge.
-pub(super) fn shims(items: &[Item], axis: usize, reach: impl Fn(usize, Baseline) -> f32) -> Vec<f32> {
-    let mut most = BTreeMap::new();
+/// group. `reach` is how far a baseline is from that edge, and `most` what is
+/// known of others.
+pub(super) fn shims(
+    items: &[Item],
+    axis: usize,
+    most: &mut Reaches,
+    reach: impl Fn(usize, Baseline) -> f32,
+) -> Vec<f32> {
     let mut shims: Vec<f32> = vec![0.0; items.len()];
     let shared = || {
         items.iter().enumerate().filter_map(|(index, item)| {

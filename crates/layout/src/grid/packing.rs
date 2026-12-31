@@ -359,7 +359,7 @@ impl Layout<'_> {
                 let mut placed = item.clone();
                 placed.place[0] = packing.physical(&initial.0);
                 let axes = [Some((rows, &grid.rows, grid.placement.before[0])), None];
-                super::subgrid::inherit(&placed, 0.0, axes)
+                super::subgrid::inherit(&placed, 0.0, axes, &Default::default())
             });
             let node = inherited.as_ref().unwrap_or(item.node);
             let alignment = hole_alignment(style, item, true);
@@ -419,7 +419,7 @@ impl Layout<'_> {
             } else {
                 [None, Some((lanes, &grid.columns, before[1]))]
             };
-            let inherited = super::subgrid::inherit(&item, area.width, axes);
+            let inherited = super::subgrid::inherit(&item, area.width, axes, &Default::default());
             let own = item;
             let bound = inherited.as_ref().map(|node| Item { node, ..own.clone() });
             let item = bound.as_ref().unwrap_or(&own);

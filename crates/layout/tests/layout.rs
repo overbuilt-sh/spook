@@ -1360,6 +1360,38 @@ fn columns_know_the_rows_of_subgrids_with_vertical_text() {
 }
 
 #[test]
+fn items_in_subgrids_share_baselines_with_those_outside() {
+    // Without text, a baseline is at the bottom of a box.
+    let place = |css: &str, html: &str| {
+        let css = format!(
+            "div{{display:grid;grid-template-columns:50px 50px;align-items:baseline}}\
+             section{{display:grid;grid-template-rows:subgrid;align-self:stretch;align-items:baseline;padding-top:10px}}\
+             p{{height:30px}}{css}"
+        );
+        ["g", "p", "t"].map(|id| boxes(&css, &format!("<div id=g>{html}</div>"), id)[0])
+    };
+    let one = "<section><p id=p></p></section><i id=t></i>";
+    let [_, p, t] = place("div{grid-template-rows:100px}#t{height:10px}", one);
+    assert_eq!((p[1], t[1]), (10.0, 30.0));
+    // The row has room for both, wherever they move.
+    let [g, p, t] = place("#t{height:60px}#p{margin-bottom:25px}", one);
+    assert_eq!((g[3], p[1], t[1]), (85.0, 30.0, 0.0));
+    let two = "<section><section><p id=p></p></section></section><i id=t></i>";
+    let [g, p, t] = place("section section{padding-top:5px}#t{height:10px}", two);
+    assert_eq!((g[3], p[1], t[1]), (45.0, 15.0, 35.0));
+    // Each row has its own.
+    let rows = "<section><p></p><p id=p></p></section><i></i><i id=t></i>";
+    let css = "div{grid-template-rows:50px 50px}section{grid-row:span 2;row-gap:8px}i{grid-column:2}#t{height:10px}";
+    let [_, p, t] = place(css, rows);
+    assert_eq!((p[1], t[1]), (54.0, 74.0));
+    // So do last ones, from the bottom.
+    let css = "div{grid-template-rows:100px;align-items:last baseline}\
+               section{align-items:last baseline;padding-bottom:20px}#t{height:10px}";
+    let [_, p, t] = place(css, one);
+    assert_eq!((p[1], t[1]), (50.0, 70.0));
+}
+
+#[test]
 fn packed_subgrid_transfers_the_selected_row_height_to_a_square() {
     let html = "<div><i></i><section><p id=t></p></section></div>";
     for placement in ["auto", "2"] {
