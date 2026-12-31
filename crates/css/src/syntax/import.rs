@@ -92,7 +92,7 @@ fn write(mut cursor: Cursor) -> String {
             Token::Ident(name) => write!(css, "{name}"),
             Token::Function(name) => write!(css, "{name}("),
             Token::AtKeyword(name) => write!(css, "@{name}"),
-            Token::Hash(name) => write!(css, "#{name}"),
+            Token::Hash(name, _) => write!(css, "#{name}"),
             Token::String(text) => write!(css, "{text:?}"),
             Token::Number(n) => write!(css, "{n}"),
             Token::Percentage(n) => write!(css, "{n}%"),

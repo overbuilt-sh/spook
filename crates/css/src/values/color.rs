@@ -86,7 +86,7 @@ const MAX_DEPTH: usize = 16;
 pub fn parse_any(cursor: &mut Cursor, current: Option<Color>, depth: usize) -> Option<AnyColor> {
     let mut ahead = *cursor;
     let color = match ahead.next()? {
-        Token::Hash(digits) => Color::from_hex(digits)?.into(),
+        Token::Hash(digits, _) => Color::from_hex(digits)?.into(),
         Token::Ident(name) if name.eq_ignore_ascii_case("currentcolor") => current?.into(),
         Token::Ident(name) => Color::from_name(&name.to_ascii_lowercase())?.into(),
         Token::Function(name) if depth < MAX_DEPTH => {

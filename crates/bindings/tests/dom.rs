@@ -324,6 +324,35 @@ fn move_before_preserves_focus_and_dispatches_move_reactions() {
 }
 
 #[test]
+fn selectors_know_namespaces_and_the_host_of_a_shadow_tree() {
+    let mut page = page("<svg id=pic xlink:href=a title=b></svg><div id=box><p></p></div>");
+    let log = page.run(
+        "const ids = text => [...document.querySelectorAll(text)].map(e => e.id).join('+');
+         const error = text => { try { document.querySelector(text) } catch (e) { return e.name } };
+         console.log(ids('[*|href]'), ids('[*|href=a]'), ids('[href]') === '', ids('[*|title]'), ids('*|svg'));
+         const own = document.createElementNS('urn:a', 'x:item'), none = document.createElementNS(null, 'item');
+         box.append(own, none);
+         own.setAttributeNS('urn:b', 'y:lang', 'en');
+         console.log(box.querySelectorAll('item').length, box.querySelectorAll('*|item').length,
+             box.querySelector('|item') === none, own.matches('[lang]'), own.matches('[*|lang|=en]'));
+         console.log(['x|item', '[y|lang]', ':not(x|item)', '#1', '#-1', '*|'].map(error).join(),
+             document.querySelector(':is(x|item)'), error('#\\\\31 '));
+         const root = box.attachShadow({ mode: 'open' });
+         root.innerHTML = '<b><i></i></b>';
+         const [b, i] = root.querySelectorAll('*');
+         console.log(root.querySelector(':host > b') === b, root.querySelector(':host > i'),
+             root.querySelector(':host(#box) i') === i, i.matches(':host(p) i'), b.querySelector(':host i') === i,
+             box.matches(':host'), document.querySelector(':host'));",
+    );
+    assert_eq!(
+        log,
+        "pic pic true pic pic\n1 2 true false true\n\
+         SyntaxError,SyntaxError,SyntaxError,SyntaxError,SyntaxError,SyntaxError null undefined\n\
+         true null true false true false null"
+    );
+}
+
+#[test]
 fn move_before_retargets_focus_through_nested_shadow_roots() {
     let mut page = page("<div></div><section></section><input>");
     let log = page.run(

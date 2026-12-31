@@ -1109,7 +1109,7 @@ pub fn parse_color(text: &str) -> Option<ColorExpr> {
         Token::Ident(name) if is_system_color(name) || name.eq_ignore_ascii_case("currentcolor") => {
             (cursor.tokens().len() == 1).then(|| ColorExpr::Keyword(name.to_ascii_lowercase()))
         }
-        Token::Ident(_) | Token::Hash(_) => {
+        Token::Ident(_) | Token::Hash(..) => {
             let color = Color::parse(&mut cursor)?;
             if !cursor.is_empty() {
                 return None;

@@ -693,6 +693,13 @@ fn selectors() {
         "li:not(:has(*))",
         "ul:only-of-type li",
         "li:not(:heading)",
+        "*|li",
+        "*|*",
+        ":not(|li)",
+        "[|class=item]",
+        "[*|class|=item]",
+        ":is(x|li, li)",
+        "#\\74",
     ] {
         assert!(hit(selector), "{selector} should match");
     }
@@ -724,6 +731,13 @@ fn selectors() {
         "ul:has() li",
         "ul:has(:bogus, li) li",
         "body:has(ul:has(li)) li",
+        "|li",
+        "|*",
+        "x|li, li",
+        ":not(x|p)",
+        "li, [x|class]",
+        "li, #1",
+        "li, #-1",
     ] {
         assert!(!hit(selector), "{selector} should not match");
     }

@@ -295,7 +295,7 @@ impl Component {
         };
         let list = match cursor.peek() {
             Some(Token::Delim('+')) => Some(Separator::Space),
-            Some(Token::Hash(_)) => return None,
+            Some(Token::Hash(..)) => return None,
             Some(Token::Delim('#')) => Some(Separator::Comma),
             _ => None,
         };

@@ -6,7 +6,9 @@ pub enum Token {
     /// A name directly followed by `(`.
     Function(String),
     AtKeyword(String),
-    Hash(String),
+    /// A name after `#`, and whether it could be an id. Colors may start with
+    /// a digit.
+    Hash(String, bool),
     String(String),
     BadString,
     Url(String),
@@ -158,7 +160,10 @@ impl Tokenizer {
         self.position += 1;
         Some(match c {
             '"' | '\'' => self.string(c),
-            '#' if self.at(0, is_name) || self.valid_escape(0) => Token::Hash(self.name()),
+            '#' if self.at(0, is_name) || self.valid_escape(0) => {
+                let is_id = self.starts_ident(0);
+                Token::Hash(self.name(), is_id)
+            }
             '@' if self.starts_ident(0) => Token::AtKeyword(self.name().to_ascii_lowercase()),
             ':' => Token::Colon,
             ';' => Token::Semicolon,

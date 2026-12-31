@@ -181,10 +181,13 @@ fn parse_selector(mut cursor: Cursor, place: Place) -> Option<Selector> {
 
 fn parse_compound(cursor: &mut Cursor, place: Place, highlight: &mut Option<Rc<str>>) -> Option<Compound> {
     let mut compound = Compound::default();
+    compound.no_namespace = parse_prefix(cursor)? == Prefix::Empty;
     let mut any = true;
     match cursor.peek() {
         Some(Token::Ident(name)) => compound.tag = Some(name.clone()),
         Some(Token::Delim('*')) => {}
+        // Something has to follow a prefix.
+        _ if compound.no_namespace => return None,
         _ => any = false,
     }
     if any {
@@ -193,12 +196,12 @@ fn parse_compound(cursor: &mut Cursor, place: Place, highlight: &mut Option<Rc<s
     loop {
         match cursor.peek() {
             // Only the state of something elsewhere is known.
-            Some(Token::Hash(_) | Token::Delim('.' | '&') | Token::OpenSquare)
+            Some(Token::Hash(..) | Token::Delim('.' | '&') | Token::OpenSquare)
                 if compound.reach.is_some() =>
             {
                 return None;
             }
-            Some(Token::Hash(id)) => {
+            Some(Token::Hash(id, true)) => {
                 compound.ids.push(id.clone());
                 cursor.next();
             }
@@ -287,11 +290,40 @@ fn parse_compound(cursor: &mut Cursor, place: Place, highlight: &mut Option<Rc<s
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Prefix {
+    Missing,
+    /// `|name`, for what is in no namespace.
+    Empty,
+    /// `*|name`
+    Any,
+}
+
+/// Reads the namespace before a name. Nothing declares any with a name here,
+/// so that those are not valid:
+/// <https://drafts.csswg.org/selectors/#type-nmsp>
+fn parse_prefix(cursor: &mut Cursor) -> Option<Prefix> {
+    let (length, prefix) = match cursor.tokens() {
+        // This is the operator of an attribute.
+        [_, Token::Delim('|'), Token::Delim('='), ..] => return Some(Prefix::Missing),
+        [Token::Delim('|'), Token::Ident(_) | Token::Delim('*'), ..] => (1, Prefix::Empty),
+        [Token::Delim('*'), Token::Delim('|'), Token::Ident(_) | Token::Delim('*'), ..] => (2, Prefix::Any),
+        [Token::Ident(_), Token::Delim('|'), ..] => return None,
+        _ => return Some(Prefix::Missing),
+    };
+    for _ in 0..length {
+        cursor.next();
+    }
+    Some(prefix)
+}
+
 fn parse_attribute(mut cursor: Cursor) -> Option<AttributeSelector> {
     cursor.skip_whitespace();
+    let any_namespace = parse_prefix(&mut cursor)? == Prefix::Any;
     let Some(Token::Ident(name)) = cursor.next() else { return None };
     let mut selector = AttributeSelector {
         name: name.clone(),
+        any_namespace,
         operator: AttributeMatch::Exists,
         value: String::new(),
         ignore_case: false,
@@ -332,7 +364,8 @@ fn is_about_itself(pseudo: &PseudoClass) -> bool {
         PseudoClass::Is(list) | PseudoClass::Where(list) | PseudoClass::Not(list) => {
             list.0.iter().all(|selector| {
                 let own = &selector.subject;
-                let is_bare = own.tag.is_none() && own.ids.is_empty() && own.classes.is_empty();
+                let is_bare =
+                    own.tag.is_none() && !own.no_namespace && own.ids.is_empty() && own.classes.is_empty();
                 is_bare
                     && own.attributes.is_empty()
                     && selector.ancestry.is_empty()
