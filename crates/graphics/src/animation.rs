@@ -4,6 +4,7 @@
 use crate::profile::Profile;
 use crate::{Bitmap, bitmap, gamut, partial};
 use png::{BlendOp, DecodeOptions, Decoder, DisposeOp, FrameControl, Limits, Reader, Transformations};
+use spook_css::color_space::Space;
 use std::io::Cursor;
 use std::sync::Arc;
 use std::time::Duration;
@@ -29,6 +30,8 @@ pub struct Animation {
     samples: Vec<u8>,
     /// What the colors of all frames mean, if that is not sRGB.
     profile: Option<Profile>,
+    /// The space that the file names instead of a profile, or sRGB.
+    space: Space,
 }
 
 /// An area as x, y, width and height, and what is to be in it.
@@ -62,8 +65,8 @@ impl Animation {
         }
         let file: Arc<[u8]> = file.into();
         // Another way to say what the colors are goes before a profile.
-        let has_profile = gamut::png_space(&file).is_none();
-        let reader = open(file.clone(), has_profile)?;
+        let space = gamut::png_space(&file);
+        let reader = open(file.clone(), space.is_none())?;
         let control = *reader.info().animation_control()?;
         // The picture itself can be one of the frames.
         if control.num_frames == 1 && reader.info().frame_control().is_some() {
@@ -82,6 +85,7 @@ impl Animation {
             disposal: Disposal::Keep,
             samples: Vec::new(),
             profile,
+            space: space.unwrap_or(Space::Srgb),
         })
     }
 
@@ -117,6 +121,7 @@ impl Animation {
         if let Some(profile) = &self.profile {
             profile.convert(&mut pixels);
         }
+        gamut::recolor(&mut pixels, self.space, Space::Srgb);
         bitmap::premultiply(&mut pixels);
         self.left -= 1;
         self.draw(&control, &pixels, is_first);
@@ -282,6 +287,25 @@ mod tests {
         for index in [0, 2, 3, 5] {
             assert_eq!(shown[index], still.full.data(), "{index}");
             assert!(is_close(&shown[index], &[205, 0, 0, 255].repeat(3), 3), "{:?}", shown[index]);
+        }
+    }
+
+    #[test]
+    fn spaces_count_for_every_frame() {
+        let color = [187, 0, 0, 255];
+        let frames = [color, LIME, color].map(|color| (0, 3, color, DisposeOp::None, BlendOp::Source));
+        for (space, red) in [(Space::DisplayP3, 205), (Space::SrgbLinear, 222)] {
+            // A profile does not matter then.
+            for profile in [None, Some(display_p3())] {
+                let mut file = file_with(profile, &frames, 2, false);
+                file.splice(33..33, gamut::png_tag(space).unwrap());
+                let shown = play(&file, 9);
+                assert_eq!(shown.len(), 6);
+                for index in [0, 2, 3, 5] {
+                    assert_eq!(shown[index], Bitmap::decode(&file).unwrap().full.data(), "{space:?} {index}");
+                    assert!(is_close(&shown[index], &[red, 0, 0, 255].repeat(3), 1), "{:?}", shown[index]);
+                }
+            }
         }
     }
 
