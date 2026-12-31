@@ -1322,3 +1322,30 @@ fn documents_that_go_away_are_hidden() {
     );
     assert_eq!(log, "pagehide visible false\nvisibilitychange hidden true\nunload hidden true");
 }
+
+#[test]
+fn opening_a_document_ends_its_requests_only_if_it_was_going_elsewhere() {
+    let resources = [("child.html", "<body>old"), ("other.html", "other"), ("data.txt", "data")];
+    for (leaves, expected) in [
+        ("", "fetch 4,load,false"),
+        ("w.location = 'other.html';", "fetch AbortError,abort,false"),
+        (
+            "const a = d.createElement('a'); a.href = 'other.html'; d.body.append(a); a.click();",
+            "fetch AbortError,abort,false",
+        ),
+    ] {
+        let mut page = Page::new("<iframe src='child.html'></iframe>", &resources);
+        page.settle();
+        page.run(&format!(
+            "const log = [], w = frames[0], d = w.document, x = new w.XMLHttpRequest();
+             w.fetch('data.txt').then(r => r.text()).then(t => log.push('fetch ' + t.length), e => log.push('fetch ' + e.name));
+             x.open('GET', 'data.txt'); x.onload = x.onabort = e => log.push(e.type); x.send();
+             {leaves}
+             d.open(); d.write('new'); d.close()"
+        ));
+        page.settle();
+        let state = "[...log.sort((a, b) => b.startsWith('fetch') - a.startsWith('fetch')), d.URL.endsWith('other.html')].join()";
+        assert_eq!(page.eval(state), expected, "{leaves}");
+        assert_eq!(page.eval("frames[0].document.body.textContent"), "new", "{leaves}");
+    }
+}

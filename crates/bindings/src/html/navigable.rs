@@ -129,6 +129,11 @@ impl Navigable {
         self.navigation.get().is_some()
     }
 
+    /// The same, also if a link or form was used that only does so in a task.
+    pub fn is_going(&self) -> bool {
+        self.is_leaving() || self.planned.get().is_some()
+    }
+
     pub fn new(
         vm: &mut Vm,
         container: Option<NodeId>,
