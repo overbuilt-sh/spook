@@ -3,6 +3,7 @@
 
 mod border_image;
 mod calculation;
+mod colors;
 mod filters;
 mod generated;
 mod gradients;
@@ -346,10 +347,8 @@ fn checked(name: &str, mut value: Cursor) -> Option<String> {
                 || matches!(t,Token::Ident(s) if s=="from")
         });
     if !functional_rule && (name.contains("color") || matches!(name, "fill" | "stroke")) {
-        let is_keyword = matches!(value.tokens(), [Token::Ident(_)]);
-        let mut cursor = value;
-        if let Some(color) = Color::parse(&mut cursor).filter(|_| cursor.is_empty() && !is_keyword) {
-            return Some(color_text(color));
+        if let Some(text) = colors::specified(value) {
+            return Some(text);
         }
     }
     // Names that authors make up keep their capitals.
@@ -1200,8 +1199,8 @@ impl ComputedStyle {
             "backdrop-filter" | "-webkit-backdrop-filter" => {
                 filters::computed(self.backdrop_filters.as_deref(), self.color)
             }
-            "color" => color_text(self.color),
-            "background-color" => color_text(self.background_color),
+            "color" => self.text_color_text(),
+            "background-color" => self.made_color_text(Longhand::BackgroundColor),
             _ if let Some(part) = name.strip_prefix("background-") => {
                 return layers::computed(&self.background, part);
             }
@@ -1579,16 +1578,7 @@ impl ComputedStyle {
                     let Some(c) = c else {
                         return color_text(self.color);
                     };
-                    if !c.legacy && c.space == crate::values::color_space::Space::Srgb {
-                        let component =
-                            |v: f64| if v.is_nan() { "none".to_owned() } else { number(v as f32) };
-                        let [r, g, b] = c.values.map(component);
-                        let alpha =
-                            if c.alpha == 1. { String::new() } else { format!(" / {}", component(c.alpha)) };
-                        format!("color(srgb {r} {g} {b}{alpha})")
-                    } else {
-                        color_text(c.to_srgb())
-                    }
+                    c.text().unwrap_or_else(|| color_text(c.to_srgb()))
                 };
                 match part {
                     "rule-width" => rule.width.text(|w| px(*w)),
@@ -1855,7 +1845,8 @@ impl ComputedStyle {
         };
         let line = |side: u8| {
             let (width, style) = (self.border_width.get(side), self.border_style.get(side));
-            [px(*width), border_style(*style).to_owned(), color_text(*self.border_color.get(side))].join(" ")
+            [px(*width), border_style(*style).to_owned(), self.made_color_text(Longhand::BorderColor(side))]
+                .join(" ")
         };
         if name == "border" {
             // Borders that are not all the same have no common text.
@@ -1891,7 +1882,7 @@ impl ComputedStyle {
             .or_else(|| {
                 sides("border", "style", &|side| border_style(*self.border_style.get(side)).to_owned())
             })
-            .or_else(|| sides("border", "color", &|side| color_text(*self.border_color.get(side))))
+            .or_else(|| sides("border", "color", &|side| self.made_color_text(Longhand::BorderColor(side))))
     }
 
     fn features_text(&self, group: FeatureGroup) -> String {

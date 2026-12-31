@@ -121,6 +121,9 @@ fn function(name: &str, mut body: Cursor, current: Option<Color>, depth: usize) 
         origin = Some(parse_any(&mut body, current, depth)?);
         body.skip_whitespace();
     }
+    if name == "alpha" {
+        return with_alpha(origin?, body);
+    }
     let space = match name {
         "rgb" | "rgba" => Space::Srgb,
         "hsl" | "hsla" => Space::Hsl,
@@ -161,14 +164,46 @@ fn function(name: &str, mut body: Cursor, current: Option<Color>, depth: usize) 
             }
         }
         let alpha = tokens.contains(&Token::Delim('/'));
-        let mut color = components(name, space, Cursor::new(&tokens))?;
+        let mut color = components(name, space, true, Cursor::new(&tokens))?;
         if !alpha {
             color.alpha = origin.alpha;
         }
         color.legacy = false;
         return Some(color);
     }
-    components(name, space, body)
+    components(name, space, false, body)
+}
+
+/// `alpha(from red / 0.5)`: <https://drafts.csswg.org/css-color-5/#relative-alpha>
+fn with_alpha(origin: AnyColor, mut body: Cursor) -> Option<AnyColor> {
+    let mut alpha = origin.alpha;
+    if !body.is_empty() {
+        if !body.eat(&Token::Delim('/')) {
+            return None;
+        }
+        body.skip_whitespace();
+        let own = |token: &Token| match token {
+            Token::Ident(word) if word.eq_ignore_ascii_case("alpha") => Token::Number(origin.alpha as f32),
+            token => token.clone(),
+        };
+        let tokens: Vec<Token> = body.tokens().iter().map(own).collect();
+        let mut body = Cursor::new(&tokens);
+        alpha = alpha_value(component(&mut body)?)?;
+        body.skip_whitespace();
+        if !body.is_empty() {
+            return None;
+        }
+    }
+    Some(AnyColor { alpha, legacy: false, ..origin })
+}
+
+fn alpha_value(value: Component) -> Option<f64> {
+    match value {
+        Component::None => Some(f64::NAN),
+        Component::Number(n) => Some(n.clamp(0.0, 1.0)),
+        Component::Percent(n) => Some((n / 100.0).clamp(0.0, 1.0)),
+        Component::Angle(_) => None,
+    }
 }
 
 fn space(name: &str) -> Option<Space> {
@@ -232,7 +267,7 @@ fn component(cursor: &mut Cursor) -> Option<Component> {
 
 /// Reads the values of a color function, separated by either commas or white
 /// space. The fourth, if any, is alpha.
-fn components(name: &str, space: Space, mut cursor: Cursor) -> Option<AnyColor> {
+fn components(name: &str, space: Space, is_relative: bool, mut cursor: Cursor) -> Option<AnyColor> {
     let mut values = Vec::new();
     let parts = cursor.split_commas();
     let legacy = matches!(name, "rgb" | "rgba" | "hsl" | "hsla");
@@ -269,12 +304,7 @@ fn components(name: &str, space: Space, mut cursor: Cursor) -> Option<AnyColor> 
     }
     let alpha = match values.len() {
         3 => 1.0,
-        4 => match values.pop()? {
-            Component::None => f64::NAN,
-            Component::Number(n) => n.clamp(0.0, 1.0),
-            Component::Percent(n) => (n / 100.0).clamp(0.0, 1.0),
-            Component::Angle(_) => return None,
-        },
+        4 => alpha_value(values.pop()?)?,
         _ => return None,
     };
     let units = units(name, space);
@@ -287,14 +317,18 @@ fn components(name: &str, space: Space, mut cursor: Cursor) -> Option<AnyColor> 
     for (index, value) in values.into_iter().enumerate() {
         out[index] = match value {
             Component::None => f64::NAN,
-            Component::Number(n) | Component::Angle(n) if index == hue => n,
+            // There is no telling where a turn without end stops.
+            Component::Number(n) | Component::Angle(n) if index == hue && n.abs() >= 1e9 => 0.0,
+            Component::Number(n) | Component::Angle(n) if index == hue => n.rem_euclid(360.0),
             Component::Number(n) => n * units[index].0,
             Component::Percent(n) if index != hue => n * units[index].1,
             _ => return None,
         };
     }
     match space {
-        Space::Srgb if name != "color" => out = out.map(|n| if n.is_nan() { n } else { n.clamp(0.0, 1.0) }),
+        Space::Srgb if name != "color" && !is_relative => {
+            out = out.map(|n| if n.is_nan() { n } else { n.clamp(0.0, 1.0) })
+        }
         // `max` and `clamp` treat missing values differently.
         Space::Hsl if out[1] < 0.0 => out[1] = 0.0,
         Space::Lab | Space::Lch if !out[0].is_nan() => out[0] = out[0].clamp(0.0, 100.0),

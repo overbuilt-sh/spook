@@ -249,6 +249,35 @@ fn math_is_written_back_in_few_terms() {
 }
 
 #[test]
+fn computed_colors_keep_their_space() {
+    for (value, right) in [
+        ("lab(50% 50% -20% / 50%)", "lab(50 62.5 -25 / 0.5)"),
+        ("lch(10 20 -700deg)", "lch(10 20 20)"),
+        ("color(xyz 20% none 10)", "color(xyz-d65 0.2 none 10)"),
+        ("rgb(20% none none / none)", "color(srgb 0.2 none none / none)"),
+        ("hsl(120 80 none)", "hsl(120 80% none)"),
+        ("hsl(calc(infinity) 100% 50%)", "rgb(255, 0, 0)"),
+        ("rgb(1 2 3 / 0.5)", "rgba(1, 2, 3, 0.5)"),
+        ("color-mix(in srgb, black, white)", "color(srgb 0.5 0.5 0.5)"),
+        ("alpha(from rgba(255, 0, 0, 0.8) / calc(alpha + 0.1))", "color(srgb 1 0 0 / 0.9)"),
+        ("alpha(from lab(50 20 -30) / none)", "lab(50 20 -30 / none)"),
+        ("color(srgb calc(0.5 + sign(1em - 10px) * 0.1) 0 0)", "color(srgb 0.6 0 0)"),
+    ] {
+        let css =
+            format!("div {{ color: {value} }} #t {{ background: currentcolor; border-color: {value} }}");
+        let style = style_of(&css, "<div><p id=t></p></div>");
+        for name in ["color", "background-color", "border-top-color"] {
+            assert_eq!(style.value_text(name).as_deref(), Some(right), "{name}: {value}");
+        }
+    }
+    // Colors that are brighter than sRGB stay so.
+    let color = "hsl(from color(srgb 1.6 0.8 1.4) h s l)";
+    let style = style_of(&format!("#t {{ color: {color} }}"), "<p id=t>");
+    assert_eq!(style.value_text("color").as_deref(), Some("color(srgb 1.6 0.8 1.4)"));
+    assert_eq!(Color::from_css("lab(none 50 50)"), Color::from_css("lab(0 50 50)"));
+}
+
+#[test]
 fn inherited_colors_are_made_of_the_color_of_their_own_text() {
     let text = |own: &str, name: &str| {
         let css = format!("div {{ color: red; {own} }} #t {{ color: #0f0; {name}: inherit }}");
@@ -258,9 +287,9 @@ fn inherited_colors_are_made_of_the_color_of_their_own_text() {
         let is =
             |value: &str, right: &str| assert_eq!(text(&format!("{name}: {value}"), name), right, "{value}");
         is("currentcolor", "rgb(0, 255, 0)");
-        is("rgb(from currentcolor g r b)", "rgb(255, 0, 0)");
+        is("rgb(from currentcolor g r b)", "color(srgb 1 0 0)");
         is("contrast-color(currentcolor)", "rgb(0, 0, 0)");
-        is("color-mix(in srgb, color-mix(in srgb, currentcolor, #0f0), #0f0)", "rgb(0, 255, 0)");
+        is("color-mix(in srgb, color-mix(in srgb, currentcolor, #0f0), #0f0)", "color(srgb 0 1 0)");
         is("blue", "rgb(0, 0, 255)");
     }
     // All the way down, also past a box with a color of its own.

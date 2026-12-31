@@ -8,6 +8,7 @@ use super::background::{self, BoxArea, LayerPart, LayerValues, ShadowValue};
 use super::border_image::{self, BorderImagePart, BorderImageValue};
 use super::calc;
 use super::clamp::{self, Continue};
+use super::color::parse_any;
 use super::columns::{self, Break, ColumnFill, ColumnWrap};
 use super::contain::{self, Containment, ContentVisibility};
 use super::container::{self, ContainerNames, ContainerType};
@@ -309,7 +310,8 @@ pub enum Value {
     /// Resolved from a system keyword, which survives forced color adjustment.
     SystemColor(Color),
     CurrentColor,
-    /// Made from `currentcolor`, so only an element can tell.
+    /// Made from `currentcolor`, so only an element can tell, or in a color
+    /// space of its own.
     MixedColor(Rc<[Token]>),
     Display(Display),
     BorderStyle(BorderStyle),
@@ -694,12 +696,12 @@ pub fn parse_property(name: &str, mut cursor: Cursor, important: bool, out: &mut
         "padding-inline" | "padding-block" => start_and_end(cursor, &targets, non_negative),
         "border-inline-width" | "border-block-width" => start_and_end(cursor, &targets, border_width),
         "border-inline-style" | "border-block-style" => start_and_end(cursor, &targets, border_style),
-        "border-inline-color" | "border-block-color" => start_and_end(cursor, &targets, color),
+        "border-inline-color" | "border-block-color" => start_and_end(cursor, &targets, exact_color),
         "margin" => sides(cursor, Longhand::Margin, length_or_auto),
         "padding" => sides(cursor, Longhand::Padding, non_negative),
         "border-width" => sides(cursor, Longhand::BorderWidth, border_width),
         "border-style" => sides(cursor, Longhand::BorderStyle, border_style),
-        "border-color" => sides(cursor, Longhand::BorderColor, color),
+        "border-color" => sides(cursor, Longhand::BorderColor, exact_color),
         "border" | "border-top" | "border-right" | "border-bottom" | "border-left" | "border-inline"
         | "border-block" => border(cursor, &targets),
         "flex" => flex(cursor),
@@ -1350,7 +1352,7 @@ pub(super) fn single(mut cursor: Cursor, property: Longhand) -> Option<Value> {
         Longhand::ViewTransitionClass => return content::view_names(cursor, true).map(Value::ViewNames),
         Longhand::CounterSet => return content::counter_changes(cursor, 0).map(Value::Counters),
         Longhand::CounterIncrement => return content::counter_changes(cursor, 1).map(Value::Counters),
-        Longhand::Color | Longhand::BackgroundColor | Longhand::BorderColor(_) => color(&mut cursor)?,
+        Longhand::Color | Longhand::BackgroundColor | Longhand::BorderColor(_) => exact_color(&mut cursor)?,
         Longhand::Background(part) => return background::longhand(cursor, part, false),
         Longhand::Mask(part) => return background::longhand(cursor, part, true),
         Longhand::Motion(part) => return motion::longhand(cursor, part),
@@ -2139,6 +2141,20 @@ fn length_or_auto(cursor: &mut Cursor) -> Option<Value> {
     length(cursor).map(Value::Length).or_else(|| keyword(cursor, &[("auto", Value::Auto)]))
 }
 
+/// Reads a color and keeps how it is written, if scripts get to see that.
+pub(super) fn exact_color(cursor: &mut Cursor) -> Option<Value> {
+    let before = *cursor;
+    let value = color(cursor)?;
+    if matches!(value, Value::Color(_))
+        && matches!(before.tokens().first(), Some(Token::Function(_)))
+        && parse_any(&mut { before }, None, 0).is_some_and(|color| color.text().is_some())
+    {
+        let tokens = before.tokens();
+        return Some(Value::MixedColor(tokens[..tokens.len() - cursor.tokens().len()].into()));
+    }
+    Some(value)
+}
+
 pub(super) fn color(cursor: &mut Cursor) -> Option<Value> {
     let simple = Color::parse(cursor)
         .map(Value::Color)
@@ -2766,8 +2782,10 @@ fn will_change(cursor: Cursor) -> Option<Value> {
 pub(super) fn border(mut cursor: Cursor, targets: &[Longhand]) -> Parsed {
     let color = if matches!(targets[0], Longhand::ColumnRuleWidth | Longhand::RowRuleWidth) {
         columns::gaps::color
-    } else {
+    } else if targets[0] == Longhand::OutlineWidth {
         color
+    } else {
+        exact_color
     };
     let (mut width, mut style, mut line_color) = (None, None, None);
     if cursor.is_empty() {

@@ -149,7 +149,11 @@ impl ComputedStyle {
         let color = |a: &_, b: &_| Some(how.color(*a, *b));
         let currents = [a.color, b.color];
         match property {
-            L::Color => put(&mut self.color, &a.color, &b.color, how, color),
+            L::Color => {
+                let same = a.written_color == b.written_color;
+                self.written_color = a.written_color.clone().filter(|_| same && a.color == b.color);
+                put(&mut self.color, &a.color, &b.color, how, color)
+            }
             // They follow the color of the text by themselves.
             L::BackgroundColor | L::BorderColor(_)
                 if a.made(property).is_some() && a.made(property) == b.made(property) =>

@@ -5,6 +5,7 @@ use super::effects::Overlay;
 use super::functions::Facts;
 use super::rollback::{self, Cascaded, Whole};
 use crate::corners::Radii;
+use crate::cssom::color_text;
 use crate::selectors::{CueSelector, PseudoElement, speaks};
 use crate::syntax::{Cursor, Token, tokenize};
 use crate::values::align::{Alignment, Place};
@@ -13,6 +14,8 @@ use crate::values::background::{BackgroundStyle, BoxArea, Shadow, ShadowValue};
 use crate::values::border_image::{BorderImagePart, BorderImageStyle};
 use crate::values::calc::{Calc, with_signs};
 use crate::values::clamp::{Continue, LineClamp};
+use crate::values::color::parse_any;
+use crate::values::color_space::AnyColor;
 use crate::values::columns::{Breaks, ColumnStyle, TogetherLines};
 use crate::values::contain::{Containment, ContentVisibility};
 use crate::values::container::{ContainerNames, ContainerType};
@@ -98,7 +101,8 @@ impl<T: Clone> Edges<T> {
 }
 
 /// What the colors of the background and of the borders are made of, for those
-/// that are made of `currentcolor` and something else.
+/// that are made of `currentcolor` and something else, or that scripts see in
+/// a color space of their own.
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct MadeColors {
     background: Option<Rc<[Token]>>,
@@ -109,6 +113,8 @@ pub(super) struct MadeColors {
 pub struct ComputedStyle {
     // Inherited.
     pub color: Color,
+    /// How scripts see it, if that says more than the color as it is shown.
+    pub(super) written_color: Option<Rc<str>>,
     pub font_size: f32,
     /// Whether the size comes from a keyword, however far up.
     pub keyword_size: bool,
@@ -545,6 +551,7 @@ impl Default for ComputedStyle {
             forced_color_adjust: "auto",
             forced_colors: false,
             system_text: false,
+            written_color: None,
             system_background: false,
             dark: false,
             cursor: MouseCursor::Auto,
@@ -929,6 +936,7 @@ impl ComputedStyle {
     pub fn inheriting(parent: &Self) -> Self {
         Self {
             color: parent.color,
+            written_color: parent.written_color.clone(),
             system_text: parent.system_text,
             font_size: parent.font_size,
             keyword_size: parent.keyword_size,
@@ -1003,6 +1011,7 @@ impl ComputedStyle {
         }
         let mut like = self.clone();
         like.color = other.color;
+        like.written_color.clone_from(&other.written_color);
         like.background_color = other.background_color;
         like.background.clone_from(&other.background);
         if self.route().is_none() && other.route().is_none() {
@@ -1256,6 +1265,7 @@ impl ComputedStyle {
         if root.is_none() {
             style.is_root = true;
             style.color = canvas(style.dark)[1];
+            style.written_color = None;
         }
         let resolved: Vec<_>;
         let substituted: Vec<_>;
@@ -1329,6 +1339,7 @@ impl ComputedStyle {
             let color = declarations.iter().rev().find(|d| d.property == Longhand::Color);
             if color.is_none_or(|d| matches!(d.value, Value::Inherit | Value::Unset | Value::CurrentColor)) {
                 style.color = parent.text_paint();
+                style.written_color = None;
             }
         }
         let is_font = |p: Longhand| {
@@ -1944,10 +1955,15 @@ impl ComputedStyle {
             (Longhand::Color, _) => {
                 self.system_text = matches!(value, Value::SystemColor(_))
                     || matches!(value, Value::CurrentColor) && context.parent.system_text;
-                self.color = match value {
-                    Value::Color(color) | Value::SystemColor(color) => *color,
-                    Value::MixedColor(tokens) => mixed(tokens, context.parent.color),
-                    _ => context.parent.color,
+                (self.color, self.written_color) = match value {
+                    Value::Color(color) | Value::SystemColor(color) => (*color, None),
+                    Value::MixedColor(tokens) => {
+                        let current = context.parent.color;
+                        let exact = parse_any(&mut Cursor::new(tokens), Some(current), 0);
+                        let written = exact.and_then(AnyColor::text).map(Rc::from);
+                        (exact.map_or(current, AnyColor::to_srgb), written)
+                    }
+                    _ => (context.parent.color, context.parent.written_color.clone()),
                 };
             }
             (Longhand::BackgroundColor, _) => {
@@ -2743,8 +2759,8 @@ impl ComputedStyle {
         Rc::make_mut(&mut self.grid)
     }
 
-    /// What the color of the background or of a border is made of, if that is
-    /// `currentcolor` and something else.
+    /// What the color of the background or of a border is made of, if there is
+    /// more to it than what is shown.
     pub(super) fn made(&self, property: Longhand) -> Option<&Rc<[Token]>> {
         let made = self.made_colors.as_deref()?;
         match property {
@@ -2768,13 +2784,34 @@ impl ComputedStyle {
         }
     }
 
+    /// The color of the text as scripts see it.
+    pub(crate) fn text_color_text(&self) -> String {
+        self.written_color.as_deref().map_or_else(|| color_text(self.color), str::to_owned)
+    }
+
+    /// The color of the background or of a border as scripts see it.
+    pub(crate) fn made_color_text(&self, property: Longhand) -> String {
+        let (color, follows) = self.own_color(property);
+        if let Some(tokens) = self.made(property) {
+            let exact = parse_any(&mut Cursor::new(tokens), Some(self.color), 0);
+            return exact.and_then(AnyColor::text).unwrap_or_else(|| color_text(color));
+        }
+        if follows && color == self.color { self.text_color_text() } else { color_text(color) }
+    }
+
+    /// The color of the background or of a border, and whether it is that of
+    /// the text.
+    fn own_color(&self, property: Longhand) -> (Color, bool) {
+        match property {
+            Longhand::BorderColor(side) => (*self.border_color.get(side), *self.borders_follow.get(side)),
+            _ => (self.background_color, self.background_follows),
+        }
+    }
+
     /// The color of the background or of a border of another style, with the
     /// color of this one's text in place of `currentcolor`.
     fn color_like(&self, property: Longhand, from: &Self) -> Color {
-        let (color, follows) = match property {
-            Longhand::BorderColor(side) => (*from.border_color.get(side), *from.borders_follow.get(side)),
-            _ => (from.background_color, from.background_follows),
-        };
+        let (color, follows) = from.own_color(property);
         match from.made(property) {
             Some(tokens) => mixed(tokens, self.color),
             None if follows => self.color,
@@ -2806,6 +2843,7 @@ impl ComputedStyle {
             Longhand::Zoom => self.zoom = from.zoom,
             Longhand::Color => {
                 self.color = from.color;
+                self.written_color.clone_from(&from.written_color);
                 self.system_text = from.system_text;
             }
             Longhand::BackgroundColor => {
