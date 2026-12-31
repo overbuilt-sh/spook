@@ -1308,6 +1308,27 @@ fn sites_read_pictures_only_if_the_user_agrees_and_copy_them_with_their_text() {
     assert!(png.as_ref().unwrap().starts_with(b"\x89PNG"));
 }
 
+#[test]
+fn pages_know_whether_their_window_has_the_focus() {
+    let mut browser = browser();
+    let html = "<script>
+        const note = event => document.title = event.type + document.hasFocus();
+        onblur = onfocus = note;
+    </script>";
+    open_page(&mut browser, "focused.html", html);
+    let title = |title: &'static str| move |browser: &Browser| browser.tabs.active().title() == title;
+    browser.set_focused(false);
+    until(&mut browser, title("blurfalse"));
+    browser.set_focused(true);
+    until(&mut browser, title("focustrue"));
+    // Nor do keys go to a tab in the background.
+    let first = browser.tabs.active().id;
+    browser.new_tab();
+    until(&mut browser, |browser| browser.tabs.get(first).unwrap().title() == "blurfalse");
+    browser.select(first);
+    until(&mut browser, title("focustrue"));
+}
+
 /// Loads a page made up for a test, and has the user click on it.
 fn open_page(browser: &mut Browser, name: &str, html: &str) {
     go(browser, &page(name, &format!("<title>{name}</title><body>{html}")), name);

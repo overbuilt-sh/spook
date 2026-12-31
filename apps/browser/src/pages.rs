@@ -133,6 +133,8 @@ pub enum Order {
     /// This many entries forward, or back if negative.
     Go(TabId, isize),
     Show(PaneId, Option<TabId>),
+    /// Whether the window has the focus.
+    Focused(PaneId, bool),
     Area(PaneId, Area),
     /// How large sites are shown, by [`site_key`].
     Zooms(Whose, BTreeMap<String, f32>),
@@ -232,6 +234,7 @@ impl Order {
         !matches!(
             self,
             Self::Area(..)
+                | Self::Focused(..)
                 | Self::Zooms(..)
                 | Self::Permits(..)
                 | Self::PrefersDark(_)
@@ -625,6 +628,8 @@ struct Tab {
 
 struct Pane {
     tab: Option<TabId>,
+    /// Whether its window has the focus, as new ones do.
+    has_focus: bool,
     area: Area,
     /// Whether to draw even if the page did not change.
     is_stale: bool,
@@ -678,6 +683,7 @@ impl Default for Pane {
         let is_busy = Arc::<AtomicBool>::default();
         Self {
             tab: None,
+            has_focus: true,
             area: Area::default(),
             is_stale: false,
             turned: None,
@@ -882,6 +888,10 @@ impl Host {
                 if let Some(tab) = tab {
                     self.follow(Order::Wake(tab));
                 }
+                self.watch();
+            }
+            Order::Focused(pane, has_focus) => {
+                self.panes.entry(pane).or_default().has_focus = has_focus;
                 self.watch();
             }
             Order::Area(pane, area) => {
@@ -1351,11 +1361,21 @@ impl Host {
         changed.into_iter().for_each(|tab| self.fit(Some(tab)));
     }
 
-    /// Tells pages whether anyone can see them.
+    /// Tells pages whether anyone can see them, and whether keys go there.
     fn watch(&mut self) {
         let shown: Vec<TabId> = self.panes.values().filter_map(|pane| pane.tab).collect();
+        let used: Vec<TabId> =
+            self.panes.values().filter(|pane| pane.has_focus).filter_map(|pane| pane.tab).collect();
         for (id, tab) in &mut self.tabs {
-            tab.page.set_hidden(!shown.contains(id));
+            let (is_shown, is_used) = (shown.contains(id), used.contains(id));
+            // Pages lose the focus before they are hidden, and get it after they are seen.
+            if !is_used {
+                tab.page.set_focused(false);
+            }
+            tab.page.set_hidden(!is_shown);
+            if is_used {
+                tab.page.set_focused(true);
+            }
         }
     }
 

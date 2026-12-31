@@ -1095,6 +1095,7 @@ impl ApplicationHandler<Wake> for App {
             WindowEvent::Moved(_) => window.note_place(),
             WindowEvent::Focused(is_focused) => {
                 window.is_focused = is_focused;
+                browser.set_focused(is_focused);
                 if is_focused {
                     window.seen = Instant::now();
                     // Nothing tells when this changes, but that happens elsewhere.

@@ -1359,6 +1359,11 @@ impl Browser {
         }
     }
 
+    /// Tells the page whether the window has the focus.
+    pub fn set_focused(&self, has_focus: bool) {
+        self.send(Order::Focused(self.id, has_focus));
+    }
+
     pub fn lost_focus(&mut self, dragging_tab: bool) {
         self.send(Order::CancelKey(self.id));
         // A dragged tab keeps its pointer state as it moves between windows.
