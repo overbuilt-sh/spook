@@ -502,7 +502,7 @@ impl<'a> Finder<'a> {
         let style = &run.fragment.style;
         let font = style.font();
         // Text that was shaped with what is around it.
-        let ends = shaped.clusters.as_ref().map(|_| ends(self.fonts, style, Some(shaped), &run.text, *rtl));
+        let ends = shaped.clusters.as_ref().map(|_| ends(self.fonts, style, Some(shaped), run.text, *rtl));
         let until = |at: usize| match at {
             0 => 0.0,
             at if at == run.text.len() => shaped.width,
