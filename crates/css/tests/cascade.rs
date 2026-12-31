@@ -2963,3 +2963,19 @@ fn flexible_boxes_have_a_name_with_a_prefix() {
         assert_eq!(style.value_text("display").as_deref(), Some(name));
     }
 }
+
+#[test]
+fn old_boxes_keep_their_name_unless_their_lines_are_counted() {
+    for (css, name) in [
+        ("display: -webkit-box", "-webkit-box"),
+        ("display: -webkit-inline-box; -webkit-box-orient: vertical", "-webkit-inline-box"),
+        ("display: -webkit-inline-box; float: left", "-webkit-box"),
+        ("display: -webkit-box; -webkit-line-clamp: 3", "-webkit-box"),
+        ("display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3", "flow-root"),
+        ("display: -webkit-inline-box; -webkit-box-orient: vertical; line-clamp: 2", "inline-block"),
+        ("display: -webkit-box; display: flex", "flex"),
+    ] {
+        let style = style_of(&format!("p {{ {css} }}"), "<p id=t>");
+        assert_eq!(style.value_text("display").as_deref(), Some(name), "{css}");
+    }
+}

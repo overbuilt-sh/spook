@@ -1565,6 +1565,9 @@ impl ComputedStyle {
         let on = |is_on: bool, yes: &str, no: &str| (if is_on { yes } else { no }).to_owned();
         let (text, flex, grid, table) = (&self.text, self.declared_flex(), &self.grid, &self.table);
         Some(match name {
+            "display" if self.is_old_box() => {
+                on(self.display == Display::InlineFlex, "-webkit-inline-box", "-webkit-box")
+            }
             "display" => {
                 let role = role_name(self.role, self.display == Display::Block);
                 word(
