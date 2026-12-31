@@ -963,7 +963,7 @@ impl<'a> Planner<'a> {
                 let leads = order.iter().map(|at| children[*at].rect.y + self.lead(&children[*at]));
                 return leads.fold(0.0, f32::max);
             };
-            return children[*first].rect.y + self.need(children, &order, 0.0).height;
+            return children[*first].rect.y + self.need(children, &order, 0.0, 0.0).height;
         };
         if let Some(strips) = &breaking.columns {
             return breaking.edges[0] + strips.first().map_or(0.0, |first| self.lead(first));
@@ -998,7 +998,9 @@ impl<'a> Planner<'a> {
             let Some(first) = next else { return above };
             let order: Vec<usize> = [first].into_iter().chain(order).collect();
             let last = in_flow(fragment).next_back().map_or(0.0, |last| last.rect.y + last.rect.height);
-            return children[first].rect.y + self.need(children, &order, tail(fragment, last, 0.0)).height;
+            // It is not known yet where that will be.
+            let need = self.need(children, &order, tail(fragment, last, 0.0), 0.0);
+            return children[first].rect.y + need.height;
         }
         if let Groups::Rows(rows) = &breaking.groups
             && !rows.is_empty()
@@ -1096,8 +1098,8 @@ impl<'a> Planner<'a> {
 
     /// How much at the top of a child cannot be cut off from the rest, with what
     /// follows it and should stay with it. `follower` is what follows the last
-    /// one.
-    fn need(&self, children: &[Fragment], order: &[usize], follower: f32) -> Need {
+    /// one, and `room` how much there is until the column ends.
+    fn need(&self, children: &[Fragment], order: &[usize], follower: f32, room: f32) -> Need {
         let start = children[order[0]].rect.y;
         let mut last = &children[order[0]];
         let own = Need::new(self.lead(last));
@@ -1119,10 +1121,13 @@ impl<'a> Planner<'a> {
             }
             last = next;
         }
-        // The end of an empty box that is just high can go along without the rest.
-        let is_whole = is_solid(last) || self.lead(last) >= last.rect.height - SLACK;
+        let end = last.rect.y + last.rect.height - start;
+        // The end of an empty box that is just high can go along without the
+        // rest, but only if the column ends in it.
+        let is_cut = !is_solid(last) && !has_content(last) && self.lead(last) < last.rect.height - SLACK;
+        let is_whole = self.is_whole(last) && !(is_cut && end > room + SLACK);
         if is_end && follower > 0.0 && is_whole {
-            need = Need::new(last.rect.y + last.rect.height - start + follower);
+            need = Need::new(end + follower);
         }
         if need.height > self.most() + SLACK { own } else { need }
     }
@@ -1139,7 +1144,7 @@ impl<'a> Planner<'a> {
         if self.changes_name(child, next) || !self.rules.is_avoided_between(child, next) {
             return 0.0;
         }
-        let need = self.need(children, rest, follower).height.max(4.0 * SLACK);
+        let need = self.need(children, rest, follower, f32::INFINITY).height.max(4.0 * SLACK);
         (next.rect.y - end + need).max(0.0)
     }
 
@@ -1151,7 +1156,7 @@ impl<'a> Planner<'a> {
         (y, before): (f32, Option<Before>),
         follower: f32,
     ) -> f32 {
-        let mut need = self.need(children, order, follower);
+        let mut need = self.need(children, order, follower, self.end(y) - y);
         if before.is_none() {
             // It stays at the start, but the column should have room for more.
             self.tallest = self.tallest.max(need.height);

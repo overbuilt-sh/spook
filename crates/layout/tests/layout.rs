@@ -4575,6 +4575,9 @@ fn breaks_are_avoided_around_nested_boxes() {
     let html = "<div id=m><p style=height:40px></p><div><p style=height:20px></p><p id=t style=height:20px></p>\
                 </div><b class=a></b></div>";
     assert_eq!(boxes(&css, html, "t"), [[100.0, 0.0, 100.0, 20.0]]);
+    // An empty box only goes along in part if the column ends in it.
+    let html = "<div id=m><p style=height:40px></p><p id=t style=height:70px></p><b class=a></b></div>";
+    assert_eq!(boxes(&css, html, "t"), [[0.0, 40.0, 100.0, 60.0], [100.0, 0.0, 100.0, 10.0]]);
     // What goes past the end of a box is not above what follows.
     let html = "<div id=m><p style=height:50px></p><div style=height:10px><p style=height:20px></p>\
                 <p id=t style=height:20px></p></div><b class=a style=height:60px></b></div>";
