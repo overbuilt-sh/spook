@@ -8,6 +8,7 @@ use crate::webidl::Field::{
 };
 use crate::webidl::Member::{self, Const, Field, Get, Method};
 use crate::webidl::{Cx, Interface};
+use spook_dom::NodeId;
 use spook_js::{JsResult, Value};
 use std::f64::consts::{FRAC_PI_2, PI};
 
@@ -71,6 +72,8 @@ pub const MOUSE_EVENT: Interface = event(
         Get("y", |cx| Ok(field_number(cx, "clientY")?.into())),
         Get("pageX", |cx| Ok((field_number(cx, "clientX")? + cx.view().scroll()[0]).into())),
         Get("pageY", |cx| Ok((field_number(cx, "clientY")? + cx.view().scroll()[1]).into())),
+        Get("layerX", |cx| layer_offset(cx, 0)),
+        Get("layerY", |cx| layer_offset(cx, 1)),
         Get("offsetX", |cx| offset(cx, 0)),
         Get("offsetY", |cx| offset(cx, 1)),
         Method("getModifierState", 1, modifier_state),
@@ -108,6 +111,26 @@ fn offset(cx: &mut Cx, axis: usize) -> JsResult {
     let borders = cx.view_of(node).borders(node);
     let start = if axis == 0 { rect.x + borders[3] } else { rect.y + borders[0] };
     Ok(((client - start) / cx.view_of(node).zoom(node)).into())
+}
+
+/// Where the mouse is in the closest element around the target that others are
+/// placed in, or else in the page:
+/// <https://w3c.github.io/pointerevents/#dom-mouseevent-layerx>
+fn layer_offset(cx: &mut Cx, axis: usize) -> JsResult {
+    let client = field_number(cx, ["clientX", "clientY"][axis])?;
+    let target = cx.state::<Event>()?.target.get();
+    let around: Vec<NodeId> = match cx.node_of(target) {
+        Some(node) => cx.world.document.borrow().flat_ancestors(node).collect(),
+        None => Vec::new(),
+    };
+    let layer = around.into_iter().find(|node| cx.view_of(*node).holds_absolute(*node));
+    let place = layer.and_then(|layer| cx.view_of(layer).measured_boxes(layer).first().copied());
+    let start = match place {
+        Some(rect) if axis == 0 => rect.x,
+        Some(rect) => rect.y,
+        None => -cx.view().scroll()[axis],
+    };
+    Ok((client - start).trunc().into())
 }
 
 pub const POINTER_EVENT: Interface = event(

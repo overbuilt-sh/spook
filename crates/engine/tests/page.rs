@@ -7790,3 +7790,22 @@ fn sizes_leave_out_transforms_and_observers_hear_of_them_along_the_lines() {
     page.wait();
     is(&mut page, "log.join()", "child");
 }
+
+#[test]
+fn mouse_events_say_where_they_are_in_what_is_positioned() {
+    let mut page = Page::new(200.0, 100.0);
+    page.load_html(
+        "<!doctype html><style>body { margin: 0; height: 900px } div { height: 20px }</style>
+         <div id=a></div><div id=b style='margin-left: 10px; position: relative'><div id=c></div></div>
+         <script>
+             const at = node => {
+                 const event = new MouseEvent('click', { clientX: 15, clientY: 25 });
+                 node.dispatchEvent(event);
+                 return [event.layerX, event.layerY].join();
+             };
+         </script>",
+        None,
+    );
+    assert_eq!(page.evaluate("[a, b, c].map(at).join(' ')").as_deref(), Ok("15,25 5,5 5,5"));
+    assert_eq!(page.evaluate("scrollTo(0, 10); [a, c].map(at).join(' ')").as_deref(), Ok("15,35 5,15"));
+}
