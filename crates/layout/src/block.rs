@@ -1545,7 +1545,7 @@ impl Layout<'_> {
                     items
                 };
                 let flex = &node.style.flex;
-                let wraps = flex.wrap != FlexWrap::NoWrap;
+                let wraps = node.style.line_wrap() != FlexWrap::NoWrap;
                 if flex.column && wraps && intrinsic == Intrinsic::Max {
                     let widest = widest(items);
                     self.relied.set(true);

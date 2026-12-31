@@ -2141,6 +2141,17 @@ fn flex_wraps_onto_lines() {
 }
 
 #[test]
+fn old_flexible_boxes_have_one_line() {
+    let css = "#f>*{width:100px;height:20px}";
+    for wrap in ["wrap", "wrap-reverse", "balance"] {
+        let old = flex(&format!("#f{{display:-webkit-box;flex-wrap:{wrap}}} {css}"), THREE);
+        assert_eq!(old.iter().map(|item| item[1]).collect::<Vec<_>>(), [0.0; 3], "{wrap}");
+        let new = flex(&format!("#f{{flex-wrap:{wrap}}} {css}"), THREE);
+        assert!(new.iter().any(|item| item[1] > 0.0), "{wrap}");
+    }
+}
+
+#[test]
 fn flex_columns() {
     let css = "#f{flex-direction:column;height:100px} #b{flex:1} #c{align-self:flex-end}";
     assert_eq!(

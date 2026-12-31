@@ -165,7 +165,7 @@ pub fn distribute(how: Distribute, free: f32, count: usize) -> (f32, f32) {
 /// Whether items and lines come from the right or the bottom.
 fn directions(style: &ComputedStyle) -> [bool; 2] {
     let flex = &style.flex;
-    let [main, cross] = [flex.reverse, flex.wrap == FlexWrap::WrapReverse];
+    let [main, cross] = [flex.reverse, style.line_wrap() == FlexWrap::WrapReverse];
     if flex.column { [main, cross != style.rtl] } else { [main != style.rtl, cross] }
 }
 
@@ -174,7 +174,7 @@ fn directions(style: &ComputedStyle) -> [bool; 2] {
 fn axes(style: &ComputedStyle, item: &ComputedStyle) -> [Direction; 2] {
     let flex = &style.flex;
     let (row, column) = (!flex.column, flex.column);
-    let wrap_reverse = flex.wrap == FlexWrap::WrapReverse;
+    let wrap_reverse = style.line_wrap() == FlexWrap::WrapReverse;
     let item_rtl = own_ends(item, style.writing)[usize::from(row)];
     [
         Direction { reversed: flex.reverse, rtl: row && style.rtl, item_rtl: false },
@@ -212,7 +212,7 @@ fn static_alignment(node: &BoxNode, container: &ComputedStyle) -> [f32; 2] {
         Align::Center => 0.5,
         Align::End => 1.0,
         // This falls back to `start`, which stays where it is.
-        Align::Baseline if flex.wrap == FlexWrap::WrapReverse => 1.0,
+        Align::Baseline if container.line_wrap() == FlexWrap::WrapReverse => 1.0,
         _ => 0.0,
     };
     let [reverse, wrap_reverse] = directions(container);
@@ -272,7 +272,7 @@ impl Layout<'_> {
         let row = !flex.column;
         let row_gap = flex.row_gap.resolve(height.unwrap_or(0.0));
         let column_gap = flex.column_gap.resolve(width);
-        let wraps = flex.wrap != FlexWrap::NoWrap;
+        let wraps = style.line_wrap() != FlexWrap::NoWrap;
         let count = if row || !wraps { 1 } else { flex.line_count };
         let room = (width - column_gap * (count - 1) as f32) / count as f32;
         let container =
@@ -331,7 +331,7 @@ impl Layout<'_> {
         let mut contents = Contents::default();
         let mut fragments = Vec::with_capacity(nodes.len());
         let mut groups = Vec::new();
-        let wrap_reverse = flex.wrap == FlexWrap::WrapReverse;
+        let wrap_reverse = style.line_wrap() == FlexWrap::WrapReverse;
         if matches!(flex.reading_flow, spook_css::ReadingFlow::FlexVisual | spook_css::ReadingFlow::FlexFlow)
         {
             let visual = flex.reading_flow == spook_css::ReadingFlow::FlexVisual;
@@ -848,7 +848,7 @@ impl Layout<'_> {
         let flex = &node.style.flex;
         let margin = &node.style.margin;
         let align = container.flex.align_of(flex).item(axes(container, &node.style)[1], 0.0);
-        let fills = container.flex.wrap == FlexWrap::NoWrap
+        let fills = container.line_wrap() == FlexWrap::NoWrap
             && matches!(align, Align::Stretch | Align::Normal)
             && ![&margin.top, &margin.bottom].contains(&&Size::Auto);
         let own = self.contribution(node, intrinsic, fills);
