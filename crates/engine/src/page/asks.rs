@@ -24,6 +24,10 @@ pub type Asker = Rc<dyn Fn(&Dialog, Option<&Url>) -> Option<String>>;
 /// Says what a page with this address may do.
 pub type Permits = Rc<dyn Fn(Permission, &Url) -> Permit>;
 
+/// The files that a page wants to have saved, or why there are none. Threads that
+/// load them add to it.
+pub type Arrivals = Arc<Mutex<Vec<Result<Download, String>>>>;
+
 /// What a page wants to have shown by the system, or not any more.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum NoticeOrder {
@@ -57,8 +61,7 @@ pub struct Asks {
     pub copied_item: RefCell<Option<ClipItem>>,
     /// Whether a script wants the page to be printed.
     pub wants_print: Cell<bool>,
-    /// Also filled by other threads.
-    pub downloads: Arc<Mutex<Vec<Result<Download, String>>>>,
+    pub downloads: Arrivals,
 }
 
 impl Asks {
@@ -164,6 +167,13 @@ impl Page {
     /// The files to save since the last call, or why there are none.
     pub fn downloads(&mut self) -> Vec<Result<Download, String>> {
         std::mem::take(&mut lock(&self.tabs.asks.downloads))
+    }
+
+    /// Where [`Page::downloads`] come from, for a host that waits for the answer
+    /// to a dialog and cannot ask the page meanwhile. They keep connections to
+    /// their servers until someone takes them.
+    pub fn arrivals(&self) -> Arrivals {
+        self.tabs.asks.downloads.clone()
     }
 
     /// Saves something as if the user had followed a link to it on this page.

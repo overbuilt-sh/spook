@@ -2261,6 +2261,36 @@ fn commands_stay_in_the_tree_of_what_they_are_for() {
 }
 
 #[test]
+fn many_details_that_come_at_once_look_for_each_other_once_for_each_name() {
+    let mut page = Page::new("<div id=a></div><div id=b></div>", &[]);
+    let lookups = |page: &Page| page.world.overlays.group_lookups.get();
+    let source = "const shown = list => Array.from(list.children, (e, i) => e.open ? i : '').join('');
+        const one = i => `<details name=${'xy'[i % 2]} open></details>`;
+        a.innerHTML = Array.from({ length: 400 }, (_, i) => one(i)).join('') + '<details open></details>'.repeat(3);
+        console.log(shown(a))";
+    assert_eq!(page.run(source), "01400401402");
+    assert_eq!(lookups(&page), 2);
+    // So do those that come one after the other.
+    let source = "for (let i = 0; i < 100; i++) {
+            const next = document.createElement('details');
+            next.name = 'z';
+            next.setAttribute('open', '');
+            b.append(next);
+        }
+        console.log(shown(b))";
+    assert_eq!(page.run(source), "0");
+    assert_eq!(lookups(&page), 3);
+    // Once that one closes, another can be open.
+    let source = "b.firstChild.open = false;
+        b.lastChild.open = true;
+        console.log(shown(b));
+        b.insertAdjacentHTML('beforeend', '<details name=z open></details>');
+        console.log(shown(b))";
+    assert_eq!(page.run(source), "99\n99");
+    assert_eq!(lookups(&page), 4);
+}
+
+#[test]
 fn details_that_a_parser_opened_in_another_document_say_so() {
     let source = "const parsed = new DOMParser().parseFromString('<details open></details><details></details>', 'text/html');
         for (const details of parsed.querySelectorAll('details'))

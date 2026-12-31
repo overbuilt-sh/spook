@@ -7,7 +7,7 @@ mod rest;
 mod tabs;
 
 pub use accessible::ReadFrom;
-pub use asks::{Asker, NoticeOrder, Permits, SignIn, realm};
+pub use asks::{Arrivals, Asker, NoticeOrder, Permits, SignIn, realm};
 pub use find::Finding;
 pub use host::{Context, Failure, FailureKind, Picture, Visit};
 use kept::{Remains, Shelf};

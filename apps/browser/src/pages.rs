@@ -15,20 +15,20 @@ use crate::spaces::FIRST;
 use crate::trace::{Asked, Round};
 use spook_engine::accessibility::{Id, Spot, Update};
 use spook_engine::media::Mixer;
-use spook_engine::{Assist, BlockKey};
 use spook_engine::{
-    ChoiceRequest, ChosenFile, Clip, ClipItem, Context, Dialog, Download, Failure, FileRequest, Finding, Key,
-    Modifiers, MouseCursor, Needs, NodeId, NoticeOrder, Noticed, Page, Permission, Permit, Permits, Picture,
-    Region, Seeker, SignIn, SiteData, TellPermit, Url, Visit, Wish,
+    Arrivals, ChoiceRequest, ChosenFile, Clip, ClipItem, Context, Dialog, Download, Failure, FileRequest,
+    Finding, Key, Modifiers, MouseCursor, Needs, NodeId, NoticeOrder, Noticed, Page, Permission, Permit,
+    Permits, Picture, Region, Seeker, SignIn, SiteData, TellPermit, Url, Visit, Wish,
 };
-use std::cell::{Ref, RefCell};
+use spook_engine::{Assist, BlockKey};
+use std::cell::{Cell, Ref, RefCell};
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::PathBuf;
-use std::rc::Rc;
-use std::sync::Arc;
+use std::rc::{Rc, Weak};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
+use std::sync::{Arc, PoisonError};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
@@ -83,6 +83,8 @@ const UNUSED: Duration = Duration::from_secs(10);
 const TIDY_PAUSE: Duration = Duration::from_secs(1);
 /// How many files a page can save until the user does something with it again.
 const MAX_FILES: usize = 10;
+/// How often to look for files to save while a page waits for an answer.
+const FILES_PAUSE: Duration = Duration::from_millis(250);
 /// How long screen readers wait at least before they hear of the next change,
 /// and how much longer than finding out about it takes.
 const READING_PAUSE: Duration = Duration::from_millis(60);
@@ -477,6 +479,7 @@ impl Pages {
                 answer: None,
                 zooms: Default::default(),
                 said: Rc::default(),
+                files: Rc::default(),
                 is_heard: false,
                 used: Instant::now(),
                 tidied: Instant::now(),
@@ -592,6 +595,7 @@ struct Host {
     zooms: HashMap<Whose, BTreeMap<String, f32>>,
     /// What the user said that sites may do.
     said: Rc<RefCell<HashMap<Whose, Said>>>,
+    files: AllFiles,
     /// Whether a screen reader wants to know what is in pages.
     is_heard: bool,
     /// When the user did something last, and when a page was tidied up.
@@ -613,8 +617,7 @@ struct Tab {
     /// When it last had its turn, and whether it wants another one.
     turn: Instant,
     is_waiting: bool,
-    /// Files that it saved since the user did something with it.
-    files: usize,
+    files: Rc<TabFiles>,
     /// Whether it wanted to be printed since then.
     has_printed: bool,
     /// What it asked in dialogs.
@@ -627,6 +630,29 @@ struct Tab {
     hears: Option<Instant>,
     heard: Option<Vec<Around>>,
 }
+
+/// The files that a tab saves.
+struct TabFiles {
+    tab: TabId,
+    arrivals: Arrivals,
+    /// How many there were since the user did something with it.
+    count: Cell<usize>,
+}
+
+impl TabFiles {
+    fn take(&self) -> Vec<News> {
+        let mut files = std::mem::take(&mut *self.arrivals.lock().unwrap_or_else(PoisonError::into_inner));
+        files.truncate(MAX_FILES.saturating_sub(self.count.get()));
+        self.count.set(self.count.get() + files.len());
+        let tab = self.tab;
+        files.into_iter().map(|file| News::Download(tab, file)).collect()
+    }
+}
+
+/// The files of all tabs that the browser knows of. While a page waits for an
+/// answer, no tab gets its turn, and files that nobody takes keep connections
+/// that others need.
+type AllFiles = Rc<RefCell<Vec<Weak<TabFiles>>>>;
 
 /// The dialogs of a page, which could go on without end.
 #[derive(Default)]
@@ -671,8 +697,9 @@ struct Pane {
 }
 
 impl Tab {
-    fn new(page: Page, whose: Whose, asked: Rc<RefCell<Dialogs>>) -> Self {
+    fn new(tab: TabId, page: Page, whose: Whose, asked: Rc<RefCell<Dialogs>>) -> Self {
         let turn = Instant::now();
+        let files = Rc::new(TabFiles { tab, arrivals: page.arrivals(), count: Cell::new(0) });
         let (is_touched, is_waiting) = (true, false);
         Self {
             page,
@@ -684,7 +711,7 @@ impl Tab {
             is_touched,
             turn,
             is_waiting,
-            files: 0,
+            files,
             has_printed: false,
             asked,
             finding: None,
@@ -692,6 +719,12 @@ impl Tab {
             hears: None,
             heard: None,
         }
+    }
+
+    /// It may do again what it can only do so often without the user.
+    fn user_acted(&mut self) {
+        self.files.count.set(0);
+        self.has_printed = false;
     }
 }
 
@@ -976,7 +1009,7 @@ impl Host {
                         Act::Select(spots) => return tab.page.select_accessible(spots),
                         Act::Reveal => return tab.page.reveal_accessible(id),
                     };
-                    (tab.files, tab.has_printed) = (0, false);
+                    tab.user_acted();
                     tab.page.catch_up();
                     tab.page.assist(id, &act);
                 });
@@ -1092,7 +1125,7 @@ impl Host {
             Order::Pick(tab, option) => _ = self.with(tab, |tab| tab.page.pick(option)),
             Order::Download(tab, url) => {
                 self.with(tab, |tab| {
-                    (tab.files, tab.has_printed) = (0, false);
+                    tab.user_acted();
                     tab.page.download(url);
                 });
             }
@@ -1241,8 +1274,16 @@ impl Host {
             page.restore(visits, current);
         }
         page.set_permits(Some(self.permits(whose)));
-        self.tabs.insert(id, Tab::new(page, whose, asked));
+        self.add(id, Tab::new(id, page, whose, asked));
         self.watch();
+    }
+
+    fn add(&mut self, id: TabId, tab: Tab) {
+        let mut files = self.files.borrow_mut();
+        files.retain(|files| files.strong_count() > 0);
+        files.push(Rc::downgrade(&tab.files));
+        drop(files);
+        self.tabs.insert(id, tab);
     }
 
     /// The page only has to make the sheets. Writing them goes on elsewhere.
@@ -1283,14 +1324,19 @@ impl Host {
     }
 
     fn links(&self) -> Links {
-        Links { own: self.own.clone(), outbox: self.outbox.clone(), wake: self.wake.clone() }
+        Links {
+            own: self.own.clone(),
+            outbox: self.outbox.clone(),
+            wake: self.wake.clone(),
+            files: self.files.clone(),
+        }
     }
 
     /// The user did something with the page in a pane.
     fn noticed(&mut self, pane: PaneId) {
         let tab = self.panes.get(&pane).and_then(|pane| pane.tab);
         if let Some(tab) = tab.and_then(|tab| self.tabs.get_mut(&tab)) {
-            (tab.files, tab.has_printed) = (0, false);
+            tab.user_acted();
             tab.asked.borrow_mut().stays = false;
         }
     }
@@ -1308,13 +1354,11 @@ impl Host {
                 let open = |new| {
                     let (mut page, id) = (tab.page.open(&new), next_id());
                     let asked = links.prepare(&mut page, id);
-                    (id, new.is_in_front, Tab { is_waiting: true, ..Tab::new(page, tab.whose, asked) })
+                    (id, new.is_in_front, Tab { is_waiting: true, ..Tab::new(id, page, tab.whose, asked) })
                 };
                 let opened: Vec<_> = wanted.into_iter().map(open).collect();
                 let request = tab.page.file_request();
-                let mut files = tab.page.downloads();
-                files.truncate(MAX_FILES.saturating_sub(tab.files));
-                tab.files += files.len();
+                let files = tab.files.take();
                 let mut choices = tab.page.choice_request();
                 if let Some(ChoiceRequest { area, .. }) = &mut choices {
                     *area = area.map(|length| length * tab.zoom);
@@ -1354,9 +1398,9 @@ impl Host {
             news.extend(wants);
             news.extend(choices.map(|request| News::WantsChoice(opener, request)));
             news.extend(request.map(|request| News::WantsFiles(opener, request)));
-            news.extend(files.into_iter().map(|file| News::Download(opener, file)));
+            news.extend(files);
             for (tab, is_in_front, held) in opened {
-                self.tabs.insert(tab, held);
+                self.add(tab, held);
                 self.watch();
                 self.follow(Order::Wake(tab));
                 news.push(News::Opened { opener, tab, is_in_front });
@@ -1636,6 +1680,7 @@ struct Links {
     own: Sender<Order>,
     outbox: Sender<News>,
     wake: Waker,
+    files: AllFiles,
 }
 
 impl Links {
@@ -1647,7 +1692,7 @@ impl Links {
         page.set_wants_icons(true);
         page.set_saves_files(true);
         page.set_has_clip_items(platform::HAS_CLIP_ITEMS);
-        let (outbox, wake) = (self.outbox.clone(), self.wake.clone());
+        let (outbox, wake, files) = (self.outbox.clone(), self.wake.clone(), self.files.clone());
         let asked = Rc::<RefCell<Dialogs>>::default();
         let known = asked.clone();
         page.set_asker(Some(Rc::new(move |dialog, url| {
@@ -1667,7 +1712,21 @@ impl Links {
             let question = Question::new(dialog.clone(), url.cloned(), can_block, sender);
             outbox.send(News::Asks(id, question)).ok()?;
             wake();
-            match answer.recv().ok()? {
+            let answer = loop {
+                match answer.recv_timeout(FILES_PAUSE) {
+                    Ok(answer) => break answer,
+                    Err(RecvTimeoutError::Disconnected) => return None,
+                    Err(RecvTimeoutError::Timeout) => {}
+                }
+                let known = files.borrow();
+                let news: Vec<News> = known.iter().filter_map(Weak::upgrade).flat_map(|f| f.take()).collect();
+                if !news.is_empty() {
+                    // This only fails once the window is gone.
+                    news.into_iter().for_each(|news| _ = outbox.send(news));
+                    wake();
+                }
+            };
+            match answer {
                 Answer::Yes(text) => Some(text),
                 Answer::No => {
                     asked.stays |= leaves;

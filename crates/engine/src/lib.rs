@@ -72,8 +72,8 @@ mod web_fonts;
 pub use ahead::Ahead;
 pub use downloads::Download;
 pub use page::{
-    Asker, BlockKey, Context, Failure, FailureKind, Finding, NoticeOrder, Page, Permits, Picture, SignIn,
-    Visit, Waker, Wish,
+    Arrivals, Asker, BlockKey, Context, Failure, FailureKind, Finding, NoticeOrder, Page, Permits, Picture,
+    SignIn, Visit, Waker, Wish,
 };
 pub use profile::FILES as PROFILE_FILES;
 pub use services::{Areas, Browser, Services};

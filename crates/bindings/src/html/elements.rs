@@ -1279,7 +1279,7 @@ pub fn find_details(cx: &mut Cx, new: &[NodeId]) {
 /// A `<details>` joined others with the same name. It closes if one of them is
 /// open.
 pub fn details_connected(cx: &mut Cx, node: NodeId) {
-    cx.world.overlays.arriving.borrow_mut().retain(|n| *n != node);
+    cx.world.overlays.arriving.borrow_mut().remove(&node);
     // The parser may have made it open.
     let is_news = cx
         .world
@@ -1290,9 +1290,35 @@ pub fn details_connected(cx: &mut Cx, node: NodeId) {
     if is_news {
         tell_open(cx, node, true);
     }
-    if mutation::attr(cx, node, "open").is_some() && !details_group(cx, node).is_empty() {
+    if mutation::attr(cx, node, "open").is_some() && is_another_open(cx, node) {
         mutation::remove_attr(cx, node, "open");
     }
+}
+
+/// Whether another one with the same name is open. All of a group are only
+/// looked at if the one that was open last is not anymore, as many can come at
+/// once.
+fn is_another_open(cx: &Cx, node: NodeId) -> bool {
+    let Some(name) = mutation::attr(cx, node, "name").filter(|name| !name.is_empty()) else {
+        return false;
+    };
+    let overlays = &cx.world.overlays;
+    let root = cx.world.document.borrow().root_of(node);
+    let key = (root, name);
+    let known = overlays.open_details.borrow().get(&key).copied();
+    if let Some(known) = known.filter(|known| ![node, root].contains(known)) {
+        let document = cx.world.document.borrow();
+        let is_open = document.element(known).is_some_and(|e| {
+            e.is_html("details") && e.attr("name") == Some(key.1.as_str()) && e.attr("open").is_some()
+        });
+        if is_open && document.root_of(known) == root && !overlays.arriving.borrow().contains(&known) {
+            return true;
+        }
+    }
+    overlays.group_lookups.set(overlays.group_lookups.get() + 1);
+    let found = details_group(cx, node).first().copied();
+    overlays.open_details.borrow_mut().insert(key, found.unwrap_or(node));
+    found.is_some()
 }
 
 /// The parser made a document without a window, where nothing is ever connected.
