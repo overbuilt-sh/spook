@@ -2048,6 +2048,19 @@ fn fieldsets_and_buttons_are_never_tables_or_list_items() {
     assert_eq!(boxes(css, body, "a"), [[0.0, 0.0, 200.0, 40.0]]);
 }
 
+#[test]
+fn buttons_stretch_between_insets() {
+    let css = "body{margin:0} div{position:relative;height:100px}
+        button,input{position:absolute;inset:3px;margin:0;box-sizing:border-box;width:auto;height:auto}";
+    for button in ["<button id=a>x</button>", "<input id=a type=button value=x>", "<input id=a type=reset>"] {
+        let body = format!("<div>{button}</div>");
+        assert_eq!(boxes(css, &body, "a"), [[3.0, 3.0, 194.0, 94.0]], "{button}");
+    }
+    // With one of them, they are as wide as their text.
+    let css = "body{margin:0} button{position:absolute;left:3px;border:0;padding:0;font:20px/20px a}";
+    assert_eq!(boxes(css, "<button id=a>abc</button>", "a")[0][2], 30.0);
+}
+
 /// A fieldset and what is in it, without the default margins and padding.
 const FIELDSET: &str = "body{margin:0;font:20px/20px a} fieldset{margin:0;padding:0;border:10px solid}
     legend{padding:0} c{display:block;height:10px}";
