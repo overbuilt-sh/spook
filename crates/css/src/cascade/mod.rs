@@ -34,7 +34,7 @@ pub(crate) use custom::Substitutions;
 pub use effects::{Effect, Effects, Keyframe};
 pub use engine::{Needs, Owned, PARTS, StyleEngine, ViewBox, ViewGroup, Viewport, tree_at};
 pub(crate) use functions::{MAX_TOKENS, has_counts, is_value, waits, with_counts};
-pub use functions::{has_references, is_valid};
+pub use functions::{has_references, has_substitutions, is_valid};
 pub use mix::Mixed;
 pub use pages::PageStyle;
 pub use presentation::is_attribute;

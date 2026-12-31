@@ -146,6 +146,7 @@ fn show_now(cx: &mut Cx, node: NodeId, document: NodeId, source: Option<NodeId>)
         restores_focus = topmost(cx, document).is_none();
         let watcher = close_watcher::establish(cx, document, Closes::Popover(node));
         overlay(cx, node, |overlay| (overlay.opened, overlay.watcher) = (opened, watcher));
+        super::count_opening(cx);
     }
     let focused = focused_with(cx, node);
     {

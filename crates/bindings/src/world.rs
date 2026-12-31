@@ -42,6 +42,7 @@ use std::borrow::Cow;
 use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::rc::{Rc, Weak};
+use std::sync::atomic::Ordering;
 use std::sync::{Arc, LazyLock};
 use std::thread::Thread;
 use std::time::{Duration, Instant};
@@ -330,6 +331,7 @@ impl World {
         document.borrow_mut().in_range = crate::html::forms::selector_range;
         let post = Post::new(Some(embedder.loader()));
         let commons = Commons::new(embedder.service_workers().shared.clone());
+        _ = commons.page.set(Arc::downgrade(&post));
         Self::make(document, embedder, limits, "Window", post, commons)
     }
 
@@ -1603,12 +1605,15 @@ impl World {
         let sent = post::sent();
         // These may send something and rest right after, so they come first.
         let mut rest = self.workers.borrow().iter().map(Running::state).min().unwrap_or(Rest::Forever);
+        // What ended ones send is there before they are gone.
+        let has_leaving = !self.is_worker() && self.commons.leaving.load(Ordering::SeqCst) > 0;
         let services = self.embedder.service_workers();
         let has_workers = !self.workers.borrow().is_empty() || services.has_threads();
         if !self.is_worker() {
             rest = rest.min(services.rest());
         }
-        let is_busy = !self.tasks.borrow().is_empty()
+        let is_busy = has_leaving
+            || !self.tasks.borrow().is_empty()
             || self.scheduler.next(self) == Some(Duration::ZERO)
             || !self.pending.borrow().is_empty()
             || !self.frame_loads.borrow().is_empty()
@@ -1625,8 +1630,10 @@ impl World {
             return Some(Rest::Never);
         }
         // Without workers there is only one post box, which tells by itself.
-        (!has_workers || post::sent() == sent)
-            .then(|| rest.min(self.sockets.rest()).min(self.sources.rest()).min(self.players.rest()))
+        (!has_workers || post::sent() == sent).then(|| {
+            let sound = self.players.rest().min(self.audio.rest());
+            rest.min(self.sockets.rest()).min(self.sources.rest()).min(sound)
+        })
     }
 }
 

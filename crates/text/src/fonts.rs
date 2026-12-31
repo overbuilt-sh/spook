@@ -1555,8 +1555,10 @@ impl TextShaper for Fonts {
         if is_mark(second) || second == '\u{200d}' || before.ends_with('\u{200d}') {
             return Contact::Merged;
         }
-        // Fonts can have a letter closer to the space after it.
-        if first.is_whitespace() || second.is_whitespace() && !matches!(second, ' ' | '\u{a0}') {
+        // Fonts can have a letter closer to the space after it. What they do with
+        // signs depends on the script around those, which nobody knows here.
+        let is_near_space = matches!(second, ' ' | '\u{a0}') && first.is_alphabetic();
+        if first.is_whitespace() || second.is_whitespace() && !is_near_space {
             return Contact::None;
         }
         if depends_on_word(first) && depends_on_word(second) {

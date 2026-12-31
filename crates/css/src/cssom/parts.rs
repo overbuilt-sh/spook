@@ -2,7 +2,9 @@
 //! <https://drafts.csswg.org/cssom/#serialize-a-css-value>
 
 use super::{DeclarationText, SIDES, border_image, flexes, four, grids, layers, motion, two, value_text};
+use crate::cascade::has_substitutions;
 use crate::corners;
+use crate::syntax::tokenize;
 use crate::values::columns::gaps;
 use crate::values::inline::write as inline;
 use crate::values::{WIDE_KEYWORDS, position_try, route};
@@ -215,7 +217,7 @@ fn remove_parts(list: &mut Vec<DeclarationText>, name: &str, replacing: bool) {
         }
         // Pending substitutions cannot be split. A later declaration still
         // overrides the shared corners once the variable has been resolved.
-        if replacing && d.value.contains("var(") && own.iter().any(|part| !removed.contains(part)) {
+        if replacing && is_pending(&d.value) && own.iter().any(|part| !removed.contains(part)) {
             return vec![d];
         }
         let left = own.iter().filter(|part| !removed.contains(part) && **part != d.name);
@@ -382,6 +384,11 @@ fn is_other_kind(name: &str, other: &str) -> bool {
     one.0 == other.0 && one.1 != other.1
 }
 
+/// Whether nobody knows what a value sets before its element does.
+fn is_pending(value: &str) -> bool {
+    value.contains('(') && has_substitutions(&tokenize(value))
+}
+
 /// Leaves one declaration for each side. They stay apart, as scripts can ask
 /// for the order in which they were set.
 pub fn settle_sides(list: &mut Vec<DeclarationText>) {
@@ -501,7 +508,7 @@ fn join_one(list: &[DeclarationText], name: &str, parts: &[&str]) -> Option<(usi
         return None;
     }
     let whole = find_sided(&all, name)?;
-    let is_known = !whole.value.is_empty() && !whole.value.contains("var(");
+    let is_known = !whole.value.is_empty() && !is_pending(&whole.value);
     let is_valid = is_known && value_text(name, &whole.value).is_some();
     is_valid.then(|| (from, DeclarationText { name: name.to_owned(), ..whole }))
 }
@@ -513,7 +520,7 @@ pub fn merge_pairs(list: &mut Vec<DeclarationText>) {
         let Some(parts) = part_names(name) else { continue };
         let Some(at) = list.iter().position(|d| parts.contains(&d.name)) else { continue };
         let Some(whole) = find_sided(list, name) else { continue };
-        if whole.value.is_empty() || whole.value.contains("var(") {
+        if whole.value.is_empty() || is_pending(&whole.value) {
             continue;
         }
         let at = list.iter().position(|d| d.name == name).map_or(at, |own| own.min(at));
@@ -721,7 +728,7 @@ impl DeclarationText {
         if is_background_position(&self.name)
             && list.iter().any(|d| {
                 (d.name == "background" || d.name == "background-position" && d.name != self.name)
-                    && !d.value.contains("var(")
+                    && !is_pending(&d.value)
             })
         {
             remove_declaration(list, &self.name);
@@ -772,7 +779,7 @@ impl DeclarationText {
 
     /// Whether the value can be taken apart as text.
     pub(super) fn is_plain(&self) -> bool {
-        !self.value.contains("var(") && !WIDE_KEYWORDS.contains(&self.value.as_str())
+        !is_pending(&self.value) && !WIDE_KEYWORDS.contains(&self.value.as_str())
     }
 
     /// Whether this is `all` and sets a property.
@@ -783,7 +790,7 @@ impl DeclarationText {
     /// What each part of a value has that cannot be taken apart. With variables
     /// that is not known yet.
     fn undivided(&self) -> Self {
-        if self.value.contains("var(") { self.with("") } else { self.clone() }
+        if is_pending(&self.value) { self.with("") } else { self.clone() }
     }
 
     fn with(&self, value: &str) -> Self {
@@ -1039,7 +1046,7 @@ pub fn find_sided(list: &[DeclarationText], name: &str) -> Option<DeclarationTex
     let nothing = whole.map(|(_, whole)| DeclarationText { important: false, ..whole.with("") });
     let sides: Option<Vec<_>> = names.iter().map(|side| direct(side).map(|(_, side)| side)).collect();
     let Some(sides) = sides else { return nothing };
-    if name == "background-position" && sides.iter().any(|d| d.value.is_empty() || d.value.contains("var(")) {
+    if name == "background-position" && sides.iter().any(|d| d.value.is_empty() || is_pending(&d.value)) {
         return None;
     }
     let first = sides.first()?.clone();
@@ -1107,6 +1114,20 @@ pub fn find_sided(list: &[DeclarationText], name: &str) -> Option<DeclarationTex
 mod tests {
     use super::*;
     use crate::declaration_texts;
+
+    #[test]
+    fn values_that_wait_for_their_element_stay_in_one_piece() {
+        for whole in ["random-item(auto, 1px, 2px)", "env(a, 1px)", "if(else: 1px)", "--f() 2px", "VAR(--a)"]
+        {
+            let list = declaration_texts(&format!("padding: {whole}; padding-bottom: {whole}"));
+            let names: Vec<_> = list.iter().map(|d| d.name.as_str()).collect();
+            assert_eq!(names, ["padding", "padding-bottom"], "{whole}");
+            assert_eq!(join(&list).len(), 2, "{whole}");
+            assert_eq!(find_sided(&list, "padding-top").map(|d| d.value).as_deref(), Some(""), "{whole}");
+        }
+        let list = declaration_texts("padding: calc(1px + 1em); padding-bottom: 2px");
+        assert_eq!(list.len(), 4);
+    }
 
     #[test]
     fn outlines_are_taken_apart() {

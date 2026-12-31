@@ -1116,6 +1116,10 @@ fn media_queries_about_the_screen() {
         assert!(is_green(query), "{query}");
     }
     for query in [
+        "(min-aspect-ratio: 0/0)",
+        "(aspect-ratio: 0/0)",
+        "(min-device-aspect-ratio: 0/0)",
+        "(device-aspect-ratio: 0/0)",
         "(max-resolution: 1.5dppx)",
         "(-webkit-max-device-pixel-ratio: 1)",
         "(device-width: 800px)",

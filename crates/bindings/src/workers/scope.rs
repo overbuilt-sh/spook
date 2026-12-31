@@ -18,8 +18,8 @@ use crate::world::World;
 use spook_js::{Error, JsResult, Place, Value, Vm};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
-use std::sync::Arc;
 use std::sync::atomic::Ordering;
+use std::sync::{Arc, Weak};
 use std::time::{Duration, Instant};
 use url::Url;
 
@@ -83,6 +83,11 @@ impl Drop for Ending {
         self.post.stop();
         let post = self.post.clone();
         self.parent.send(move |world, _| _ = world.end_worker(&post));
+        self.post.end();
+        // It may have waited for this to have nothing to do.
+        if let Some(page) = self.commons.page.get().and_then(Weak::upgrade) {
+            page.call();
+        }
     }
 }
 

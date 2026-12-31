@@ -1302,9 +1302,11 @@ pub fn write_rule(
             _ => out.push_str(prelude),
         }
     }
+    // Nested declarations without any leave nothing, not even a line.
+    let rules: Vec<&str> = rules.iter().map(String::as_str).filter(|text| !text.is_empty()).collect();
+    let own = (!declarations.is_empty()).then_some(declarations.as_str());
     if matches!(kind, RuleKind::Page | RuleKind::FontFeatureValues | RuleKind::Function) {
-        let own = (!declarations.is_empty()).then_some(&declarations);
-        let parts: Vec<&str> = own.into_iter().chain(rules).map(String::as_str).collect();
+        let parts: Vec<&str> = own.into_iter().chain(rules).collect();
         _ = write!(out, " {{ {}{}}}", parts.join(" "), if parts.is_empty() { "" } else { " " });
         return out;
     }
@@ -1325,7 +1327,6 @@ pub fn write_rule(
         return out;
     }
     out.push_str(" {\n");
-    let own = (!declarations.is_empty()).then_some(&declarations);
     for text in own.into_iter().chain(rules) {
         // Only where a rule starts: <https://drafts.csswg.org/cssom/#serialize-a-css-rule>
         _ = writeln!(out, "  {text}");
@@ -1343,6 +1344,14 @@ mod tests {
         write_rule(rule.kind, &rule.prelude, &rule.declarations, &rules)
     }
 
+    #[test]
+    fn nested_rules_without_a_text_leave_no_line() {
+        let rules = ["", "& { }", ""].map(str::to_owned);
+        assert_eq!(write_rule(RuleKind::Style, ".a", &[], &rules), ".a {\n  & { }\n}");
+        assert_eq!(write_rule(RuleKind::Media, "print", &[], &rules), "@media print {\n  & { }\n}");
+        assert_eq!(write_rule(RuleKind::Style, ".a", &[], &rules[..1]), ".a { }");
+    }
+
     /// Tools that raise the weight of selectors repeat `:not(#\\#)`.
     #[test]
     fn steps_of_children_are_written_in_one_way() {
@@ -1357,6 +1366,11 @@ mod tests {
             ("3n - 2", "3n-2"),
             ("2n+99999999999", "2n+2147483647"),
             ("99999999999n", "2147483647n"),
+            ("3n - 2147483647", "3n-2147483647"),
+            ("3n-2147483647", "3n-2147483647"),
+            ("3n-2147483648", "3n-2147483648"),
+            ("3n-99999999999", "3n-2147483648"),
+            ("3n-1000000000", "3n-1000000000"),
             ("even of .a,b", "2n of .a, b"),
         ] {
             let selector = format!("a:nth-child({given})");

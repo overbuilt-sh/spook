@@ -104,6 +104,17 @@ pub fn has_references(tokens: &[Token]) -> bool {
     tokens.iter().any(|token| matches!(token, Token::Function(name) if is_function(name)))
 }
 
+/// Whether something in a value stands for others that nobody knows without its
+/// element, so that not even its parts are known:
+/// <https://drafts.csswg.org/css-values-5/#arbitrary-substitution>
+pub fn has_substitutions(tokens: &[Token]) -> bool {
+    let is_one = |name: &str| {
+        let names = ["var", "env", "if", "attr", "inherit", "random-item"];
+        is_custom(name) || names.iter().any(|own| name.eq_ignore_ascii_case(own))
+    };
+    tokens.iter().any(|token| matches!(token, Token::Function(name) if is_one(name)))
+}
+
 /// Whether a value has to wait for its element. `content` knows plain
 /// attributes by itself.
 pub fn waits(property: &str, tokens: &[Token]) -> bool {

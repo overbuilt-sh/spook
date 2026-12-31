@@ -1751,14 +1751,15 @@ fn font_feature(name: &[u8; 4], lookup: &[i32]) -> Vec<u8> {
     .concat()
 }
 
-/// The same with a square for spaces as well, and none for `0`.
+/// The same with a square for spaces and `!` as well, and none for `0`.
 fn joining_font_with_spaces() -> String {
     font_with(vec![
         ("GPOS", font_feature(b"kern", &[2, 0, 1, 8, 1, 18, 4, 0, 1, 12, 1, 1, -50, 1, 1, 1])),
         (
             "cmap",
             words(&[
-                0, 1, 3, 1, 0, 12, 4, 40, 0, 6, 4, 1, 2, 32, 97, -1, 0, 32, 97, -1, -31, -96, 1, 0, 0, 0,
+                0, 1, 3, 1, 0, 12, 4, 48, 0, 8, 8, 2, 0, 32, 33, 97, -1, 0, 32, 33, 97, -1, -31, -32, -96, 1,
+                0, 0, 0, 0,
             ]),
         ),
     ])
@@ -2167,6 +2168,41 @@ fn letters_are_closer_to_spaces_after_the_end_of_an_element() {
     page.wait();
     let places = "[a,b,c,d,e].map(e => e.getBoundingClientRect().left).join()";
     assert_eq!(page.evaluate(places).as_deref(), Ok("0,60,60,0,81"));
+}
+
+#[test]
+fn only_letters_are_closer_to_spaces_and_only_to_those_that_show() {
+    let mut page = Page::new(400.0, 300.0);
+    let html = format!(
+        "<style>@font-face{{font-family:Joining;src:url('data:font/woff,{}')}}\
+         body{{margin:0}} p{{margin:0;font:40px/1 joining}}</style><p><span id=a>!</span> <span id=b>a</span>\
+         <p><span id=c>a</span> </p><p style='width:70px'><span id=d>a</span> <span id=e>a</span></p>\
+         <p><span><span id=f>a</span> </span></p>",
+        joining_font_with_spaces()
+    );
+    page.load_html(&html, None);
+    page.wait();
+    assert_eq!(page.evaluate("b.getBoundingClientRect().left").as_deref(), Ok("80"));
+    let widths = "[a,c,d,e,f].map(e => e.getBoundingClientRect().width).join()";
+    assert_eq!(page.evaluate(widths).as_deref(), Ok("40,40,40,40,40"));
+}
+
+#[test]
+fn text_areas_scroll_to_the_padding_after_their_last_line() {
+    let mut page = Page::new(400.0, 200.0);
+    page.load_html(
+        "<style>textarea{line-height:20px;padding:3px 0 7px}</style>
+         <textarea id=a style='height:1px'></textarea><textarea id=b rows=1></textarea>
+         <textarea id=c rows=2>1\n2\n3</textarea><textarea id=d rows=2>1\n2</textarea>
+         <textarea id=e style='height:1px;font-size:30px;line-height:normal'></textarea>
+         <textarea id=f rows=1 style='font-size:30px;line-height:normal'></textarea>",
+        None,
+    );
+    page.wait();
+    let heights = "[a,b,c,d].map(e => e.scrollHeight).join()";
+    assert_eq!(page.evaluate(heights).as_deref(), Ok("30,30,70,50"));
+    assert_eq!(page.evaluate("e.scrollHeight - f.scrollHeight").as_deref(), Ok("0"));
+    assert_eq!(page.evaluate("d.scrollTop = 9; d.scrollTop").as_deref(), Ok("0"));
 }
 
 #[test]

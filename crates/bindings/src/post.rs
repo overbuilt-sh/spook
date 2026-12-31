@@ -10,7 +10,7 @@ use spook_js::Vm;
 use std::collections::VecDeque;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
-use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError, Weak};
 use std::thread::Thread;
 use std::time::{Duration, Instant};
 
@@ -34,11 +34,22 @@ pub struct Commons {
     pub pipes: Pipes,
     /// How many workers there are.
     pub workers: AtomicUsize,
+    /// How many of them nobody knows any more, whose threads still clear up. That
+    /// may give others something to do, as with the locks that they had.
+    pub leaving: Arc<AtomicUsize>,
+    /// The post box of the page.
+    pub page: OnceLock<Weak<Post>>,
 }
 
 impl Commons {
     pub fn new(shared: Shared) -> Arc<Self> {
-        Arc::new(Self { shared, pipes: Pipes::default(), workers: AtomicUsize::new(0) })
+        Arc::new(Self {
+            shared,
+            pipes: Pipes::default(),
+            workers: AtomicUsize::new(0),
+            leaving: Arc::default(),
+            page: OnceLock::new(),
+        })
     }
 }
 
@@ -72,6 +83,10 @@ struct Inside {
     rest: Rest,
     /// The thread, while a script blocks it.
     blocked: Option<Thread>,
+    /// Counts the threads that nobody knows any more, while this one runs.
+    leaving: Option<Arc<AtomicUsize>>,
+    /// Whether this one is among them.
+    has_left: bool,
 }
 
 pub struct Post {
@@ -175,6 +190,34 @@ impl Post {
         self.call();
         if let Some(thread) = &lock(&self.state).blocked {
             thread.unpark();
+        }
+    }
+
+    /// A thread starts to work for this.
+    pub fn begin(&self, leaving: &Arc<AtomicUsize>) {
+        lock(&self.state).leaving = Some(leaving.clone());
+    }
+
+    /// Whoever started the thread forgets about it, and stops it.
+    pub fn leave(&self) {
+        let mut state = lock(&self.state);
+        if !state.has_left
+            && let Some(leaving) = state.leaving.clone()
+        {
+            state.has_left = true;
+            leaving.fetch_add(1, Ordering::SeqCst);
+        }
+        drop(state);
+        self.stop();
+    }
+
+    /// The thread has cleared up.
+    pub fn end(&self) {
+        let mut state = lock(&self.state);
+        if let Some(leaving) = state.leaving.take()
+            && state.has_left
+        {
+            leaving.fetch_sub(1, Ordering::SeqCst);
         }
     }
 

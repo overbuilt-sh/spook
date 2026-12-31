@@ -342,3 +342,20 @@ fn locks_are_shared_with_workers() {
         "has it\nnull\nshared,exclusive,true\nAbortError\naexclusive\nAbortError\nstolen\nNotSupportedError"
     );
 }
+
+#[test]
+fn pages_wait_for_the_locks_of_workers_that_they_ended() {
+    let outer = "const w = new Worker('inner.js'); w.onmessage = () => postMessage('');";
+    let inner = "navigator.locks.request('a', () => { postMessage(''); return new Promise(() => {}) })";
+    let page = "<script>
+        const next = left => {
+            const w = new Worker('outer.js');
+            w.onmessage = async () => {
+                w.terminate();
+                await navigator.locks.request('a', () => {});
+                if (left) next(left - 1); else console.log('free');
+            };
+        };
+        next(30)</script>";
+    assert_eq!(output(page, &[("outer.js", outer), ("inner.js", inner)]), "free");
+}
