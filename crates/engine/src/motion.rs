@@ -64,8 +64,10 @@ impl Motion {
         Some(last + wait.max(FRAME))
     }
 
-    /// Brings styles up to date, along with what moves because of that.
-    pub fn update(&self, styles: &mut Styles, input: &StyleInput) -> Changes {
+    /// Brings styles up to date, along with what moves because of that. With
+    /// `is_first`, the styles before were without sheets that the page waits for,
+    /// and nobody has seen them, so nothing changes from those.
+    pub fn update(&self, styles: &mut Styles, input: &StyleInput, is_first: bool) -> Changes {
         let mut changes = styles.update(input);
         let mut animations = self.animations.borrow_mut();
         if !animations.is_empty() {
@@ -113,7 +115,7 @@ impl Motion {
             animations.restyle(node, start.as_ref().or(before), Some(after), is_hidden, &find);
         };
         for moving in moving {
-            restyle(moving.node, moving.before.as_ref(), &moving.after);
+            restyle(moving.node, moving.before.as_ref().filter(|_| !is_first), &moving.after);
         }
         for node in inside {
             if let Some(own) = styles.map().base(&node) {

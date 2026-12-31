@@ -17,6 +17,10 @@ struct Server {
     page: Sender<&'static str>,
 }
 
+/// A style sheet whose own rules look wrong until what it imports is there.
+const OUTER: &str = "@layer own, theme; @import url(/slow.css) layer(theme);
+    @layer own { body { background: red; color: blue; transition: background-color 100s } }";
+
 /// Starts a server whose page comes in parts, and everything else at once.
 fn serve(headers: &'static str) -> Server {
     serve_as("text/html;charset=utf-8", headers)
@@ -100,9 +104,14 @@ fn serve_as(kind: &'static str, headers: &'static str) -> Server {
                         if path.starts_with("/slow") {
                             std::thread::sleep(Duration::from_millis(1500));
                         }
-                        send(&format!(
-                            "HTTP/1.1 200 OK\r\nContent-Type: text/css\r\n{end}body{{background:#0f0}}"
-                        ));
+                        if path.starts_with("/never") {
+                            std::thread::sleep(Duration::from_secs(60));
+                        }
+                        let rules = match path {
+                            "/outer.css" => OUTER,
+                            _ => "body{background:#0f0}",
+                        };
+                        send(&format!("HTTP/1.1 200 OK\r\nContent-Type: text/css\r\n{end}{rules}"));
                     }
                     path if path.starts_with("/slow") => {
                         std::thread::sleep(Duration::from_millis(1500));
@@ -2348,6 +2357,100 @@ fn frames_wait_for_the_styles_in_the_head() {
     wait_for(&mut page, |page| run(page, list) == expected);
     let paints = "performance.getEntriesByType('paint').map(entry => entry.name).sort().join()";
     wait_for(&mut page, |page| run(page, paints) == "first-contentful-paint,first-paint");
+}
+
+/// Whether a page shows a color in a corner.
+fn shows(page: &mut Page, color: [u8; 3]) -> bool {
+    let mut pixels = vec![0; 100 * 100 * 4];
+    page.render(&mut pixels, 100, 100, 1.0);
+    // The order of the channels does not matter to these.
+    let last = &pixels[pixels.len() - 4..];
+    last[1] == color[1] && last[0].max(last[2]) == color[0].max(color[2])
+}
+
+/// Neither the order of layers nor transitions may show that something was
+/// missing, even if a script made the page work out its styles before.
+#[test]
+fn nobody_sees_the_styles_in_the_head_without_what_they_import() {
+    let inline = format!("<style>{OUTER}</style>");
+    for style in [&*inline, "<link rel=stylesheet href=/outer.css>"] {
+        let server = serve("");
+        let mut page = Page::new(100.0, 100.0);
+        page.navigate(server.url.clone());
+        let look = "(style => style.backgroundColor + style.color)(getComputedStyle(document.body))";
+        let markup = format!(
+            "<!doctype html><script>looks = 0; look = () => {look};\
+             setInterval(() => document.body && look() && looks++, 5);\
+             requestAnimationFrame(() => framed = look())</script>{style}<body><p>text</p>\
+             <script>ran = look()</script>"
+        );
+        server.page.send(markup.leak()).unwrap();
+        server.page.send("").unwrap();
+        let mut has_flashed = false;
+        page.run_until(Duration::from_secs(5), &mut |page| {
+            has_flashed |= shows(page, [255, 0, 0]);
+            shows(page, [0, 255, 0])
+        });
+        assert!(!has_flashed, "{style}");
+        assert!(shows(&mut page, [0, 255, 0]), "{style}");
+        wait_for(&mut page, |page| run(page, "document.readyState + (looks > 5)") == "completetrue");
+        // Neither a frame nor a script after it came first.
+        let seen = run(&mut page, "[framed, ran, look(), document.getAnimations().length].join('; ')");
+        let whole = "rgb(0, 255, 0)rgb(0, 0, 255)";
+        assert_eq!(seen, format!("{whole}; {whole}; {whole}; 0"), "{style}");
+    }
+}
+
+#[test]
+fn imports_that_are_missing_hold_nothing_back() {
+    let server = serve("");
+    let mut page = Page::new(100.0, 100.0);
+    page.navigate(server.url.clone());
+    let start = std::time::Instant::now();
+    // Nobody listens there.
+    let markup = "<!doctype html><style>@import url(http://127.0.0.1:1/a.css); body{background:#0f0}</style>\
+                  <body><script>self.ran = 'yes'</script>";
+    server.page.send(markup).unwrap();
+    server.page.send("").unwrap();
+    wait_for(&mut page, |page| shows(page, [0, 255, 0]));
+    wait_for(&mut page, |page| run(page, "self.ran + document.readyState") == "yescomplete");
+    assert!(start.elapsed() < Duration::from_secs(4), "it waited as if the import were to come");
+}
+
+/// The document is not complete then, but there is something to look at.
+#[test]
+fn imports_that_never_answer_only_hold_the_page_back_for_a_while() {
+    let server = serve("");
+    let mut page = Page::new(100.0, 100.0);
+    page.navigate(server.url.clone());
+    let markup = "<!doctype html><script>requestAnimationFrame(() => self.framed = 'yes')</script>\
+                  <style>@import url(/never.css); body{background:#0f0}</style><body>text";
+    server.page.send(markup).unwrap();
+    server.page.send("").unwrap();
+    page.run_until(Duration::from_secs(2), &mut |page| shows(page, [0, 255, 0]));
+    assert!(!shows(&mut page, [0, 255, 0]));
+    page.run_until(Duration::from_secs(10), &mut |page| shows(page, [0, 255, 0]));
+    assert!(shows(&mut page, [0, 255, 0]));
+    wait_for(&mut page, |page| run(page, "self.framed") == "yes");
+    assert_eq!(run(&mut page, "document.readyState"), "interactive");
+}
+
+/// The page is there already, and stays as it was apart from the rules that are.
+#[test]
+fn styles_of_scripts_do_not_hold_the_page_back() {
+    let server = serve("");
+    let mut page = Page::new(100.0, 100.0);
+    page.navigate(server.url.clone());
+    let markup = "<!doctype html><script>requestAnimationFrame(() => \
+                  self.framed = getComputedStyle(document.body).backgroundColor);\
+                  const style = document.createElement('style');\
+                  style.textContent = '@layer own, theme; @import url(/slow.css) layer(theme);\
+                  @layer own { body { background: blue } }'; document.head.append(style)</script><body>text";
+    server.page.send(markup).unwrap();
+    server.page.send("").unwrap();
+    wait_for(&mut page, |page| run(page, "self.framed") == "rgb(0, 0, 255)");
+    wait_for(&mut page, |page| shows(page, [0, 255, 0]));
+    wait_for(&mut page, |page| run(page, "document.readyState") == "complete");
 }
 
 #[test]
