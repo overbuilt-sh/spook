@@ -115,6 +115,10 @@ const REST: Duration = Duration::from_millis(100);
 /// Identifies what there is to see.
 pub type Stamp = (u64, u64, [u64; 2], [u64; 2], Interaction, Viewport, u64);
 
+/// Identifies where everything is, as far as that does not follow from what the
+/// user is doing.
+pub type Places = (u64, u64, [u64; 2], [u64; 2], Viewport, u64);
+
 /// See [`View::scrolled_area`].
 type ScrolledArea = ([f32; 4], [f32; 4], [[f32; 2]; 2], [f32; 2], Rc<ComputedStyle>);
 
@@ -977,6 +981,14 @@ impl View {
     /// Identifies what there is to see. A frame only changes along with it.
     pub fn stamp(&self) -> Stamp {
         self.stamp_at(self.current_viewport())
+    }
+
+    /// What a stamp of this says about where everything is, and what the user is
+    /// doing. What is drawn on surfaces moves nothing.
+    pub fn places(&self, stamp: Stamp) -> (Places, Interaction) {
+        let (version, sheets, loaded, [_, scrolls], interaction, viewport, inside) = stamp;
+        let moved = [self.motion.version(), scrolls];
+        ((version, sheets, loaded, moved, viewport, inside), interaction)
     }
 
     fn stamp_at(&self, viewport: Viewport) -> Stamp {

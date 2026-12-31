@@ -24,6 +24,7 @@ use crate::loader::{self, Content, Found, Loaded};
 use crate::network::{Network, Session, Signal};
 use crate::playing::Player;
 use crate::responsive::Screen;
+use crate::resting::Resting;
 use crate::scroll::Gesture;
 use crate::services::Services;
 use crate::site_data::SiteData;
@@ -221,8 +222,8 @@ struct Shown {
     /// Where to scroll to as soon as the page is long enough.
     goal: Option<Goal>,
     last_frame: Option<(Instant, Stamp)>,
-    /// Where the mouse was moved to last, if it is still there.
-    mouse: Option<Mouse>,
+    /// The mouse, if it is still where it was moved to last.
+    mouse: Option<Resting>,
     /// What was left of it, if it was here before. Its history entries have the same.
     remains: Rc<RefCell<Remains>>,
     /// Whether some of that is in its place again.
@@ -936,11 +937,13 @@ impl Page {
             view.wants_frame.set(false);
             measure(Stage::Script, || world.run_frame(vm));
             view.start_motion(world.is_complete());
-            *last_frame = Some((now, (*id, view.stamp())));
-            // Something else may be under the mouse now, although that rests:
-            // <https://w3c.github.io/pointerevents/#boundary-events-caused-by-layout-changes>
-            if let Some(mouse) = mouse.filter(|_| !world.input.is_pressed()) {
-                measure(Stage::Script, || input::mouse_moved(vm, world, mouse));
+            let stamp = view.stamp();
+            *last_frame = Some((now, (*id, stamp)));
+            if let Some(resting) = mouse
+                && !world.input.is_pressed()
+                && resting.wants_look(view.places(stamp))
+            {
+                measure(Stage::Script, || input::mouse_moved(vm, world, resting.mouse));
             }
             // What scripts do in a frame may move or resize something again.
             if world.has_view_changed() {
@@ -1757,7 +1760,9 @@ impl Page {
         if self.bar_moved([x, y]) || self.deck_moved([x, y]) {
             return;
         }
-        self.shown.mouse = Some(mouse(x, y, 0, modifiers));
+        let view = &self.shown.view;
+        let now = view.places(view.stamp());
+        self.shown.mouse = Some(Resting::new(mouse(x, y, 0, modifiers), now));
         let hovered = |page: &Self| page.shown.view.document.borrow().interaction().hovered;
         let before = hovered(self);
         self.move_mouse(x, y, modifiers);
