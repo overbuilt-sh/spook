@@ -1132,7 +1132,10 @@ pub fn send(cx: &mut Cx, navigable: &Rc<Navigable>, mut request: Request, trip: 
     }
     let is_own = source.origin == target.origin;
     let kind = trip.kind.clone().unwrap_or_else(|| {
-        let is_same = is_own && *cx.world.info(target.document.get()).url.borrow() == request.url;
+        // What a form sends there can lead to something else.
+        let is_same = is_own
+            && request.body.is_none()
+            && *cx.world.info(target.document.get()).url.borrow() == request.url;
         if is_same { Kind::Replace } else { Kind::New }
     });
     // Nobody can go back to where nothing was.

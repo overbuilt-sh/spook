@@ -503,6 +503,21 @@ fn documents_that_refresh_themselves_are_reloaded() {
 }
 
 #[test]
+fn forms_that_send_something_to_their_own_address_add_an_entry() {
+    let mut page = load("/form");
+    page.evaluate(
+        "document.body.innerHTML = '<form><input name=a value=1></form>';
+         navigation.onnavigate = e => { log.push(e.navigationType, e.formData?.get('a')); e.preventDefault() };
+         const [form] = document.forms;
+         form.method = 'post'; form.requestSubmit(); 0",
+    )
+    .unwrap();
+    expect(&mut page, "log.join()", "push,1");
+    page.evaluate("log.length = 0; navigation.navigate(location.href).finished.catch(() => {}); 0").unwrap();
+    assert_eq!(page.evaluate("log.join()").unwrap(), "replace,");
+}
+
+#[test]
 fn intercepted_fragments_fire_neither_popstate_nor_hashchange() {
     let mut page = load("/start");
     let script = "history.replaceState({n:1}, '');
