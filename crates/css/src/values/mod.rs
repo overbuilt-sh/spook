@@ -298,6 +298,8 @@ pub enum Size {
     Content,
     /// Fit the margin box to the argument instead of the available space.
     FitContentLimit(LengthPercentage),
+    /// Only for the least size: automatic, but no less than so many pixels.
+    AutoAtLeast(f32),
     /// All the space there is, margins included.
     Stretch,
     Fixed(LengthPercentage),
@@ -327,6 +329,11 @@ impl Size {
             Self::Fixed(length) => Some(length.resolve(basis)),
             _ => None,
         }
+    }
+
+    /// Whether it follows the content where least sizes do so by themselves.
+    pub fn is_automatic(&self) -> bool {
+        matches!(self, Self::Auto | Self::AutoAtLeast(_))
     }
 
     pub fn has_percentage(&self) -> bool {

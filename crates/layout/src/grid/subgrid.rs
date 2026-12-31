@@ -169,8 +169,8 @@ pub(super) struct Around<'a> {
     pub place: &'a Range<usize>,
     /// Whether the item is as high as its area.
     pub fills: bool,
-    /// Whether the grid around has lanes, where turned boxes share nothing.
-    pub in_lanes: bool,
+    /// Whether it can end up in other lanes, so that turned boxes share nothing.
+    pub is_loose: bool,
 }
 
 impl Around<'_> {
@@ -511,6 +511,7 @@ impl Layout<'_> {
             return;
         }
         let Some((grid, columns)) = known.or_else(|| self.open_rows(item, space)) else { return };
+        let columns = columns.inset(style.grid.subgrid_inset[1]);
         let edges = inset(style, space.width);
         let top = edges.top + style.margin.top.resolve(space.width).unwrap_or(0.0);
         let bottom = edges.bottom + style.margin.bottom.resolve(space.width).unwrap_or(0.0);
@@ -522,6 +523,11 @@ impl Layout<'_> {
             let start = range.start.min(span.len() - 1);
             let end = range.end.min(span.len());
             let width = columns.length(&child.place[1]);
+            // Its items are not all in one column if it shares those as well.
+            let axes = [None, Some((&columns, &grid.columns, grid.placement.before[1]))];
+            let bound = inherit(child, width, axes, Some(&Reaches::new()));
+            let bound = bound.as_ref().map(|node| Item { node, ..child.clone() });
+            let child = bound.as_ref().unwrap_or(child);
             let measured = self.measure(child.node, self.item_space(child, width));
             let margin = &child.node.style.margin;
             let above = if start == 0 { top } else { half } + margin.top.resolve(width).unwrap_or(0.0);
@@ -564,7 +570,7 @@ impl Layout<'_> {
     ) {
         let style = &node.style;
         let is_turned = matches!(node.content, BoxContent::Turned(..));
-        if !around.in_lanes && (is_turned && sharing(node, 1).is_some() || has_baselines_in(node, 1)) {
+        if !around.is_loose && (is_turned && sharing(node, 1).is_some() || has_baselines_in(node, 1)) {
             let mut ends = edges;
             if root_rtl {
                 ends.reverse();
@@ -626,8 +632,8 @@ impl Layout<'_> {
                     if root_rtl { (end == span.len(), start == 0) } else { (start == 0, end == span.len()) };
                 let extra = [if at_left { left } else { half }, if at_right { right } else { half }];
                 let fills = child.node.replaced.is_none() && child.stretches_down();
-                let in_lanes = around.in_lanes || style.display.is_grid_lanes();
-                let around = Around { rows: rows.as_ref(), place: &child.place[0], fills, in_lanes };
+                let is_loose = around.is_loose || child.is_loose;
+                let around = Around { rows: rows.as_ref(), place: &child.place[0], fills, is_loose };
                 let span = span.start + start..span.start + end;
                 self.contribute(out, (child.node, span), extra, own_gap, root_rtl, around);
             }
@@ -645,7 +651,7 @@ fn margin_sum(margins: [&Size; 2], width: f32) -> f32 {
 }
 
 /// Gives a subgrid the tracks that it is in. `shared` is how far baselines in
-/// those reach, or `None` for the tracks of lanes.
+/// those reach, or `None` to leave out turned boxes.
 pub(super) fn inherit(
     item: &Item,
     width: f32,

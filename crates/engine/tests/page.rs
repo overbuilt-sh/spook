@@ -1397,7 +1397,7 @@ fn lists_can_have_gradients_as_markers() {
 #[test]
 fn fixed_backgrounds_scroll_with_boxes_that_have_a_transform() {
     let mut page = Page::new(200.0, 100.0);
-    let html = "<style>body{margin:0} i{display:block;width:40px;height:40px;\
+    let html = "<style>body{margin:0} #a{width:40px} i{display:block;width:40px;height:40px;\
                 background:linear-gradient(red 50%,blue 50%) fixed}</style><div id=a><i></i></div>";
     page.load_html(html, None);
     let (red, blue) = ([255, 0, 0, 255], [0, 0, 255, 255]);

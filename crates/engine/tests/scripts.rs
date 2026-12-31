@@ -2408,6 +2408,26 @@ fn mouse_events_are_events_of_the_user_interface() {
 }
 
 #[test]
+fn old_lists_and_controls_have_the_styles_of_the_standard() {
+    let html = "<div style=text-align:right><dir><li>a<ul id=u><li><menu id=m></menu></ul></dir>\
+                <ol id=o start=10x><li id=l value=' 7'>b</ol><ol id=r reversed start=20></ol>\
+                <input id=s type=search><marquee id=q></marquee></div>";
+    let mut page = load(serve(&[("/", HTML, html)]));
+    page.evaluate("const of = (e, ...names) => names.map(name => getComputedStyle(e)[name]).join()").unwrap();
+    let mut style = |ask: &str| page.evaluate(&format!("of({ask})")).unwrap();
+    let list = "'display', 'marginTop', 'paddingLeft', 'listStyleType'";
+    assert_eq!(style(&format!("u.parentNode.parentNode, {list}")), "block,16px,40px,disc");
+    assert_eq!(style(&format!("u, {list}")), "block,0px,40px,circle");
+    assert_eq!(style(&format!("m, {list}")), "block,0px,40px,square");
+    assert_eq!(style("u, 'counterReset'"), "list-item 0");
+    assert_eq!(style("o, 'counterReset'"), "list-item 9");
+    assert_eq!(style("r, 'counterReset'"), "reversed(list-item) 21");
+    assert_eq!(style("l, 'counterSet'"), "list-item 7");
+    assert_eq!(style("s, 'boxSizing'"), "border-box");
+    assert_eq!(style("q, 'textAlign', 'overflowX'"), "start,hidden");
+}
+
+#[test]
 fn gap_rule_lists_cascade_and_round_trip_through_cssom() {
     let mut page = load(serve(&[("/", HTML, "<div id=g style='color:lime;font-size:20px'></div>")]));
     page.evaluate("const s=g.style; s.rule='red solid .5em, repeat(auto, dashed, 2px blue)'").unwrap();

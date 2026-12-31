@@ -1036,6 +1036,7 @@ fn size(value: &Size, auto: &str) -> String {
         Size::FitContent => "fit-content".to_owned(),
         Size::Content => "content".to_owned(),
         Size::FitContentLimit(limit) => format!("fit-content({})", length(limit)),
+        Size::AutoAtLeast(least) => format!("calc-size(auto, max(size, {}))", px(*least)),
         Size::Stretch => "stretch".to_owned(),
         Size::Fixed(fixed) => length(fixed),
     }

@@ -3,8 +3,9 @@
    engine leaves these out everywhere else, so nothing here has to ask. */
 
 select {
-  display: inline-flex; box-sizing: border-box; gap: .5em; min-inline-size: 24px;
-  min-block-size: max(24px, 1lh); padding-block: .25em; padding-inline: .5em;
+  display: inline-flex; box-sizing: border-box; gap: .5em;
+  min-inline-size: calc-size(auto, max(size, 24px));
+  min-block-size: calc-size(auto, max(size, 24px, 1lh)); padding-block: .25em; padding-inline: .5em;
   border: 1px solid currentColor; border-radius: .5em; background-color: transparent;
   color: inherit; font: inherit; letter-spacing: inherit; word-spacing: inherit; text-shadow: inherit;
   white-space: normal; user-select: none; overflow: visible
