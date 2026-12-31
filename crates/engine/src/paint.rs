@@ -1996,10 +1996,16 @@ impl<'a> Painter<'a, '_> {
             }
             FragmentContent::Track(cells) => {
                 let visible = style.background.is_visible();
-                if style.background_color.a == 0 && !visible {
+                // <https://drafts.csswg.org/css-backgrounds-3/#box-shadow>
+                let is_column = matches!(style.display, Display::Column | Display::ColumnGroup);
+                let has_shadows = !is_column && !style.table.collapse;
+                let shadows = style.shadows.as_deref().filter(|_| has_shadows).unwrap_or_default();
+                if style.background_color.a == 0 && !visible && shadows.is_empty() {
                     return;
                 }
                 self.use_link(around.flow);
+                let own = Areas { fragment, border_box: rect };
+                self.shadows(&own, fragment.corner_radii(), shadows, None);
                 let (radii, color) = (Radii::default(), style.background_paint());
                 let areas = whole_box(&placed, &[], false);
                 for cell in cells.iter() {
@@ -2011,6 +2017,7 @@ impl<'a> Painter<'a, '_> {
                         self.list.items.push(DisplayItem::Pop);
                     }
                 }
+                self.shadows(&own, fragment.corner_radii(), shadows, Some([0.0; 4]));
             }
             FragmentContent::Lines(segments) => {
                 self.use_link(around.flow);
@@ -2325,7 +2332,7 @@ fn letters_shadow(
         index += run.glyphs.len();
         let range = first.clamp(begin, index) - begin..last.clamp(begin, index) - begin;
         let glyphs = run.glyphs.get(range)?.to_vec();
-        (!glyphs.is_empty()).then_some(GlyphRun { glyphs, ..*run })
+        (!glyphs.is_empty()).then_some(GlyphRun { glyphs, held: run.held.clone(), ..*run })
     });
     let runs: Vec<_> = runs.collect();
     if runs.is_empty() {

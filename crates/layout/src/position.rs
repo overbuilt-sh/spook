@@ -457,7 +457,13 @@ impl Layout<'_> {
                 return;
             }
             let mut place = fragment.rect.translate(x, y);
-            if let Some([across, down]) = area.as_deref().filter(|_| !is_on_top) {
+            let (mut align, mut safe) = (*align, *safe);
+            if is_on_top {
+                // Where it would be in the page does not count:
+                // <https://drafts.csswg.org/css-position-4/#top-styling>
+                (align, safe) = (containing.ends.map(f32::from), [None; 2]);
+                place = containing.area;
+            } else if let Some([across, down]) = area.as_deref() {
                 let edges = |origin: f32, [start, end]: [Option<f32>; 2], from: f32, length: f32| {
                     let start = start.map_or(from, |at| origin + at);
                     let end = end.map_or(from + length, |at| origin + at);
@@ -474,11 +480,11 @@ impl Layout<'_> {
             let is_placed = node.style.anchor.as_ref().is_some_and(|anchor| anchor.is_placed());
             let mut laid = match around.frame() {
                 Some(frame) if is_placed => {
-                    let Some(laid) = self.anchored(node, (&containing, frame), place, *align) else { return };
+                    let Some(laid) = self.anchored(node, (&containing, frame), place, align) else { return };
                     laid
                 }
                 None if is_placed => return self.anchors.wait(),
-                _ => self.absolute_safely(node, (&containing, around.writing), place, (*align, *safe)),
+                _ => self.absolute_safely(node, (&containing, around.writing), place, (align, safe)),
             };
             if is_in_area {
                 keep_basis(&mut laid, &node.style, containing.area.width);

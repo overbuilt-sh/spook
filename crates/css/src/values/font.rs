@@ -817,7 +817,13 @@ pub fn is_known_format(mut cursor: Cursor) -> bool {
 pub fn is_known_tech(cursor: Cursor) -> bool {
     cursor.split_commas().into_iter().all(|mut part| {
         part.trim();
-        let known = [("features-opentype", ()), ("variations", ())];
+        let known = [
+            ("features-opentype", ()),
+            ("variations", ()),
+            ("color-colrv0", ()),
+            ("color-colrv1", ()),
+            ("palettes", ()),
+        ];
         keyword(&mut part, &known).is_some() && part.is_empty()
     })
 }

@@ -1648,7 +1648,7 @@ impl Page {
     }
 
     fn screen(&self) -> Screen {
-        Screen { viewport: self.viewport, scale: self.scale }
+        Screen { viewport: Viewport { density: self.scale, ..self.viewport }, scale: self.scale }
     }
 
     fn set_viewport(&mut self, viewport: Viewport) {

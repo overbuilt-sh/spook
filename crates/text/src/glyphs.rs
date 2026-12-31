@@ -39,12 +39,52 @@ impl Drawn {
     }
 }
 
+/// Something that a font stays for. All of them are the same, as [`FaceId`] tells
+/// which one it is.
+#[derive(Clone, Default)]
+pub struct Held {
+    _font: Option<Arc<Drawn>>,
+}
+
+impl Held {
+    pub(crate) fn new(font: &Arc<Drawn>) -> Self {
+        Self { _font: Some(font.clone()) }
+    }
+}
+
+impl PartialEq for Held {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
+}
+
+impl std::fmt::Debug for Held {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        f.write_str("Held")
+    }
+}
+
+/// Fonts by their slots.
+#[derive(Default)]
+struct Faces {
+    slots: Vec<Option<(FaceId, Arc<Drawn>)>>,
+    free: Vec<usize>,
+    /// How many there were until now.
+    count: u32,
+}
+
+impl Faces {
+    fn get(&self, id: FaceId) -> Option<&Arc<Drawn>> {
+        let (own, face) = self.slots.get(id.slot())?.as_ref()?;
+        (*own == id).then_some(face)
+    }
+}
+
 /// The glyphs of all that some [`Fonts`](crate::Fonts) have loaded. Each copy
 /// knows the same fonts, also later ones, and can be on a thread of its own.
 #[derive(Default)]
 pub struct Glyphs {
-    /// Those that are no longer needed are `None`.
-    faces: Arc<RwLock<Vec<Option<Arc<Drawn>>>>>,
+    faces: Arc<RwLock<Faces>>,
     /// Those that fit glyphs to pixels, by face and size.
     fitted: HashMap<(FaceId, u32), ScalerFont>,
 }
@@ -68,16 +108,26 @@ impl Glyphs {
 
     pub(crate) fn add(&self, face: Arc<Drawn>) -> FaceId {
         let mut faces = self.faces.write().unwrap_or_else(PoisonError::into_inner);
-        faces.push(Some(face));
-        FaceId(faces.len() as u32 - 1)
+        let slot = faces.free.pop().unwrap_or(faces.slots.len());
+        let id = FaceId::new(faces.count, slot);
+        faces.count = faces.count.wrapping_add(1);
+        match faces.slots.get_mut(slot) {
+            Some(free) => *free = Some((id, face)),
+            None => faces.slots.push(Some((id, face))),
+        }
+        id
     }
 
     pub(crate) fn forget(&self, id: FaceId) {
-        self.faces.write().unwrap_or_else(PoisonError::into_inner)[id.0 as usize] = None;
+        let mut faces = self.faces.write().unwrap_or_else(PoisonError::into_inner);
+        if faces.get(id).is_some() {
+            faces.slots[id.slot()] = None;
+            faces.free.push(id.slot());
+        }
     }
 
     fn get(&self, id: FaceId) -> Option<Arc<Drawn>> {
-        self.faces.read().unwrap_or_else(PoisonError::into_inner).get(id.0 as usize)?.clone()
+        self.faces.read().unwrap_or_else(PoisonError::into_inner).get(id).cloned()
     }
 
     /// The outline of a glyph, or `None` if it has nothing to draw.
@@ -101,8 +151,14 @@ impl Glyphs {
                 outline(&face.scaler, GlyphId::new(glyph), scale, lean)?
             }
             Some(pixels) => {
-                if self.fitted.len() >= MAX_FITTED {
-                    self.fitted.clear();
+                if !self.fitted.contains_key(&(id, pixels.to_bits())) {
+                    // Those of fonts that are gone would keep their files.
+                    let faces = self.faces.read().unwrap_or_else(PoisonError::into_inner);
+                    self.fitted.retain(|(id, _), _| faces.get(*id).is_some());
+                    drop(faces);
+                    if self.fitted.len() >= MAX_FITTED {
+                        self.fitted.clear();
+                    }
                 }
                 let scaler = self.fitted.entry((id, pixels.to_bits())).or_insert_with(|| {
                     // Without instructions in the font, the shapes decide. That

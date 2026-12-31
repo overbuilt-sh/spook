@@ -659,7 +659,9 @@ impl View {
     pub fn current_viewport(&self) -> Viewport {
         #[cfg(test)]
         tests::ASKED.set(tests::ASKED.get() + 1);
-        let Some((around, container)) = &self.around else { return self.viewport.get() };
+        let Some((around, container)) = &self.around else {
+            return Viewport { density: self.scale.get(), ..self.viewport.get() };
+        };
         let around = around.upgrade();
         // This asks the same of what is around that. Doing it more than once for
         // each document would double the work with each one inside of another,
@@ -676,7 +678,9 @@ impl View {
         let outer = around.map(|around| around.styled_viewport());
         let paper = outer.and_then(|outer| outer.paper).map(|_| [width, height]);
         let needs = outer.map(|outer| outer.needs).unwrap_or_default();
-        Viewport { width: width / zoom, height: height / zoom, dark, paper, needs }
+        let density = outer.map_or(1.0, |outer| outer.density) * zoom;
+        let window = outer.map(|outer| outer.window.or(outer.paper).unwrap_or([outer.width, outer.height]));
+        Viewport { width: width / zoom, height: height / zoom, dark, paper, needs, density, window }
     }
 
     /// How much larger than its own pixels say an element is.
@@ -4384,6 +4388,10 @@ impl Embedder for View {
     fn resize(&self, [width, height]: [f64; 2]) {
         let size = Viewport { width: width as f32, height: height as f32, ..self.viewport.get() };
         self.viewport.set(size);
+    }
+
+    fn screen_size(&self) -> [f64; 2] {
+        self.styled_viewport().window.map_or_else(|| self.viewport(), |size| size.map(f64::from))
     }
 
     fn device_pixel_ratio(&self) -> f64 {

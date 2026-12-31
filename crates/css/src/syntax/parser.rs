@@ -712,8 +712,13 @@ pub(crate) fn is_supported(prelude: Cursor, namespaces: &Namespaces) -> bool {
             body.trim();
             Some(supports_selector(body, namespaces))
         }
-        Some("font-tech") => Some(font::is_known_tech(body)),
-        Some("font-format") => Some(font::is_known_format(body)),
+        Some(name @ ("font-tech" | "font-format")) => {
+            body.trim();
+            // Rules for fonts can also have lists of these, or text.
+            let is_name = matches!(body.tokens(), [Token::Ident(_)]);
+            let is_known = if name == "font-tech" { font::is_known_tech } else { font::is_known_format };
+            Some(is_name && is_known(body))
+        }
         // <https://drafts.csswg.org/css-conditional-5/#typedef-supports-at-rule-fn>
         Some("at-rule") => {
             body.trim();
@@ -727,7 +732,8 @@ pub(crate) fn is_supported(prelude: Cursor, namespaces: &Namespaces) -> bool {
                 matches!(body.tokens(), [Token::Ident(name)] if name == "anchor-position-follows-transforms"),
             )
         }
-        Some(_) => None,
+        // What nobody knows is not there, which is an answer.
+        Some(_) => Some(false),
     };
     Condition::parse(prelude, &test).and_then(|c| c.evaluate(&|supported| *supported)) == Some(true)
 }

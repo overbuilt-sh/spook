@@ -425,6 +425,13 @@ fn colors_in_newer_spaces_mix_in_oklab() {
     );
     assert_eq!(style.value_text("box-shadow").as_deref(), Some("color(srgb 0.5 0.5 0) 0px 0px 0px 0px"));
     assert_eq!(style.value_text("fill").as_deref(), Some("lab(50 20 30)"));
+    // So can gradients.
+    let gradient = "linear-gradient(rgb(from currentcolor g r b) 0 10px, contrast-color(currentcolor))";
+    let style = style_of(&format!("#t {{ color: red; background: {gradient} }}"), "<p id=t>");
+    assert_eq!(
+        style.value_text("background-image").as_deref(),
+        Some("linear-gradient(rgb(0, 255, 0) 0px, rgb(0, 255, 0) 10px, rgb(0, 0, 0))")
+    );
 }
 
 #[test]
@@ -1081,6 +1088,50 @@ fn media_queries() {
 }
 
 #[test]
+fn media_queries_about_the_screen() {
+    let viewport = Viewport { density: 2.0, window: Some([1200.0, 900.0]), ..VIEWPORT };
+    let is_green = |query: &str| {
+        let css = format!("#t{{color:red}} @media {query}{{#t{{color:green}}}}");
+        style_in(&css, "<div id=t>", viewport).color == GREEN
+    };
+    for query in [
+        "(min-resolution: 2dppx)",
+        "(resolution: 192dpi)",
+        "(1x < resolution <= calc(1x + 96dpi))",
+        "(-webkit-min-device-pixel-ratio: 1.5)",
+        "(-webkit-device-pixel-ratio: 2)",
+        "(-webkit-device-pixel-ratio)",
+        "(max-device-width: 1200px)",
+        "(device-height > 899px)",
+        "(device-aspect-ratio: 4/3)",
+        "(device-width)",
+        "(color: 8)",
+        "(min-color: -10) and (not (max-monochrome: -1))",
+        "(grid: calc(2 * sign(16px - 1rem)))",
+        "(width > calc(1px * (1 + sign(16px - 1rem))))",
+        "(min-aspect-ratio: calc(3 / 4))",
+        "(min-aspect-ratio: calc(-1)/2)",
+        "(max-aspect-ratio: 0/0)",
+    ] {
+        assert!(is_green(query), "{query}");
+    }
+    for query in [
+        "(max-resolution: 1.5dppx)",
+        "(-webkit-max-device-pixel-ratio: 1)",
+        "(device-width: 800px)",
+        "(color: 4)",
+        "(monochrome)",
+        "(color-index)",
+        "not (min-resolution)",
+        "not (resolution: 2)",
+        "not (aspect-ratio > -1)",
+        "not (color: 1.5)",
+    ] {
+        assert!(!is_green(query), "{query}");
+    }
+}
+
+#[test]
 fn supports() {
     let color = |q: &str| {
         style_of(&format!("#t{{color:red}} @supports {q}{{#t{{color:green}}}}"), "<div id=t>").color
@@ -1091,9 +1142,21 @@ fn supports() {
         assert_eq!(color(query), GREEN, "{query}");
     }
     for query in
-        ["(color:nope)", "not (color:red)", "(widht:1px)", "color:red", "selector(a:b)", "not unknown(x)"]
+        ["(color:nope)", "not (color:red)", "(widht:1px)", "color:red", "selector(a:b)", "unknown(x)"]
     {
         assert_eq!(color(query), RED, "{query}");
+    }
+    // What nobody knows is not supported, and `not` turns that around.
+    for query in [
+        "not unknown(!@#% { ... } more() @stuff [ ])",
+        "(not (unknown()))",
+        "not selector(::-webkit-unknown-part)",
+        "font-tech(color-COLRv1) and font-format(WOFF2)",
+        "not font-tech(features-opentype, variations)",
+        "not font-format(\"woff\")",
+        "not font-tech()",
+    ] {
+        assert_eq!(color(query), GREEN, "{query}");
     }
 }
 

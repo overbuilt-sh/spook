@@ -983,6 +983,11 @@ pub trait Embedder {
     /// The viewport's size.
     fn viewport(&self) -> [f64; 2];
 
+    /// The size of the window around all frames, which stands for the screen.
+    fn screen_size(&self) -> [f64; 2] {
+        self.viewport()
+    }
+
     /// Changes the size of a window that a script opened.
     fn resize(&self, _size: [f64; 2]) {}
 

@@ -215,6 +215,28 @@ fn a_select_that_pages_can_style_opens_on_the_page() {
     is(&mut page, "state()", "false,a");
 }
 
+#[test]
+fn what_is_on_top_starts_in_the_corner_of_the_window() {
+    let mut page = Page::new(400.0, 300.0);
+    page.load_html(
+        "<!doctype html><style>
+            body { margin: 0; padding: 50px 0 0 60px }
+            [popover] { inset: auto; margin: 0; border: 0; padding: 0; width: 100px; height: 40px }
+         </style>
+         <div style='display:flex;height:100px;align-items:end'><div popover=manual id=a></div></div>
+         <div popover=manual id=b>text</div>",
+        None,
+    );
+    let show = "for (const own of [a, b]) own.showPopover();
+        var places = () => [a, b].map(own => own.getBoundingClientRect()).map(r => r.x + ',' + r.y).join(' ')";
+    page.evaluate(show).unwrap();
+    is(&mut page, "places()", "0,0 0,0");
+    page.evaluate("document.documentElement.dir = 'rtl'").unwrap();
+    is(&mut page, "places()", "300,0 300,0");
+    page.evaluate("b.style.top = '20px'").unwrap();
+    is(&mut page, "places()", "300,0 300,20");
+}
+
 fn middle_when_open(page: &mut Page, id: &str) -> (f32, f32) {
     click(page, "s");
     let place = middle(page, id);
