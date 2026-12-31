@@ -2739,6 +2739,18 @@ fn old_lists_marquees_and_searches_look_like_the_standard_says() {
 }
 
 #[test]
+fn no_picture_for_light_or_dark_is_one_that_shows_nothing() {
+    let of =
+        |css: &str, name: &str| style_of(&format!("#t {{ {css} }}"), "<p id=t>").value_text(name).unwrap();
+    let clear = "image(rgba(0, 0, 0, 0))";
+    assert_eq!(of("list-style-image: light-dark(none, none)", "list-style-image"), clear);
+    assert_eq!(of("background-image: light-dark(none, url(a))", "background-image"), clear);
+    assert_eq!(of("background-image: none", "background-image"), "none");
+    assert_eq!(of("list-style-type: Mark", "list-style-type"), "Mark");
+    assert_eq!(of("color: red; color: light-dark(none, none)", "color"), "rgb(255, 0, 0)");
+}
+
+#[test]
 fn values_of_old_attributes_have_no_case_in_html() {
     let is_one = |selector: &str, html: &str| {
         style_of(&format!("{selector} {{ text-indent: 1px }}"), html).value_text("text-indent").unwrap()

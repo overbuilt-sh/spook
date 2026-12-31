@@ -187,10 +187,13 @@ pub fn has_two_sides(property: &str, tokens: &[Token]) -> bool {
             .any(|part| property.contains(part))
             || matches!(property, "text-decoration" | "text-emphasis")
     };
-    tokens.iter().any(|token| match token {
-        Token::Function(name) => name.eq_ignore_ascii_case("light-dark"),
-        token => system(token).is_some(),
-    }) && has_colors()
+    let is_two_sided =
+        |token: &Token| matches!(token, Token::Function(name) if name.eq_ignore_ascii_case("light-dark"));
+    // Lists have pictures, but their styles can have the names of colors.
+    if property.starts_with("list-style") {
+        return tokens.iter().any(is_two_sided);
+    }
+    tokens.iter().any(|token| is_two_sided(token) || system(token).is_some()) && has_colors()
 }
 
 /// Leaves only the colors for one of them.
@@ -211,6 +214,15 @@ fn write_side(mut cursor: Cursor, sides: Sides, out: &mut Vec<Token>, depth: usi
                     match side.peek() {
                         // Neither a color nor a picture, although some places take the address of one.
                         Some(Token::String(_)) => out.push(Token::BadString),
+                        // A picture that shows nothing, which is not the same as none:
+                        // <https://drafts.csswg.org/css-color-5/#light-dark>
+                        Some(Token::Ident(word))
+                            if side.tokens().len() == 1 && word.eq_ignore_ascii_case("none") =>
+                        {
+                            out.push(Token::Function("image".to_owned()));
+                            out.push(Token::Ident("transparent".to_owned()));
+                            out.push(Token::CloseParen);
+                        }
                         _ => write_side(side, sides, out, depth + 1),
                     }
                 }
