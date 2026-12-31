@@ -1,3 +1,4 @@
+use crate::partial;
 use image::metadata::Orientation;
 use image::{DynamicImage, ImageDecoder, ImageReader, Limits, RgbaImage};
 use std::io::Cursor;
@@ -100,7 +101,20 @@ impl Bitmap {
         reader.limits(limits);
         let mut decoder = reader.into_decoder().ok()?;
         let orientation = decoder.orientation().unwrap_or(Orientation::NoTransforms);
-        let mut picture = DynamicImage::from_decoder(decoder).ok()?;
+        Self::finish(DynamicImage::from_decoder(decoder).ok()?, orientation)
+    }
+
+    /// The same, but of a PNG file that is cut off or damaged this has what
+    /// comes before that, as pages show it.
+    pub fn decode_partial(bytes: &[u8]) -> Option<Self> {
+        Self::decode(bytes).or_else(|| {
+            Self::png_size(bytes)?;
+            let picture = partial::read(bytes, MAX_BYTES as usize)?;
+            Self::finish(picture.into(), Orientation::NoTransforms)
+        })
+    }
+
+    fn finish(mut picture: DynamicImage, orientation: Orientation) -> Option<Self> {
         picture.apply_orientation(orientation);
         let picture = picture.into_rgba8();
         let size = IntSize::from_wh(picture.width(), picture.height())?;
@@ -402,6 +416,54 @@ mod tests {
         println!("{:?} instead of {:?}", time(half), time(slow_half));
     }
     use image::{ExtendedColorType, codecs::jpeg::JpegEncoder};
+
+    /// A PNG file with samples of 8 bits that ends after these bytes of rows,
+    /// each of which starts with a zero.
+    fn cut_off(size: [u32; 2], color: u8, is_interlaced: bool, rows: &[u8]) -> Vec<u8> {
+        let mut head = b"IHDR".to_vec();
+        size.iter().for_each(|side| head.extend(side.to_be_bytes()));
+        head.extend([8, color, 0, 0, u8::from(is_interlaced)]);
+        let sum = crc32fast::hash(&head);
+        // All of it would be longer than what is here.
+        let data = [&b"IDAT\x78\x01\x01\xe8\x03\x17\xfc"[..], rows].concat();
+        let start = b"\x89PNG\r\n\x1a\n\0\0\0\x0d";
+        [&start[..], &head, &sum.to_be_bytes(), &1007u32.to_be_bytes(), &data].concat()
+    }
+
+    #[test]
+    fn png_files_show_the_rows_before_they_end() {
+        let pixels = |file: &[u8]| {
+            assert!(Bitmap::decode(file).is_none());
+            Bitmap::decode_partial(file).map(|bitmap| bitmap.pixels().2)
+        };
+        let gray = |value| [value, value, value, 255];
+        // The third row is not complete.
+        let file = cut_off([2, 4], 0, false, &[0, 10, 20, 0, 30, 40, 0, 50]);
+        let expected = [gray(10), gray(20), gray(30), gray(40), [0; 4], [0; 4], [0; 4], [0; 4]].concat();
+        assert_eq!(pixels(&file), Some(expected));
+        assert_eq!(pixels(&cut_off([2, 4], 0, false, &[0, 10])), None);
+        assert_eq!(pixels(&cut_off([2, 4], 0, false, &[])), None);
+        // After two passes of an interlaced one, one color is for four columns.
+        let row = [[gray(100); 4], [gray(200); 4]].concat().concat();
+        assert_eq!(pixels(&cut_off([8, 8], 0, true, &[0, 100, 0, 200])), Some(row.repeat(8)));
+        // Its first pass has a row for every eight.
+        let both = [[9, 9, 9, 255].repeat(8), vec![0; 32]].concat();
+        assert_eq!(pixels(&cut_off([1, 16], 2, true, &[0, 9, 9, 9])), Some(both));
+    }
+
+    #[test]
+    fn png_files_show_what_has_a_wrong_checksum() {
+        let mut picture = Pixmap::new(5, 3).unwrap();
+        picture.fill(tiny_skia::Color::from_rgba8(1, 2, 3, 255));
+        let mut file = picture.encode_png().unwrap();
+        let end = file.len() - 12;
+        file[end - 1] ^= 1;
+        assert!(Bitmap::decode(&file).is_none());
+        assert_eq!(Bitmap::decode_partial(&file).unwrap().full.data(), picture.data());
+        // That of the size has to be right.
+        file[29] ^= 1;
+        assert!(Bitmap::decode_partial(&file).is_none());
+    }
 
     #[test]
     fn large_pictures_come_with_their_halves() {

@@ -16,6 +16,7 @@ mod kept;
 mod line;
 mod live;
 mod painted;
+mod partial;
 mod rasterizer;
 mod scene;
 mod shadow;

@@ -106,7 +106,7 @@ impl Loaded {
     fn decode(response: &Response, is_named_vector: bool, depth: usize) -> Option<Self> {
         let vector = is_named_vector || response.mime_type() == "image/svg+xml";
         if !vector || image_header(response).is_some() {
-            return Some(Self::Bitmap(Bitmap::decode(&response.body)?));
+            return Some(Self::Bitmap(Bitmap::decode_partial(&response.body)?));
         }
         let (text, _) = spook_html::decode_xml(&response.body, response.charset().as_deref());
         let document = spook_html::parse_xml(&text);
