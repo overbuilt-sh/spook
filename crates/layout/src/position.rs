@@ -363,7 +363,7 @@ impl Layout<'_> {
             // Without insets, what is on top of the page starts where that does:
             // <https://drafts.csswg.org/css-position/#staticpos-rect>
             let align = match is_on_top {
-                true => containing.ends.map(|is_end| f32::from(is_end)),
+                true => containing.ends.map(f32::from),
                 false => *align,
             };
             // Rows of grids move at breaks, and what is aligned to the end of a
