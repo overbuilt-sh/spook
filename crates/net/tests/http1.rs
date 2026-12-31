@@ -366,7 +366,7 @@ fn files_can_be_larger_than_other_answers() {
     let mut size = 0;
     loop {
         match events.recv().unwrap() {
-            Event::Start(_) => {}
+            Event::Sent(_) | Event::Start(_) => {}
             Event::Data(bytes) => size += bytes.len(),
             Event::End(result) => break result.unwrap(),
         }
