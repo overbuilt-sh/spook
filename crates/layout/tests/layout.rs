@@ -789,6 +789,16 @@ fn overflow_clip_margins_move_where_content_is_cut_off() {
     for overflow in ["hidden", "auto", "scroll"] {
         let css = format!("overflow:{overflow};overflow-clip-margin:3px");
         assert_eq!(clip(&css), clip(&format!("overflow:{overflow}")), "{overflow}");
+        // A margin can cut off more than that, but show no more.
+        for (margin, rect) in [
+            ("content-box", [15.0, 15.0, 60.0, 40.0]),
+            ("content-box 20px", [5.0, 5.0, 80.0, 60.0]),
+            ("-2px", [7.0, 7.0, 76.0, 56.0]),
+            ("border-box -7px", [5.0, 5.0, 80.0, 60.0]),
+        ] {
+            let css = format!("overflow:{overflow};overflow-clip-margin:{margin}");
+            assert_eq!(clip(&css), [rect], "{css}");
+        }
     }
     assert!(clip("overflow-clip-margin:3px").is_empty());
 }

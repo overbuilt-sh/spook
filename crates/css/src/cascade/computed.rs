@@ -2018,13 +2018,12 @@ impl ComputedStyle {
     }
 
     /// How far inside of the border box content is cut off, if it is.
-    /// `replaced` boxes never scroll, whatever their `overflow` is. In others
-    /// that is for scrolling, there is no margin.
+    /// `replaced` boxes never scroll, whatever their `overflow` is. Others that
+    /// do show nothing past their padding, but the margin can cut off more.
     pub fn clip_insets(&self, border: Edges<f32>, width: f32, replaced: bool) -> Edges<f32> {
         let ClipMargin { area, by } = self.clip_margin;
-        if self.clip_margin == ClipMargin::default()
-            || !replaced && (self.overflow_x.scrolls() || self.overflow_y.scrolls())
-        {
+        let scrolls = !replaced && (self.overflow_x.scrolls() || self.overflow_y.scrolls());
+        if self.clip_margin == ClipMargin::default() || scrolls && area == BoxArea::Border {
             return border;
         }
         let Edges { top, right, bottom, left } = match area {
@@ -2040,7 +2039,13 @@ impl ComputedStyle {
             }
             _ => border,
         };
-        Edges { top: top - by, right: right - by, bottom: bottom - by, left: left - by }
+        let least = |side: f32| if scrolls { side } else { f32::NEG_INFINITY };
+        Edges {
+            top: (top - by).max(least(border.top)),
+            right: (right - by).max(least(border.right)),
+            bottom: (bottom - by).max(least(border.bottom)),
+            left: (left - by).max(least(border.left)),
+        }
     }
 
     pub fn is_inert(&self) -> bool {
