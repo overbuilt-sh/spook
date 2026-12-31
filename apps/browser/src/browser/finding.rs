@@ -3,7 +3,6 @@
 use super::{Browser, Field, Screen};
 use crate::commands::Command;
 use crate::pages::Order;
-use crate::ui::settings;
 use spook_engine::Finding;
 
 /// The search that a window shows.
@@ -19,9 +18,10 @@ impl Browser {
         match self.tabs.active().screen {
             Some(Screen::History) => return self.focus_field(Field::History),
             Some(Screen::Bookmarks) => return self.focus_field(Field::Bookmarks),
-            Some(Screen::Settings)
-                if self.library.stored.as_ref().is_some_and(|all| settings::has_search(all)) =>
-            {
+            Some(Screen::Sites) if self.library.stored.as_ref().is_some_and(|all| !all.is_empty()) => {
+                return self.focus_field(Field::Sites);
+            }
+            Some(Screen::Permissions) if !self.space.sites.borrow().permissions.is_empty() => {
                 return self.focus_field(Field::Sites);
             }
             _ if !self.shows_page() => return,

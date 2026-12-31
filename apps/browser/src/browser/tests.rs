@@ -1063,7 +1063,16 @@ fn pictures() {
     let permissions =
         permissions.map(|(site, may)| (site.to_owned(), [(Power::Clipboard.name().to_owned(), may)].into()));
     browser.space.sites.borrow_mut().permissions = permissions.into();
-    save(&mut browser, "settings", &[(1100.0, 980.0, 2.0), (460.0, 420.0, 1.0)]);
+    let stored = browser.library.stored.clone();
+    save(&mut browser, "settings", &[(1100.0, 900.0, 2.0), (460.0, 420.0, 1.0)]);
+    for (screen, name) in [(Screen::Sites, "settings-sites"), (Screen::Permissions, "settings-permissions")] {
+        browser.run(Command::Screen(screen));
+        // What is really stored comes first.
+        let end = Instant::now() + Duration::from_millis(300);
+        until(&mut browser, |_| Instant::now() > end);
+        browser.library.stored = stored.clone();
+        save(&mut browser, name, &[(1100.0, 720.0, 2.0), (460.0, 420.0, 1.0)]);
+    }
     browser.run(Command::Screen(Screen::Bookmarks));
     browser.say("3 bookmarks were imported".into());
     save(&mut browser, "bookmarks", &usual);
@@ -1869,6 +1878,12 @@ fn data_of_sites_can_be_removed() {
     until(&mut browser, |b| count(b) == Some(1));
     assert_eq!(browser.library.stored.as_ref().unwrap()[0].site, "127.0.0.1");
     browser.resize(900.0, 900.0, 1.0, BAR);
+    // The settings only say how much there is.
+    let text = browser.screen_html().unwrap().text;
+    assert!(text.contains("1 site") && !text.contains("127.0.0.1"), "{text}");
+    assert!(!text.to_lowercase().contains("cookie"), "{text}");
+    choose(&mut browser, &Command::Screen(Screen::Sites));
+    assert!(browser.screen_html().unwrap().text.contains("127.0.0.1"));
     choose(&mut browser, &Command::ForgetSite(Some("127.0.0.1".into())));
     until(&mut browser, |b| count(b) == Some(0));
     // Private windows have their own.
@@ -1883,6 +1898,80 @@ fn data_of_sites_can_be_removed() {
     until(&mut private, |b| count(b) == Some(1));
     private.run(Command::ForgetSite(None));
     until(&mut private, |b| count(b) == Some(0));
+}
+
+#[test]
+fn sites_are_searched_in_a_view_of_the_settings() {
+    let mut browser = browser();
+    browser.resize(900.0, 900.0, 1.0, BAR);
+    let permissions = [("https://docs.example.com", true), ("https://news.example", false)];
+    let permissions =
+        permissions.map(|(site, may)| (site.to_owned(), [(Power::Location.name().to_owned(), may)].into()));
+    browser.space.sites.borrow_mut().permissions = permissions.into();
+    browser.run(Command::Screen(Screen::Settings));
+    let html = |browser: &Browser| browser.screen_html().unwrap().text;
+    assert!(html(&browser).contains("2 sites") && !html(&browser).contains("docs.example.com"));
+    choose(&mut browser, &Command::Screen(Screen::Permissions));
+    assert!(html(&browser).contains("Can see where you are") && html(&browser).contains("Cannot see"));
+    browser.run(Command::Find);
+    assert_eq!(browser.typing.as_ref().map(|typing| typing.field), Some(Field::Sites));
+    type_text(&mut browser, "docs");
+    assert!(html(&browser).contains("docs.example.com") && !html(&browser).contains("news.example"));
+    type_text(&mut browser, "?");
+    assert!(html(&browser).contains("Nothing was found."));
+    // Another view does not search for the same.
+    browser.run(Command::Screen(Screen::Sites));
+    until(&mut browser, |browser| browser.library.stored.is_some());
+    browser.library.stored = Some(
+        ["example.com", "news.example"]
+            .map(|site| SiteData { site: site.into(), cookies: 1, bytes: 0 })
+            .into(),
+    );
+    assert!(browser.typing.is_none() && html(&browser).contains(">example.com<"));
+    click(&mut browser, "sites");
+    type_text(&mut browser, "news");
+    assert!(html(&browser).contains(">news.example<") && !html(&browser).contains(">example.com<"));
+    // One is removed, and then all.
+    browser.run(Command::Screen(Screen::Permissions));
+    choose(&mut browser, &Command::ForgetPermissions("https://news.example".into()));
+    assert_eq!(browser.space.sites.borrow().permissions.len(), 1);
+    choose(&mut browser, &Command::ClearPermissionsMenu);
+    click(&mut browser, "item-0");
+    assert!(browser.space.sites.borrow().permissions.is_empty());
+    assert!(html(&browser).contains("No site has asked"));
+}
+
+#[test]
+fn views_of_the_settings_lead_back_to_them() {
+    let mut browser = browser();
+    go(&mut browser, &page("before.html", "<title>Before</title>"), "Before");
+    browser.run(Command::Screen(Screen::Settings));
+    let (id, count) = (browser.tabs.active().id, browser.tabs.len());
+    let screen = |browser: &Browser| browser.tabs.active().screen;
+    browser.resize(900.0, 900.0, 1.0, BAR);
+    choose(&mut browser, &Command::Screen(Screen::Sites));
+    assert_eq!((screen(&browser), browser.tabs.active().title()), (Some(Screen::Sites), "Site data"));
+    // With the button of the view, that of the window, and the shortcut for the settings.
+    choose(&mut browser, &Command::Screen(Screen::Settings));
+    assert_eq!(screen(&browser), Some(Screen::Settings));
+    choose(&mut browser, &Command::Screen(Screen::Permissions));
+    click(&mut browser, "back");
+    assert_eq!(screen(&browser), Some(Screen::Settings));
+    browser.run(Command::Screen(Screen::Sites));
+    browser.new_tab();
+    browser.run(Command::Screen(Screen::Settings));
+    assert_eq!((browser.tabs.active().id, screen(&browser)), (id, Some(Screen::Settings)));
+    assert_eq!(browser.tabs.len(), count + 1);
+    // Without a mouse, the first control of a view is the way back.
+    browser.run(Command::Screen(Screen::Sites));
+    step(&mut browser, false);
+    browser.key_pressed(&key("Enter"), None);
+    assert_eq!(screen(&browser), Some(Screen::Settings));
+    // They are there again after a restart.
+    browser.run(Command::Screen(Screen::Sites));
+    let saved = browser.tabs.active().saved();
+    let restored = browser.restore(saved, None);
+    assert_eq!(browser.tabs.get(restored).unwrap().screen, Some(Screen::Sites));
 }
 
 /// Everything in a directory, as one text.

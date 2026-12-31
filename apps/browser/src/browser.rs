@@ -614,7 +614,7 @@ impl Browser {
             self.shared.pages.send(Order::Reload(id));
         }
         self.show_page();
-        if self.tabs.active().screen == Some(Screen::Settings) {
+        if matches!(self.tabs.active().screen, Some(Screen::Settings | Screen::Sites)) {
             self.ask_for_sites();
         }
         self.start_sign_in();
@@ -941,7 +941,9 @@ impl Browser {
             Command::NextTab => self.select(self.tabs.neighbor(1)),
             Command::PreviousTab => self.select(self.tabs.neighbor(-1)),
             Command::Back if self.tabs.active().screen.is_some() => {
-                if !self.tabs.active().state.visits.is_empty() {
+                if let Some(parent) = self.tabs.active().screen.and_then(Screen::parent) {
+                    self.show_screen(parent);
+                } else if !self.tabs.active().state.visits.is_empty() {
                     self.tabs.active_mut().screen = None;
                     self.show();
                 }

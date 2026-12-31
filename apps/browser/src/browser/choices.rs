@@ -1,13 +1,13 @@
 //! Changing the settings.
 
-use super::{Browser, Effect};
+use super::{Browser, Effect, Field};
 use crate::commands::Command;
 use crate::pages::Order;
 use crate::search::{self, Engine};
 use crate::settings::{Appearance, Settings};
 use crate::store;
 use crate::ui::menu::{Item, Menu};
-use crate::ui::{Html, Theme, settings};
+use crate::ui::{Html, Screen, Theme, settings};
 use spook_engine::{Needs, Url};
 use std::path::{Path, PathBuf};
 
@@ -21,7 +21,7 @@ fn shortened(path: &Path) -> String {
 }
 
 impl Browser {
-    pub(super) fn settings_html(&self, out: &mut Html) {
+    pub(super) fn settings_html(&self, out: &mut Html, screen: Screen) {
         let all = self.shared.settings.borrow();
         let sites = self.space.sites.borrow();
         let directory = all.downloads.clone().or_else(store::downloads).unwrap_or_default();
@@ -33,7 +33,11 @@ impl Browser {
             query: &self.library.sites_query,
             sites: self.library.stored.as_deref(),
         };
-        settings::html(out, self.theme, &look);
+        match screen {
+            Screen::Sites => settings::sites(out, self.theme, &look),
+            Screen::Permissions => settings::permissions(out, self.theme, &look),
+            _ => settings::html(out, self.theme, &look),
+        }
     }
 
     /// Changes the settings for all windows.
@@ -83,6 +87,17 @@ impl Browser {
         self.send(Order::SiteData(self.id, self.whose()));
     }
 
+    /// Nothing is left to search in.
+    fn end_site_search(&mut self) {
+        self.library.sites_query.clear();
+        self.typing.take_if(|typing| typing.field == Field::Sites);
+    }
+
+    fn permissions_changed(&mut self) {
+        self.shared.tell_permits(&self.space);
+        self.effects.push(Effect::SettingsChanged);
+    }
+
     pub(super) fn run_choices(&mut self, command: Command) {
         match command {
             Command::Appearance(appearance) => self.choose(|settings| settings.appearance = appearance),
@@ -107,14 +122,26 @@ impl Browser {
                 self.show_menu(Menu::new(self.mouse, items));
             }
             Command::ForgetSite(site) => {
+                if site.is_none() {
+                    self.end_site_search();
+                }
                 self.send(Order::ForgetSite(self.whose(), site));
                 self.ask_for_sites();
+            }
+            Command::ClearPermissionsMenu => {
+                let items = vec![Item::new("Forget All Permissions", Command::ClearPermissions)];
+                self.show_menu(Menu::new(self.mouse, items));
+            }
+            Command::ClearPermissions => {
+                self.end_site_search();
+                self.shared.private_permits.borrow_mut().clear();
+                self.space.sites.borrow_mut().permissions.clear();
+                self.permissions_changed();
             }
             Command::ForgetPermissions(site) => {
                 self.shared.private_permits.borrow_mut().remove(&site);
                 self.space.sites.borrow_mut().permissions.remove(&site);
-                self.shared.tell_permits(&self.space);
-                self.effects.push(Effect::SettingsChanged);
+                self.permissions_changed();
             }
             command => self.run_spaces(command),
         }

@@ -11,10 +11,21 @@ pub enum Screen {
     Bookmarks,
     Downloads,
     Settings,
+    /// What sites have stored, and what they may do. The settings lead there.
+    Sites,
+    Permissions,
 }
 
 impl Screen {
-    const ALL: [Self; 5] = [Self::Start, Self::History, Self::Bookmarks, Self::Downloads, Self::Settings];
+    const ALL: [Self; 7] = [
+        Self::Start,
+        Self::History,
+        Self::Bookmarks,
+        Self::Downloads,
+        Self::Settings,
+        Self::Sites,
+        Self::Permissions,
+    ];
 
     pub fn title(self) -> &'static str {
         match self {
@@ -23,6 +34,8 @@ impl Screen {
             Self::Bookmarks => "Bookmarks",
             Self::Downloads => "Downloads",
             Self::Settings => "Settings",
+            Self::Sites => "Site data",
+            Self::Permissions => "Permissions",
         }
     }
 
@@ -33,7 +46,14 @@ impl Screen {
             Self::Bookmarks => "bookmarks",
             Self::Downloads => "downloads",
             Self::Settings => "settings",
+            Self::Sites => "sites",
+            Self::Permissions => "permissions",
         }
+    }
+
+    /// The screen that this is a part of, which is where Back leads.
+    pub fn parent(self) -> Option<Self> {
+        matches!(self, Self::Sites | Self::Permissions).then_some(Self::Settings)
     }
 
     pub fn from_name(name: &str) -> Option<Self> {
