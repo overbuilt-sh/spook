@@ -1003,6 +1003,35 @@ mod tests {
         }
     }
 
+    #[test]
+    fn a_window_that_is_dragged_matches_nothing_again() {
+        use crate::{LengthPercentage, Size};
+        let document = spook_html::parse(&format!("<div>{}</div>", "<p class=a>x</p>".repeat(20)));
+        let css = "div .a{width:50vw} @media (max-width:500px){div .a{color:#100000}}";
+        let engine = Rc::new(StyleEngine::new([parse_stylesheet(css).into()]));
+        let mut styles = Styles::default();
+        let is_text = |id: &spook_dom::NodeId| document.element(*id).is_some_and(|e| e.name == "p");
+        let text = document.descendants(document.root()).find(is_text).unwrap();
+        for (width, matches, red) in
+            [(800.0, true, 0), (700.0, false, 0), (400.0, true, 16), (300.0, false, 16), (600.0, true, 0)]
+        {
+            STEPS.set(0);
+            styles.update(&StyleInput {
+                engine: &engine,
+                document: &document,
+                root: document.root(),
+                container: None,
+                viewport: Viewport::screen(width, 600.0),
+                units: &|font, _| font.size,
+                fonts: 0,
+            });
+            assert_eq!(STEPS.get() > 0, matches, "{width}");
+            let style = styles.map().get(&text).unwrap();
+            assert_eq!(style.color.r, red, "{width}");
+            assert_eq!(style.width, Size::Fixed(LengthPercentage::Px(width / 2.0)), "{width}");
+        }
+    }
+
     /// How much a document takes that plain ones do not.
     fn extras(css: &str, html: &str) -> u64 {
         EXTRAS.set(0);

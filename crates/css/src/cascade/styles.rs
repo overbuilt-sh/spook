@@ -556,8 +556,13 @@ impl Styles {
         self.shared.trim();
         self.substitutions.trim();
         (self.viewport, self.fonts, self.margins) = (Some(viewport), fonts, margins);
+        // The window only matters to which rules match by way of media queries and
+        // containers, which rarely say anything else after a step of a drag.
+        let mut may_match = has_properties;
         if is_new || is_moved || has_news {
-            (self.active, self.starting) = (engine.active(viewport), engine.starting(viewport));
+            let active = engine.active(viewport);
+            may_match |= is_moved && (active != self.active || self.containers.is_used());
+            (self.active, self.starting) = (active, engine.starting(viewport));
         }
         let mut result = Changes::default();
         match changes {
@@ -573,11 +578,7 @@ impl Styles {
                     events.whole.extend(trees.iter().filter_map(|tree| document.host(*tree)));
                 }
                 if is_moved || is_other {
-                    self.ask_all(
-                        document,
-                        root,
-                        if is_moved || has_properties { Task::Rules } else { Task::Style },
-                    );
+                    self.ask_all(document, root, if may_match { Task::Rules } else { Task::Style });
                 }
                 self.run(input, events, has_news, &mut result);
                 if has_news && engine.news.has_keyframes {
