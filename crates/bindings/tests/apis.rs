@@ -1669,6 +1669,18 @@ fn encodings() {
             "(() => { const d = new TextDecoder(), b = [0xEF, 0xBB, 0xBF, 0xEF, 0xBB, 0xBF, 97]; return b.map(b => d.decode(new Uint8Array([b]), { stream: true }).length) })()",
             "0,0,0,0,0,1,1",
         ),
+        (
+            "(() => { const b = new Uint8Array(3).fill(97), d = new TextDecoder();
+                const change = { get stream() { b[0] = 98; return false } };
+                const take = { get stream() { b.buffer.transfer(0); return false } };
+                return [d.decode(b, change), d.decode(b, take), d.decode()].join() })()",
+            "baa,,",
+        ),
+        (
+            "(() => { let asked = 0; try { new TextDecoder().decode({}, { get stream() { asked++ } }) }
+                catch (e) { return e.name + asked } })()",
+            "TypeError0",
+        ),
         ("(() => { try { new TextDecoder('hz-gb-2312') } catch (e) { return e.name } })()", "RangeError"),
     ]);
 }

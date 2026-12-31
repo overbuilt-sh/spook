@@ -102,10 +102,14 @@ pub const TEXT_DECODER: Interface = interface("TextDecoder")
         Get("ignoreBOM", |cx| Ok(cx.state::<TextDecoder>()?.ignore_bom.into())),
         Method("decode", 0, |cx| {
             let state = cx.state::<TextDecoder>()?;
-            let bytes = if cx.has(0) { cx.vm.buffer_source_bytes(cx.arg(0)) } else { Some(Vec::new()) };
-            let Some(bytes) = bytes else { return cx.type_error("The argument is not a buffer") };
+            let has_bytes = cx.has(0);
+            if has_bytes && cx.vm.buffer_source_range(cx.arg(0)).is_none() {
+                return cx.type_error("The argument is not a buffer");
+            }
             let options = cx.dict(1)?;
             let goes_on = cx.member_bool(options, "stream")?;
+            // Reading the options may have changed what is in there, or taken it away.
+            let bytes = cx.vm.buffer_source_bytes(cx.arg(0)).filter(|_| has_bytes).unwrap_or_default();
             let text = state.decode(cx, &bytes, goes_on)?;
             cx.new_string(&text)
         }),
