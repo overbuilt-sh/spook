@@ -666,7 +666,9 @@ fn set_font(cx: &mut Cx) -> JsResult {
     let smoothing = if cfg!(target_os = "macos") { computed("-webkit-font-smoothing") } else { None };
     let is_thin = smoothing.is_some_and(|word| matches!(word.as_str(), "antialiased" | "none"));
     let Some(style) = Font::styled(&text, "", around, is_thin, &fonts) else { return Ok(Value::Undefined) };
-    change_text(cx, |s| s.font = Rc::new(Font { text, around, is_thin, style }))
+    // The font has its own capitals. Browsers agree on that, but the standard does
+    // not say so yet: <https://github.com/whatwg/html/issues/8103>
+    change_text(cx, |s| (s.font, s.caps) = (Rc::new(Font { text, around, is_thin, style }), "normal"))
 }
 
 /// <https://html.spec.whatwg.org/multipage/canvas.html#dom-context-2d-font>
