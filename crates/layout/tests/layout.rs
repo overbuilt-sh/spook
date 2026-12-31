@@ -4168,6 +4168,18 @@ fn negative_margins_do_not_go_back_to_an_earlier_column() {
 }
 
 #[test]
+fn boxes_without_height_leave_what_is_above_them_in_its_column() {
+    let css = format!(
+        "{COLUMNS} #a{{float:left;width:100%;height:200px}} #b{{clear:left;height:0}} #t{{height:40px;margin-top:-40px}}"
+    );
+    let body = "<div id=m><div id=a></div><div id=b><div id=t></div></div></div>";
+    for rule in ["float:left;width:100%", "display:flow-root"] {
+        let css = format!("{css} #b{{{rule}}}");
+        assert_eq!(boxes(&css, body, "t"), [[100.0, 60.0, 100.0, 40.0]], "{rule}");
+    }
+}
+
+#[test]
 fn flex_lines_without_height_go_to_columns_of_their_own() {
     let css = format!(
         "{COLUMNS} #m{{columns:4;width:400px}} #f{{display:flex;flex-wrap:wrap}}\

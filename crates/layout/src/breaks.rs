@@ -516,6 +516,8 @@ pub struct Planner<'a> {
     ended: Vec<f32>,
     /// Where the column starts that what is next cannot be above of.
     floor: f32,
+    /// Whether the next box is at the end of a column, see `hangs`.
+    is_hanging: bool,
 }
 
 /// Where a float ends, margins included.
@@ -769,6 +771,7 @@ impl<'a> Planner<'a> {
             floats: Vec::new(),
             ended: Vec::new(),
             floor: 0.0,
+            is_hanging: false,
         }
     }
 
@@ -1222,7 +1225,9 @@ impl<'a> Planner<'a> {
         let bottom = self.bottom;
         // Nothing in it goes to an earlier column.
         let floor = self.floor;
-        self.floor = floor.max(self.column(top)[0]);
+        let hangs = std::mem::take(&mut self.is_hanging);
+        let start = if hangs { top - 3.0 * SLACK } else { top };
+        self.floor = floor.max(self.column(start)[0]);
         let outer = keeps_floats(fragment).then(|| std::mem::take(&mut self.floats));
         let mut plan = self.inner_plan(fragment, top);
         self.floor = floor;
@@ -1238,6 +1243,15 @@ impl<'a> Planner<'a> {
         }
         self.bottom = self.bottom.max(top + fragment.rect.height + plan.growth);
         plan
+    }
+
+    /// Whether a box without a height that starts at `y` is still at the end of the
+    /// column before, as its content starts above it.
+    fn hangs(&self, fragment: &Fragment, y: f32) -> bool {
+        fragment.rect.height <= SLACK
+            && self.floor < y - SLACK
+            && self.is_start(y)
+            && in_flow(fragment).next().is_some_and(|first| first.rect.y < -SLACK)
     }
 
     /// How much taller a box of a given height gets by repeating its borders
@@ -1823,6 +1837,10 @@ impl<'a> Planner<'a> {
             }
             self.follower = if is_float { 0.0 } else { self.follower_of(children, &order[at..], follower) };
             self.keep_in_column(index, y, plan);
+            self.is_hanging = self.hangs(child, y);
+            if self.is_hanging {
+                plan.floors.push((index, y - 3.0 * SLACK));
+            }
             if let Some(before) = before
                 && forcing.is_none()
                 && is_solid(child)
