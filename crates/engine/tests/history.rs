@@ -3941,6 +3941,47 @@ fn detaching_a_navigating_frame_keeps_live_parent_callbacks() {
 }
 
 #[test]
+fn a_removed_frame_hears_once_that_its_navigation_ends_and_where_that_was() {
+    let mut page = load("/parent");
+    page.evaluate(
+        "const frame = document.createElement('iframe');
+         frame.src = '/child'; document.body.append(frame); 0",
+    )
+    .unwrap();
+    expect(&mut page, "frame.contentDocument.title", "/child");
+    page.wait();
+    page.evaluate(
+        "const nav = frame.contentWindow.navigation, steps = history.length;
+         nav.onnavigate = e => e.intercept({handler:() => new Promise(() => {})});
+         nav.onnavigateerror = e => {
+             log.push(e.error.name, e.lineno > 0, nav.currentEntry === entry);
+             nav.navigate('#again').finished.catch(e => log.push(e.name));
+         };
+         let entry; nav.navigate('#pending').committed.then(e => entry = e); 0",
+    )
+    .unwrap();
+    page.wait();
+    page.evaluate("frame.remove(); 0").unwrap();
+    page.wait();
+    assert_eq!(page.evaluate("log.join()").unwrap(), "AbortError,true,true,InvalidStateError");
+    assert_eq!(page.evaluate("nav.currentEntry === null && history.length === steps").unwrap(), "true");
+}
+
+#[test]
+fn navigations_that_no_script_ends_name_the_document() {
+    let mut page = load("/start");
+    page.evaluate("navigation.navigate('#next'); 0").unwrap();
+    page.wait();
+    page.evaluate(
+        "navigation.onnavigate = e => e.preventDefault();
+         navigation.onnavigateerror = e => log.push(e.filename === location.href, e.lineno, e.colno);
+         navigation.back().finished.catch(e => log.push(e.name)); 0",
+    )
+    .unwrap();
+    expect(&mut page, "log.join()", "true,0,0,AbortError");
+}
+
+#[test]
 fn detaching_an_intercepting_frame_rejects_both_finished_promises() {
     let mut page = load("/parent");
     page.evaluate(

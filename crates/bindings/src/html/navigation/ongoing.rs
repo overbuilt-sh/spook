@@ -529,11 +529,14 @@ pub(super) fn abort(cx: &mut Cx, window: &Rc<Window>, error: Option<Value>) {
     cx.hold(&[ongoing.event, ongoing.signal]);
     // Capture the initiating script before abort listeners can reenter.
     // Rejected handlers instead report the original exception's location.
-    let caller = if error.is_none() && cx.vm.caller_realm() == window.realm {
-        cx.vm.reportable_position()
-    } else {
-        None
-    };
+    let caller = error.is_none().then(|| {
+        let realm = cx.vm.caller_realm();
+        let is_own = realm == window.realm
+            || cx.world.window_in(realm).is_some_and(|caller| caller.origin == window.origin);
+        let place = if is_own { cx.vm.reportable_position() } else { None };
+        // Without a script, such as for the user, it is about the document.
+        place.unwrap_or_else(|| (cx.world.info(window.document.get()).url.borrow().to_string(), 0, 0))
+    });
     cx.in_realm(window.realm, |cx| {
         let error = error.unwrap_or_else(|| cx.new_exception("AbortError", "The navigation was aborted"));
         cx.hold(&[error]);
@@ -544,7 +547,7 @@ pub(super) fn abort(cx: &mut Cx, window: &Rc<Window>, error: Option<Value>) {
         if let Some(tracker) = tracker {
             tracker.failed(cx, error);
         }
-        if is_active(window)
+        if (is_active(window) || api.is_ending.get())
             && let Ok(target) = object(cx, window)
         {
             // Reporting the reason must not run a user-defined conversion
@@ -584,6 +587,10 @@ pub(super) fn abort(cx: &mut Cx, window: &Rc<Window>, error: Option<Value>) {
 
 /// A window goes away for good: nothing that it began goes on.
 pub fn gone(cx: &mut Cx, window: &Rc<Window>) {
+    // Listeners may still hear of what ends here, but not of what they begin.
+    window.navigation.is_ending.set(true);
+    abort(cx, window, None);
+    window.navigation.is_ending.set(false);
     abort_all(cx, window);
     let waiting = window.navigation.traversing.take();
     for (_, tracker) in &waiting {

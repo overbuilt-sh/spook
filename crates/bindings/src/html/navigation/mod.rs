@@ -39,6 +39,8 @@ pub struct Api {
     /// Of the navigation that goes on.
     tracker: RefCell<Option<Rc<Tracker>>>,
     transition: Cell<Option<Value>>,
+    /// Whether the window goes away for good, which its listeners hear once.
+    is_ending: Cell<bool>,
     /// Whether the focus moved since the navigation began.
     focus_moved: Cell<bool>,
     /// A traversal whose listeners agreed already.
@@ -266,6 +268,12 @@ pub const NAVIGATION: Interface = interface("Navigation").extends("EventTarget")
     }),
     Get("currentEntry", |cx| {
         let window = own(cx)?;
+        if window.navigation.is_ending.get()
+            && window.origin.is_tuple()
+            && let Some(entry) = window.navigable.entries.current()
+        {
+            return Ok(wrap(cx, &window, &entry));
+        }
         Ok(current(cx, &window).unwrap_or(Value::Null))
     }),
     Method("updateCurrentEntry", 1, methods::update_current_entry),
