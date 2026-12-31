@@ -178,6 +178,7 @@ const COMPUTED: &[&str] = &[
     "float",
     "font-family",
     "font-size",
+    "font-size-adjust",
     "font-style",
     "font-weight",
     "forced-color-adjust",

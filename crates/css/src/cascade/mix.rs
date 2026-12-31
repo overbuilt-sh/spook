@@ -526,6 +526,19 @@ impl ComputedStyle {
                 put(grid_edge(self.grid_mut(), edge), &a, &b, how, |_, _| None)
             }
             L::FontVariations => self.mix_variations(a, b, how),
+            L::FontSizeAdjust => {
+                let adjust = |style: &Self| style.font_options.as_ref().and_then(|options| options.adjust);
+                let mut slot = None;
+                let mixed = put(&mut slot, &adjust(a), &adjust(b), how, |a, b| match (a, b) {
+                    (Some((basis, a)), Some((other, b))) if basis == other => {
+                        let size = how.number(f32::from_bits(*a), f32::from_bits(*b)).max(0.0);
+                        Some(Some((*basis, size.to_bits())))
+                    }
+                    _ => None,
+                });
+                font::change(&mut self.font_options, |own| own.adjust = slot);
+                mixed
+            }
             L::Named(id) => {
                 let Some(name) = id.name() else { return Mixed::Same };
                 let (from, to) = (a.custom.get(&name), b.custom.get(&name));

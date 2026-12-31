@@ -138,6 +138,7 @@ pub const LONGHANDS: &[&str] = &[
     "font-optical-sizing",
     "font-palette",
     "font-size",
+    "font-size-adjust",
     "font-stretch",
     "font-style",
     "font-synthesis-small-caps",

@@ -1,10 +1,9 @@
 //! Fonts from the web and the features of fonts:
 //! <https://drafts.csswg.org/css-fonts/>
 //!
-//! Known gaps: `font-variant-alternates` with names, `font-size-adjust`,
-//! `palette-mix()` and `font-language-override`.
+//! Known gaps: `font-variant-alternates` with names, `palette-mix()` and `font-language-override`.
 
-use super::property::{keyword, number};
+use super::property::{keyword, non_negative_number, number};
 use super::{Color, FontStyle};
 use crate::syntax::{Cursor, Token};
 use std::rc::Rc;
@@ -73,6 +72,51 @@ pub enum Palette {
     Named(Rc<str>),
 }
 
+/// What `font-size-adjust` makes the same in all fonts:
+/// <https://drafts.csswg.org/css-fonts-5/#font-size-adjust-prop>
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Basis {
+    ExHeight,
+    CapHeight,
+    ChWidth,
+    IcWidth,
+    IcHeight,
+}
+
+impl Basis {
+    const NAMES: [(&'static str, Self); 5] = [
+        ("ex-height", Self::ExHeight),
+        ("cap-height", Self::CapHeight),
+        ("ch-width", Self::ChWidth),
+        ("ic-width", Self::IcWidth),
+        ("ic-height", Self::IcHeight),
+    ];
+
+    /// What comes before the number, which is nothing for the usual one.
+    pub fn prefix(self) -> &'static str {
+        match self {
+            Self::ExHeight => "",
+            Self::CapHeight => "cap-height ",
+            Self::ChWidth => "ch-width ",
+            Self::IcWidth => "ic-width ",
+            Self::IcHeight => "ic-height ",
+        }
+    }
+}
+
+/// The number is `None` if it is that of the first font.
+pub fn size_adjust(cursor: &mut Cursor) -> Option<Option<(Basis, Option<f32>)>> {
+    if keyword(cursor, &[("none", ())]).is_some() {
+        return Some(None);
+    }
+    let basis = keyword(cursor, &Basis::NAMES).unwrap_or(Basis::ExHeight);
+    cursor.skip_whitespace();
+    if keyword(cursor, &[("from-font", ())]).is_some() {
+        return Some(Some((basis, None)));
+    }
+    Some(Some((basis, Some(non_negative_number(cursor)?))))
+}
+
 /// How the glyphs of a font are picked and changed. This rarely differs from
 /// the default.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
@@ -86,6 +130,8 @@ pub struct FontOptions {
     /// Whether the shapes stay the same at all sizes, even if the font has
     /// others: <https://drafts.csswg.org/css-fonts/#font-optical-sizing-def>
     pub same_at_sizes: bool,
+    /// How large something is in all fonts, in ems with the bits of an `f32`.
+    pub adjust: Option<(Basis, u32)>,
     pub smoothing: Smoothing,
     pub palette: Palette,
     /// The language that fonts are told, as OpenType calls it, instead of that

@@ -1223,6 +1223,43 @@ fn loads_web_fonts() {
 }
 
 #[test]
+fn font_size_adjust_makes_letters_as_large_in_all_fonts() {
+    let mut page = Page::new(200.0, 100.0);
+    // Small letters are half an em high, as the font does not say, and large
+    // ones, digits and signs are as large as an em.
+    let html = format!(
+        "<style>@font-face{{font-family:Square;src:url('data:font/woff,{}')}}\
+         p{{margin:0;font:20px/1 square}} i{{display:block;width:1ch;height:1ex}}</style>\
+         <p id=p><b style='font-weight:400'>a</b><i></i></p>",
+        square_font()
+    );
+    page.load_html(&html, None);
+    page.wait();
+    let mut sizes = |css: &str| {
+        let script = format!(
+            "p.style.fontSizeAdjust = 'none'; p.style.fontSizeAdjust = '{css}';\
+             w = p.firstChild.getBoundingClientRect().width; u = p.lastChild.getBoundingClientRect();\
+             [getComputedStyle(p).fontSizeAdjust, w, u.width, u.height].join()"
+        );
+        page.evaluate(&script).unwrap()
+    };
+    assert_eq!(sizes("none"), "none,20,20,10");
+    assert_eq!(sizes("1"), "1,40,40,20");
+    assert_eq!(sizes("ex-height 0.25"), "0.25,10,10,5");
+    assert_eq!(sizes("cap-height 2"), "cap-height 2,40,40,20");
+    assert_eq!(sizes("ch-width 0.5"), "ch-width 0.5,10,10,5");
+    assert_eq!(sizes("ic-width calc(1 + 1)"), "ic-width 2,40,40,20");
+    assert_eq!(sizes("from-font"), "0.5,20,20,10");
+    assert_eq!(sizes("0"), "0,0,0,0");
+    assert_eq!(sizes("-1"), "none,20,20,10");
+    assert_eq!(sizes("1 ex-height"), "none,20,20,10");
+    let script = "p.style.fontSizeAdjust = 'ex-height from-font'; t = p.style.fontSizeAdjust;\
+         a = p.animate([{fontSizeAdjust: '1'}, {fontSizeAdjust: '2'}], 1000); a.pause(); a.currentTime = 500;\
+         t + ' ' + getComputedStyle(p).fontSizeAdjust";
+    assert_eq!(page.evaluate(script).as_deref(), Ok("from-font 1.5"));
+}
+
+#[test]
 fn text_is_shaped_across_the_edges_of_elements() {
     let mut page = Page::new(200.0, 100.0);
     let html = format!(

@@ -15,10 +15,12 @@ use harfrust::{
 };
 use icu_properties::CodePointMapData;
 use icu_properties::props::VerticalOrientation;
+use skrifa::raw::TableProvider;
 use skrifa::raw::types::Matrix;
 use skrifa::{DrawMemory, Font, GlyphId, PathSink, ScalerFont};
 use spook_css::font::{
-    BasePalette, FeatureGroup, FontFace, FontOptions, FontPalette, Palette, Setting, Smoothing, Synthesis,
+    BasePalette, Basis, FeatureGroup, FontFace, FontOptions, FontPalette, Palette, Setting, Smoothing,
+    Synthesis,
 };
 use spook_css::writing::Orientation;
 use spook_css::{FontFamily, FontStyle, Language};
@@ -147,11 +149,39 @@ pub(crate) struct Face {
 
 impl Face {
     /// How much larger the letters are than the page asks for.
-    pub(crate) fn adjust(&self, size: f32) -> f32 {
+    pub(crate) fn scale_for(&self, request: &FontRequest) -> f32 {
+        let given = self.adjusted(request);
         if self.change == Some(Change::Enlarged) {
-            return emoji::scale(size);
+            let given = given.unwrap_or(1.0);
+            return given * emoji::scale(request.size * given);
         }
-        self.rule.as_ref().map_or(1.0, |rule| rule.size_adjust)
+        given.unwrap_or_else(|| self.rule.as_ref().map_or(1.0, |rule| rule.size_adjust))
+    }
+
+    /// The same without what fonts do themselves, if the page wants something
+    /// to be as large in all fonts.
+    fn adjusted(&self, request: &FontRequest) -> Option<f32> {
+        let (basis, size) = request.options.as_ref()?.adjust?;
+        let own = self.aspect(basis);
+        Some(if own > 0.0 { f32::from_bits(size) / own } else { 1.0 })
+    }
+
+    /// How large something is, in ems.
+    fn aspect(&self, basis: Basis) -> f32 {
+        let glyph = |c: char| self.font.charmap().map_unicode(c);
+        let metrics = self.font.metrics();
+        let line = || metrics.h_line().unwrap_or_default().ascender;
+        let (units, otherwise) = match basis {
+            Basis::ExHeight => (metrics.x_height.map(|x| x.to_f32()), 0.5),
+            Basis::CapHeight => (Some(metrics.cap_height.unwrap_or_else(line).to_f32()), 1.0),
+            Basis::ChWidth => (glyph('0').map(|zero| self.font.glyph_metrics().h_advance(zero)), 0.5),
+            Basis::IcWidth => (glyph('水').map(|sign| self.font.glyph_metrics().h_advance(sign)), 1.0),
+            Basis::IcHeight => {
+                let height = |sign| self.font.tables().vmtx().ok()?.advance(sign);
+                (glyph('水').and_then(height).map(f32::from), 1.0)
+            }
+        };
+        units.map_or(otherwise, |units| units / f32::from(self.font.units_per_em()))
     }
 }
 
@@ -605,7 +635,7 @@ impl Cache {
                 }
             }
             if request.vertical.is_some() {
-                let sink = if upright { 0.0 } else { sink(self.get(primary), request.size) };
+                let sink = if upright { 0.0 } else { sink(self.get(primary), request) };
                 for run in &mut shaped.runs[first..] {
                     run.upright = upright;
                     run.glyphs.iter_mut().for_each(|glyph| glyph.y += sink);
@@ -629,9 +659,9 @@ pub(crate) fn is_upright(c: char) -> bool {
 }
 
 /// How far the baseline of letters that lie on their side is below the middle.
-fn sink(face: Option<&Face>, size: f32) -> f32 {
+fn sink(face: Option<&Face>, request: &FontRequest) -> f32 {
     face.map_or(0.0, |face| {
-        let metrics = metrics(face, size);
+        let metrics = metrics(face, request);
         (metrics.ascent - metrics.descent) / 2.0
     })
 }
@@ -640,7 +670,7 @@ fn sink(face: Option<&Face>, size: f32) -> f32 {
 /// middle of vertical ones.
 fn placed_metrics(face: &Face, request: &FontRequest) -> FontMetrics {
     let exact = exact_metrics(face, request);
-    let mut metrics = metrics(face, request.size);
+    let mut metrics = metrics(face, request);
     // As other browsers do, so that lines start at whole pixels. Tiny text
     // would change too much, and what the page asks for it gets.
     let is_given = |rule: &FontFace| rule.ascent.or(rule.descent).or(rule.line_gap).is_some();
@@ -660,7 +690,7 @@ fn placed_metrics(face: &Face, request: &FontRequest) -> FontMetrics {
 }
 
 fn exact_metrics(face: &Face, request: &FontRequest) -> FontMetrics {
-    let mut metrics = metrics(face, request.size);
+    let mut metrics = metrics(face, request);
     if request.vertical.is_some() {
         metrics.sunk = (metrics.ascent - metrics.descent) / 2.0;
         metrics.underline[0] += metrics.sunk;
@@ -793,11 +823,11 @@ fn made_up_caps(face: &Face, options: &FontOptions) -> Option<bool> {
     (small && !options.plain[Synthesis::SmallCaps as usize]).then(|| asks(b"c2sc") || asks(b"c2pc"))
 }
 
-fn metrics(face: &Face, size: f32) -> FontMetrics {
+fn metrics(face: &Face, request: &FontRequest) -> FontMetrics {
     let font = &face.font;
     let metrics = font.metrics();
     let line = metrics.h_line().unwrap_or_default();
-    let size = size * face.adjust(size);
+    let size = request.size * face.scale_for(request);
     let scale = size / f32::from(font.units_per_em());
     let instead = |pick: fn(&FontFace) -> Option<f32>| face.rule.as_deref().and_then(pick).map(|n| n * size);
     let [ascent, descent] = [line.ascender.to_f32() * scale, -line.descender.to_f32() * scale];
@@ -905,7 +935,7 @@ fn shape_run(
         buffer.set_direction(Direction::TopToBottom);
     }
     let features = features(face, request);
-    let run_scale = scale * face.adjust(request.size);
+    let run_scale = scale * face.scale_for(request);
     let language = match request.options.as_ref().and_then(|options| options.language) {
         // How a tag of OpenType is written as a language.
         Some(tag) => harfrust::Language::new(format!("x-hbot-{:08x}", u32::from_be_bytes(tag))),
@@ -922,6 +952,7 @@ fn shape_run(
     let infos = buffer.glyph_infos();
     let is_reversed = buffer.direction() == Direction::RightToLeft;
     let is_enlarged = face.change == Some(Change::Enlarged) && !upright;
+    let size = request.size * face.adjusted(request).unwrap_or(1.0);
     for (index, (info, position)) in infos.iter().zip(buffer.glyph_positions()).enumerate() {
         // It goes after the letter, wherever that is.
         let next = if is_reversed { index.checked_sub(1) } else { Some(index + 1) };
@@ -942,7 +973,7 @@ fn shape_run(
             false => (offset[0], -offset[1], position.x_advance),
         };
         let (x, advance) = match advance as f32 * scale {
-            own if is_enlarged && own > 0.0 => emoji::placed(request.size, own),
+            own if is_enlarged && own > 0.0 => emoji::placed(size, own),
             own => (x, own),
         };
         glyphs.push(Glyph { id: info.glyph_id, start: info.cluster, x: shaped.width + x, y });
@@ -1142,7 +1173,7 @@ impl TextShaper for Fonts {
         let selection = cache.selection(self.database, request);
         let primary = cache.primary(selection).map(|face| cache.sized(self.database, face, request.size));
         if let Some(face) = primary.and_then(|face| cache.get(face)) {
-            let scale = request.size * face.adjust(request.size) / f32::from(face.font.units_per_em());
+            let scale = request.size * face.scale_for(request) / f32::from(face.font.units_per_em());
             lines.read(&face.font, scale, metrics.sunk);
         }
         lines

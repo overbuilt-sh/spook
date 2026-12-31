@@ -535,6 +535,10 @@ fn checked(name: &str, mut value: Cursor) -> Option<String> {
                 return Some(two(first.to_owned(), second.to_owned()));
             }
         }
+        [Value::FontSizeAdjust(_)] => {
+            let short = text.strip_prefix("ex-height ").map(str::to_owned);
+            return Some(short.unwrap_or(text));
+        }
         _ if name == "vertical-align" => {
             let [source, line, shift] = inline::vertical_align_parts(&parts::words(&text));
             return Some(inline::vertical_align(source, line, shift));
@@ -1401,6 +1405,10 @@ impl ComputedStyle {
                 let is_same = self.font_options.as_ref().is_some_and(|options| options.same_at_sizes);
                 word(if is_same { "none" } else { "auto" })
             }
+            "font-size-adjust" => match self.font_options.as_ref().and_then(|options| options.adjust) {
+                Some((basis, size)) => format!("{}{}", basis.prefix(), number(f32::from_bits(size))),
+                None => word("none"),
+            },
             "-webkit-font-smoothing" => {
                 word(match self.font_options.as_ref().map(|options| options.smoothing).unwrap_or_default() {
                     Smoothing::Auto => "auto",

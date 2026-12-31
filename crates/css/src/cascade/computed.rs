@@ -19,7 +19,7 @@ use crate::values::container::{ContainerNames, ContainerType};
 use crate::values::content::{Content, ContentItem, GeneratedStyle, Quotes};
 use crate::values::decoration::{AppliedDecoration, Inset, Lines, TextDecoration, Thickness};
 use crate::values::filter::{BlendMode, Filter};
-use crate::values::font::{self, FontOptions};
+use crate::values::font::{self, Basis, FontOptions};
 use crate::values::grid::{GridLine, GridStyle};
 use crate::values::image::{Image, ObjectFit};
 use crate::values::inline::Shift;
@@ -712,6 +712,21 @@ impl Context<'_> {
         }
     }
 
+    /// How large something is in the first font, in ems.
+    fn aspect(&self, basis: Basis) -> f32 {
+        let mut font = self.font.clone();
+        font::change(&mut font.options, |own| own.adjust = None);
+        font.size = font.size.max(1.0);
+        let unit = match basis {
+            Basis::ExHeight => FontUnit::X,
+            Basis::CapHeight => FontUnit::Capital,
+            Basis::ChWidth => FontUnit::Zero,
+            // Known gap: these are not always as high as they are wide.
+            Basis::IcWidth | Basis::IcHeight => FontUnit::Ideograph,
+        };
+        self.font_unit(unit, &font, LineHeight::Normal) / font.size
+    }
+
     /// Resolves everything but percentages.
     /// The same as a part of something else.
     fn leaf(&self, length: &Length, font_size: f32) -> Length {
@@ -790,6 +805,7 @@ impl Longhand {
                 | Self::FontLanguage
                 | Self::FontSynthesis(_)
                 | Self::FontOpticalSizing
+                | Self::FontSizeAdjust
                 | Self::FontSmoothing
                 | Self::LineHeight
                 | Self::TextAlign
@@ -1325,6 +1341,14 @@ impl ComputedStyle {
             }
         }
         context.font = style.font();
+        // All that is measured in the font depends on this.
+        if let Some(winner) = declarations.iter().rev().find(|d| d.property == Longhand::FontSizeAdjust) {
+            style.apply(winner, &context);
+        }
+        if let Some(overlay) = overlay {
+            overlay.apply(&mut style, |property| property == Longhand::FontSizeAdjust);
+        }
+        context.font = style.font();
         // The unit `lh` is that of the parent in `line-height` itself.
         if let Some(winner) = declarations.iter().rev().find(|d| d.property == Longhand::LineHeight) {
             context.line_height = match parent.line_height {
@@ -1353,6 +1377,7 @@ impl ComputedStyle {
                     | Longhand::LineHeight
                     | Longhand::Zoom
                     | Longhand::ForcedColorAdjust
+                    | Longhand::FontSizeAdjust
             );
             if !is_done && !is_font(property) {
                 style.apply(declaration, &context);
@@ -1360,7 +1385,8 @@ impl ComputedStyle {
         }
         if let Some(overlay) = overlay {
             overlay.apply(&mut style, |property| {
-                !is_early(property) && !matches!(property, Longhand::LineHeight | Longhand::Zoom)
+                !is_early(property)
+                    && !matches!(property, Longhand::LineHeight | Longhand::Zoom | Longhand::FontSizeAdjust)
             });
         }
         for side in 0..4 {
@@ -1967,6 +1993,11 @@ impl ComputedStyle {
             }
             (Longhand::FontOpticalSizing, Value::Flag(on)) => {
                 font::change(&mut self.font_options, |own| own.same_at_sizes = !on);
+            }
+            (Longhand::FontSizeAdjust, Value::FontSizeAdjust(adjust)) => {
+                let adjust = adjust
+                    .map(|(basis, size)| (basis, size.unwrap_or_else(|| context.aspect(basis)).to_bits()));
+                font::change(&mut self.font_options, |own| own.adjust = adjust);
             }
             (Longhand::FontSmoothing, Value::FontSmoothing(smoothing)) => {
                 font::change(&mut self.font_options, |own| own.smoothing = *smoothing);
@@ -2723,6 +2754,7 @@ impl ComputedStyle {
             | Longhand::FontPalette
             | Longhand::FontLanguage
             | Longhand::FontOpticalSizing
+            | Longhand::FontSizeAdjust
             | Longhand::FontSmoothing
             | Longhand::FontSynthesis(_) => {
                 let from = from.font_options.as_deref().cloned().unwrap_or_default();
@@ -2734,6 +2766,7 @@ impl ComputedStyle {
                     Longhand::FontLanguage => own.language = from.language,
                     Longhand::FontPalette => own.palette = from.palette,
                     Longhand::FontOpticalSizing => own.same_at_sizes = from.same_at_sizes,
+                    Longhand::FontSizeAdjust => own.adjust = from.adjust,
                     Longhand::FontSmoothing => own.smoothing = from.smoothing,
                     _ => own.variations = from.variations,
                 });
