@@ -999,13 +999,18 @@ impl StyleEngine {
             // The default textarea height and the rows of fields and lists are
             // only for those that do not go by their content or by a size that
             // stands in for it. Being empty takes no rows from a list.
+            let is_button = element.is_html("button");
+            let is_emptied = (is_button || element.is_html("select")) && base.containment(false).height && {
+                let stands_in = base.emptied_size(usize::from(!base.writing.is_vertical())).is_some();
+                is_button || stands_in
+            };
             if base.field_sizing_content && (element.is_html("textarea") || element.is_html("select"))
-                || element.is_html("select")
-                    && base.containment(false).height
-                    && base.emptied_size(usize::from(!base.writing.is_vertical())).is_some()
+                || is_emptied
             {
+                // Neither is the least height that controls have.
                 let is_hint = |(key, d): &(Key, &Declaration)| {
-                    d.property == Longhand::Height && (key.0 == 0 || *key == weakest)
+                    (d.property == Longhand::Height || is_emptied && d.property == Longhand::MinHeight)
+                        && (key.0 == 0 || *key == weakest)
                 };
                 sized = matched.iter().filter(|entry| !is_hint(entry)).copied().collect();
                 declarations = sized.iter().map(|(_, d)| *d).collect();

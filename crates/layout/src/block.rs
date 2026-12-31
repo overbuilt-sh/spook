@@ -1014,7 +1014,16 @@ impl Layout<'_> {
         if node.replaced.is_some() || node.across().is_some() || !style.containment(false).height {
             return None;
         }
-        let height = style.emptied_size(1).unwrap_or_else(|| match &node.content {
+        let own = style.emptied_size(1);
+        // The line of a `<select>` that opens is also there if nothing is on it.
+        let element = node.node.and_then(|id| self.document.element(id));
+        if own.is_none()
+            && element.is_some_and(|e| e.is_html("select"))
+            && matches!(node.content, BoxContent::Inlines(_))
+        {
+            return None;
+        }
+        let height = own.unwrap_or_else(|| match &node.content {
             BoxContent::Grid(_) => self.grid(&[], style, width, None, limits).height,
             _ => 0.0,
         });

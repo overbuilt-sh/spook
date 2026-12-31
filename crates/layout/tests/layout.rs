@@ -2028,6 +2028,23 @@ fn block_select_uses_its_contained_width() {
 }
 
 #[test]
+fn controls_sized_as_if_empty_are_like_empty_ones() {
+    let size = |css: &str, body: &str| {
+        let [_, _, width, height] = boxes(&format!("#t{{padding:0;border:0;{css}}}"), body, "t")[0];
+        (width, height)
+    };
+    let full = "<select id=t><option>abcdef</option></select>";
+    let empty = size("", "<select id=t></select>");
+    assert_eq!(size("contain:size", full), empty);
+    assert_eq!(size("contain:size;contain-intrinsic-size:none 0px", full), (empty.0, 0.0));
+    assert_eq!(size("contain:size;contain-intrinsic-size:30px none", full), (30.0, empty.1));
+    assert_eq!(size("contain:size;contain-intrinsic-size:30px 50px", full), (30.0, 50.0));
+    let button = "<button id=t>abcdef</button>";
+    assert_eq!(size("contain:size", button), (0.0, 0.0));
+    assert_eq!(size("contain:size;min-height:15px", button), (0.0, 15.0));
+}
+
+#[test]
 fn grid_auto_placement_ignores_whitespace_around_slashes() {
     let base = "grid-template-columns:repeat(4,50px);grid-auto-rows:20px} #t0{";
     for rule in ["grid-column:auto / span 2", "grid-area:auto / auto / auto / span 2"] {
