@@ -308,7 +308,12 @@ impl<'a> Canvas<'a> {
         self.add_clip([b.left(), b.top(), b.right(), b.bottom()], [0.0; 4], Some((path, rule)));
     }
 
-    fn add_clip(&mut self, bounds: Bounds, clear: Bounds, shape: Option<(Path, FillRule)>) {
+    fn add_clip(&mut self, mut bounds: Bounds, clear: Bounds, shape: Option<(Path, FillRule)>) {
+        if shape.is_some() {
+            // The shape itself says how much of the pixels at its edges shows.
+            let [left, top, right, bottom] = bounds;
+            bounds = [left.floor(), top.floor(), right.ceil(), bottom.ceil()];
+        }
         let (outer, outer_clear) = match self.clips.last() {
             Some(clip) => (clip.bounds, clip.clear),
             None => (self.whole(), [f32::NEG_INFINITY, f32::NEG_INFINITY, f32::INFINITY, f32::INFINITY]),
@@ -803,10 +808,6 @@ impl<'a> Canvas<'a> {
                 None => return Some(mask),
             }
         }
-        if bounds.iter().any(|edge| edge.fract() != 0.0) {
-            let rect = Rect::from_ltrb(bounds[0], bounds[1], bounds[2], bounds[3])?;
-            part.intersect_path(&PathBuilder::from_rect(rect), FillRule::Winding, true, shift);
-        }
         let [start, end] = across.map(|at| at as usize);
         let rows = mask.data_mut().chunks_exact_mut(width as usize).skip(down[0] as usize);
         for (row, part) in rows.zip(part.data().chunks_exact(end - start)) {
@@ -1011,6 +1012,31 @@ mod tests {
                 let most = expected.data().iter().zip(mixed.data()).map(|(a, b)| a.abs_diff(*b)).max();
                 assert!(most <= Some(2), "{opacity}: {most:?}");
             }
+        }
+    }
+
+    #[test]
+    fn edges_of_clips_cover_as_much_as_those_of_shapes() {
+        let rect = Rect::from_ltrb(4.5, 6.25, 20.5, 30.75).unwrap();
+        let turned = Transform::from_rotate_at(30.0, 20.0, 20.0);
+        let paths = [PathBuilder::from_rect(rect), PathBuilder::from_circle(20.0, 20.0, 9.5).unwrap()];
+        for path in paths.iter().flat_map(|path| [path.clone(), path.clone().transform(turned).unwrap()]) {
+            let draw = |is_clip: bool| {
+                let mut target = Pixmap::new(40, 40).unwrap();
+                target.fill(tiny_skia::Color::WHITE);
+                let mut canvas = Canvas::new(target.as_mut(), 1.0, [0.0; 2], Arc::default());
+                let paint = canvas.paint(Color::BLACK, true);
+                if is_clip {
+                    canvas.push_clip_path(path.clone(), FillRule::Winding);
+                    canvas.fill_rect([0.0, 0.0, 40.0, 40.0], &paint);
+                } else {
+                    canvas.fill_path(&path, &paint, FillRule::Winding, Transform::identity());
+                }
+                target
+            };
+            let (clip, shape) = (draw(true), draw(false));
+            let far = clip.data().iter().zip(shape.data()).filter(|(a, b)| a.abs_diff(**b) > 1);
+            assert_eq!(far.count(), 0, "{path:?}");
         }
     }
 
