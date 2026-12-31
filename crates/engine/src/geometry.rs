@@ -322,7 +322,7 @@ pub fn locate_text<'a>(
         _ => None,
     };
     // The last piece that starts before it, unless one starts right there.
-    let last = Cell::new(None);
+    let last: Cell<Option<u32>> = Cell::new(None);
     if let Some(at) = at {
         let is_it = |fragment: &Fragment| {
             let start = start(fragment).filter(|start| *start <= at);
