@@ -69,6 +69,7 @@ impl Nearness {
             news: of(&self.news, ids),
             remembering: ids.iter().copied().filter(|id| self.remembering.contains(id)).collect(),
             sizes: of(&self.sizes, ids),
+            shows_all: self.shows_all,
         }
     }
 
