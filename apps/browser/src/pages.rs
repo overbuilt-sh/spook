@@ -263,7 +263,7 @@ pub struct Question {
 pub enum Answer {
     Yes(String),
     No,
-    /// No, and also to all others until the page is left.
+    /// No, and also to all others until the user or the page goes elsewhere.
     Block,
 }
 
@@ -617,6 +617,8 @@ struct Tab {
     files: usize,
     /// Whether it wanted to be printed since then.
     has_printed: bool,
+    /// What it asked in dialogs.
+    asked: Rc<RefCell<Dialogs>>,
     /// What a search in it has found.
     finding: Option<Finding>,
     /// Whether screen readers do not know yet what changed, and when they can
@@ -626,9 +628,23 @@ struct Tab {
     heard: Option<Vec<Around>>,
 }
 
+/// The dialogs of a page, which could go on without end.
+#[derive(Default)]
+struct Dialogs {
+    /// The site that asked last, and how often it did. Pages change the rest of
+    /// their address as they like.
+    site: Option<String>,
+    count: usize,
+    /// Whether the user has enough of them.
+    is_blocked: bool,
+    /// Whether the user wanted to stay, and did nothing since that could make
+    /// the page leave.
+    stays: bool,
+}
+
 struct Pane {
     tab: Option<TabId>,
-    /// Whether its window has the focus, as new ones do.
+    /// Whether its window has the focus. This is so until the window tells.
     has_focus: bool,
     area: Area,
     /// Whether to draw even if the page did not change.
@@ -655,7 +671,7 @@ struct Pane {
 }
 
 impl Tab {
-    fn new(page: Page, whose: Whose) -> Self {
+    fn new(page: Page, whose: Whose, asked: Rc<RefCell<Dialogs>>) -> Self {
         let turn = Instant::now();
         let (is_touched, is_waiting) = (true, false);
         Self {
@@ -670,6 +686,7 @@ impl Tab {
             is_waiting,
             files: 0,
             has_printed: false,
+            asked,
             finding: None,
             is_news: true,
             hears: None,
@@ -852,11 +869,17 @@ impl Host {
             Order::Close(tab) => self.forget(tab),
             Order::Navigate(tab, url, order) => {
                 self.with(tab, |tab| {
+                    tab.asked.take();
                     tab.followed = order;
                     tab.page.navigate(url);
                 });
             }
-            Order::Reload(tab) => _ = self.with(tab, |tab| tab.page.reload()),
+            Order::Reload(tab) => {
+                self.with(tab, |tab| {
+                    tab.asked.take();
+                    tab.page.reload();
+                });
+            }
             Order::Stop(tab) => _ = self.with(tab, |tab| tab.page.stop()),
             Order::ExitFullscreen(tab, order) => {
                 self.with(tab, |tab| {
@@ -871,6 +894,7 @@ impl Host {
             }
             Order::Go(tab, by) => {
                 self.with(tab, |tab| {
+                    tab.asked.take();
                     for _ in 0..by.unsigned_abs() {
                         if by < 0 { tab.page.go_back() } else { tab.page.go_forward() }
                     }
@@ -1209,7 +1233,7 @@ impl Host {
             // It must not get the data of another one, whatever happens.
             Whose::Space(space) => self.spaces.entry(space).or_insert_with(apart).sibling(),
         };
-        self.links().prepare(&mut page, id);
+        let asked = self.links().prepare(&mut page, id);
         page.set_opens_tabs(true);
         page.set_shows_scrollbars(true);
         page.set_keys_glide(true);
@@ -1217,7 +1241,7 @@ impl Host {
             page.restore(visits, current);
         }
         page.set_permits(Some(self.permits(whose)));
-        self.tabs.insert(id, Tab::new(page, whose));
+        self.tabs.insert(id, Tab::new(page, whose, asked));
         self.watch();
     }
 
@@ -1267,6 +1291,7 @@ impl Host {
         let tab = self.panes.get(&pane).and_then(|pane| pane.tab);
         if let Some(tab) = tab.and_then(|tab| self.tabs.get_mut(&tab)) {
             (tab.files, tab.has_printed) = (0, false);
+            tab.asked.borrow_mut().stays = false;
         }
     }
 
@@ -1282,8 +1307,8 @@ impl Host {
                     tab.page.new_tabs().into_iter().partition(|new| new.is_wanted);
                 let open = |new| {
                     let (mut page, id) = (tab.page.open(&new), next_id());
-                    links.prepare(&mut page, id);
-                    (id, new.is_in_front, Tab { is_waiting: true, ..Tab::new(page, tab.whose) })
+                    let asked = links.prepare(&mut page, id);
+                    (id, new.is_in_front, Tab { is_waiting: true, ..Tab::new(page, tab.whose, asked) })
                 };
                 let opened: Vec<_> = wanted.into_iter().map(open).collect();
                 let request = tab.page.file_request();
@@ -1614,7 +1639,8 @@ struct Links {
 }
 
 impl Links {
-    fn prepare(&self, page: &mut Page, id: TabId) {
+    /// Returns what the page asks from now on.
+    fn prepare(&self, page: &mut Page, id: TabId) -> Rc<RefCell<Dialogs>> {
         let own = self.own.clone();
         // This only fails once the thread is gone.
         page.set_waker(Arc::new(move || _ = own.send(Order::Wake(id))));
@@ -1622,33 +1648,38 @@ impl Links {
         page.set_saves_files(true);
         page.set_has_clip_items(platform::HAS_CLIP_ITEMS);
         let (outbox, wake) = (self.outbox.clone(), self.wake.clone());
-        // Where the page was that asked last, how often, and whether the user
-        // has enough of it.
-        let asked = RefCell::new((None::<Url>, 0, false));
+        let asked = Rc::<RefCell<Dialogs>>::default();
+        let known = asked.clone();
         page.set_asker(Some(Rc::new(move |dialog, url| {
             let mut asked = asked.borrow_mut();
-            if asked.0.as_ref() != url {
-                *asked = (url.cloned(), 0, false);
+            let (site, leaves) = (url.map(site_key), *dialog == Dialog::Leave);
+            if asked.site.as_deref() != site {
+                *asked = Dialogs { site: site.map(str::to_owned), ..Dialogs::default() };
             }
-            // Whoever wants to leave has to be asked by the browser.
-            if asked.2 && *dialog != Dialog::Leave {
+            // Whoever wants to leave has to be asked by the browser, but a page
+            // that tries again and again gets the same answer.
+            if if leaves { asked.stays } else { asked.is_blocked } {
                 return None;
             }
-            let can_block = asked.1 > 0 && *dialog != Dialog::Leave;
-            asked.1 += 1;
+            let can_block = asked.count > 0 && !leaves;
+            asked.count += 1;
             let (sender, answer) = channel();
             let question = Question::new(dialog.clone(), url.cloned(), can_block, sender);
             outbox.send(News::Asks(id, question)).ok()?;
             wake();
             match answer.recv().ok()? {
                 Answer::Yes(text) => Some(text),
-                Answer::No => None,
+                Answer::No => {
+                    asked.stays |= leaves;
+                    None
+                }
                 Answer::Block => {
-                    asked.2 = true;
+                    asked.is_blocked = true;
                     None
                 }
             }
         })));
+        known
     }
 }
 

@@ -1397,6 +1397,49 @@ fn scripts_cannot_trap_the_user() {
     assert!(!is_asked(&browser));
 }
 
+#[test]
+fn pages_that_change_their_address_cannot_ask_without_end() {
+    let mut browser = browser();
+    let script = "for (let i = 0; i < 9; i++) { history.replaceState(null, \"\", \"#\" + i); alert(i) }
+                  document.title = \"out\"";
+    open_page(&mut browser, "moving-trap.html", &format!("<button {BUTTON} onclick='{script}'>"));
+    click_page(&mut browser);
+    until(&mut browser, is_asked);
+    browser.key_pressed(&key("Escape"), None);
+    until(&mut browser, |b| b.shared.pages.asks(b.tabs.active().id).is_some_and(|q| q.can_block));
+    choose(&mut browser, &Command::BlockDialogs);
+    until(&mut browser, |b| b.tabs.active().title() == "out");
+    assert!(!is_asked(&browser));
+}
+
+#[test]
+fn whoever_stays_is_not_asked_again_until_they_do_something() {
+    let mut browser = browser();
+    page("elsewhere.html", "<title>elsewhere</title>");
+    let html = format!(
+        "<button {BUTTON} onclick='leave()'>Go</button><script>
+            let tries = 0;
+            onbeforeunload = () => 1;
+            const leave = () => {{
+                location = 'elsewhere.html';
+                document.title = 'stayed ' + ++tries;
+                if (tries < 3) setTimeout(leave, 1);
+            }};
+        </script>"
+    );
+    open_page(&mut browser, "leaving.html", &html);
+    click_page(&mut browser);
+    until(&mut browser, is_asked);
+    choose(&mut browser, &Command::Answer(false));
+    // It tries two more times, and nobody hears of it.
+    until(&mut browser, |b| is_asked(b) || b.tabs.active().title() == "stayed 3");
+    assert!(!is_asked(&browser));
+    click_page(&mut browser);
+    until(&mut browser, is_asked);
+    choose(&mut browser, &Command::Answer(true));
+    until(&mut browser, |b| b.tabs.active().title() == "elsewhere");
+}
+
 const OBJECTS: &str =
     "<script>onbeforeunload = () => window.dirty ? 1 : null; onclick = () => dirty = true</script>";
 
