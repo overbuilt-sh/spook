@@ -3082,6 +3082,30 @@ fn fragment_commits_fire_popstate_synchronously_and_hashchange_later() {
 }
 
 #[test]
+fn entries_that_come_while_the_history_waits_leave_nothing_ahead_but_what_is_behind() {
+    for (steps, expected) in [
+        ("history.forward(); location.hash = 'new'", "#new:3,#new"),
+        ("history.forward(); history.pushState(null, '', '#new')", "#new:3"),
+        ("history.back(); location.hash = 'new'", "#0:3,#new,#0"),
+        ("history.back(); location.hash = 'new'; location.hash = 'newer'", "#0:4,#new,#newer,#0"),
+        ("history.go(-9); history.go(9); history.back(); location.hash = 'new'", "#0:3,#new,#0"),
+        ("history.forward(); history.replaceState(null, '', '#new')", "#2:3,#2"),
+    ] {
+        let mut page = load("/app");
+        page.evaluate("history.replaceState(null, '', '#0'); location.hash = '1'; location.hash = '2'; 0")
+            .unwrap();
+        page.wait();
+        page.go_back();
+        expect(&mut page, "location.hash", "#1");
+        page.wait();
+        page.evaluate(&format!("onpopstate = () => log.push(location.hash); {steps}; 0")).unwrap();
+        page.wait();
+        let state = "[`${location.hash}:${history.length}`, ...log].join()";
+        assert_eq!(page.evaluate(state).unwrap(), expected, "{steps}");
+    }
+}
+
+#[test]
 fn links_outside_of_the_page_are_followed_but_not_those_of_documents_that_are_gone() {
     let mut page = load("/app");
     page.evaluate(
