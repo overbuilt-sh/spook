@@ -1260,6 +1260,29 @@ fn font_size_adjust_makes_letters_as_large_in_all_fonts() {
 }
 
 #[test]
+fn a_shared_glyph_goes_by_the_colors_of_its_letters() {
+    let mut page = Page::new(200.0, 100.0);
+    let html = format!(
+        "<style>@font-face{{font-family:Joining;src:url('data:font/woff,{}')}}\
+         body{{margin:0}} p{{margin:0;font:40px/1 joining}}</style><p id=p>0<span id=s>0</span></p>",
+        joining_font()
+    );
+    page.load_html(&html, None);
+    page.wait();
+    // Together, the letters are a square.
+    assert_eq!(pixel(&mut page, 10, 20)[..3], [0, 0, 0]);
+    let place = "r = s.getBoundingClientRect(); r.left + '-' + r.right";
+    // This shows at once, before the next frame.
+    assert_eq!(page.evaluate(&format!("s.style.color = 'red'; {place}")).unwrap(), "40-80");
+    assert_eq!(pixel(&mut page, 10, 20)[..3], [255, 255, 255]);
+    assert_eq!(page.evaluate(&format!("p.style.color = 'red'; {place}")).unwrap(), "20-40");
+    assert_eq!(pixel(&mut page, 10, 20)[..3], [255, 0, 0]);
+    // Only the color of all letters changes.
+    page.evaluate("p.style.color = s.style.color = 'blue'").unwrap();
+    assert_eq!(pixel(&mut page, 10, 20)[..3], [0, 0, 255]);
+}
+
+#[test]
 fn text_is_shaped_across_the_edges_of_elements() {
     let mut page = Page::new(200.0, 100.0);
     let html = format!(

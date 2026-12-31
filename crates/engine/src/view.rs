@@ -1294,6 +1294,8 @@ impl View {
             let is_new = || self.remembered.borrow().values().any(Known::is_new);
             pending.moves |= has_none || self.is_at_rest() && (has_moved || is_new());
         }
+        // Letters stop to share a glyph once they have different colors.
+        pending.moves |= !pending.nodes.is_empty() && self.boxes.borrow().shares_glyphs();
         if let Some(laid) = &*self.laid.borrow()
             && !pending.pictures
             && !pending.moves

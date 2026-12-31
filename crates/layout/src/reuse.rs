@@ -30,6 +30,9 @@ pub struct Boxes {
     changed: HashSet<NodeId>,
     window: [f32; 2],
     rounds: u32,
+    /// Whether letters of several elements could share a glyph so far. Then
+    /// colors can decide how wide text is.
+    pub(crate) shares_glyphs: bool,
 }
 
 /// The box of an element, and what else it depends on.
@@ -148,6 +151,11 @@ impl Pending {
 }
 
 impl Boxes {
+    /// Whether text can get another width as only its color changes.
+    pub fn shares_glyphs(&self) -> bool {
+        self.shares_glyphs
+    }
+
     /// Whether some picture has another size than in the last layout.
     pub fn is_picture_resized(&self, styles: &StyleMap, pictures: Pictures) -> bool {
         self.pictures.borrow().iter().any(|((id, address), size)| {
@@ -168,6 +176,7 @@ impl Boxes {
         let is_resized = std::mem::replace(&mut self.window, window) != window;
         if pending.all {
             self.made.clear();
+            self.shares_glyphs = false;
             return self.pictures.get_mut().clear();
         }
         if is_resized {

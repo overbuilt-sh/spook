@@ -217,6 +217,7 @@ fn start<'a>(root: &boxes::BoxNode, window: [f32; 2], input: &Input<'a>) -> bloc
         placed: Default::default(),
         root_font_size: root.style.font_size,
         stretch: Default::default(),
+        shares_glyphs: Default::default(),
         measuring: Default::default(),
         trims: Default::default(),
         keeps_long_lines: Default::default(),
@@ -258,6 +259,7 @@ pub fn layout_again(input: &Input, boxes: &mut Boxes, pending: &Pending) -> Layo
     let page = Rect { x: 0.0, y: 0.0, width: viewport.width, height: viewport.height };
     let page = page.turned(window, WritingMode::HorizontalTb, writing);
     let (mut root, bottom) = layout.root(&root, [page.width, page.height]);
+    boxes.shares_glyphs |= layout.shares_glyphs.get();
     layout.settle_all(&mut root, position::Surroundings::new(page, flow));
     if has_vertical {
         turn::upright(&mut root, writing, [page.width, page.height]);

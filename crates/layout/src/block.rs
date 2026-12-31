@@ -227,6 +227,8 @@ pub struct Layout<'a> {
     pub draw: Drawing<'a>,
     /// How large the next box should get, if it is an operator.
     pub stretch: Cell<Stretch>,
+    /// Whether letters of several elements could share a glyph.
+    pub shares_glyphs: Cell<bool>,
     /// Whether only the size of a formula matters.
     pub measuring: Cell<bool>,
     /// Whether to leave out what is above the text of the first line in the box
