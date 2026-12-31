@@ -305,6 +305,10 @@ pub fn attribute_changed(cx: &mut Cx, node: NodeId, name: &str, new: Option<&str
 
 /// Queues what the policies of all windows did not allow since the last time.
 pub fn collect(world: &Rc<World>) {
+    // Those of a worklet are the ones of its page, which has to hear of them.
+    if world.worklet().is_some() {
+        return;
+    }
     for window in world.open_windows() {
         let info = world.info(window.document.get());
         for (at, violation) in info.policies().timed_violations() {

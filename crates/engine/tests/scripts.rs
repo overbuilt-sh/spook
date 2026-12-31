@@ -204,6 +204,26 @@ fn origins_are_kept_apart() {
 }
 
 #[test]
+fn pages_hear_what_their_policy_keeps_from_worklets() {
+    const HEAD: &str = "text/html\r\nContent-Security-Policy: script-src 'self' 'unsafe-inline'";
+    let markup = "<script>blocked = []; failed = 0;
+        document.addEventListener('securitypolicyviolation', e => blocked.push(e.blockedURI));
+        (async () => {
+            for (let i = 0; i < 20; i++) {
+                const {audioWorklet} = new OfflineAudioContext(1, 128, 44100);
+                await audioWorklet.addModule('data:text/javascript,' + i).catch(() => failed++);
+            }
+        })()</script>";
+    let mut page = load(serve(&[("/", HEAD, markup)]));
+    page.run_until(std::time::Duration::from_secs(10), &mut |page| {
+        page.evaluate("failed").as_deref() == Ok("20")
+    });
+    page.wait();
+    let state = "[failed, blocked.length, new Set(blocked).size, blocked[0]].join()";
+    assert_eq!(page.evaluate(state).unwrap(), "20,20,1,data");
+}
+
+#[test]
 fn pages_hear_of_what_others_store() {
     let url = serve(&[("/", HTML, "page")]);
     let mut first = load(url.clone());
