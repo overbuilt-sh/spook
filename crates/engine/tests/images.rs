@@ -544,3 +544,25 @@ fn a_lazy_frame_that_goes_elsewhere_does_not_load_what_it_waited_for() {
     page.run_until(Duration::from_millis(200), &mut |_| false);
     assert_eq!(page.evaluate("loads").as_deref(), Ok("1"));
 }
+
+#[test]
+fn a_lazy_frame_that_is_reloaded_still_waits_for_what_it_is_for() {
+    for reload in ["location.reload()", "navigation.reload()"] {
+        let mut page = Page::new(200.0, 100.0);
+        page.load_html(
+            &format!(
+                "<iframe loading=lazy hidden srcdoc='<p>inside'></iframe><script>
+                 loads = 0; failures = 0; onunhandledrejection = () => failures++;
+                 const f = document.querySelector('iframe'); f.onload = () => loads++;
+                 f.contentWindow.{reload}</script>"
+            ),
+            None,
+        );
+        page.run_until(Duration::from_millis(100), &mut |_| false);
+        assert_eq!(page.evaluate("[loads, failures].join()").as_deref(), Ok("0,0"), "{reload}");
+        page.evaluate("f.hidden = false").unwrap();
+        wait_for(&mut page, "loads + frames[0].document.body.textContent", "1inside");
+        page.run_until(Duration::from_millis(200), &mut |_| false);
+        assert_eq!(page.evaluate("[loads, failures].join()").as_deref(), Ok("1,0"), "{reload}");
+    }
+}

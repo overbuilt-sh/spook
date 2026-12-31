@@ -641,6 +641,13 @@ pub fn look_around(cx: &mut Cx) {
     }
 }
 
+/// Whether a frame still waits for the user to come near.
+pub fn is_frame_waiting(cx: &Cx, node: NodeId) -> bool {
+    let window = loads_of(cx, node);
+    let lazy = window.loads.lazy.borrow();
+    lazy.iter().any(|(known, what, _)| *known == node && matches!(what, Lazy::Frame(_)))
+}
+
 /// A frame goes elsewhere before it was near.
 pub fn forget_frame(cx: &Cx, node: NodeId) {
     loads_of(cx, node).loads.lazy.borrow_mut().retain(|(known, ..)| *known != node);
