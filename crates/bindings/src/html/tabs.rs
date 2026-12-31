@@ -3,13 +3,14 @@
 //! look into it, even if it has the same origin.
 
 use super::messaging::{self, Message};
-use super::navigable::Navigable;
+use super::navigable::{self, Navigable};
 use crate::embedder::{Request, TextRequest};
 use crate::post::{Post, lock};
 use crate::webidl::Cx;
 use crate::window::Window;
 use crate::world::World;
 use spook_js::Vm;
+use std::collections::HashSet;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -30,6 +31,8 @@ struct Inside {
     post: Option<Arc<Post>>,
     wake: Option<Arc<dyn Fn() + Send + Sync>>,
     name: String,
+    /// The frames in it that other tabs may know, by [`Navigable::serial`].
+    frames: HashSet<u64>,
 }
 
 /// What pages know of a tab.
@@ -99,35 +102,104 @@ impl Tab {
         }
     }
 
+    /// Says that a frame which others may know is not there any more.
+    pub fn lose_frame(&self, serial: u64) {
+        lock(&self.inside).frames.remove(&serial);
+    }
+
     /// What others wanted since the last call.
     pub fn errands(&self) -> Vec<Errand> {
         std::mem::take(&mut lock(&self.inside).errands)
     }
 }
 
-/// What a script has for a tab.
-pub fn navigable(vm: &mut Vm, world: &World, tab: &Arc<Tab>) -> Rc<Navigable> {
-    let is_it = |n: &&Rc<Navigable>| n.tab.as_ref().is_some_and(|known| Arc::ptr_eq(known, tab));
+/// A window in a tab: that of its page, or of a frame in there.
+#[derive(Clone, Debug)]
+pub struct Spot {
+    pub tab: Arc<Tab>,
+    /// The frame and those around it, from the outside. Nothing for the page.
+    frames: Arc<[u64]>,
+}
+
+impl PartialEq for Spot {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.tab, &other.tab) && self.frames == other.frames
+    }
+}
+
+impl Spot {
+    pub fn page(tab: Arc<Tab>) -> Self {
+        Self { tab, frames: Arc::default() }
+    }
+
+    /// Where a window of this page is, for others to know it by.
+    pub fn of(world: &World, navigable: &Rc<Navigable>) -> Option<Self> {
+        let tab = world.embedder.own_tab()?;
+        let around = std::iter::once(navigable.clone()).chain(navigable.around());
+        let mut frames: Vec<u64> = around.filter(|n| !n.is_top()).map(|n| n.serial).collect();
+        frames.reverse();
+        lock(&tab.inside).frames.extend(&frames);
+        Some(Self { tab, frames: frames.into() })
+    }
+
+    pub fn is_page(&self) -> bool {
+        self.frames.is_empty()
+    }
+
+    pub fn is_gone(&self) -> bool {
+        let is_lost = |frame: &u64| !lock(&self.tab.inside).frames.contains(frame);
+        self.tab.is_closed() || self.frames.last().is_some_and(is_lost)
+    }
+
+    /// The window around this one, which pages have none of.
+    pub fn parent(&self) -> Self {
+        let around = self.frames.split_last().map(|(_, around)| around).unwrap_or_default();
+        Self { tab: self.tab.clone(), frames: around.into() }
+    }
+
+    /// The window itself, in the world of its page.
+    fn window(&self, world: &World) -> Option<Rc<Window>> {
+        let Some(serial) = self.frames.last() else { return world.main().window() };
+        world.navigables.borrow().iter().find(|n| n.serial == *serial)?.window()
+    }
+
+    /// Has a frame go elsewhere, if `from` has the same origin. Only then is it
+    /// as if the frame did so itself.
+    pub fn navigate_frame(&self, from: &Window, url: url::Url, replace: bool) {
+        let Some(post) = lock(&self.tab.inside).post.clone() else { return };
+        let (spot, origin) = (self.clone(), from.origin.clone());
+        post.send(move |world, _| {
+            let Some(window) = spot.window(world).filter(|window| window.origin == origin) else { return };
+            world.clone().queue_for(Some(&window.clone()), Vec::new(), move |cx, _| {
+                cx.in_realm(window.realm, |cx| navigable::navigate(cx, &window.navigable, url, replace));
+            });
+        });
+    }
+}
+
+/// What a script has for a window in another tab.
+pub fn navigable(vm: &mut Vm, world: &World, spot: &Spot) -> Rc<Navigable> {
+    let is_it = |n: &&Rc<Navigable>| n.tab.as_ref() == Some(spot);
     if let Some(known) = world.tabs.borrow().iter().find(is_it) {
         return known.clone();
     }
-    let new = Navigable::for_tab(vm, tab.clone());
+    let new = Navigable::for_tab(vm, spot.clone());
     world.tabs.borrow_mut().push(new.clone());
     new
 }
 
-/// `postMessage` to a tab. `target` is the origin that may get it, or `None` for
-/// any.
-pub fn post(cx: &Cx, tab: &Tab, from: &Window, message: Message, target: Option<url::Origin>) {
-    let Some(post) = lock(&tab.inside).post.clone() else { return };
-    let origin = from.origin.clone();
-    let source = cx.world.embedder.own_tab();
+/// `postMessage` to a window in a tab. `target` is the origin that may get it,
+/// or `None` for any.
+pub fn post(cx: &Cx, spot: &Spot, from: &Window, message: Message, target: Option<url::Origin>) {
+    let Some(post) = lock(&spot.tab.inside).post.clone() else { return };
+    let (spot, origin) = (spot.clone(), from.origin.clone());
+    let source = Spot::of(&cx.world, &from.navigable);
     post.send(move |world, _| {
-        let window = world.main().window();
+        let window = spot.window(world);
         let Some(window) = window.filter(|w| target.is_none_or(|target| target == w.origin)) else { return };
         let world = world.clone();
         world.clone().queue_for(Some(&window.clone()), Vec::new(), move |cx, _| {
-            let source = source.map(|tab| navigable(cx.vm, &world, &tab).proxy.into());
+            let source = source.map(|spot| navigable(cx.vm, &world, &spot).proxy.into());
             let source = source.unwrap_or(spook_js::Value::Null);
             messaging::receive(cx, window.this.into(), message, Some(origin), source);
         });

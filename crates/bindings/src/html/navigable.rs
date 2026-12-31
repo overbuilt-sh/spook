@@ -10,7 +10,7 @@ use super::overlays::fullscreen;
 use super::script::{AnyParser, ReadyState};
 use super::session::{self, Coming, Entries};
 use super::storage::SessionAreas;
-use super::tabs::{self, Errand, Tab};
+use super::tabs::{self, Errand, Spot, Tab};
 use super::{history, location, policy, reporting, reveal, script, trusted_types, user_activation};
 use crate::animations::transition as view_transition;
 use crate::dom::{events, mutation};
@@ -52,6 +52,8 @@ pub struct Navigable {
     pub parent: Option<Rc<Navigable>>,
     pub opener: RefCell<Option<Rc<Navigable>>>,
     pub name: RefCell<String>,
+    /// What other tabs know it by, if it is a frame.
+    pub serial: u64,
     /// What scripts have instead of the window itself, which changes.
     pub proxy: ObjectId,
     pub window: RefCell<Weak<Window>>,
@@ -96,8 +98,8 @@ pub struct Navigable {
     /// The `sessionStorage` of a window that was opened by a script. Pages have
     /// that of their tab.
     areas: OnceCell<Rc<SessionAreas>>,
-    /// The tab that this stands for, if it is another page. It has no window.
-    pub tab: Option<Arc<Tab>>,
+    /// What this stands for if that is in another tab. It has no window.
+    pub tab: Option<Spot>,
 }
 
 /// <https://drafts.csswg.org/cssom-view/#set-up-browsing-context-features>
@@ -175,8 +177,8 @@ impl Navigable {
     }
 
     /// See [`tabs::navigable`].
-    pub fn for_tab(vm: &mut Vm, tab: Arc<Tab>) -> Rc<Self> {
-        Self::with(vm, None, None, None, String::new(), Some(tab))
+    pub fn for_tab(vm: &mut Vm, spot: Spot) -> Rc<Self> {
+        Self::with(vm, None, None, None, String::new(), Some(spot))
     }
 
     fn with(
@@ -185,7 +187,7 @@ impl Navigable {
         parent: Option<Rc<Self>>,
         opener: Option<Rc<Self>>,
         name: String,
-        tab: Option<Arc<Tab>>,
+        tab: Option<Spot>,
     ) -> Rc<Self> {
         let (proxy, place) = new_proxy(vm);
         let navigable = Rc::new(Self {
@@ -193,6 +195,7 @@ impl Navigable {
             parent,
             opener: RefCell::new(opener),
             name: RefCell::new(name),
+            serial: session::next_serial(),
             proxy,
             window: RefCell::default(),
             entries: Entries::default(),
@@ -230,7 +233,7 @@ impl Navigable {
     }
 
     pub fn is_gone(&self) -> bool {
-        self.tab.as_ref().map_or(self.is_closed.get() || self.is_closing.get(), |tab| tab.is_closed())
+        self.tab.as_ref().map_or(self.is_closed.get() || self.is_closing.get(), Spot::is_gone)
     }
 
     pub fn is_top(&self) -> bool {
@@ -879,6 +882,9 @@ fn end(cx: &mut Cx, navigable: &Rc<Navigable>, is_told: bool) {
     }
     // Two windows may have opened each other.
     navigable.opener.take();
+    if let Some(tab) = cx.world.embedder.own_tab() {
+        tab.lose_frame(navigable.serial);
+    }
     cx.world.embedder.wake_after(std::time::Duration::ZERO);
 }
 
@@ -1420,13 +1426,19 @@ pub fn send(cx: &mut Cx, navigable: &Rc<Navigable>, mut request: Request, trip: 
         is_by_user: trip.finds_text || source.user.is_active(),
         asker: Some(source.origin.clone()),
     };
-    if let Some(tab) = &navigable.tab {
-        if source.sandbox.is_open() || source.sandbox.allows(Sandbox::POPUPS_ESCAPE) {
+    if let Some(spot) = &navigable.tab {
+        let replace = trip.kind == Some(Kind::Replace);
+        if !(source.sandbox.is_open() || source.sandbox.allows(Sandbox::POPUPS_ESCAPE)) {
+            return;
+        }
+        if spot.is_page() {
             request.mode = Mode::Navigate;
             request.destination = Destination::Document;
             request.cause = policy::cause(cx, None);
             request.policies = Some(cx.world.info(source.document.get()).policies());
-            tab.send(Errand::Navigate { request, replace: trip.kind == Some(Kind::Replace), text });
+            spot.tab.send(Errand::Navigate { request, replace, text });
+        } else if request.body.is_none() {
+            spot.navigate_frame(&source, request.url, replace);
         }
         return;
     }
@@ -1945,10 +1957,11 @@ pub fn choose(cx: &mut Cx, name: &str, has_opener: bool, url: Option<&Url>) -> O
         }
         let is_wanted = creator.user.is_active();
         let tab = Tab::from_script(name);
-        let new = NewTab { tab: tab.clone(), has_opener, is_in_front: true, is_wanted, url: url.cloned() };
+        let asker = Spot::of(&cx.world, &own).filter(|_| has_opener);
+        let new = NewTab { tab: tab.clone(), opener: asker, is_in_front: true, is_wanted, url: url.cloned() };
         cx.world.embedder.open_tab(new);
         user_activation::use_up(&cx.world);
-        return is_wanted.then(|| (tabs::navigable(cx.vm, &cx.world.clone(), &tab), true));
+        return is_wanted.then(|| (tabs::navigable(cx.vm, &cx.world.clone(), &Spot::page(tab)), true));
     }
     if !cx.world.embedder.opens_windows() {
         return Some((own.top(), false));
@@ -1993,8 +2006,9 @@ fn find_named(cx: &mut Cx, own: &Rc<Navigable>, name: &str) -> Option<Rc<Navigab
         return Some(known.clone());
     }
     let (opener, opened) = cx.world.embedder.known_tabs();
+    let opener = opener.map(|spot| spot.tab);
     let tab = opened.into_iter().chain(opener).find(|tab| !tab.is_closed() && tab.name() == name)?;
-    Some(tabs::navigable(cx.vm, &cx.world.clone(), &tab))
+    Some(tabs::navigable(cx.vm, &cx.world.clone(), &Spot::page(tab)))
 }
 
 /// Opens an address in a tab because the user asked for that, whatever the page
@@ -2004,10 +2018,9 @@ pub fn open_beside(cx: &mut Cx, url: Url, is_in_front: bool, policy: ReferrerPol
         return false;
     }
     let tab = Arc::new(Tab::default());
-    let new =
-        NewTab { tab: tab.clone(), has_opener: false, is_in_front, is_wanted: true, url: Some(url.clone()) };
+    let new = NewTab { tab: tab.clone(), opener: None, is_in_front, is_wanted: true, url: Some(url.clone()) };
     cx.world.embedder.open_tab(new);
-    let target = tabs::navigable(cx.vm, &cx.world.clone(), &tab);
+    let target = tabs::navigable(cx.vm, &cx.world.clone(), &Spot::page(tab));
     navigate_with(cx, &target, url, Trip { referrer_policy: policy, finds_text: true, ..Trip::default() });
     true
 }

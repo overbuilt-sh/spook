@@ -394,7 +394,7 @@ pub fn open(vm: &mut Vm, world: &Rc<World>, origin: Origin, input: Input) {
     let needs_doctype = Markup::needs_doctype(&origin.content_type, &origin.url);
     vm.task(|vm| {
         let name = world.embedder.own_tab().map(|tab| tab.name()).unwrap_or_default();
-        let opener = world.embedder.known_tabs().0.map(|tab| tabs::navigable(vm, world, &tab));
+        let opener = world.embedder.known_tabs().0.map(|spot| tabs::navigable(vm, world, &spot));
         let navigable = Navigable::new(vm, None, None, opener, name);
         world.navigables.borrow_mut().push(navigable.clone());
         let window = {
