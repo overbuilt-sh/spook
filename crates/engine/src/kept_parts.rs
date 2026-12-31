@@ -260,6 +260,8 @@ pub mod tests {
     thread_local! {
         /// In how many boxes those on top of the page were looked for.
         pub static LOOKED: Cell<usize> = const { Cell::new(0) };
+        /// How many `<svg>` elements were drawn, and not taken over from before.
+        pub static DRAWN: Cell<usize> = const { Cell::new(0) };
         /// What kept parts of the last painting from being used, and how often.
         pub static OBSTACLES: RefCell<BTreeMap<&'static str, usize>> = const { RefCell::new(BTreeMap::new()) };
         /// What made all that drawings show of others count as different.
@@ -656,6 +658,47 @@ pub mod tests {
             last = draw(&mut page);
             assert!(pixels == last, "after {step}");
             assert!(kept.painting.is_like(&page.frame().painting), "after {step}");
+        }
+    }
+
+    /// Boxes that are positioned, turned or cut off are painted again, but not the
+    /// drawings in them.
+    #[test]
+    fn only_drawings_that_changed_are_drawn_again() {
+        let row = "<li><a><svg width=9 height=9 viewBox='0 0 9 9'><path d='M1 1h5v5z'/></svg><b>name</b></a>";
+        let html = format!(
+            "<!doctype html><style>li, b {{ position: relative }} b {{ overflow: hidden }}
+                svg {{ position: relative; z-index: 1 }} li:nth-child(3n) svg {{ transform: rotate(90deg) }}
+                path {{ fill: currentColor }}</style>
+            <p id=field>first</p><ul id=rows style='isolation: isolate'>{}</ul>",
+            row.repeat(30)
+        );
+        let mut page = Page::new(200.0, 400.0);
+        page.load_html(&html, None);
+        page.wait();
+        draw(&mut page);
+        // One that looks different also gets the row that it is in another box.
+        for (step, least, most) in [
+            ("field.textContent = 'other'", 0, 0),
+            ("rows.querySelector('path').setAttribute('d', 'M1 1h7v7z')", 1, 1),
+            ("rows.children[5].style.color = 'red'", 1, 1),
+            ("field.textContent = 'another'", 0, 0),
+            ("rows.children[7].querySelector('path').style.fill = 'blue'", 1, 1),
+            // Those below it are somewhere else then.
+            ("rows.children[20].remove()", 9, 10),
+            ("field.style.height = '50px'", 29, 29),
+        ] {
+            DRAWN.set(0);
+            page.evaluate(step).unwrap();
+            let pixels = draw(&mut page);
+            let drawn = DRAWN.get();
+            let kept = page.frame();
+            page.drop_boxes();
+            assert!(pixels == draw(&mut page), "after {step}");
+            assert!(kept.painting.is_like(&page.frame().painting), "after {step}");
+            if !crate::view::is_checking() {
+                assert!((least..=most).contains(&drawn), "{drawn} after {step}");
+            }
         }
     }
 

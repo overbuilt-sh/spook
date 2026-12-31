@@ -14,7 +14,7 @@ use crate::geometry::invert;
 use crate::hits::{HitMap, Link, LinkKind, MarkerHit, Space, SpaceKind};
 use crate::images::Image;
 use crate::insets::{self, Spans};
-use crate::scroll::Tree;
+use crate::scroll::{Tree, address as address_of};
 use crate::selecting::{Mark, OwnLines, SELECTION, Selected, leads_to};
 use crate::shapes;
 use crate::turning::{Group, Groups, Turning, on_page};
@@ -99,6 +99,8 @@ struct Drawing {
     items: Range<usize>,
     /// What an `<svg>` shows of others.
     sources: Vec<Origin>,
+    /// The address of its fragment, or 0 if this has to be drawn again each time.
+    place: usize,
 }
 
 /// Whether something in there blends with what is below.
@@ -195,6 +197,18 @@ impl Painting {
         [drawings.map(|(index, _)| index).collect(), fields.map(|(index, _)| index).collect()]
     }
 
+    /// The drawings that can stay as they are wherever they are in the list, by the
+    /// address of their fragment. The layout of this still has those, so none of `now`
+    /// can have the address of another one.
+    fn places(&self, stale: &[usize], now: &Parts) -> FastMap<usize, u32> {
+        if self.parts.animated != now.animated {
+            return FastMap::default();
+        }
+        let all = self.drawings.iter().enumerate();
+        let same = all.filter(|(index, old)| old.place != 0 && stale.binary_search(index).is_err());
+        same.map(|(index, old)| (old.place, index as u32)).collect()
+    }
+
     /// Draws some `<svg>` elements again, or all, and the controls of films. Returns whether that could be
     /// done without the rest of the page.
     pub fn redraw(&mut self, scene: &Scene, nodes: Option<&[NodeId]>, decks: &Decks, fonts: &Fonts) -> bool {
@@ -220,7 +234,10 @@ impl Painting {
                     spook_svg::draw(scene, drawing.node, drawing.area, [spook_svg::IDENTITY; 2], &mut items);
                     match scene.sources() {
                         Some(sources) => drawing.sources = sources,
-                        None => self.parts.clear(),
+                        None => {
+                            drawing.place = 0;
+                            self.parts.clear();
+                        }
                     }
                 }
             }
@@ -334,6 +351,7 @@ pub fn paint(
     let parts = Parts::new(keeps.then_some(setting), [loaded.0, document.animation_version()]);
     let old = old.filter(|old| keeps && old.parts.setting == parts.setting);
     let stale = old.map_or_else(Default::default, |old| old.stale(document, scene, touched, &parts));
+    let drawn = old.map_or_else(Default::default, |old| old.places(&stale[0], &parts));
     let (odd, waiting) = (Cell::new(0), Cell::new(0));
     let pictures = |picture: Picture| {
         let image = pictures(picture);
@@ -376,6 +394,7 @@ pub fn paint(
         hits,
         parts,
         old: old.map(|old| (old, old.parts.places())),
+        drawn,
         stale,
         marked,
         odd: &odd,
@@ -601,6 +620,8 @@ struct Painter<'a, 's> {
     parts: Parts,
     /// What was there before, and where its parts are.
     old: Option<(&'a Painting, Places)>,
+    /// Which of its drawings look the same, by the address of their fragment.
+    drawn: FastMap<usize, u32>,
     /// Which of its drawings and fields are out of date although their own boxes are
     /// not.
     stale: [Vec<usize>; 2],
@@ -796,6 +817,7 @@ impl<'a> Painter<'a, '_> {
                     area: old.area,
                     items: own,
                     sources: old.sources.clone(),
+                    place: old.place,
                 }
             }));
             self.list.items.extend_from_slice(&old.list.items[items]);
@@ -1641,6 +1663,20 @@ impl<'a> Painter<'a, '_> {
             };
             items.extend(clip.map(|(rect, radii)| DisplayItem::PushClip { rect, radii }));
             let start = items.len();
+            let place = address_of(fragment);
+            if let Some(index) = self.drawn.get(&place)
+                && let Some((old, _)) = &self.old
+                && let known = &old.drawings[*index as usize]
+                && known.area == area
+            {
+                items.extend_from_slice(&old.list.items[known.items.clone()]);
+                let (items_of, sources) = (start..items.len(), known.sources.clone());
+                self.drawings.push(Drawing { node, deck: None, area, items: items_of, sources, place });
+                items.extend(clip.map(|_| DisplayItem::Pop));
+                return;
+            }
+            #[cfg(test)]
+            crate::kept_parts::tests::DRAWN.set(crate::kept_parts::tests::DRAWN.get() + 1);
             self.scene.sources();
             spook_svg::draw(self.scene, node, area, [spook_svg::IDENTITY; 2], items);
             let sources = self.scene.sources().filter(|_| !is_whole && is_svg);
@@ -1650,12 +1686,14 @@ impl<'a> Painter<'a, '_> {
                 items[start..].iter().any(|item| matches!(item, DisplayItem::Backdrop { .. }));
             self.blends |= has_blends;
             self.backdrops |= has_backdrops;
-            if sources.is_none() || has_blends || has_backdrops || !fragment.children.is_empty() {
+            let is_odd = sources.is_none() || has_blends || has_backdrops || !fragment.children.is_empty();
+            if is_odd {
                 self.odd.set(self.odd.get() + 1);
             }
             if fragment.children.is_empty() {
                 let sources = sources.unwrap_or_default();
-                self.drawings.push(Drawing { node, deck: None, area, items: start..items.len(), sources });
+                let (items, place) = (start..items.len(), if is_odd { 0 } else { place });
+                self.drawings.push(Drawing { node, deck: None, area, items, sources, place });
             } else {
                 self.strangers(placed, start);
             }
@@ -1668,7 +1706,8 @@ impl<'a> Painter<'a, '_> {
             self.decks.draw(node, area, &fragment.style, film, self.fonts, items);
             // Even without any, as they can come later.
             let deck = Some((fragment.style.clone(), film));
-            self.drawings.push(Drawing { node, deck, area, items: start..items.len(), sources: Vec::new() });
+            let (items, sources) = (start..items.len(), Vec::new());
+            self.drawings.push(Drawing { node, deck, area, items, sources, place: 0 });
         }
     }
 
