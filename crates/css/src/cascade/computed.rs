@@ -17,7 +17,7 @@ use crate::values::columns::{Breaks, ColumnStyle, TogetherLines};
 use crate::values::contain::{Containment, ContentVisibility};
 use crate::values::container::{ContainerNames, ContainerType};
 use crate::values::content::{Content, ContentItem, GeneratedStyle, Quotes};
-use crate::values::decoration::{AppliedDecoration, Lines, TextDecoration, Thickness};
+use crate::values::decoration::{AppliedDecoration, Inset, Lines, TextDecoration, Thickness};
 use crate::values::filter::{BlendMode, Filter};
 use crate::values::font::{self, FontOptions};
 use crate::values::grid::{GridLine, GridStyle};
@@ -220,7 +220,7 @@ pub struct ComputedStyle {
     pub mask: Option<Rc<BackgroundStyle>>,
     /// Its animations and transitions, if it says anything about them.
     pub motion: Option<Rc<MotionStyle>>,
-    pub(crate) decoration: Option<Rc<TextDecoration>>,
+    pub decoration: Option<Rc<TextDecoration>>,
     pub filters: Option<Arc<[Filter<f32>]>>,
     /// The same for what is behind the box.
     pub backdrop_filters: Option<Arc<[Filter<f32>]>>,
@@ -2063,6 +2063,13 @@ impl ComputedStyle {
                     _ => Thickness::Auto,
                 };
             }
+            (Longhand::DecorationInset, value) => {
+                self.decoration_mut().inset = match value {
+                    Value::Auto => Inset::Auto,
+                    Value::Spacing(ends) => Inset::By(ends.each_ref().map(|l| context.length(l, font_size))),
+                    _ => Inset::default(),
+                };
+            }
             (Longhand::UnderlineOffset, value) => {
                 self.text.underline_offset = matches!(value, Value::Length(_)).then(length);
             }
@@ -2543,6 +2550,7 @@ impl ComputedStyle {
             offset: self.text.underline_offset.clone(),
             position: self.text.underline_position,
             skips_ink: self.text.skips_ink,
+            inset: own.inset.clone(),
             font: self.font(),
         };
         let outer = self.decorations.iter().flat_map(|list| list.iter().cloned());
@@ -2741,13 +2749,15 @@ impl ComputedStyle {
             Longhand::DecorationLine
             | Longhand::DecorationStyle
             | Longhand::DecorationColor
-            | Longhand::DecorationThickness => {
+            | Longhand::DecorationThickness
+            | Longhand::DecorationInset => {
                 let from = from.decoration.as_deref().cloned().unwrap_or_default();
                 let own = self.decoration_mut();
                 match property {
                     Longhand::DecorationLine => own.lines = from.lines,
                     Longhand::DecorationStyle => own.style = from.style,
                     Longhand::DecorationColor => own.color = from.color,
+                    Longhand::DecorationInset => own.inset = from.inset,
                     _ => own.thickness = from.thickness,
                 }
             }

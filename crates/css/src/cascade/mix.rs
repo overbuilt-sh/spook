@@ -6,7 +6,7 @@ use crate::values::background::{BackgroundStyle, LayerPart};
 use crate::values::border_image::{self, BorderImagePart, EdgeSize};
 use crate::values::columns::ColumnStyle;
 use crate::values::contain::ContentVisibility;
-use crate::values::decoration::Thickness;
+use crate::values::decoration::{Inset, Thickness};
 use crate::values::filter::Filter;
 use crate::values::font::{self, Setting};
 use crate::values::grid::{Breadth, Section, Template, Track};
@@ -314,7 +314,9 @@ impl ComputedStyle {
                 how,
                 |a, b| Some(Some(how.length(a.as_ref()?, b.as_ref()?))),
             ),
-            L::DecorationColor | L::DecorationThickness => self.mix_decoration(property, a, b, how),
+            L::DecorationColor | L::DecorationThickness | L::DecorationInset => {
+                self.mix_decoration(property, a, b, how)
+            }
             L::EmphasisColor => {
                 let ends = [a.text.emphasis_color, b.text.emphasis_color];
                 put_color(&mut self.text.emphasis_color, ends, currents, how)
@@ -635,6 +637,14 @@ impl ComputedStyle {
         if property == Longhand::DecorationThickness {
             return put(&mut own.thickness, &first.thickness, &second.thickness, how, |a, b| match (a, b) {
                 (Thickness::Length(a), Thickness::Length(b)) => Some(Thickness::Length(how.length(a, b))),
+                _ => None,
+            });
+        }
+        if property == Longhand::DecorationInset {
+            return put(&mut own.inset, &first.inset, &second.inset, how, |a, b| match (a, b) {
+                (Inset::By([a, b]), Inset::By([c, d])) => {
+                    Some(Inset::By([how.length(a, c), how.length(b, d)]))
+                }
                 _ => None,
             });
         }

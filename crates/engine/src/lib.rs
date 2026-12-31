@@ -34,6 +34,7 @@ mod geometry;
 mod glide;
 mod hits;
 mod images;
+mod insets;
 mod kept_parts;
 mod laid;
 mod link_header;

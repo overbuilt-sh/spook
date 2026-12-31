@@ -36,6 +36,22 @@ pub enum Thickness {
     Length(LengthPercentage),
 }
 
+/// How far the ends of lines are moved, inwards if this is positive:
+/// <https://drafts.csswg.org/css-text-decor-4/#text-decoration-inset-property>
+#[derive(Clone, Debug, PartialEq)]
+pub enum Inset {
+    /// Enough to tell the lines of two elements next to each other apart.
+    Auto,
+    /// At the start and at the end. Percentages are of the length of the box.
+    By([LengthPercentage; 2]),
+}
+
+impl Default for Inset {
+    fn default() -> Self {
+        Self::By([LengthPercentage::ZERO; 2])
+    }
+}
+
 /// Where underlines go if there is no offset.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum UnderlinePosition {
@@ -76,6 +92,7 @@ pub struct TextDecoration {
     pub style: LineStyle,
     pub color: Option<Color>,
     pub thickness: Thickness,
+    pub inset: Inset,
 }
 
 /// The same with all that they need to know about the element, for the text in
@@ -91,6 +108,7 @@ pub struct AppliedDecoration {
     pub position: UnderlinePosition,
     /// Whether lines stop around letters that they would cross.
     pub skips_ink: bool,
+    pub inset: Inset,
     pub font: FontRequest,
 }
 
@@ -134,6 +152,16 @@ pub fn style(cursor: &mut Cursor) -> Option<Value> {
 pub fn thickness(cursor: &mut Cursor) -> Option<Value> {
     let words = [("auto", Value::Auto), ("from-font", Value::FromFont)];
     keyword(cursor, &words).or_else(|| length(cursor).map(Value::Length))
+}
+
+pub fn inset(cursor: &mut Cursor) -> Option<Value> {
+    if keyword(cursor, &[("auto", ())]).is_some() {
+        return Some(Value::Auto);
+    }
+    let start = length(cursor)?;
+    cursor.skip_whitespace();
+    let end = if cursor.is_empty() { start.clone() } else { length(cursor)? };
+    Some(Value::Spacing([start, end]))
 }
 
 pub fn underline_position(cursor: &mut Cursor) -> Option<Value> {

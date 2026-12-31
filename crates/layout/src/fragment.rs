@@ -42,6 +42,8 @@ pub struct TextLines {
     pub overlines: Vec<TextLine>,
     /// Those that go on top of the text.
     pub above: Vec<TextLine>,
+    /// Where the line of text is in its block, to tell it from others.
+    pub line: f32,
     pub emphasis: Option<Emphasis>,
 }
 
@@ -63,6 +65,9 @@ pub struct TextLine {
     pub color: Color,
     /// Whether it stops around letters that it would cross.
     pub skips_ink: bool,
+    /// Which of the decorations of the text it is, if its ends are moved. How
+    /// far depends on all of the text that has it.
+    pub inset: Option<usize>,
 }
 
 /// Where text starts in a node of the document, in bytes. For a line break that is

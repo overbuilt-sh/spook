@@ -16,7 +16,7 @@ use crate::breaks::LineSpan;
 use crate::clamp::{Clamp, Escaped, Held};
 use crate::floats::Flow;
 use crate::position::{placeholder, relative_offset};
-use crate::{Emphasis, Fragment, FragmentContent, Fragments, Origin, Rect};
+use crate::{Emphasis, Fragment, FragmentContent, Fragments, Origin, Rect, TextLines};
 use order::Order;
 use spook_css::inline::{Baseline, BaselineSource, Shift, TextEdge};
 use spook_css::svg::SvgProperty;
@@ -1638,7 +1638,8 @@ impl Lines<'_> {
                     let mut lines = style.decorations.as_ref().map(|list| {
                         let block = (&**self.block, own_baseline);
                         let text = (baseline, &metrics);
-                        decoration::lines(list, &open, block, text, self.layout.shaper)
+                        let lines = decoration::lines(list, &open, block, text, self.layout.shaper);
+                        TextLines { line: top, ..lines }
                     });
                     if let Some((_, mark)) = marks.next_if(|(at, _)| *at == index) {
                         lines.get_or_insert_default().emphasis = Some(mark);

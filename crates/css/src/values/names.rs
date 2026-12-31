@@ -312,6 +312,7 @@ pub const LONGHANDS: &[&str] = &[
     "text-box-trim",
     "text-combine-upright",
     "text-decoration-color",
+    "text-decoration-inset",
     "text-decoration-line",
     "text-decoration-skip-ink",
     "text-decoration-style",

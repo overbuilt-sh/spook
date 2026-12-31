@@ -32,7 +32,7 @@ use crate::values::clamp::{Continue, LineClamp};
 use crate::values::columns::{BREAKS, Break, ColumnFill, ColumnStyle, ColumnWrap};
 use crate::values::contain;
 use crate::values::container::ContainerType;
-use crate::values::decoration::{self, LineStyle, Thickness};
+use crate::values::decoration::{self, Inset, LineStyle, Thickness};
 use crate::values::emphasis::{self, Style as EmphasisStyle};
 use crate::values::font::{FeatureGroup, Smoothing, Synthesis};
 use crate::values::grid::{Breadth, GridLine, Template, Track};
@@ -530,6 +530,11 @@ fn checked(name: &str, mut value: Cursor) -> Option<String> {
         }
         [Value::TextBoxEdge(edges)] => return Some(inline::edges(*edges)),
         [Value::MarginTrim(trims)] => return Some(inline::margin_trim(*trims).to_owned()),
+        [Value::Spacing(_)] if name == "text-decoration-inset" => {
+            if let [first, second] = parts::words(&text)[..] {
+                return Some(two(first.to_owned(), second.to_owned()));
+            }
+        }
         _ if name == "vertical-align" => {
             let [source, line, shift] = inline::vertical_align_parts(&parts::words(&text));
             return Some(inline::vertical_align(source, line, shift));
@@ -1674,6 +1679,11 @@ impl ComputedStyle {
                 Some(Thickness::Length(thickness)) => length(thickness),
                 Some(Thickness::FromFont) => word("from-font"),
                 _ => word("auto"),
+            },
+            "text-decoration-inset" => match self.decoration.as_ref().map(|own| &own.inset) {
+                Some(Inset::Auto) => word("auto"),
+                Some(Inset::By([start, end])) => two(length(start), length(end)),
+                None => word("0px"),
             },
             "font-variation-settings" => {
                 let axes = self.font_options.as_ref().map(|options| options.variations.as_slice());

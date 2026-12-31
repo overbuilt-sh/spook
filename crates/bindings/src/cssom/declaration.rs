@@ -268,6 +268,7 @@ const COMPUTED: &[&str] = &[
     "text-box-edge",
     "text-box-trim",
     "text-combine-upright",
+    "text-decoration-inset",
     "text-decoration-line",
     "text-emphasis-color",
     "text-emphasis-position",

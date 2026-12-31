@@ -85,6 +85,7 @@ pub enum Longhand {
     DecorationStyle,
     DecorationColor,
     DecorationThickness,
+    DecorationInset,
     UnderlineOffset,
     UnderlinePosition,
     SkipInk,
@@ -999,6 +1000,7 @@ pub fn longhands(name: &str) -> Option<Vec<Longhand>> {
         "text-decoration-style" => vec![Longhand::DecorationStyle],
         "text-decoration-color" => vec![Longhand::DecorationColor],
         "text-decoration-thickness" => vec![Longhand::DecorationThickness],
+        "text-decoration-inset" => vec![Longhand::DecorationInset],
         "text-underline-offset" => vec![Longhand::UnderlineOffset],
         "text-underline-position" => vec![Longhand::UnderlinePosition],
         "text-decoration-skip-ink" => vec![Longhand::SkipInk],
@@ -1329,6 +1331,7 @@ pub(super) fn single(mut cursor: Cursor, property: Longhand) -> Option<Value> {
         Longhand::EmphasisStyle => Value::EmphasisStyle(emphasis::style(&mut cursor)?),
         Longhand::EmphasisPosition => Value::EmphasisPosition(emphasis::position(&mut cursor)?),
         Longhand::DecorationThickness | Longhand::UnderlineOffset => decoration::thickness(&mut cursor)?,
+        Longhand::DecorationInset => decoration::inset(&mut cursor)?,
         Longhand::UnderlinePosition => return decoration::underline_position(&mut cursor),
         Longhand::SkipInk => {
             keyword(&mut cursor, &[("auto", true), ("all", true), ("none", false)]).map(Value::Flag)?

@@ -1269,6 +1269,60 @@ fn text_is_shaped_across_the_edges_of_elements() {
 }
 
 #[test]
+fn lines_on_text_start_and_end_elsewhere() {
+    let mut page = Page::new(200.0, 100.0);
+    let font = square_font();
+    // Where the lines are on two lines of text, each from 20 to 100.
+    let mut lines = |css: &str, html: &str| {
+        page.load_html(
+            &format!(
+                "<!doctype html><style>@font-face{{font-family:Square;src:url('data:font/woff,{font}')}}\
+                 body{{margin:0}} p{{margin:0 20px;width:80px;font:20px/2 square;color:transparent}}\
+                 .d{{text-decoration:underline 4px black;text-decoration-skip-ink:none;\
+                 text-underline-offset:0;text-decoration-inset:{css}}}</style>{html}"
+            ),
+            None,
+        );
+        page.wait();
+        let pixels = drawn(&mut page, 200, 100);
+        [32, 72].map(|y| {
+            let row = &pixels[y * 200 * 4..][..200 * 4];
+            let dark: Vec<usize> = (0..200).filter(|x| row[x * 4] < 128).collect();
+            dark.first().map(|first| (*first, dark[dark.len() - 1] + 1, dark.len()))
+        })
+    };
+    let one = "<p><u class=d>aaaa</u></p>";
+    assert_eq!(lines("0", one), [Some((20, 100, 80)), None]);
+    assert_eq!(lines("10px -10px", one), [Some((30, 110, 80)), None]);
+    assert_eq!(lines("25%", one), [Some((40, 80, 40)), None]);
+    assert_eq!(lines("50px", one), [None, None]);
+    assert_eq!(
+        lines("100px -120px", "<p style='margin:0'><u class=d>aaaa</u></p>")[0],
+        Some((100, 200, 100))
+    );
+    assert_eq!(
+        lines("10px", "<p><u class=d>a<b style='font-weight:400'>aa</b>a</u></p>")[0],
+        Some((30, 90, 60))
+    );
+    let two = "<p><u class=d>aaaa<br>aaaa</u></p>";
+    assert_eq!(lines("25%", two), [Some((60, 100, 40)), Some((20, 60, 40))]);
+    assert_eq!(lines("75% 0", two), [None, Some((60, 100, 40))]);
+    assert_eq!(lines("25%;box-decoration-break:clone", two), [Some((40, 80, 40)); 2]);
+    let block = "<p class=d>aaaa<br>aaaa</p>";
+    assert_eq!(lines("10px -10px", block), [Some((30, 100, 70)), Some((20, 110, 90))]);
+    assert_eq!(lines("10px -10px", "<p dir=rtl><u class=d>aaaa</u></p>")[0], Some((10, 90, 80)));
+    // Those of an element further out go on.
+    let nested = "<p class=d style='text-decoration-inset:0'><u class=d>aaaa</u></p>";
+    assert_eq!(lines("30px", nested)[0], Some((20, 100, 80)));
+    let script = "e = document.querySelector('p');\
+        ['1em 1em', '0 -10%', 'auto', 'auto 1px'].map(v => { e.style.textDecorationInset = ''; \
+        e.style.textDecorationInset = v; \
+        return e.style.textDecorationInset + '|' + getComputedStyle(e).textDecorationInset }).join()";
+    let values = "1em|20px,0px -10%|0px -10%,auto|auto,|30px";
+    assert_eq!(page.evaluate(script).as_deref(), Ok(values));
+}
+
+#[test]
 fn text_emphasis_distinguishes_control_pictures_from_authored_symbols() {
     let mut page = Page::new(200.0, 100.0);
     let html = format!(
