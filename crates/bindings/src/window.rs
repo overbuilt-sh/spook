@@ -17,7 +17,7 @@ use crate::html::refresh::{self, Refresh};
 use crate::html::reporting::Reports;
 use crate::html::script::{self, AnyParser, ReadyState, Scripts};
 use crate::html::session::{self, Coming};
-use crate::html::speculation::Rule;
+use crate::html::speculation::Speculation;
 use crate::html::trusted_types::{self, Types};
 use crate::html::user_activation::User;
 use crate::html::{canvas, event_source};
@@ -98,7 +98,7 @@ pub struct Window {
     /// Whether a script has asked for `document.fonts`.
     pub watches_fonts: Cell<bool>,
     /// Where the user may go next.
-    pub speculation: RefCell<Vec<Rule>>,
+    pub speculation: Speculation,
     pub loads: Loads,
     pub rendering: crate::html::rendering::Rendering,
     pub reports: Reports,
@@ -735,7 +735,7 @@ fn enter(vm: &mut Vm, world: &Rc<World>, parts: Parts, inside: Inside) -> Rc<Win
         reporting: Cell::new(false),
         scripts: Scripts::default(),
         watches_fonts: Cell::new(false),
-        speculation: RefCell::default(),
+        speculation: Speculation::default(),
         loads: Loads::default(),
         rendering: Default::default(),
         timeline: Timeline::default(),

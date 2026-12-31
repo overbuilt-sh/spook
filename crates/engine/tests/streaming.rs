@@ -2012,6 +2012,50 @@ fn a_page_can_have_the_next_one_loaded_ahead() {
 }
 
 #[test]
+fn rules_can_load_links_as_soon_as_they_show() {
+    let server = serve("");
+    let mut page = Page::new(200.0, 100.0);
+    page.navigate(server.url.clone());
+    let rules = r#"<script id=text type=text/plain>{"prefetch": [
+        {"source": "document", "where": {"href_matches": "/a*"}, "eagerness": "immediate"},
+        {"where": {"href_matches": "c*"}, "eagerness": "immediate", "requires": ["anonymous-client-ip-when-cross-origin"]},
+        {"source": "document", "urls": ["/wrong"], "eagerness": "immediate"},
+        {"source": "list", "where": {"href_matches": "/wrong"}, "eagerness": "immediate"}]}</script>
+        <a href=/a1#part>one</a><a href=/b1>other</a><a href=/wrong>wrong</a><a href=/a2 target=_blank>new</a>
+        <p id=closed style=display:none><a href=/a3>three</a><p id=host><a href=/a4>in no slot</a></p>
+        <a href=/deep/c1>deep</a><script>
+        const add = (href, to = document.body) => {
+            const link = document.createElement('a');
+            to.append(Object.assign(link, {href, textContent: href}));
+        };
+        const inner = host.attachShadow({mode: 'open'}), rules = document.createElement('script');
+        rules.type = 'speculationrules';
+        rules.text = document.getElementById('text').text;
+        document.body.append(rules)</script>"#;
+    server.page.send(rules).unwrap();
+    server.page.send("").unwrap();
+    wait_for(&mut page, |_| server.has_seen("/a1"));
+    let mut expected = vec!["/", "/a1"];
+    let mut check = |page: &mut Page, script: &str, path: Option<&'static str>| {
+        run(page, script);
+        expected.extend(path);
+        page.run_until(Duration::from_secs(5), &mut |_| {
+            path.is_some_and(|path| server.has_seen(path)) || path.is_none()
+        });
+        page.run_until(Duration::from_millis(200), &mut |_| false);
+        assert_eq!(*server.seen.lock().unwrap(), expected, "{script}");
+    };
+    check(&mut page, "", None);
+    check(&mut page, "closed.style.display = 'block'", Some("/a3"));
+    check(&mut page, "add('/a5', inner)", Some("/a5"));
+    // The same rules mean others now.
+    check(&mut page, "history.pushState('', '', '/deep/')", Some("/deep/c1"));
+    // They only count while they are there.
+    check(&mut page, "rules.remove(); add('/a6')", None);
+    check(&mut page, "document.body.append(rules)", Some("/a6"));
+}
+
+#[test]
 fn a_page_that_was_blank_at_first_comes_to_rest() {
     let server = serve("");
     let mut page = Page::new(100.0, 100.0);

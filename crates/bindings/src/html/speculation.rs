@@ -6,18 +6,21 @@
 //! learn that someone is here, are left alone. Pages are loaded ahead, but
 //! nothing in them runs before the user goes there.
 
-use super::policy;
+use super::{navigable, policy};
 use crate::dom::mutation;
 use crate::embedder::{Destination, Mode, ReferrerPolicy, Request};
+use crate::streams::queue_microtask;
 use crate::url_pattern::UrlPattern;
 use crate::webidl::Cx;
-use spook_css::{SelectorList, SelectorTree, parse_selector_list};
+use crate::world::World;
+use spook_css::{Display, SelectorList, SelectorTree, parse_selector_list};
 use spook_dom::NodeId;
 use spook_js::{JsResult, ObjectId, Value};
 use spook_net::Redirect;
-use url::Url;
+use std::cell::{Cell, RefCell};
+use url::{Position, Url};
 
-/// How many addresses one page may name for right now.
+/// How many addresses one page may have loaded without waiting for the user.
 const MAX_AT_ONCE: usize = 10;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -30,7 +33,7 @@ enum Eagerness {
     Pressed,
 }
 
-pub struct Rule {
+struct Rule {
     targets: Targets,
     eagerness: Eagerness,
     referrer_policy: ReferrerPolicy,
@@ -49,84 +52,232 @@ enum Condition {
     Selector(Vec<SelectorList>),
 }
 
+/// The rules of one document.
+#[derive(Default)]
+pub struct Speculation {
+    sets: RefCell<Vec<RuleSet>>,
+    /// Whether they will be looked at soon.
+    is_planned: Cell<bool>,
+    /// Whether what changes in the document can make rules ask for more.
+    is_watching: Cell<bool>,
+    /// What the document was like when that was looked at.
+    seen: RefCell<Option<(u64, Url)>>,
+    /// What rules asked for without waiting for the user.
+    asked: RefCell<Vec<Url>>,
+}
+
+struct RuleSet {
+    /// The `<script>` that they are in.
+    script: NodeId,
+    text: String,
+    /// What their addresses are relative to.
+    base: Url,
+    rules: Vec<Rule>,
+}
+
+impl Speculation {
+    /// Whether links may have come that rules ask for at once.
+    pub fn wants_look(&self, world: &World, document: NodeId) -> bool {
+        self.is_watching.get() && *self.seen.borrow() != Some(state(world, document))
+    }
+}
+
+fn state(world: &World, document: NodeId) -> (u64, Url) {
+    (world.document.borrow().version(), world.info(document).url.borrow().clone())
+}
+
 /// Takes in what a `<script type=speculationrules>` says.
-pub fn add(cx: &mut Cx, node: NodeId, text: &str) {
+pub fn add(cx: &mut Cx, script: NodeId, text: &str) {
     // Nobody goes anywhere from within a frame.
     if !cx.window().navigable.is_top() {
         return;
     }
-    let parsed = cx.vm.builtin("JSON.parse").and_then(|parse| {
-        let text = cx.vm.new_string(text);
-        cx.vm.call(parse, Value::Undefined, &[text])
-    });
-    let Some(Value::Object(all)) = cx.check(parsed) else { return };
-    let base = cx.world.base_url(node);
-    let mut rules = Vec::new();
-    // Pages that should be ready to show are at least loaded.
-    for name in ["prefetch", "prerender"] {
-        let read = list(cx, all, name).and_then(|list| {
-            for rule in list {
-                if let Value::Object(rule) = rule {
-                    rules.extend(read_rule(cx, rule, &base)?);
+    let base = cx.world.base_url(script);
+    let read = read(cx, text, &base);
+    let Some(rules) = report(cx, read) else { return };
+    let set = RuleSet { script, text: text.to_owned(), base, rules };
+    cx.window().speculation.sets.borrow_mut().push(set);
+    plan(cx);
+}
+
+/// A `<script>` left the document, and its rules with it.
+pub fn removed(cx: &mut Cx, script: NodeId) {
+    let Some(window) = cx.world.window_for(script) else { return };
+    let mut sets = window.speculation.sets.borrow_mut();
+    let count = sets.len();
+    sets.retain(|set| set.script != script);
+    if sets.len() != count
+        && let Some(element) = cx.world.document.borrow_mut().element_mut(script)
+    {
+        // They count again if it comes back.
+        element.extra_mut().already_started = false;
+    }
+}
+
+/// Looks at all rules once the script that changed them is done:
+/// <https://html.spec.whatwg.org/multipage/speculative-loading.html#consider-speculative-loads>
+fn plan(cx: &mut Cx) {
+    if !cx.window().speculation.is_planned.replace(true) {
+        queue_microtask(cx, Vec::new(), |cx, _| look(cx));
+    }
+}
+
+/// Loads what rules ask for without waiting for the user.
+pub fn look(cx: &mut Cx) {
+    let window = cx.window();
+    let (speculation, document) = (&window.speculation, window.document.get());
+    speculation.is_planned.set(false);
+    follow_base(cx);
+    let mut found: Vec<(NodeId, Url, ReferrerPolicy)> = Vec::new();
+    let is_new = |url: &Url, found: &[(NodeId, Url, ReferrerPolicy)]| {
+        let asked = speculation.asked.borrow();
+        asked.len() + found.len() < MAX_AT_ONCE
+            && !asked.iter().chain(found.iter().map(|(_, url, _)| url)).any(|other| is_same(other, url))
+    };
+    let mut links = None;
+    let mut is_watching = false;
+    for rule in speculation.sets.borrow().iter().flat_map(|set| &set.rules) {
+        if rule.eagerness != Eagerness::Immediate {
+            continue;
+        }
+        match &rule.targets {
+            Targets::These(urls) => {
+                for url in urls {
+                    if is_new(url, &found) && may_ask(cx, document, url) {
+                        found.push((document, url.clone(), rule.referrer_policy));
+                    }
                 }
             }
-            Ok(Value::Undefined)
-        });
-        cx.check(read);
-    }
-    let now = rules.iter().filter(|rule| rule.eagerness == Eagerness::Immediate).flat_map(|rule| {
-        let urls = match &rule.targets {
-            Targets::These(urls) => urls.as_slice(),
-            Targets::Links(_) => &[],
-        };
-        urls.iter().map(|url| (url.clone(), rule.referrer_policy))
-    });
-    for (url, referrer_policy) in now.take(MAX_AT_ONCE).collect::<Vec<_>>() {
-        if let Some(request) = request(cx, node, url, referrer_policy) {
-            cx.view_of(node).prefetch(request);
+            Targets::Links(condition) => {
+                is_watching = true;
+                let links: &Vec<_> = links.get_or_insert_with(|| all_links(cx, document));
+                for (link, url) in links {
+                    if is_new(url, &found)
+                        && may_ask(cx, document, url)
+                        && condition.holds(cx, *link, url)
+                        && is_rendered(cx, *link)
+                    {
+                        found.push((*link, url.clone(), policy_of(cx, rule, *link)));
+                    }
+                }
+            }
         }
     }
-    cx.window().speculation.borrow_mut().extend(rules);
+    speculation.asked.borrow_mut().extend(found.iter().map(|(_, url, _)| url.clone()));
+    // Without room for more, nothing that comes makes a difference.
+    speculation.is_watching.set(is_watching && speculation.asked.borrow().len() < MAX_AT_ONCE);
+    *speculation.seen.borrow_mut() = Some(state(&cx.world, document));
+    for (node, url, referrer_policy) in found {
+        ask(cx, node, url, referrer_policy);
+    }
+}
+
+/// Reads rules again whose addresses now mean others.
+fn follow_base(cx: &mut Cx) {
+    let window = cx.window();
+    let mut sets = window.speculation.sets.take();
+    for set in &mut sets {
+        let base = cx.world.base_url(set.script);
+        if base != set.base {
+            set.rules = read(cx, &set.text, &base).unwrap_or_default();
+            set.base = base;
+        }
+    }
+    *window.speculation.sets.borrow_mut() = sets;
 }
 
 /// Loads where a link leads, if a rule is for that. `is_pressed` tells whether
 /// the user is about to go there, or only thinks about it.
 pub fn consider(cx: &mut Cx, link: NodeId, is_pressed: bool) {
     let window = cx.window();
-    if window.speculation.borrow().is_empty() {
+    if window.speculation.sets.borrow().is_empty() {
         return;
     }
-    let attr = |name: &str| mutation::attr(cx, link, name);
-    let opens_other = attr("target").is_some_and(|target| !matches!(target.as_str(), "" | "_self"));
-    if opens_other || attr("download").is_some() {
-        return;
-    }
-    let Some(url) = attr("href").and_then(|href| cx.world.resolve(link, &href)) else { return };
-    let policy = window.speculation.borrow().iter().find_map(|rule| {
+    follow_base(cx);
+    let Some(url) = target_of(cx, link) else { return };
+    let policy = window.speculation.sets.borrow().iter().flat_map(|set| &set.rules).find_map(|rule| {
         let is_time = is_pressed || rule.eagerness != Eagerness::Pressed;
         let is_meant = || match &rule.targets {
-            Targets::These(urls) => urls.contains(&url),
+            Targets::These(urls) => urls.iter().any(|own| is_same(own, &url)),
             Targets::Links(condition) => condition.holds(cx, link, &url),
         };
-        (is_time && is_meant()).then_some(rule.referrer_policy)
+        (is_time && is_meant()).then(|| policy_of(cx, rule, link))
     });
     if let Some(policy) = policy
-        && let Some(request) = request(cx, link, url, policy)
+        && may_ask(cx, link, &url)
     {
-        cx.view_of(link).prefetch(request);
+        ask(cx, link, url, policy);
     }
 }
 
-/// The same request that going there would send.
-fn request(cx: &mut Cx, node: NodeId, url: Url, referrer_policy: ReferrerPolicy) -> Option<Request> {
-    let info = cx.world.info(node);
-    let own = info.url.borrow().clone();
-    let is_here = url[..url::Position::AfterQuery] == own[..url::Position::AfterQuery];
-    if !matches!(url.scheme(), "http" | "https") || url.origin() != own.origin() || is_here {
+fn policy_of(cx: &Cx, rule: &Rule, link: NodeId) -> ReferrerPolicy {
+    if rule.referrer_policy != ReferrerPolicy::Unset {
+        return rule.referrer_policy;
+    }
+    let rel = mutation::attr(cx, link, "rel").unwrap_or_default();
+    let is_secret = rel.split_ascii_whitespace().any(|word| word.eq_ignore_ascii_case("noreferrer"));
+    if is_secret { ReferrerPolicy::NoReferrer } else { navigable::referrer_policy(cx, link) }
+}
+
+/// Whether two addresses are of the same document.
+fn is_same(a: &Url, b: &Url) -> bool {
+    a[..Position::AfterQuery] == b[..Position::AfterQuery]
+}
+
+/// Where a link leads, if it is one that this page is left for.
+fn target_of(cx: &Cx, link: NodeId) -> Option<Url> {
+    let attr = |name: &str| mutation::attr(cx, link, name);
+    let opens_other = attr("target").is_some_and(|target| !matches!(target.as_str(), "" | "_self"));
+    if opens_other || attr("download").is_some() {
         return None;
     }
+    cx.world.resolve(link, &attr("href")?)
+}
+
+fn all_links(cx: &Cx, document: NodeId) -> Vec<(NodeId, Url)> {
+    let nodes: Vec<NodeId> = {
+        let tree = cx.world.document.borrow();
+        let is_link = |node: &NodeId| {
+            tree.element(*node)
+                .is_some_and(|e| (e.is_html("a") || e.is_html("area")) && e.attr("href").is_some())
+        };
+        tree.shadow_including_descendants(document).into_iter().filter(is_link).collect()
+    };
+    nodes.into_iter().filter_map(|node| Some((node, target_of(cx, node)?))).collect()
+}
+
+/// Whether the user could get to see a link by scrolling.
+fn is_rendered(cx: &Cx, link: NodeId) -> bool {
+    let view = cx.view_of(link);
+    if view.is_skipped(link) {
+        return false;
+    }
+    let around: Vec<NodeId> = {
+        let tree = cx.world.document.borrow();
+        let around: Vec<NodeId> =
+            tree.flat_ancestors(link).take_while(|node| tree.element(*node).is_some()).collect();
+        // What is in no slot ends up nowhere.
+        let is_whole = around.last().is_some_and(|last| tree.parent(*last) == Some(tree.owner(link)));
+        if is_whole { around } else { return false }
+    };
+    around.iter().all(|node| {
+        view.layout_style(*node)
+            .is_some_and(|style| style.display != Display::None && (*node == link || !style.skips_content()))
+    })
+}
+
+/// Whether an address may hear of someone who did not go there yet.
+fn may_ask(cx: &Cx, node: NodeId, url: &Url) -> bool {
+    let info = cx.world.info(node);
+    let own = info.url.borrow();
+    matches!(url.scheme(), "http" | "https") && url.origin() == own.origin() && !is_same(url, &own)
+}
+
+/// Sends the same request that going there would send.
+fn ask(cx: &mut Cx, node: NodeId, url: Url, referrer_policy: ReferrerPolicy) {
+    let info = cx.world.info(node);
     let policies = info.policies();
-    Some(Request {
+    let request = Request {
         mode: Mode::Navigate,
         destination: Destination::Document,
         headers: vec![("Sec-Purpose".to_owned(), "prefetch".to_owned())],
@@ -136,7 +287,38 @@ fn request(cx: &mut Cx, node: NodeId, url: Url, referrer_policy: ReferrerPolicy)
         cause: policy::cause(cx, None),
         policies: Some(policies),
         ..Request::get(url, info.client())
-    })
+    };
+    cx.view_of(node).prefetch(request);
+}
+
+/// Tells the page what is wrong with its rules.
+fn report(cx: &mut Cx, read: JsResult<Vec<Rule>>) -> Option<Vec<Rule>> {
+    match read {
+        Ok(rules) => Some(rules),
+        Err(error) => {
+            cx.check(Err(error));
+            None
+        }
+    }
+}
+
+/// <https://html.spec.whatwg.org/multipage/speculative-loading.html#parse-a-speculation-rule-set-string>
+fn read(cx: &mut Cx, text: &str, base: &Url) -> JsResult<Vec<Rule>> {
+    let parse = cx.vm.builtin("JSON.parse")?;
+    let text = cx.vm.new_string(text);
+    let Value::Object(all) = cx.vm.call(parse, Value::Undefined, &[text])? else {
+        return cx.type_error("The rules have to be an object.");
+    };
+    let mut rules = Vec::new();
+    // Pages that should be ready to show are at least loaded.
+    for name in ["prefetch", "prerender"] {
+        for rule in list(cx, all, name)? {
+            if let Value::Object(rule) = rule {
+                rules.extend(read_rule(cx, rule, base)?);
+            }
+        }
+    }
+    Ok(rules)
 }
 
 fn list(cx: &mut Cx, object: ObjectId, name: &str) -> JsResult<Vec<Value>> {
@@ -167,13 +349,14 @@ fn texts(cx: &mut Cx, object: ObjectId, name: &str) -> JsResult<Option<Vec<Strin
 
 /// Rules with anything unknown do not count, as it could be what limits them.
 fn read_rule(cx: &mut Cx, rule: ObjectId, base: &Url) -> JsResult<Option<Rule>> {
-    const KNOWN: [&str; 9] = [
+    const KNOWN: [&str; 10] = [
         "source",
         "urls",
         "where",
         "eagerness",
         "referrer_policy",
         "relative_to",
+        "requires",
         "expects_no_vary_search",
         "target_hint",
         "tag",
@@ -188,16 +371,33 @@ fn read_rule(cx: &mut Cx, rule: ObjectId, base: &Url) -> JsResult<Option<Rule>> 
     };
     let eagerness = text("eagerness")?;
     let referrer_policy = text("referrer_policy")?;
-    // Both are the same for rules inside of the document.
-    if !matches!(text("relative_to")?.as_deref(), None | Some("ruleset" | "document")) {
+    let source = text("source")?;
+    let relative_to = text("relative_to")?;
+    // It is about the way to others, which are left alone anyway.
+    let requirements = match cx.member(Some(rule), "requires")? {
+        None => Some(Vec::new()),
+        Some(Value::Object(_)) => texts(cx, rule, "requires")?,
+        Some(_) => None,
+    };
+    if requirements.is_none_or(|all| all.iter().any(|one| one != "anonymous-client-ip-when-cross-origin")) {
         return Ok(None);
     }
-    let targets = if let Some(Value::Object(condition)) = cx.member(Some(rule), "where")? {
-        let Some(condition) = read_condition(cx, condition, base, 0)? else { return Ok(None) };
-        Targets::Links(condition)
-    } else {
-        let Some(urls) = texts(cx, rule, "urls")? else { return Ok(None) };
-        Targets::These(urls.iter().filter_map(|url| base.join(url).ok()).collect())
+    let (urls, condition) = (cx.member(Some(rule), "urls")?, cx.member(Some(rule), "where")?);
+    let targets = match (source.as_deref(), urls, condition) {
+        (None | Some("list"), Some(Value::Object(_)), None) => {
+            // Both are the same for rules inside of the document.
+            if !matches!(relative_to.as_deref(), None | Some("ruleset" | "document")) {
+                return Ok(None);
+            }
+            let Some(urls) = texts(cx, rule, "urls")? else { return Ok(None) };
+            Targets::These(urls.iter().filter_map(|url| base.join(url).ok()).collect())
+        }
+        (Some("document"), None, None) if relative_to.is_none() => Targets::Links(Condition::All(Vec::new())),
+        (None | Some("document"), None, Some(Value::Object(condition))) if relative_to.is_none() => {
+            let Some(condition) = read_condition(cx, condition, base, 0)? else { return Ok(None) };
+            Targets::Links(condition)
+        }
+        _ => return Ok(None),
     };
     let eagerness = match (eagerness.as_deref(), &targets) {
         (None, Targets::These(_)) | (Some("immediate"), _) => Eagerness::Immediate,

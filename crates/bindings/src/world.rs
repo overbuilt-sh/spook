@@ -1353,6 +1353,11 @@ impl World {
                 self.run_for(vm, Some(&Rc::downgrade(window)), &[], crate::html::loads::look_around);
             }
         }
+        for window in &windows {
+            if window.speculation.wants_look(self, window.document.get()) {
+                self.run_for(vm, Some(&Rc::downgrade(window)), &[], crate::html::speculation::look);
+            }
+        }
         self.embedder.settle_places();
         for window in &windows {
             let changes = window.view.take_near_changes();
@@ -1443,7 +1448,9 @@ impl World {
         for window in self.open_windows() {
             let has_begun = window.rendering.has_begun();
             has_new |= !has_begun && !rendering::is_blocked(self, &window) || window.rendering.wants_reveal();
-            has_any |= window.rendering.has_frames();
+            let has_frames = window.rendering.has_frames();
+            has_any |= has_frames;
+            has_new |= has_frames && window.speculation.wants_look(self, window.document.get());
         }
         has_new
             || has_any
