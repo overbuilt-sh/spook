@@ -359,7 +359,7 @@ impl Layout<'_> {
                 let mut placed = item.clone();
                 placed.place[0] = packing.physical(&initial.0);
                 let axes = [Some((rows, &grid.rows, grid.placement.before[0])), None];
-                super::subgrid::inherit(&placed, 0.0, axes, None)
+                super::subgrid::inherit(&placed, 0.0, axes, Some(&Reaches::new()))
             });
             let node = inherited.as_ref().unwrap_or(item.node);
             let alignment = hole_alignment(style, item, true);
@@ -371,7 +371,7 @@ impl Layout<'_> {
     pub(super) fn pack(
         &self,
         grid: Grid<'_>,
-        shared: &Rc<Lanes>,
+        (shared, reaches): (&Rc<Lanes>, Reaches),
         nodes: &[Rc<BoxNode>],
         style: &ComputedStyle,
         (width, height): (f32, Option<f32>),
@@ -400,6 +400,9 @@ impl Layout<'_> {
         // that waits until all of them have one.
         let axis = usize::from(!across);
         let shares = grid.items.iter().any(|item| item.baselines[axis].is_some());
+        // Those of subgrids are only known before if all lanes are.
+        let is_settled = !style.grid.inherited_tracks[axis] && !grid.items.iter().any(|item| item.is_loose);
+        let mut most = if is_settled { reaches } else { Reaches::new() };
         let mut aligned = Vec::new();
         for mut item in grid.items {
             let initial = packing.next(&item, usize::from(!across));
@@ -419,7 +422,7 @@ impl Layout<'_> {
             } else {
                 [None, Some((lanes, &grid.columns, before[1]))]
             };
-            let inherited = super::subgrid::inherit(&item, area.width, axes, None);
+            let inherited = super::subgrid::inherit(&item, area.width, axes, Some(&most));
             let own = item;
             let bound = inherited.as_ref().map(|node| Item { node, ..own.clone() });
             let item = bound.as_ref().unwrap_or(&own);
@@ -501,7 +504,7 @@ impl Layout<'_> {
                 ..own.clone()
             });
             let items: Vec<Item> = bound.collect();
-            let shims = shims(&items, axis, &mut Reaches::default(), |index, baseline| {
+            let shims = shims(&items, axis, &mut most, |index, baseline| {
                 let (_, _, width, size, at) = &aligned[index];
                 if across {
                     let at = at[usize::from(baseline.last)];

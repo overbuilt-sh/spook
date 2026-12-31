@@ -250,6 +250,8 @@ struct Item<'a> {
     rtl: bool,
     /// Whether it never starts before its area, down and across.
     safe: [bool; 2],
+    /// Whether it can end up in other lanes than `place` says.
+    is_loose: bool,
 }
 
 impl Item<'_> {
@@ -442,14 +444,16 @@ impl<'a> Grid<'a> {
         // from the search origin, independently of definite placements.
         let axis = usize::from(!across);
         let fit = if across { &rows } else { &columns };
+        let mut loose = vec![false; wanted.len()];
         if lanes {
             let count = placement.count[axis];
             let mut cursor = 0;
-            for (lines, place) in wanted.iter().zip(&mut placement.places) {
+            for ((lines, place), is_loose) in wanted.iter().zip(&mut placement.places).zip(&mut loose) {
                 if fit.resolve(lines[axis]).0.is_some() {
                     continue;
                 }
                 let span = place[axis].len();
+                *is_loose = span < count;
                 if cursor + span > count {
                     cursor = 0;
                 }
@@ -461,7 +465,8 @@ impl<'a> Grid<'a> {
         // A lone row item owns the full stacking extent. With competing
         // items, the space available for stretch isn't known until packing.
         let lone = placement.places.len() == 1;
-        let items = inside().zip(std::mem::take(&mut placement.places)).map(|((index, node), place)| {
+        let places = std::mem::take(&mut placement.places).into_iter().zip(loose);
+        let items = inside().zip(places).map(|((index, node), (place, is_loose))| {
             let own = &node.style.flex;
             let replaced = node.replaced.is_some();
             // Pictures do not stretch unless they are told to.
@@ -473,8 +478,9 @@ impl<'a> Grid<'a> {
             let ends = own_ends(&node.style, style.writing);
             let down = Direction { item_rtl: ends[1], ..Direction::default() };
             let direction = Direction { rtl: style.rtl, item_rtl: ends[0], reversed: false };
-            // Subgrids always fill the tracks that they share.
-            let fills = [0, 1].map(|axis| !lanes && subgrid::shares(node, axis));
+            // Subgrids always fill the tracks that they share, which in lanes are
+            // only those of one axis.
+            let fills = [0, 1].map(|own| (!lanes || own == axis) && subgrid::shares(node, own));
             let mut item = Item {
                 baselines: [None; 2],
                 index,
@@ -490,6 +496,7 @@ impl<'a> Grid<'a> {
                 },
                 safe: [align, justify].map(|how| how.safe == Some(true)),
                 rtl: style.rtl,
+                is_loose,
             };
             // In lanes items only share the tracks, as they stack in the other
             // direction: <https://drafts.csswg.org/css-grid-3/#masonry-baseline-alignment>
@@ -588,7 +595,8 @@ impl Layout<'_> {
         let column_sizes = sizes;
         if style.display.is_grid_lanes() && !across {
             let columns = Rc::new(columns);
-            let mut result = self.pack(grid, &columns, nodes, style, (width, height), limits);
+            let mut result =
+                self.pack(grid, (&columns, shared_across), nodes, style, (width, height), limits);
             let used = columns.used(before[1], column_repeats, inherited[1]);
             result.grid = Some(Rc::new([UsedTracks::default(), used]));
             return result;
@@ -636,7 +644,7 @@ impl Layout<'_> {
         let mut nested = Vec::new();
         // Those with turned subgrids are found in another way.
         let is_turned: Vec<bool> =
-            grid.items.iter().map(|item| !across && subgrid::has_turned(item.node, 0)).collect();
+            grid.items.iter().map(|item| !item.is_loose && subgrid::has_turned(item.node, 0)).collect();
         let mut turned = Vec::new();
         let mut opened: Vec<_> = grid.items.iter().map(|_| None).collect();
         for (index, (item, space)) in grid.items.iter().zip(&spaces).enumerate() {
@@ -653,7 +661,7 @@ impl Layout<'_> {
                 let inset = inset(&item.node.style, space.width);
                 let room = space.exact_width.map(|width| (width - inset.left - inset.right).max(0.0));
                 self.gather((item.node, &item.place), 0, way, (space.width, room, None), &mut turned);
-            } else if !across && subgrid::has_baselines(item.node) {
+            } else if !item.is_loose && subgrid::has_baselines(item.node) {
                 let span = &item.place[0];
                 let edges = vec![[0.0; 2]; span.len()];
                 if let Some(own) = self.open_rows(item, space) {
@@ -772,7 +780,9 @@ impl Layout<'_> {
             .inset(style.grid.subgrid_inset[0]);
         if across {
             let rows = Rc::new(rows);
-            let mut result = self.pack(grid, &rows, nodes, style, (width, Some(used_height)), limits);
+            let most = if is_shared { most } else { Default::default() };
+            let size = (width, Some(used_height));
+            let mut result = self.pack(grid, (&rows, most), nodes, style, size, limits);
             let used = rows.used(before[0], row_repeats, inherited[0]);
             result.grid = Some(Rc::new([used, UsedTracks::default()]));
             return result;
@@ -999,8 +1009,8 @@ impl Layout<'_> {
         let mut most: baselines::Reaches = style.grid.shared_baselines[1].iter().copied().collect();
         let in_lanes = style.display.is_grid_lanes();
         let shares = |item: &Item| match in_lanes {
-            true => item.node.style.grid.columns.subgrid.is_some(),
-            false => subgrid::shares(item.node, 1),
+            true if item.is_loose => item.node.style.grid.columns.subgrid.is_some(),
+            _ => subgrid::shares(item.node, 1),
         };
         if grid.items.iter().any(shares) {
             let mut own = Vec::new();
@@ -1010,7 +1020,7 @@ impl Layout<'_> {
                     rows: rows.filter(|_| !in_lanes),
                     place: &item.place[0],
                     fills: item.node.replaced.is_none() && item.stretches_down(),
-                    in_lanes,
+                    is_loose: item.is_loose,
                 };
                 own.push(contributions.len());
                 self.contribute(&mut contributions, (item.node, span), [0.0; 2], gap, style.rtl, around);

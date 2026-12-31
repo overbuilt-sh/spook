@@ -1671,6 +1671,38 @@ fn turned_subgrids_share_baselines_with_the_rows_around_them() {
 }
 
 #[test]
+fn turned_subgrids_share_tracks_and_baselines_in_lanes_as_in_grids() {
+    // `axis` is the one that has the lanes.
+    let place = |css: &str, html: &str, axis: usize| {
+        let [lanes, grid] = ["grid-lanes", "grid"].map(|display| {
+            let css = format!(
+                "div{{display:{display};width:200px;place-content:start}} section{{display:grid}} i{{min-height:1px}}
+                 p{{width:30px;height:10px}} #b{{width:50px;height:25px}}{css}"
+            );
+            ["a", "b", "t", "u"].map(|id| {
+                let area = boxes(&css, &format!("<div>{html}</div>"), id)[0];
+                [area[axis], area[axis + 2]]
+            })
+        });
+        assert_eq!(lanes, grid, "{css}");
+        lanes
+    };
+    let items = "<section><p id=a></p><p id=b></p></section><i id=t></i><i id=u></i>";
+    let css = "div{grid-template-columns:auto auto}\
+               section{writing-mode:vertical-lr;grid-template-rows:subgrid;grid-column:span 2;padding-left:5px}";
+    assert_eq!(place(css, items, 0), [[5.0, 30.0], [35.0, 50.0], [0.0, 35.0], [35.0, 50.0]]);
+    let css = "div{grid-template-rows:auto auto}\
+               section{writing-mode:vertical-lr;grid-template-columns:subgrid;grid-row:span 2} i{grid-column:2}";
+    assert_eq!(place(css, items, 1), [[0.0, 10.0], [10.0, 25.0], [0.0, 10.0], [10.0, 25.0]]);
+    // Baselines of letters that go down are across.
+    let items = "<i id=t>a</i><section><i id=a>b</i><i id=b>c</i></section><i id=u>d</i>";
+    let css = "div,section{justify-items:baseline} section{grid-template-columns:subgrid;margin-left:10px}\
+               i{writing-mode:vertical-lr} #b{width:auto;height:auto;padding-left:7px} #t{padding-left:40px}";
+    let [a, b, t, u] = place(css, items, 0);
+    assert_eq!([a[0], b[0], t[0], u[0]], [40.0, 33.0, 0.0, 40.0]);
+}
+
+#[test]
 fn subgrids_fill_the_tracks_that_they_share() {
     let size = |css: &str| {
         let css = format!("div{{display:grid;grid-template:100px/100px}} section{{display:grid;{css}}}");
