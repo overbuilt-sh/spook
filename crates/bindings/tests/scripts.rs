@@ -144,6 +144,40 @@ fn modules_resolve_and_preload() {
     assert_eq!(output(markup, &[("b.js", "")]), "b.js,x.js?a,TypeError\nloaded\nfailed");
 }
 
+/// As in `import-maps/not-overridden` and `import-maps/data-driven`.
+#[test]
+fn later_import_maps_keep_what_was_resolved() {
+    let page = |imports: &str, scopes: &str| {
+        format!(
+            "<script type=module>import './a.js'; import.meta.resolve('./sub/b.js')</script>
+            <script type=importmap>{{\"imports\": {{\"one\": \"./one.js\", \"p/\": \"./p/\"}}}}</script>
+            <script type=importmap>{{\"imports\": {{{imports}}}, \"scopes\": {{{scopes}}}}}</script>
+            <script type=module>
+                const names = ['./a.js', './sub/../a.js', './sub/c.js', 'one', 'p/x', 'p/q/x', 'data:text/x'];
+                console.log(names.map(name => {{
+                    try {{ return import.meta.resolve(name).replace(/.*\\//, '') }} catch {{ return '-' }}
+                }}).join());
+            </script>"
+        )
+    };
+    let resolve = |imports, scopes| output(&page(imports, scopes), &[("a.js", "")]);
+    let usual = "a.js,a.js,c.js,one.js,x,x,x";
+    assert_eq!(resolve("", ""), usual);
+    // By its name, by its folder, in a scope, and what the map before says.
+    assert_eq!(resolve("\"./a.js\": \"./other.js\", \"./sub/../a.js\": \"./more.js\"", ""), usual);
+    assert_eq!(resolve("\"./\": \"./other/none.js/\", \"one\": \"./two.js\"", ""), usual);
+    assert_eq!(resolve("", "\"./\": {\"./a.js\": \"./other.js\"}"), usual);
+    // What nobody asked for yet can change, and longer names go first.
+    assert_eq!(resolve("\"./sub/c.js\": \"./new.js\"", ""), "a.js,a.js,new.js,one.js,x,x,x");
+    assert_eq!(resolve("\"p/q/\": null", ""), "a.js,a.js,c.js,one.js,x,-,x");
+    assert_eq!(resolve("\"p/q/\": \"./file\"", ""), "a.js,a.js,c.js,one.js,x,-,x");
+    // Only the addresses of servers and files have folders.
+    assert_eq!(resolve("\"data:text/\": \"./sub/new/\"", ""), usual);
+    // The last of two names for the same address counts.
+    let twice = "\"./sub/c.js\": \"./1.js\", \"./sub/../sub/c.js\": \"./2.js\"";
+    assert_eq!(resolve(twice, ""), "a.js,a.js,2.js,one.js,x,x,x");
+}
+
 #[test]
 fn modules_run_when_it_is_their_turn() {
     let markup = "<script>addEventListener('error', e => { console.log('threw', e.error === self.last); self.last = e.error; e.preventDefault() })</script>
