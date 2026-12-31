@@ -197,6 +197,10 @@ fn paths_have_others_between_them() {
 #[test]
 fn transforms_have_others_between_them() {
     between("transform", "none", "translateX(10px)", 0.5, "matrix(1, 0, 0, 1, 5, 0)");
+    between("transform", "none", "translateX(10px)", 0.0, "matrix(1, 0, 0, 1, 0, 0)");
+    between("transform", "translateX(10px) scale(2)", "none", 1.0, "matrix(1, 0, 0, 1, 0, 0)");
+    between("transform", "none", "matrix(0, 2, -2, 0, 10, 0)", 0.0, "matrix(1, 0, 0, 1, 0, 0)");
+    between("transform", "none", "none", 0.0, "none");
     between(
         "transform",
         "translateX(10px)",
