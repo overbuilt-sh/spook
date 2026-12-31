@@ -78,7 +78,10 @@ fn classic_workers_import_modules_of_other_sites_and_have_no_say_about_credentia
         w.onmessage = e => console.log(e.data)</script>";
     let worker =
         "import('https://other.example/m.js').then(m => postMessage(m.default), e => postMessage(e.name))";
-    let page = Page::new(page, &[("w.js", worker), ("https://other.example/m.js", "export default 'came'")]);
+    let mut page = Page::start(page, &[("w.js", worker)]);
+    let module = ("text/javascript".to_owned(), "export default 'came'".to_owned());
+    page.host.resources.insert("https://other.example/m.js".to_owned(), module);
+    page.settle();
     assert_eq!(page.log(), "came");
     let seen = page.host.seen.borrow();
     let script = seen.iter().find(|request| request.url.path().ends_with("/w.js")).unwrap();
