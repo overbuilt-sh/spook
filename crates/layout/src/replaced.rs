@@ -2,6 +2,8 @@
 //! <https://drafts.csswg.org/css2/visudet.html#inline-replaced-width>
 
 use crate::block::{content_size, is_by_content};
+use crate::fragment::Rect;
+use spook_css::shape::BasicShape;
 use spook_css::{AspectRatio, ComputedStyle, Edges, Size};
 use spook_dom::Element;
 
@@ -24,6 +26,23 @@ impl Natural {
     pub fn zoomed(self, by: f32) -> Self {
         let zoom = |side: Option<f32>| side.map(|side| side * by);
         Self { width: zoom(self.width), height: zoom(self.height), ratio: self.ratio }
+    }
+
+    /// The part of a picture of this size that `object-view-box` asks for. An
+    /// empty one is the same as none:
+    /// <https://drafts.csswg.org/css-images-5/#the-object-view-box>
+    pub fn view(&self, style: &ComputedStyle) -> Option<Rect> {
+        let shape = style.object_view_box.as_ref()?.shape.as_ref()?;
+        let BasicShape::Inset { edges: [top, right, bottom, left], .. } = shape else { return None };
+        let (width, height) = (self.width?, self.height?);
+        let (x, y) = (left.resolve(width), top.resolve(height));
+        let (width, height) = (width - x - right.resolve(width), height - y - bottom.resolve(height));
+        (width > 0.0 && height > 0.0).then_some(Rect { x, y, width, height })
+    }
+
+    /// The size of only that part.
+    pub fn viewed(self, style: &ComputedStyle) -> Self {
+        self.view(style).map_or(self, |view| Self::exact(view.width, view.height))
     }
 
     /// The same picture on its side.

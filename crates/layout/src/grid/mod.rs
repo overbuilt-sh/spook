@@ -199,6 +199,11 @@ fn clamped(most: Option<f32>, least: Option<f32>) -> Option<f32> {
     most.map(|most| most.max(least.unwrap_or(0.0))).or(least)
 }
 
+/// How many tracks a grid can have that needs an entry for each, if it has no
+/// items. Each of those allows for a few more, so that boxes inside of each
+/// other take no more time than their number explains.
+const OPEN_TRACKS: usize = 1000;
+
 /// How often `repeat(auto-fill)` fits. `least` is whether to fill the space
 /// rather than stay inside it.
 fn repetitions(
@@ -368,8 +373,15 @@ impl<'a> Grid<'a> {
 
     fn new(nodes: &'a [Rc<BoxNode>], style: &ComputedStyle, repeats: [usize; 2]) -> Self {
         let grid = &style.grid;
-        let rows = Explicit::new(&grid.rows, repeats[0], &grid.areas, true);
-        let columns = Explicit::new(&grid.columns, repeats[1], &grid.areas, false);
+        // Any track can be the one for an item in lanes, and all of them are
+        // between decorations.
+        let is_open = style.display.is_grid_lanes() || crate::gaps::Decorations::new(style).is_some();
+        let limit = |axis: usize| match is_open && !grid.inherited_tracks[axis] {
+            true => (OPEN_TRACKS + 10 * nodes.len()).min(MAX_TRACKS),
+            false => MAX_TRACKS,
+        };
+        let rows = Explicit::new(&grid.rows, repeats[0], &grid.areas, true, limit(0));
+        let columns = Explicit::new(&grid.columns, repeats[1], &grid.areas, false, limit(1));
         let inside = || nodes.iter().enumerate().filter(|(_, node)| !node.style.position.leaves_flow());
         let lanes = style.display.is_grid_lanes();
         let across =
@@ -452,9 +464,6 @@ impl<'a> Grid<'a> {
             }
             item
         });
-        // Any track can be the one for an item in lanes, and all of them are
-        // between decorations.
-        let is_open = lanes || crate::gaps::Decorations::new(style).is_some();
         Self { items: items.collect(), rows, columns, placement, row_lanes: across, is_open }
     }
 

@@ -345,6 +345,16 @@ pub fn clip_path(mut cursor: Cursor) -> Option<Option<ClipPath<Length>>> {
     shape_in_box(cursor, &boxes, ShapeBox::Border).map(Some)
 }
 
+/// Reads `object-view-box`, which has to be a rectangle:
+/// <https://drafts.csswg.org/css-images-5/#the-object-view-box>
+pub fn object_view_box(mut cursor: Cursor) -> Option<Option<ClipPath<Length>>> {
+    if keyword(&mut cursor, &[("none", ())]).is_some() {
+        return cursor.is_empty().then_some(None);
+    }
+    let shape = shape_in_box(cursor, &[], ShapeBox::Border)?;
+    matches!(shape.shape, Some(BasicShape::Inset { .. })).then_some(Some(shape))
+}
+
 /// Reads `shape-outside`, except for pictures:
 /// <https://drafts.csswg.org/css-shapes/#shape-outside-property>
 pub fn shape_outside(mut cursor: Cursor) -> Option<Option<ClipPath<Length>>> {

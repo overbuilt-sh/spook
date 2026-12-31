@@ -6,8 +6,8 @@ use crate::dom::mutation;
 use crate::webidl::Member::{ArrayLike, Attr, Get, Method};
 use crate::webidl::{Cx, Interface, State, interface, world_of};
 use spook_css::{
-    DeclarationText, declaration_texts, find_sided, is_property, part_names, remove_declaration, value_text,
-    write_declarations,
+    DeclarationText, current_name, declaration_texts, find_sided, is_property, part_names,
+    remove_declaration, value_text, write_declarations,
 };
 use spook_dom::NodeId;
 use spook_js::{FastMap, Flags, HostClass, JsResult, JsString, ObjectId, PropertyKey, Tracer, Value, Vm};
@@ -220,6 +220,7 @@ const COMPUTED: &[&str] = &[
     "min-width",
     "object-fit",
     "object-position",
+    "object-view-box",
     "offset-anchor",
     "offset-distance",
     "offset-path",
@@ -332,6 +333,7 @@ pub fn property_for(key: &str) -> Option<String> {
             name
         }
     };
+    let name = current_name(&name).to_owned();
     let is_known = is_property(&name) || COMPUTED.contains(&name.as_str());
     is_known.then_some(name)
 }
@@ -526,7 +528,7 @@ pub fn set_inline(cx: &mut Cx, element: Value, values: &[(String, String)]) -> J
 
 fn name_argument(cx: &mut Cx) -> JsResult<String> {
     let name = cx.string(0)?;
-    Ok(if name.starts_with("--") { name } else { name.to_ascii_lowercase() })
+    Ok(if name.starts_with("--") { name } else { current_name(&name.to_ascii_lowercase()).to_owned() })
 }
 
 /// <https://drafts.csswg.org/css-anchor-position/#om-position-try>

@@ -2,7 +2,7 @@
 //! <https://drafts.csswg.org/css-grid/#placement>
 
 use spook_css::LengthPercentage;
-use spook_css::grid::{Area, Areas, GridLine, MAX_TRACKS, Sections, Template};
+use spook_css::grid::{Area, Areas, GridLine, Sections, Template};
 use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap};
 use std::ops::Range;
@@ -16,18 +16,22 @@ pub struct Explicit {
     pub collapsing: Range<usize>,
     /// How many tracks there are, some of them only from named areas.
     pub count: i32,
+    /// How far away items can be.
+    limit: usize,
     /// Lines by name, once something asks for them.
     named: RefCell<HashMap<String, Rc<[i32]>>>,
     areas: Vec<(Rc<str>, [usize; 2])>,
 }
 
 impl Explicit {
-    /// `repetitions` is how often the repeated part of the template fits.
+    /// `repetitions` is how often the repeated part of the template fits, and
+    /// `limit` how many tracks there can be.
     pub fn new(
         template: &Template<LengthPercentage>,
         repetitions: usize,
         areas: &Areas,
         by_row: bool,
+        limit: usize,
     ) -> Self {
         let mut all = Sections::default();
         all.extend(&template.before);
@@ -37,13 +41,14 @@ impl Explicit {
             all.append(&repeated.section, repetitions);
             collapses = repeated.collapses;
         }
-        let collapsing = if collapses { start..all.len() } else { 0..0 };
+        let collapsing = if collapses { start.min(limit)..all.len().min(limit) } else { 0..0 };
         all.extend(&template.after);
+        all.keep_first(limit);
         let lines = |area: &Area| if by_row { area.rows } else { area.columns };
         let areas_in = areas.named.iter().map(|area| (area.name.clone(), lines(area))).collect();
         let from_areas = if by_row { areas.rows } else { areas.columns };
-        let count = all.len().max(from_areas) as i32;
-        Self { tracks: all, collapsing, count, named: RefCell::default(), areas: areas_in }
+        let count = all.len().max(from_areas).min(limit) as i32;
+        Self { tracks: all, collapsing, count, limit, named: RefCell::default(), areas: areas_in }
     }
 
     fn named(&self, name: &str) -> Rc<[i32]> {
@@ -119,6 +124,7 @@ impl Explicit {
 
     /// Where an item starts, unless that is automatic, and how far it spans.
     pub(super) fn resolve(&self, [start, end]: &[GridLine; 2]) -> (Option<i32>, i32) {
+        let limit = self.limit as i32;
         let (first, last) = match (self.position(start, "start"), self.position(end, "end")) {
             (Some(a), Some(b)) if a == b => (a, a + 1),
             (Some(a), Some(b)) => (a.min(b), a.max(b)),
@@ -133,13 +139,12 @@ impl Explicit {
             (None, None) => {
                 return match (start, end) {
                     (GridLine::Span(n, None), _) | (GridLine::Auto, GridLine::Span(n, None)) => {
-                        (None, i32::from(*n))
+                        (None, i32::from(*n).min(limit))
                     }
                     _ => (None, 1),
                 };
             }
         };
-        let limit = MAX_TRACKS as i32;
         let first = first.clamp(-limit, limit - 1);
         (Some(first), last.clamp(first + 1, limit) - first)
     }

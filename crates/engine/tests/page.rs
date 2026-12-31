@@ -938,6 +938,125 @@ fn backgrounds_can_be_cut_to_the_text() {
     assert_eq!(pixel(&mut page, 60, 60), [255, 255, 255, 255]);
 }
 
+fn pixels_of(html: &str) -> Vec<u8> {
+    let mut page = Page::new(200.0, 100.0);
+    page.load_html(html, None);
+    let mut pixels = vec![0; 200 * 100 * 4];
+    assert!(page.render(&mut pixels, 200, 100, 1.0));
+    pixels
+}
+
+/// Whether two pages look the same, and not empty.
+fn assert_same(one: &str, other: &str) {
+    let (one_pixels, other_pixels) = (pixels_of(one), pixels_of(other));
+    assert!(one_pixels.iter().any(|part| *part != 255), "{one}");
+    let far = one_pixels.iter().zip(&other_pixels).filter(|(a, b)| a.abs_diff(**b) > 2).count();
+    assert_eq!(far, 0, "{one} {other}");
+}
+
+#[test]
+fn backgrounds_cut_to_text_have_the_edges_of_text() {
+    let page = |css: &str| {
+        format!("<body style='margin:0;font:23px serif'><div style='{css}'>Some <i>text</i></div>")
+    };
+    let clipped = "color:transparent;background:black;background-clip:text";
+    assert_same(&page(clipped), &page("color:black"));
+    // Each part of a box in columns has its own letters.
+    let columns = |css: &str| {
+        format!(
+            "<body style='margin:0;font:20px/20px serif;columns:2;column-gap:0;column-fill:auto;height:20px;\
+             orphans:1;widows:1'><div style='{css}'>One<br>Two</div>"
+        )
+    };
+    assert_same(&columns(clipped), &columns("color:black"));
+}
+
+#[test]
+fn backgrounds_can_be_cut_to_the_border() {
+    let page = |css: &str| {
+        format!(
+            "<body style='margin:10px;font:23px serif'><div style='height:40px;padding:4px;{css}'>Text</div>"
+        )
+    };
+    for border in ["12px solid", "12px double", "8px dashed", "8px dotted", "12px solid;border-radius:20px"] {
+        let clipped = |clip: &str, text: &str| {
+            page(&format!(
+                "color:{text};background:green;background-clip:{clip};border:{border};border-color:transparent"
+            ))
+        };
+        let is = |text: &str| page(&format!("color:{text};border:{border};border-color:green"));
+        assert_same(&clipped("border-area", "black"), &is("black"));
+        assert_same(&clipped("text border-area", "transparent"), &is("green"));
+    }
+    let mut page =
+        styled("color:transparent;border:10px solid #0000;background:border-area linear-gradient(red,red)");
+    assert_eq!(pixel(&mut page, 60, 60), [255; 4]);
+    for (script, value) in [
+        ("getComputedStyle(t).backgroundOrigin", "border-box"),
+        ("getComputedStyle(t).backgroundClip", "border-area"),
+        ("t.style.backgroundOrigin", "border-box"),
+        (
+            "t.style.backgroundClip = 'text  border-area, text'; t.style.backgroundClip",
+            "border-area text, text",
+        ),
+        ("t.style.backgroundClip = 'text text'; t.style.backgroundClip", "border-area text, text"),
+    ] {
+        assert_eq!(page.evaluate(script).as_deref(), Ok(value), "{script}");
+    }
+}
+
+#[test]
+fn a_part_of_a_picture_can_take_its_place() {
+    let picture = "data:image/svg+xml,<svg xmlns=%22http://www.w3.org/2000/svg%22 width=%2240%22 height=%2240%22>\
+                   <rect width=%2240%22 height=%2240%22 fill=%22red%22/>\
+                   <rect x=%2220%22 y=%2220%22 width=%2220%22 height=%2220%22 fill=%22blue%22/></svg>";
+    let load = |css: &str| {
+        let mut page = Page::new(200.0, 100.0);
+        page.load_html(
+            &format!("<body style='margin:0'><img id=a style='display:block;{css}' src='{picture}'>"),
+            None,
+        );
+        page.wait();
+        page
+    };
+    let size = "[a.offsetWidth, a.offsetHeight].join()";
+    let (red, blue) = ([255, 0, 0, 255], [0, 0, 255, 255]);
+    let mut page = load("object-view-box:xywh(50% 20px 20px 50%)");
+    assert_eq!(page.evaluate(size).as_deref(), Ok("20,20"));
+    assert_eq!([1, 18].map(|at| pixel(&mut page, at, at)), [blue; 2]);
+    let mut page = load("object-view-box:inset(10px 0 0 10px);width:90px");
+    assert_eq!(page.evaluate(size).as_deref(), Ok("90,90"));
+    assert_eq!([2, 27, 33, 87].map(|at| pixel(&mut page, at, at)), [red, red, blue, blue]);
+    for (wrong, text) in
+        [("circle(1px)", "none"), ("inset(1px) border-box", "none"), ("inset(1px)", "inset(1px)")]
+    {
+        let script = format!(
+            "a.style.objectViewBox = ''; a.style.objectViewBox = '{wrong}';
+                              getComputedStyle(a).objectViewBox"
+        );
+        assert_eq!(page.evaluate(&script).as_deref(), Ok(text), "{wrong}");
+    }
+}
+
+#[test]
+fn local_backgrounds_scroll_with_the_content() {
+    let mut page = Page::new(200.0, 100.0);
+    let html = "<style>body{margin:0} #a{overflow:hidden;width:60px;height:60px;border:10px solid #0000;\
+                background:linear-gradient(red 50%,blue 50%) local border-box,lime local}\
+                #b{height:120px}</style><div id=a><div id=b></div></div>";
+    page.load_html(html, None);
+    let (red, blue) = ([255, 0, 0, 255], [0, 0, 255, 255]);
+    // It covers all that can be scrolled to, but nothing behind the border.
+    assert_eq!([12, 68].map(|y| pixel(&mut page, 40, y)), [red; 2]);
+    assert_eq!(pixel(&mut page, 40, 5), [255; 4]);
+    page.evaluate("a.scrollTop = 30; ''").unwrap();
+    assert_eq!([12, 36, 44, 68].map(|y| pixel(&mut page, 40, y)), [red, red, blue, blue]);
+    page.evaluate("a.style.overflow = 'visible'; ''").unwrap();
+    assert_eq!([5, 36, 44, 75].map(|y| pixel(&mut page, 40, y)), [red, red, blue, blue]);
+    let script = "getComputedStyle(a).backgroundAttachment";
+    assert_eq!(page.evaluate(script).as_deref(), Ok("local, local"));
+}
+
 #[test]
 fn absurd_values_do_no_harm() {
     let huge = "transform:matrix3d(1,1,1,1,7e40,1,1,1,1,1,1,1,1,1,1,1)";

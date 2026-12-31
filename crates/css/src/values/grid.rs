@@ -279,6 +279,31 @@ impl<L: Clone> Sections<L> {
         other.runs.iter().for_each(|run| self.append(&run.section, run.times));
     }
 
+    /// Leaves out all tracks after this many.
+    pub fn keep_first(&mut self, count: usize) {
+        if self.len() <= count {
+            return;
+        }
+        let mut left = count;
+        for mut run in std::mem::take(&mut self.runs) {
+            if run.len() <= left {
+                left -= run.len();
+                self.runs.push(run);
+                continue;
+            }
+            let own = run.section.tracks.len();
+            let part = left % own;
+            run.times = left / own;
+            let section = Section {
+                tracks: run.section.tracks[..part].to_vec(),
+                names: run.section.names[..=part].to_vec(),
+            };
+            self.runs.extend((run.times > 0).then_some(run));
+            self.runs.extend((part > 0).then_some(Run { section, times: 1 }));
+            break;
+        }
+    }
+
     /// The same with nothing together.
     pub fn spread(&self) -> Self {
         let mut all = Section::default();

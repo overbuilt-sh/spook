@@ -213,6 +213,7 @@ pub const LONGHANDS: &[&str] = &[
     "mix-blend-mode",
     "object-fit",
     "object-position",
+    "object-view-box",
     "offset-anchor",
     "offset-distance",
     "offset-path",

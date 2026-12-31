@@ -107,6 +107,7 @@ fn declarations_in(mut cursor: Cursor) -> Vec<DeclarationText> {
             }
         }
         let name = if name.starts_with("--") { name.clone() } else { name.to_ascii_lowercase() };
+        let name = current_name(&name).to_owned();
         if let Some(value) = checked(&name, value) {
             let new = DeclarationText { name, value, important };
             found.retain(|d| d.name != new.name && !new.is_whole_of(&d.name));
@@ -114,7 +115,19 @@ fn declarations_in(mut cursor: Cursor) -> Vec<DeclarationText> {
         }
     }
     grids::merge(&mut found);
+    parts::merge_pairs(&mut found);
     found
+}
+
+/// The name that a property goes by now, which some had another one before:
+/// <https://drafts.csswg.org/css-align/#gap-legacy>
+pub fn current_name(name: &str) -> &str {
+    match name {
+        "grid-gap" => "gap",
+        "grid-row-gap" => "row-gap",
+        "grid-column-gap" | "-webkit-column-gap" => "column-gap",
+        name => name,
+    }
 }
 
 /// A value for a property as scripts see it, or `None` if it is not valid.
@@ -459,7 +472,7 @@ fn checked(name: &str, mut value: Cursor) -> Option<String> {
         "offset" => {
             return Some(parts::offset(&text).map_or(text, |values| parts::join_offset(&values)));
         }
-        "clip-path" | "shape-outside" | "offset-path" => {
+        "clip-path" | "shape-outside" | "offset-path" | "object-view-box" => {
             shapes::with_units(&mut tokens);
             let usual = if own == "shape-outside" { "margin-box" } else { "border-box" };
             return Some(shapes::specified(&tokens, usual));
@@ -604,6 +617,15 @@ fn simplify_alignment(name: &str, tokens: &mut Vec<Token>) {
     }
     while let Some(at) = tokens.iter().position(|t| matches!(t, Token::Ident(word) if word == "first")) {
         tokens.drain(at..(at + 2).min(tokens.len()));
+    }
+    // `legacy` comes before its side.
+    if let [.., side @ Token::Ident(_), Token::Whitespace, last @ Token::Ident(_)] = &mut tokens[..]
+        && matches!(name, "justify-items" | "place-items")
+        && matches!(last, Token::Ident(word) if word == "legacy")
+        && (name == "justify-items"
+            || matches!(side, Token::Ident(word) if word == "left" || word == "right"))
+    {
+        std::mem::swap(side, last);
     }
 }
 
@@ -1250,6 +1272,10 @@ impl ComputedStyle {
                 Some(at) => sums::coordinates([at.each_ref()])?,
                 None => word("50% 50%"),
             },
+            "object-view-box" => self
+                .object_view_box
+                .as_ref()
+                .map_or_else(|| word("none"), |shape| shapes::text(shape, ShapeBox::Border)),
             "offset-anchor" | "offset-position" => {
                 let origins = self.origins();
                 let position = if name == "offset-anchor" { &origins.anchor } else { &origins.offset };
@@ -1779,8 +1805,8 @@ impl ComputedStyle {
             "place-self" => two(flex.align_self.text(), flex.justify_self.text()),
             "row-gap" if flex.normal_gap[0] => word("normal"),
             "column-gap" if flex.normal_gap[1] => word("normal"),
-            "row-gap" => length(&flex.row_gap),
-            "column-gap" => length(&flex.column_gap),
+            "row-gap" => layers::positive(&flex.row_gap),
+            "column-gap" => layers::positive(&flex.column_gap),
             "gap" => two(self.value_text("row-gap")?, self.value_text("column-gap")?),
             "grid-template-columns" => grids::template(&grid.columns),
             "grid-template-rows" => grids::template(&grid.rows),
@@ -2055,6 +2081,40 @@ mod tests {
         assert_eq!(read("flex: none; flex-grow: 1.5", "flex").as_deref(), Some("1.5 0 auto"));
         assert_eq!(read("flex-grow: 2", "flex"), None);
         assert_eq!(read("flex-flow: wrap", "flex-direction").as_deref(), Some("row"));
+    }
+
+    #[test]
+    fn gaps_and_places_are_read_and_written_as_a_whole() {
+        let read = |css: &str, name: &str| find_sided(&declaration_texts(css), name).map(|d| d.value);
+        let write = |css: &str| rules::write_declarations(&declaration_texts(css));
+        for (css, name, value) in [
+            ("gap: calc(20% + 10px) 0px", "row-gap", "calc(20% + 10px)"),
+            ("gap: calc(20% + 10px) 0px", "column-gap", "0px"),
+            ("row-gap: 10px; column-gap: normal", "gap", "10px normal"),
+            ("grid-gap: 1px", "gap", "1px"),
+            ("place-content: baseline", "justify-content", "start"),
+            ("place-items: last baseline safe center", "align-items", "last baseline"),
+            ("place-items: last baseline safe center", "justify-items", "safe center"),
+            ("place-items: center legacy", "justify-items", "legacy"),
+            ("place-self: unsafe flex-end", "justify-self", "unsafe flex-end"),
+            ("place-self: initial", "align-self", "initial"),
+            ("align-items: normal; justify-items: left legacy", "place-items", "normal legacy left"),
+            ("align-self: baseline; justify-self: last baseline", "place-self", "baseline last baseline"),
+        ] {
+            assert_eq!(read(css, name).as_deref(), Some(value), "{css}");
+        }
+        assert_eq!(read("row-gap: initial; column-gap: 1px", "gap"), None);
+        assert_eq!(read("row-gap: 1px", "gap"), None);
+        assert_eq!(value_text("gap", "calc(1% + 1px) calc(1% + 1px)").as_deref(), Some("calc(1% + 1px)"));
+        for (css, text) in [
+            ("column-gap: normal; row-gap: 10px", "gap: 10px normal;"),
+            ("gap: 1px; row-gap: 2px", "gap: 2px 1px;"),
+            ("grid-row-gap: inherit", "row-gap: inherit;"),
+            ("row-gap: 1px; column-gap: 1px !important", "row-gap: 1px; column-gap: 1px !important;"),
+            ("align-self: end; justify-self: end", "place-self: end;"),
+        ] {
+            assert_eq!(write(css), text);
+        }
     }
 
     #[test]

@@ -4062,3 +4062,21 @@ fn large_grids_place_items_like_small_ones() {
     let wide = "<p style='grid-area:1/1/2001/2000'></p>";
     assert_eq!(place(grid, "", &format!("{wide}{one}")), [1999.0, 0.0, 1.0, 1.0]);
 }
+
+#[test]
+fn far_away_lanes_and_gap_rules_have_a_limit() {
+    let one = "<div id=g><div id=t></div></div>";
+    let item = "#t{width:1px;height:5px;grid-column:8000}";
+    let grid = "#g{width:200px;grid-template-columns:repeat(9000,1px);display:";
+    assert_eq!(boxes(&format!("{grid}grid}}{item}"), one, "t")[0][0], 7999.0);
+    assert_eq!(boxes(&format!("{grid}grid-lanes}}{item}"), one, "t")[0][0], 1009.0);
+    // As many tracks as there are items are always there.
+    let list = format!("<div id=g>{}<div id=t></div></div>", "<p></p>".repeat(1500));
+    let css = "#g{display:grid;grid-auto-rows:1px;row-rule:1px solid} p{margin:0}";
+    assert_eq!(boxes(css, &list, "t")[0][1], 1500.0);
+    let css = "#g{display:grid;grid:repeat(9000,1px)/repeat(9000,1px);gap:1px;row-rule:1px solid;\
+               column-rule:1px solid;rule-break:intersection}";
+    assert_eq!(gap_lines(css, one).len(), 2 * 1009);
+    let css = css.replace("9000", "50");
+    assert_eq!(gap_lines(&css, one).len(), 2 * 49 * 50);
+}

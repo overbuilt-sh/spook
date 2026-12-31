@@ -783,7 +783,17 @@ impl Rasterizer {
         Some(result)
     }
 
-    /// Makes the letters of a text the clip for what follows.
+    /// The size in pixels that outlines of glyphs get fitted to, if they do.
+    fn fitted(&self, canvas: &Canvas, size: f32) -> Option<f32> {
+        let t = canvas.transform;
+        let pixels = (size * t.sy).abs();
+        let is_fitted = canvas.is_upright() && !self.like_mac && t.sx == t.sy;
+        // Large glyphs have no use for it.
+        (is_fitted && (4.0..=MAX_FITTED).contains(&pixels)).then_some(pixels)
+    }
+
+    /// Makes the letters of a text the clip for what follows. They have the same
+    /// outlines as letters that are drawn.
     fn clip_text(&mut self, canvas: &mut Canvas, runs: &[TextRun]) {
         let mut builder = PathBuilder::new();
         for TextRun { shaped, origin, size } in runs {
@@ -794,13 +804,16 @@ impl Rasterizer {
                 let is_thick = self.like_mac && !shaped.is_thin;
                 let growth =
                     if is_thick { thick::growth(Color::BLACK, size * device_scale(canvas)) } else { 0.0 };
+                let pixels = self.fitted(canvas, size);
                 for glyph in &run.glyphs {
                     let [x, y] = canvas.device(origin[0] + glyph.x, origin[1] + glyph.y);
                     let y = if canvas.is_upright() { y.round() } else { y };
-                    let outline =
-                        self.glyphs.entry((run.face, glyph.id, None, growth.to_bits())).or_insert_with(
-                            || path(&thick::grown(self.source.outline(run.face, glyph.id)?, growth)),
-                        );
+                    let outline = self
+                        .glyphs
+                        .entry((run.face, glyph.id, pixels.map(f32::to_bits), growth.to_bits()))
+                        .or_insert_with(|| {
+                            path(&thick::grown(self.source.outline_for(run.face, glyph.id, pixels)?, growth))
+                        });
                     let place = Transform { tx: x, ty: y, ..em };
                     if let Some(outline) = outline.clone().and_then(|outline| outline.transform(place)) {
                         builder.push_path(&outline);
@@ -946,11 +959,7 @@ impl Rasterizer {
         for run in &shaped.runs {
             let size = size * run.scale;
             let em = em(t, size, run.upright);
-            // Large glyphs have no use for it.
-            let pixels = (size * t.sy).abs();
-            let is_fitted = upright && !self.like_mac;
-            let pixels =
-                (is_fitted && t.sx == t.sy && (4.0..=MAX_FITTED).contains(&pixels)).then_some(pixels);
+            let pixels = self.fitted(canvas, size);
             let is_thick = self.like_mac && !shaped.is_thin && blur == 0.0;
             let growth = if is_thick { thick::growth(color, size * device_scale(canvas)) } else { 0.0 };
             let has_colors = self.source.has_colors(run.face);

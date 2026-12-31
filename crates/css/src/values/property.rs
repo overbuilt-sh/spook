@@ -59,6 +59,7 @@ pub enum Longhand {
     Motion(MotionPart),
     ObjectFit,
     ObjectPosition,
+    ObjectViewBox,
     OffsetAnchor,
     OffsetDistance,
     OffsetPath,
@@ -926,6 +927,7 @@ pub fn longhands(name: &str) -> Option<Vec<Longhand>> {
         "background-clip" | "-webkit-background-clip" => vec![Longhand::Background(LayerPart::Clip)],
         "object-fit" => vec![Longhand::ObjectFit],
         "object-position" => vec![Longhand::ObjectPosition],
+        "object-view-box" => vec![Longhand::ObjectViewBox],
         "offset-anchor" => vec![Longhand::OffsetAnchor],
         "offset-distance" => vec![Longhand::OffsetDistance],
         "offset-path" => vec![Longhand::OffsetPath],
@@ -1446,6 +1448,9 @@ pub(super) fn single(mut cursor: Cursor, property: Longhand) -> Option<Value> {
         Longhand::WillChange => return will_change(cursor),
         Longhand::Scroll(part) => scroll::single(&mut cursor, part)?,
         Longhand::ClipPath => return shape::clip_path(cursor).map(|clip| Value::ClipPath(clip.map(Rc::new))),
+        Longhand::ObjectViewBox => {
+            return shape::object_view_box(cursor).map(|shape| Value::ClipPath(shape.map(Rc::new)));
+        }
         Longhand::ShapeOutside => {
             let mut ahead = cursor;
             return match image::image(&mut ahead).filter(|image| *image != Image::None) {

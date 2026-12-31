@@ -668,11 +668,12 @@ impl Builder<'_> {
     /// the picture's address if that is from the style.
     fn replaced(&self, source: Source, style: &ComputedStyle) -> Option<(Natural, Option<Rc<str>>)> {
         let Source::Element(id) = source else { return None };
-        let contained = |natural: Natural| {
+        let contained = |natural: Natural, is_picture: bool| {
             let containment = style.containment(true);
             let [width, height] = [0, 1].map(|axis| Some(style.emptied_size(axis).unwrap_or(0.0)));
-            let natural = if self.writing.is_vertical() { natural.turned() } else { natural };
             let natural = natural.zoomed(style.scale);
+            let natural = if is_picture { natural.viewed(style) } else { natural };
+            let natural = if self.writing.is_vertical() { natural.turned() } else { natural };
             Natural {
                 width: if containment.width { width } else { natural.width },
                 height: if containment.height { height } else { natural.height },
@@ -687,11 +688,13 @@ impl Builder<'_> {
                 Some((address.clone(), style.turns_pictures())),
             )
         {
-            return Some((contained(natural), Some(address.clone())));
+            return Some((contained(natural, true), Some(address.clone())));
         }
-        let own = || embedded_size(self.document.element(id)?);
-        let natural = self.boxes.picture(self.pictures, self.document, id, None).or_else(own)?;
-        Some((contained(natural), None))
+        let natural = match self.boxes.picture(self.pictures, self.document, id, None) {
+            Some(natural) => contained(natural, true),
+            None => contained(embedded_size(self.document.element(id)?)?, false),
+        };
+        Some((natural, None))
     }
 
     /// Adds the boxes of an element's children. `open` holds the inline

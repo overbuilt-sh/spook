@@ -174,14 +174,14 @@ mod tests {
         let before = Sections::named(vec![(vec![Track::AUTO], 10_000)], &Default::default());
         let template = Template { before, ..Template::default() };
         assert_eq!(template.before.runs().len(), 1);
-        let explicit = Explicit::new(&template, 1, &Areas::default(), true);
+        let explicit = Explicit::new(&template, 1, &Areas::default(), true, 10_000);
         let item = 5000..5010;
         let axis = Axis::new(&explicit, &[], (0, 10_000), std::slice::from_ref(&item), &[], false);
         assert_eq!(axis.times, [1, 4999, 10, 4989, 1]);
         assert_eq!(axis.entries(&item), 2..3);
         assert_eq!(axis.total(&[1.0; 5], 2.0), 29_998.0);
         // The same with one track before the template, up to a far line.
-        let none = Explicit::new(&Template::default(), 1, &Areas::default(), true);
+        let none = Explicit::new(&Template::default(), 1, &Areas::default(), true, 10_000);
         let far = Axis::new(&none, &[], (1, 9000), &[0..1, 8999..9000], &[], false);
         assert_eq!(far.times, [1, 8998, 1]);
     }

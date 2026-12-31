@@ -271,7 +271,7 @@ impl Layout<'_> {
         gap: f32,
     ) -> f32 {
         let template = if axis == 0 { &style.grid.rows } else { &style.grid.columns };
-        let explicit = super::Explicit::new(template, 1, &style.grid.areas, axis == 0);
+        let explicit = super::Explicit::new(template, 1, &style.grid.areas, axis == 0, super::MAX_TRACKS);
         let repeated = &template.repeated.as_ref().unwrap().section.tracks;
         // Prefix sums let a span cross the repetition boundary without
         // materializing more tracks or scanning each window separately.

@@ -205,6 +205,8 @@ pub struct ComputedStyle {
     pub object_fit: ObjectFit,
     /// `None` is the center.
     pub object_position: Option<Rc<[LengthPercentage; 2]>>,
+    /// The part of an element's picture that takes the place of all of it.
+    pub object_view_box: Option<Rc<ClipPath<LengthPercentage>>>,
     pub(super) origins: Option<Rc<Origins>>,
     pub border_image: Option<Rc<BorderImageStyle>>,
     pub anchor: Option<Rc<AnchorStyle>>,
@@ -576,6 +578,7 @@ impl Default for ComputedStyle {
             object_fit: ObjectFit::Fill,
             together: TogetherLines::default(),
             object_position: None,
+            object_view_box: None,
             origins: None,
             border_image: None,
             anchor: None,
@@ -1885,6 +1888,9 @@ impl ComputedStyle {
                     initial = initial.zoomed(self.scale);
                 }
                 self.copy(property, &initial);
+                if property == Longhand::JustifyItems {
+                    self.flex.justify_items = legacy(context.parent);
+                }
             }
             value => self.set(property, value, context),
         }
@@ -2385,6 +2391,10 @@ impl ComputedStyle {
             }
             (Longhand::ShapeImageThreshold, Value::Number(n)) => {
                 self.shape_mut().threshold = n.clamp(0.0, 1.0);
+            }
+            (Longhand::ObjectViewBox, Value::ClipPath(shape)) => {
+                let shape = shape.as_ref().map(|shape| shape.map(&|l| context.length(l, font_size)));
+                self.object_view_box = shape.map(Rc::new);
             }
             (Longhand::ClipPath, Value::ClipPath(clip)) => {
                 let compute = |clip: &Rc<ClipPath<Length>>| {
@@ -2914,6 +2924,7 @@ impl ComputedStyle {
                 }
             },
             Longhand::ObjectPosition => self.object_position = from.object_position.clone(),
+            Longhand::ObjectViewBox => self.object_view_box.clone_from(&from.object_view_box),
             Longhand::OffsetAnchor
             | Longhand::OffsetPosition
             | Longhand::OffsetDistance
