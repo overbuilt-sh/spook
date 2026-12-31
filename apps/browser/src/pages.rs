@@ -1968,7 +1968,13 @@ mod tests {
         let end = Instant::now() + Duration::from_secs(30);
         let (mut cursors, mut links, mut title, mut color) = (Vec::new(), Vec::new(), String::new(), [0; 3]);
         let mut is_over = false;
-        while Instant::now() < end && (color != [0, 255, 0] || links.last() != Some(&false)) {
+        // The page can show what is under the mouse before the pointer changes,
+        // of which there is news after that of the link.
+        while Instant::now() < end
+            && (color != [0, 255, 0]
+                || links.last() != Some(&false)
+                || cursors.last() != Some(&MouseCursor::Default))
+        {
             match pages.wait(Duration::from_secs(1)) {
                 Some(News::Frame(pane, Frame { pixels, .. })) => {
                     color = [pixels[0], pixels[1], pixels[2]];
@@ -2006,7 +2012,13 @@ mod tests {
         let end = Instant::now() + Duration::from_secs(30);
         let (mut cursors, mut links, mut title, mut color) = (Vec::new(), Vec::new(), String::new(), [0; 3]);
         let mut is_pressed = false;
-        while Instant::now() < end && (color != [0, 255, 0] || links.last() != Some(&false)) {
+        // The page can show what is under the mouse before the pointer changes,
+        // of which there is news after that of the link.
+        while Instant::now() < end
+            && (color != [0, 255, 0]
+                || links.last() != Some(&false)
+                || cursors.last() != Some(&MouseCursor::Default))
+        {
             match pages.wait(Duration::from_secs(1)) {
                 Some(News::Frame(pane, Frame { pixels, .. })) => {
                     color = [pixels[0], pixels[1], pixels[2]];
