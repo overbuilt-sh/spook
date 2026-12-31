@@ -3663,6 +3663,11 @@ impl Embedder for View {
         self.sheets.borrow().is_pending(|| self.current_viewport())
     }
 
+    fn holds_scripts(&self) -> bool {
+        self.update_sheets();
+        self.sheets.borrow().holds_scripts(|| self.current_viewport())
+    }
+
     fn waits_to_show(&self) -> bool {
         let FirstLook::Wanted(end) = self.first_look.get() else { return false };
         if self.has_pending_sheets() || self.frame().painting.list.items.is_empty() {

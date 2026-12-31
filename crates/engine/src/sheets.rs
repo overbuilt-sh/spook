@@ -321,12 +321,14 @@ struct Sheet {
     former: Option<Box<Sheet>>,
     /// Whether what is in the element changed, even if it says the same.
     is_stale: bool,
+    /// Whether the parser made the element. Its scripts wait for such sheets.
+    is_parsed: bool,
 }
 
 impl Sheet {
     fn new(node: NodeId, around: Option<NodeId>, shadow: Option<NodeId>, source: Source) -> Self {
         let (state, script, former) = (State::Failed, None, None);
-        Self { node, around, shadow, source, state, script, former, is_stale: false }
+        Self { node, around, shadow, source, state, script, former, is_stale: false, is_parsed: true }
     }
 
     fn is_loading(&self) -> bool {
@@ -427,6 +429,8 @@ impl Sheets {
                 is_it && sheet.source.is_still(&source)
             };
             let around = around(document, node);
+            let extra = document.element(node).map(|element| element.extra.as_deref());
+            let is_parsed = extra.is_none_or(|extra| extra.is_some_and(|extra| extra.parser_inserted));
             let known = old.iter().position(is_still);
             // For other media it is the same sheet, with all that scripts did.
             let script = known.and_then(|known| old[known].script.clone());
@@ -446,7 +450,7 @@ impl Sheets {
             });
             if let Some(state) = twin {
                 changed = true;
-                self.sheets.push(Sheet { state, ..Sheet::new(node, around, shadow, source) });
+                self.sheets.push(Sheet { state, is_parsed, ..Sheet::new(node, around, shadow, source) });
                 continue;
             }
             // Nor does it load again if it is only for other media now.
@@ -461,7 +465,12 @@ impl Sheets {
                 changed = true;
                 let state = ready(Some(loaded), &self.loading.network, &self.parsed);
                 script.iter().for_each(|script| script.follow(&source.media));
-                self.sheets.push(Sheet { state, script, ..Sheet::new(node, around, shadow, source) });
+                self.sheets.push(Sheet {
+                    state,
+                    script,
+                    is_parsed,
+                    ..Sheet::new(node, around, shadow, source)
+                });
                 continue;
             }
             let is_quick = matches!(&source.content, Content::Inline(css) if imports(css).is_empty());
@@ -503,7 +512,13 @@ impl Sheets {
                 }
             };
             let former = former.map(Box::new);
-            self.sheets.push(Sheet { state, script, former, ..Sheet::new(node, around, shadow, source) });
+            self.sheets.push(Sheet {
+                state,
+                script,
+                former,
+                is_parsed,
+                ..Sheet::new(node, around, shadow, source)
+            });
         }
         self.adopted.retain(|(root, _)| document.contains(*root));
         if changed || !old.is_empty() {
@@ -537,7 +552,17 @@ impl Sheets {
 
     /// Whether any sheet that applies is on its way.
     pub fn is_pending(&self, viewport: impl FnOnce() -> Viewport) -> bool {
-        let is_loading = |s: &&Sheet| s.is_loading() && !s.source.is_alternate;
+        self.has_loading(viewport, |_| true)
+    }
+
+    /// Whether one is that scripts of the parser wait for:
+    /// <https://html.spec.whatwg.org/multipage/semantics.html#contributes-a-script-blocking-style-sheet>
+    pub fn holds_scripts(&self, viewport: impl FnOnce() -> Viewport) -> bool {
+        self.has_loading(viewport, |sheet| sheet.is_parsed)
+    }
+
+    fn has_loading(&self, viewport: impl FnOnce() -> Viewport, counts: impl Fn(&Sheet) -> bool) -> bool {
+        let is_loading = |s: &&Sheet| s.is_loading() && !s.source.is_alternate && counts(s);
         let mut loading = self.sheets.iter().filter(is_loading).peekable();
         if loading.peek().is_none() {
             return false;

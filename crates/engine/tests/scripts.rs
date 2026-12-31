@@ -801,6 +801,29 @@ fn changed_style_elements_have_another_sheet() {
     assert_eq!(page.evaluate(script).as_deref(), Ok("true,true,true,false,false,false,true"));
 }
 
+#[test]
+fn only_style_sheets_of_the_parser_hold_up_scripts() {
+    const LOOK: &str = "<p>a</p><script>look = getComputedStyle(document.querySelector('p')).color</script>";
+    let made = "<!doctype html><script>for (const name of ['link', 'style']) {
+            const element = document.createElement(name);
+            Object.assign(element, { rel: 'stylesheet', href: 'slow.css', textContent: '@import \"slow.css\"' });
+            document.head.append(element);
+        }</script>";
+    for (start, color) in
+        [(made, "rgb(0, 0, 0)"), ("<!doctype html><link rel=stylesheet href=slow.css>", "rgb(1, 1, 1)")]
+    {
+        let source = Box::leak(format!("{start}{LOOK}").into_boxed_str());
+        let mut page = load(serve(Box::leak(Box::new([
+            ("/", HTML, &*source),
+            ("/slow.css", "text/css", "p { color: rgb(1, 1, 1) }"),
+        ]))));
+        assert_eq!(page.evaluate("look").as_deref(), Ok(color));
+        let later = "getComputedStyle(document.querySelector('p')).color == 'rgb(1, 1, 1)'";
+        page.run_until(Duration::from_secs(10), &mut |page| page.evaluate(later).as_deref() == Ok("true"));
+        assert_eq!(page.evaluate(later).as_deref(), Ok("true"));
+    }
+}
+
 /// Many pages have most of their style from scripts, and change their address
 /// without loading anything.
 #[test]

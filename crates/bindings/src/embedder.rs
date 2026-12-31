@@ -679,8 +679,13 @@ pub trait Embedder {
         self.sheets_changed();
     }
 
-    /// Whether scripts have to wait for style sheets before them.
+    /// Whether any style sheet that applies is on its way.
     fn has_pending_sheets(&self) -> bool;
+
+    /// Whether scripts of the parser have to wait for style sheets before them.
+    fn holds_scripts(&self) -> bool {
+        self.has_pending_sheets()
+    }
 
     /// Whether the document can be seen for the first time once scripts that
     /// are in no hurry leave time for that.
