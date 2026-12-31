@@ -15,7 +15,7 @@ use crate::{Fragment, FragmentContent};
 use spook_css::ruby::{Align, Merge, Overhang, Position, Role};
 use spook_css::text::{Justify, TextIndent};
 use spook_css::{
-    ComputedStyle, Display, LengthPercentage, Overflow, Size, TextAlign, UnicodeBidi, VerticalAlign,
+    ComputedStyle, Display, Edges, LengthPercentage, Overflow, Size, TextAlign, UnicodeBidi, VerticalAlign,
 };
 use spook_dom::{Document, NodeId};
 use std::rc::Rc;
@@ -79,6 +79,8 @@ struct Builder<'a> {
     /// What is in no part of ruby.
     loose: Vec<Item>,
     bases: Vec<Base>,
+    /// The container of those, if it matters for what is in it.
+    around: Option<(NodeId, Rc<ComputedStyle>)>,
     /// Whether the container of those has ended.
     is_full: bool,
     levels: Vec<Level>,
@@ -97,6 +99,7 @@ pub fn columns(document: &Document, style: &Rc<ComputedStyle>, items: Vec<Item>)
         out: Vec::new(),
         loose: Vec::new(),
         bases: Vec::new(),
+        around: None,
         is_full: false,
         levels: Vec::new(),
     };
@@ -129,6 +132,15 @@ impl Builder<'_> {
             }
             Role::Bases => {
                 self.finish();
+                if part.style.position != spook_css::Position::Static {
+                    let style = change(&part.style, |style| {
+                        // These do not apply to it.
+                        style.margin = Edges::all(Size::Fixed(LengthPercentage::ZERO));
+                        style.padding = Edges::all(LengthPercentage::ZERO);
+                        style.border_width = Edges::default();
+                    });
+                    self.around = Some((part.node, style));
+                }
                 let is_note = |item: &Item| matches!(item, Item::Ruby(inner) if inner.role == Role::Text);
                 let mut items = part.items.into_iter().peekable();
                 while let Some(item) = items.next() {
@@ -202,6 +214,16 @@ impl Builder<'_> {
 
     /// Makes the columns of the bases and notes so far.
     fn finish(&mut self) {
+        let Some((node, style)) = self.around.take() else { return self.pair() };
+        let before = std::mem::take(&mut self.out);
+        self.pair();
+        let inside = std::mem::replace(&mut self.out, before);
+        self.out.push(Item::Inline(InlineItem::Open { node, style, start: true }));
+        self.out.extend(inside);
+        self.out.push(Item::Inline(InlineItem::Close { end: true }));
+    }
+
+    fn pair(&mut self) {
         self.is_full = false;
         let (bases, levels) = (std::mem::take(&mut self.bases), std::mem::take(&mut self.levels));
         if levels.iter().all(|level| level.texts.is_empty()) {

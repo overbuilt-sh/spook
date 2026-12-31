@@ -3937,6 +3937,14 @@ fn floats_in_ruby_go_to_the_side_of_the_line() {
 }
 
 #[test]
+fn positioned_containers_of_bases_hold_absolute_boxes() {
+    let html = "<p>ab<ruby><rbc><rb><i id=i>x</i>cd</rb></rbc></ruby>";
+    let css = "i{position:absolute;left:1px;top:2px}";
+    assert_eq!(boxes(css, html, "i")[0][..2], [1.0, 2.0]);
+    assert_eq!(boxes(&format!("{css} rbc{{position:relative}}"), html, "i")[0][..2], [21.0, 2.0]);
+}
+
+#[test]
 fn ruby_align_distributes_the_space_that_is_left() {
     let x = |css: &str, note: &str| {
         let html = format!("<p><ruby>\u{3042}\u{3042}\u{3042}\u{3042}<rt>{note}</rt></ruby>");
