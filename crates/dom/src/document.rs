@@ -1210,6 +1210,7 @@ impl Document {
             }
             if matches!(self.data(id), Some(NodeData::Document(_))) {
                 self.definitions.remove(&id);
+                self.targets.remove(&id);
                 self.languages.remove(&id);
                 self.scattered_schemes.remove(&id);
                 if self.template_documents.remove(&id) == Some(id) {
@@ -1233,6 +1234,13 @@ impl Document {
         let mut titles = std::mem::take(&mut self.titles);
         titles.retain(|title| self.contains(*title));
         self.titles = titles;
+        // Each address in a document is relative to one of these, if there are any.
+        let mut bases = std::mem::take(&mut self.bases);
+        bases.retain(|base| self.contains(*base));
+        self.bases = bases;
+        let mut anchors = std::mem::take(&mut self.anchors);
+        anchors.retain(|(own, _)| self.contains(*own));
+        self.anchors = anchors;
         let mut slots = std::mem::take(&mut self.manual_slots);
         slots.retain(|(slot, _)| self.contains(*slot));
         self.manual_slots = slots;

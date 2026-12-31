@@ -433,6 +433,9 @@ mod tests {
             document.element_mut(base).unwrap().attributes.push(Attribute::new("target", target));
         }
         assert_eq!((document.base(root), document.base_target(root)), (Some("second"), Some("a")));
+        document.remove(second);
+        assert_eq!(document.base(root), Some("first"));
+        assert_eq!(document.bases, [empty, first]);
     }
 
     #[test]
