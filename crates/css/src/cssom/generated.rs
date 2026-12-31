@@ -2,7 +2,7 @@
 //! <https://drafts.csswg.org/css-lists/#auto-numbering>
 
 use super::{quoted, url_text, write_ident};
-use crate::content::{Content, ContentItem, CounterReset};
+use crate::content::{Content, ContentItem, CounterReset, Quotes};
 use crate::values::ListStyle;
 use std::rc::Rc;
 
@@ -53,9 +53,12 @@ pub fn content(content: Option<&Content>) -> String {
     }
 }
 
-pub fn quotes(pairs: Option<&[[Rc<str>; 2]]>) -> String {
-    let Some(pairs) = pairs else { return "auto".to_owned() };
-    joined(pairs.iter().flatten().map(|mark| quoted(mark)), "none")
+pub fn quotes(quotes: &Quotes) -> String {
+    match quotes {
+        Quotes::Auto => "auto".to_owned(),
+        Quotes::MatchParent => "match-parent".to_owned(),
+        Quotes::Pairs(pairs) => joined(pairs.iter().flatten().map(|mark| quoted(mark)), "none"),
+    }
 }
 
 pub fn resets(list: Option<&[CounterReset]>) -> String {

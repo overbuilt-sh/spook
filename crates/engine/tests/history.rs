@@ -734,6 +734,22 @@ fn article_rows(page: &mut Page) -> [bool; 5] {
 }
 
 #[test]
+fn text_fragments_are_found_in_far_content() {
+    let sections: String = (0..9)
+        .map(|i| {
+            format!(
+                "<section style='content-visibility:auto;contain-intrinsic-height:50px'>
+                 <div style='height:900px'></div><p id=p{i} style='margin:0;height:100px'>word{i}</p></section>"
+            )
+        })
+        .collect();
+    let url = serve(move |path| html(path, &sections));
+    let mut page = at(url.join("#:~:text=word6").unwrap());
+    let is_seen = "[p6.getBoundingClientRect().top].every(top => top >= 0 && top < 100)";
+    expect(&mut page, is_seen, "true");
+}
+
+#[test]
 fn private_article_traversal_keeps_the_snapshot_and_queues_only_public_urls() {
     let url = serve(|path| html(path, "<div id=intro>Destination</div><div id=next>Next</div>"));
     let mut page = at(url.join("#intro:~:text=Destination").unwrap());

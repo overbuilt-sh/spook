@@ -2269,6 +2269,7 @@ impl Shown {
         let document = self.view.document.clone();
         let (mut vm, world) = World::new(document, self.view.clone(), limits());
         let origin = Origin { serial: self.id, coming: std::mem::take(&mut self.coming), ..origin };
+        self.view.has_scripts.set(true);
         open(&mut vm, &world, origin, input);
         self.view.share_post(&world.post);
         self.scripts.insert(Scripts { vm, world })

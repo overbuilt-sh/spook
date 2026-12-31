@@ -22,7 +22,7 @@ use crate::service_workers;
 use crate::webidl::Cx;
 use crate::window::{self, Origin, Window};
 use crate::world::World;
-use spook_dom::{Document, DocumentKind, NodeData, NodeId};
+use spook_dom::{Document, DocumentKind, Element, NodeData, NodeId};
 use spook_encoding::Encoding;
 use spook_js::{JsResult, ObjectId, Value, Vm};
 use spook_net::policies::isolation::{self, Opener};
@@ -262,7 +262,7 @@ impl World {
 }
 
 pub fn is_container(name: &str) -> bool {
-    matches!(name, "iframe" | "frame")
+    matches!(name, "iframe" | "frame" | "object")
 }
 
 /// Finds elements that the parser added, which have no windows yet.
@@ -289,11 +289,77 @@ pub fn connected(cx: &mut Cx, node: NodeId) {
     if is_full || parent.navigable.depth() >= MAX_DEPTH || cx.world.navigable_in(node).is_some() {
         return;
     }
+    let is_object = is_object(cx, node);
+    if is_object && !may_hold_document(cx, node) {
+        return;
+    }
     let name = mutation::attr(cx, node, "name").unwrap_or_default();
     let navigable = Navigable::new(cx.vm, Some(node), Some(parent.navigable.clone()), None, name);
     cx.world.navigables.borrow_mut().push(navigable.clone());
+    if is_object {
+        set_holds_document(cx, node, true);
+        for inner in objects_inside(cx, node) {
+            disconnected(cx, inner);
+        }
+    }
     show_blank(cx, &navigable, &parent);
     load_attributes(cx, &navigable, node, true);
+}
+
+fn is_object(cx: &Cx, node: NodeId) -> bool {
+    cx.world.document.borrow().element(node).is_some_and(|element| element.is_html("object"))
+}
+
+/// Whether an `<object>` is to show a document. What is inside of another only
+/// matters if that one shows nothing itself.
+fn may_hold_document(cx: &Cx, node: NodeId) -> bool {
+    let tree = cx.world.document.borrow();
+    let is_used =
+        |element: &Element| element.holds_document() || element.is_html("audio") || element.is_html("video");
+    let mut around = std::iter::successors(tree.parent(node), |around| tree.parent(*around));
+    tree.element(node).is_some_and(|element| element.object_document().is_some())
+        && !around.any(|around| tree.element(around).is_some_and(is_used))
+}
+
+fn objects_inside(cx: &Cx, node: NodeId) -> Vec<NodeId> {
+    let tree = cx.world.document.borrow();
+    let is_object = |node: &NodeId| tree.element(*node).is_some_and(|e| e.is_html("object"));
+    tree.descendants(node).filter(is_object).collect()
+}
+
+fn set_holds_document(cx: &Cx, node: NodeId, holds: bool) {
+    let mut tree = cx.world.document.borrow_mut();
+    // Asking for the element to change it counts as a change.
+    if tree.element(node).is_some_and(|element| element.holds_document() != holds)
+        && let Some(element) = tree.element_mut(node)
+    {
+        element.extra_mut().holds_document = holds;
+    }
+}
+
+/// What an `<object>` shows changed. That is a new window every time.
+pub fn object_changed(cx: &mut Cx, node: NodeId) {
+    disconnected(cx, node);
+    connected(cx, node);
+}
+
+/// The document of an `<object>` cannot be shown, so what is inside of the
+/// element is. Other objects may have waited in there.
+fn fall_back(cx: &mut Cx, navigable: &Rc<Navigable>, node: NodeId) {
+    close(cx, navigable);
+    for inner in objects_inside(cx, node) {
+        connected(cx, inner);
+    }
+    cx.world.clone().queue_for(None, Vec::new(), move |cx, _| {
+        if let Some(around) = cx.world.window_for(node) {
+            cx.in_realm(around.realm, |cx| events::fire_at(cx, node, "error", false, false));
+        }
+    });
+}
+
+/// The `<object>` that still waits for the document it asked for.
+fn waiting_object(cx: &Cx, navigable: &Navigable) -> Option<NodeId> {
+    navigable.container.filter(|node| navigable.is_initial.get() && is_object(cx, *node))
 }
 
 /// Shows an empty document that belongs to whoever asked for it.
@@ -382,8 +448,19 @@ fn separate(cx: &mut Cx, old: &Rc<Navigable>) -> Rc<Navigable> {
 /// <https://html.spec.whatwg.org/multipage/iframe-embed-object.html#process-the-iframe-attributes>
 fn load_attributes(cx: &mut Cx, navigable: &Rc<Navigable>, node: NodeId, is_new: bool) {
     let Some(parent) = cx.world.window_for(node) else { return };
-    let source = mutation::attr(cx, node, "src").filter(|src| !src.trim().is_empty());
+    let is_object = is_object(cx, node);
+    let source = match is_object {
+        true => cx.world.document.borrow().element(node).and_then(|e| e.object_document().map(str::to_owned)),
+        false => mutation::attr(cx, node, "src").filter(|src| !src.trim().is_empty()),
+    };
     let url = source.and_then(|src| cx.world.resolve(node, &src));
+    // Unlike frames, these run no scripts from addresses, and have something
+    // else to show.
+    if is_object
+        && url.as_ref().is_none_or(|url| url.scheme() == "javascript" || is_inside_itself(cx, navigable, url))
+    {
+        return fall_back(cx, navigable, node);
+    }
     // Shared iframe/frame attribute processing updates the initial document
     // before lazy loading or firing load. Keep its inherited origin and base.
     if is_new
@@ -401,7 +478,7 @@ fn load_attributes(cx: &mut Cx, navigable: &Rc<Navigable>, node: NodeId, is_new:
         return loaded(cx, navigable, navigable.is_leaving());
     }
     let load = FrameLoad { is_new, url, policy: referrer_policy(cx, node) };
-    if loads::put_off(cx, node, Lazy::Frame(load.clone())) {
+    if !is_object && loads::put_off(cx, node, Lazy::Frame(load.clone())) {
         return cancel(cx, navigable);
     }
     navigable.is_late.set(false);
@@ -534,6 +611,9 @@ pub fn disconnected(cx: &mut Cx, node: NodeId) {
 pub fn close(cx: &mut Cx, navigable: &Rc<Navigable>) {
     if navigable.is_closed.replace(true) {
         return;
+    }
+    if let Some(node) = navigable.container {
+        set_holds_document(cx, node, false);
     }
     session::discard_frame(cx, navigable);
     navigable.entries.forget_edits();
@@ -1040,6 +1120,7 @@ pub fn send(cx: &mut Cx, navigable: &Rc<Navigable>, mut request: Request, trip: 
     request.destination = match navigable.container.map(|node| super::html_name(cx, node)).as_deref() {
         None => Destination::Document,
         Some("frame") => Destination::Frame,
+        Some("object") => Destination::Object,
         Some(_) => Destination::Iframe,
     };
     if navigable.is_top() && Rc::ptr_eq(navigable, &cx.world.main()) {
@@ -1150,6 +1231,9 @@ pub fn send(cx: &mut Cx, navigable: &Rc<Navigable>, mut request: Request, trip: 
                 Ok(response) => response,
                 Err(_) => return fail(cx, &navigable),
             };
+            if !response.is_ok() && waiting_object(cx, &navigable).is_some() {
+                return fail(cx, &navigable);
+            }
             // What has no server of its own is held to what its creator is.
             let policies = match response.url.scheme() {
                 "blob" => blob_policies.as_deref().map(Policies::inherit).unwrap_or_default(),
@@ -1244,6 +1328,7 @@ fn is_wanted(cx: &Cx, navigable: &Navigable, policies: &Policies, url: &Url) -> 
     let around = navigable.parent.as_ref().and_then(|parent| parent.window());
     let destination = match navigable.container.map(|node| super::html_name(cx, node)).as_deref() {
         Some("frame") => Destination::Frame,
+        Some("object") => Destination::Object,
         _ => Destination::Iframe,
     };
     around.is_none_or(|around| {
@@ -1253,6 +1338,9 @@ fn is_wanted(cx: &Cx, navigable: &Navigable, policies: &Policies, url: &Url) -> 
 
 /// Shows that something could not be loaded, without telling what.
 fn fail(cx: &mut Cx, navigable: &Rc<Navigable>) {
+    if let Some(node) = waiting_object(cx, navigable) {
+        return fall_back(cx, navigable, node);
+    }
     let address = Url::parse("data:,").expect("this is a valid address");
     let markup = Markup { text: "<!DOCTYPE html><p>This cannot be shown.".to_owned(), ..Markup::default() };
     show(cx, navigable, Source::from(address, markup, Policies::default()), None);

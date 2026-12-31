@@ -44,6 +44,33 @@ fn frames_have_windows_of_their_own() {
 }
 
 #[test]
+fn objects_can_hold_documents() {
+    let mut page = Page::new(
+        "<script>const log = e => console.log(e.type, e.target.id);
+            document.addEventListener('load', log, true); document.addEventListener('error', log, true)</script>
+         <object id=a data=child.html><object id=inner type=text/html data=child.html></object></object>
+         <object id=b type=text/html data=missing><object id=instead data=child.html></object></object>
+         <object id=c data=child.html type=image/png></object>
+         <object id=d type=text/html data='javascript:console.log(1)'></object>",
+        &[("child.html", "<title>Child</title>")],
+    );
+    let mut log: Vec<_> = page.log().lines().map(str::to_owned).collect();
+    log.sort();
+    assert_eq!(log, ["error b", "error d", "load a", "load instead"]);
+    assert_eq!(
+        page.eval("[a, inner, b, instead, c, d].map(o => o.contentDocument?.title ?? 'none').join()"),
+        "Child,none,none,Child,none,none"
+    );
+    assert_eq!(page.eval("frames.length + ',' + (a.contentWindow === frames[0])"), "2,true");
+    // Another address is another try, and so is another type.
+    page.run("b.data = 'child.html'; a.type = 'image/png'");
+    assert_eq!(
+        page.eval("[a, b].map(o => o.contentDocument?.title ?? 'none') + ',' + frames.length"),
+        "none,Child,1"
+    );
+}
+
+#[test]
 fn nobody_can_replace_what_a_window_and_its_location_are() {
     let mut page = Page::new("<iframe id=a></iframe>", &[]);
     let log = page.run(

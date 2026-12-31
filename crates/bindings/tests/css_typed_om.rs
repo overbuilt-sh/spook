@@ -549,18 +549,19 @@ fn values_without_a_typed_form_stay_opaque_and_whole() {
             const kind = (name, text) => {
                 style.setProperty(name, text);
                 const value = map.get(name);
-                return Object.prototype.toString.call(value).slice(11, -1);
+                return Object.prototype.toString.call(value).slice('[object '.length, -1);
             };
             const opaque = [['font-family', 'Georgia'], ['flex-flow', 'row'], ['will-change', 'contents'],
                             ['transition-property', 'width'], ['border-top-color', 'red'],
                             ['grid-column-end', '3'], ['text-shadow', '1px 1px red, 2px 2px blue']];
             const words = [['font-family', 'inherit'], ['will-change', 'auto'], ['filter', 'none'],
                            ['transition-property', 'none'], ['border-top-color', 'currentcolor']];
-            const all = opaque.every(pair => kind(...pair) === 'CSSStyleValue');
-            const known = words.every(pair => kind(...pair) === 'CSSKeywordValue');
+            const others = (pairs, wanted) => pairs.map(pair => `${pair[0]}: ${kind(...pair)}`)
+                .filter(text => !text.endsWith(` ${wanted}`)).join() || 'none';
+            const result = [others(opaque, 'CSSStyleValue'), others(words, 'CSSKeywordValue')];
             style.filter = 'blur(2px) invert(1)';
-            return [all, known, map.get('filter'), map.getAll('filter').length].join();
+            return [...result, map.get('filter'), map.getAll('filter').length].join();
         })()",
     );
-    assert_eq!(answer, "true,true,blur(2px) invert(1),1");
+    assert_eq!(answer, "none,none,blur(2px) invert(1),1");
 }

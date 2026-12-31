@@ -645,6 +645,7 @@ fn clone_one(cx: &mut Cx, node: NodeId, target: NodeId) -> Option<NodeId> {
         extra.user_validity = false;
         extra.animated = None;
         extra.parser_inserted = false;
+        extra.holds_document = false;
     }
     if let NodeData::Attribute { owner, attribute } = &mut data
         && let Some(owner) = owner.take()

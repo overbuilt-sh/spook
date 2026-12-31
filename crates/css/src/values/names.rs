@@ -191,6 +191,7 @@ pub const LONGHANDS: &[&str] = &[
     "margin-left",
     "margin-right",
     "margin-top",
+    "margin-trim",
     "marker-end",
     "marker-mid",
     "marker-start",

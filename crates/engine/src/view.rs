@@ -260,6 +260,8 @@ pub struct View {
     contained: Cell<(u64, u64)>,
     /// When it was last seen which boxes are near.
     looked_near: Cell<Option<nearness::Look>>,
+    /// What something was scrolled to, until it is there.
+    sought: Cell<Option<NodeId>>,
     /// The last layout whose sizes boxes remember.
     sized: Cell<u64>,
     marker_stamp: Cell<Option<(u64, u64, u64)>>,
@@ -303,6 +305,8 @@ pub struct View {
     /// When there is something to do again.
     due: Cell<Option<Instant>>,
     pub wants_frame: Cell<bool>,
+    /// Whether there are frames for scripts. Pages start without.
+    pub has_scripts: Cell<bool>,
     /// How many entries the history has, and which one this is.
     pub history: Cell<(usize, usize)>,
     nested: RefCell<nested::History>,
@@ -478,6 +482,7 @@ impl View {
             container_changes: Cell::new(0),
             contained: Cell::default(),
             looked_near: Cell::default(),
+            sought: Cell::default(),
             sized: Cell::default(),
             marker_stamp: Cell::default(),
             marker_targets: RefCell::default(),
@@ -508,6 +513,7 @@ impl View {
             messages: RefCell::default(),
             due: Cell::new(None),
             wants_frame: Cell::new(false),
+            has_scripts: Cell::new(false),
             history: Cell::new((1, 0)),
             nested: RefCell::default(),
         }
@@ -1473,7 +1479,15 @@ impl View {
             // Scripts hear of it.
             self.wake_for_frame();
         }
+        if !self.styles.borrow().has_near_changes() {
+            self.stop_seeking();
+        }
         let mut laid = self.lay_out(true);
+        // Other pages do this in their frames, when observers would hear of a
+        // size. Documents inside of others only exist where there are scripts.
+        if self.around.is_none() && !self.has_scripts.get() {
+            self.remember_sizes();
+        }
         self.remembered.borrow_mut().values_mut().for_each(Known::show);
         let (focused, animated) = {
             let document = self.document.borrow();
@@ -1717,6 +1731,10 @@ impl View {
         if let Some(node) = found.hidden.get(&0) {
             return Sight::Hidden(*node);
         }
+        if found.holders.first().copied().flatten().is_some_and(|holder| self.bring_near(holder)) {
+            // Now nothing around it is in the way of the next look.
+            return self.show_text(search);
+        }
         if let Some(article) = Article::capture(&self.document.borrow(), &frame.laid, &found) {
             self.article.replace(Some(article));
             self.frame.take();
@@ -1737,7 +1755,11 @@ impl View {
 
     /// Scrolls until a find is seen, in all documents around this one too.
     pub fn show_find(&self, index: usize) {
-        let frame = self.frame();
+        let mut frame = self.frame();
+        let holder = frame.finds.as_ref().and_then(|finds| finds.holders.get(index).copied().flatten());
+        if holder.is_some_and(|holder| self.bring_near(holder)) {
+            frame = self.frame();
+        }
         let Some(place) = frame.finds.as_ref().and_then(|finds| finds.places.get(index)) else { return };
         let rect = || frame.laid.on_window(place, self.scroll.get());
         // In the middle, unless it is seen already.
@@ -2710,6 +2732,7 @@ impl View {
     /// Scrolls everything around a node until it is seen:
     /// <https://drafts.csswg.org/cssom-view/#scroll-a-target-into-view>
     fn bring_into_view(&self, node: NodeId, placement: Placement, behavior: Behavior, frames: &[NodeId]) {
+        self.bring_near(node);
         let style = self.style_of(node);
         let snaps = style.as_ref().is_some_and(|style| style.scroll.snap_align != [None; 2]);
         // A transform may have moved the snap area since the last layout.
@@ -2743,6 +2766,7 @@ impl View {
                 return;
             }
             let Some(parent) = parent.upgrade() else { return };
+            parent.bring_near(frame);
             let laid = parent.laid();
             let Some(place) = laid.place(&parent.document.borrow(), frame) else { return };
             let Some(style) = parent.style_of(frame) else { return };
@@ -4010,6 +4034,7 @@ impl Embedder for View {
     }
 
     fn reveal_text(&self, at: Point) {
+        self.bring_near(at.0);
         let laid = self.laid();
         if let Some((_, link)) = self.text_rect(&laid, at) {
             let rect = || self.text_rect(&laid, at).map_or(Rect::default(), |(rect, _)| rect);
@@ -4161,6 +4186,7 @@ impl Embedder for View {
     }
 
     fn take_near_changes(&self) -> Vec<(NodeId, bool)> {
+        self.stop_seeking();
         if self.styles.borrow().has_near_changes() {
             self.styles.borrow_mut().take_near_changes()
         } else {

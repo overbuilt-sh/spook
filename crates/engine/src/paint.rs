@@ -1416,7 +1416,11 @@ impl<'a> Painter<'a, '_> {
             items.extend(clip.map(|(rect, radii)| DisplayItem::PushClip { rect, radii }));
             image.draw_zoomed(sides(object), fragment.style.scale, items);
             items.extend(clip.map(|_| DisplayItem::Pop));
-        } else if self.document.element(node).is_some_and(|e| e.is_html("iframe") || e.is_html("frame")) {
+        } else if self
+            .document
+            .element(node)
+            .is_some_and(|e| e.is_html("iframe") || e.is_html("frame") || e.holds_document())
+        {
             let radii = Areas { fragment, border_box: fragment.rect.translate(placed.x, placed.y) }
                 .radii(BoxArea::Content);
             let clip = DisplayItem::PushClip { rect: area, radii };

@@ -560,6 +560,61 @@ fn text_box_trim_takes_away_what_is_around_lines() {
 }
 
 #[test]
+fn margin_trim_drops_margins_at_the_edges_of_a_box() {
+    let css = "body{margin:0} #t,.root{display:flow-root} .a{height:50px;margin:10px 0 20px} .e{margin:30px 0 40px}";
+    let get = |own: &str, html: &str, id: &str| {
+        let [_, y, _, height] = boxes(&format!("{css} #t{{{own}}}"), html, id)[0];
+        [y, height]
+    };
+    let two = "<div id=t><div class=a></div><div id=b class=a></div></div>";
+    assert_eq!(get("", two, "t"), [0.0, 150.0]);
+    assert_eq!(get("margin-trim:block-start", two, "t"), [0.0, 140.0]);
+    assert_eq!(get("margin-trim:block-end", two, "t"), [0.0, 130.0]);
+    assert_eq!(get("margin-trim:block;padding:5px 0", two, "t"), [0.0, 130.0]);
+    assert_eq!(get("margin-trim:block", two, "b"), [70.0, 50.0]);
+    // Empty blocks at the edges lose all of theirs.
+    let empty = "<div id=t><p class=e></p><div class=a></div><p class=e><p id=e class=e></div>";
+    assert_eq!(get("margin-trim:block-start", empty, "t"), [0.0, 90.0]);
+    assert_eq!(get("margin-trim:block", empty, "t"), [0.0, 50.0]);
+    assert_eq!(get("margin-trim:block", empty, "e"), [50.0, 0.0]);
+    // So do nested ones that touch the edge, but not those behind a border, a
+    // height or the edge of a formatting context.
+    let nested = |style: &str| {
+        format!("<div id=t><div style='{style}'><div class=a></div><p id=e class=e></div><p class=e></div>")
+    };
+    assert_eq!(get("margin-trim:block", &nested(""), "t"), [0.0, 50.0]);
+    assert_eq!(get("margin-trim:block", &nested(""), "e"), [50.0, 0.0]);
+    assert_eq!(get("margin-trim:block", &nested("border-bottom:1px solid"), "t"), [0.0, 91.0]);
+    assert_eq!(get("margin-trim:block", &nested("height:70px"), "t"), [0.0, 70.0]);
+    assert_eq!(get("margin-trim:block", &nested("display:flow-root"), "t"), [0.0, 100.0]);
+    // The margins of the box itself stay.
+    let around = |html: &str| format!("<div class=root><div id=t>{html}</div><div id=n class=a></div></div>");
+    let own = "display:block;margin:15px 0;margin-trim:block";
+    assert_eq!(get(own, &around("<div class=a></div>"), "t"), [15.0, 50.0]);
+    assert_eq!(get(own, &around("<div class=a></div>"), "n"), [80.0, 50.0]);
+    let own = "display:block;margin-trim:block-end";
+    assert_eq!(get(own, &around("<p class=e>"), "n"), [10.0, 50.0]);
+}
+
+#[test]
+fn text_box_trim_goes_by_the_last_line_that_line_clamp_shows() {
+    let height = |css: &str, html: &str| boxes(&format!("#t{{line-height:3}}{css}"), html, "t")[0][3];
+    let lines = "<div id=t>a<br>b<br>c<br>d<br>e</div>";
+    let blocks = "<div id=t>a<div>b<p>c<br>d</p></div>e</div>";
+    for html in [lines, blocks] {
+        assert_eq!(height("#t{line-clamp:3;text-box:trim-end}", html), 160.0);
+        // The last line only fits without what is below its text.
+        assert_eq!(height("#t{line-clamp:auto;max-height:165px}", html), 120.0);
+        assert_eq!(height("#t{line-clamp:auto;max-height:165px;text-box:trim-end}", html), 160.0);
+        assert_eq!(height("#t{line-clamp:auto;max-height:155px;text-box:trim-end}", html), 100.0);
+    }
+    // A block in it can ask for that too, and one with padding keeps it from others.
+    assert_eq!(height("#t{line-clamp:3} p{text-box:trim-end}", blocks), 160.0);
+    assert_eq!(height("#t{line-clamp:3;text-box:trim-end} p{padding-bottom:1px}", blocks), 181.0);
+    assert_eq!(height("#t{line-clamp:2} p{text-box:trim-end}", blocks), 120.0);
+}
+
+#[test]
 fn text_indent_and_justify() {
     let html = "<p>aaaa bbbb cccc dddd eeee ffff";
     assert_eq!(texts("p{text-indent:30px}", html)[0][0], 30.0);
@@ -2132,6 +2187,32 @@ fn generated_content_can_be_said_in_other_words() {
 }
 
 #[test]
+fn quotes_follow_the_language_around_them() {
+    let marks = |css: &str, html: &str| {
+        let doc = spook_html::parse(html);
+        let said = with(&doc, css, &|input| spoken(&doc, doc.root(), input.styles, input.counter_styles));
+        let of = |id: &str, part: Part| {
+            let node = doc.element_by_id(doc.root(), id).unwrap();
+            said.get(&(node, part)).cloned().unwrap_or_default()
+        };
+        ["a", "b"].map(|id| of(id, Part::Before) + &of(id, Part::After))
+    };
+    let nested = "<q id=a>x <q id=b>y</q></q>";
+    assert_eq!(marks("", nested), ["“”", "‘’"]);
+    assert_eq!(marks("", &format!("<p lang=ja>{nested}")), ["「」", "『』"]);
+    assert_eq!(marks("", &format!("<p lang=zh-TW>{nested}")), ["「」", "『』"]);
+    assert_eq!(marks("", &format!("<p lang=FR-ch>{nested}")), ["«»", "‹›"]);
+    // What the quote itself is in does not matter, but it does for those in it.
+    let mixed = "<p lang=de><q id=a lang=en>x <q id=b lang=fr>y</q></q>";
+    assert_eq!(marks("", mixed), ["„“", "‘’"]);
+    assert_eq!(marks("q q{quotes:match-parent}", mixed), ["„“", "‚‘"]);
+    let own = "p{quotes:'<' '>' '[' ']'}";
+    assert_eq!(marks(own, mixed), ["<>", "[]"]);
+    assert_eq!(marks(&format!("{own} q{{quotes:auto}}"), mixed), ["„“", "‘’"]);
+    assert_eq!(marks("p{quotes:none}", mixed), ["", ""]);
+}
+
+#[test]
 fn counters_nest() {
     // The inner counter also covers the siblings after its element.
     let css = "div{counter-reset:c} p{counter-increment:c} p::before{content:counters(c,'.')}";
@@ -2333,6 +2414,55 @@ fn ratios_give_the_missing_size() {
 fn boxes_stretch_when_told_to() {
     let css = "div{height:50px} #t{float:left;width:stretch;height:stretch;margin:5px;border:1px solid}";
     assert_eq!(boxes(css, "<div><p id=t></div>", "t"), [[5.0, 5.0, 190.0, 40.0]]);
+}
+
+#[test]
+fn stretch_leaves_out_margins_that_touch_the_edge_of_the_parent() {
+    let height = |parent: &str, own: &str| {
+        let css = format!("#p{{height:50px;{parent}}} #t{{height:stretch;margin:5px 0 10px;{own}}}");
+        boxes(&css, "<div id=p><div id=t></div></div>", "t")[0][3]
+    };
+    assert_eq!(height("", ""), 50.0);
+    assert_eq!(height("", "display:flow-root;border:1px solid"), 50.0);
+    assert_eq!(height("border-top:1px solid", ""), 45.0);
+    assert_eq!(height("padding-bottom:1px", ""), 40.0);
+    assert_eq!(height("display:flow-root", ""), 35.0);
+    assert_eq!(height("", "height:0;min-height:stretch"), 50.0);
+    assert_eq!(height("", "height:90px;max-height:stretch"), 50.0);
+    assert_eq!(height("border-top:1px solid", "writing-mode:vertical-rl;width:20px"), 45.0);
+}
+
+#[test]
+fn stretch_takes_what_is_left_next_to_floats_and_from_static_places() {
+    let css = "b{float:left;width:150px;height:10px} #t{display:flow-root;height:10px}";
+    let own = |style: &str| boxes(css, &format!("<b></b><div id=t style='{style}'></div>"), "t")[0];
+    for style in ["width:stretch", "width:0;min-width:stretch", "width:999px;max-width:stretch"] {
+        assert_eq!(own(style), [150.0, 0.0, 50.0, 10.0], "{style}");
+    }
+    assert_eq!(own("width:60px;min-width:stretch"), [0.0, 10.0, 200.0, 10.0]);
+    let css = "#c{position:relative;height:80px} p{margin:30px 0 0 50px} \
+               #t{position:absolute;width:stretch;height:stretch;margin:0 4px 6px 0}";
+    let body = "<div id=c style='display:flow-root'><p><i id=t></i></p></div>";
+    assert_eq!(boxes(css, body, "t"), [[50.0, 30.0, 146.0, 44.0]]);
+    // Vertical text does not lose its margins twice.
+    let css = format!("{css} #t{{writing-mode:vertical-rl;inset:0 auto auto 0}}");
+    assert_eq!(boxes(&css, body, "t"), [[0.0, 0.0, 196.0, 74.0]]);
+}
+
+#[test]
+fn stretch_fills_the_line_of_a_flex_container() {
+    let css = "#f{display:flex;flex-wrap:wrap;align-content:start;width:100px} b{height:70px;width:10px}";
+    let html = "<div id=f><p id=t>a</p><b></b><p id=u style='width:80px'>b</p></div>";
+    let own = |style: &str, id: &str| {
+        let css = format!("{css} p{{width:60px;border:1px solid;margin-top:5px;{style}}}");
+        boxes(&css, html, id)[0][3]
+    };
+    assert_eq!((own("height:stretch", "t"), own("height:stretch", "u")), (65.0, 22.0));
+    assert_eq!(own("align-self:start;min-height:stretch", "t"), 65.0);
+    assert_eq!(own("height:90px;max-height:stretch", "t"), 92.0);
+    // Stretched items give what is in them a height.
+    let css = "#f{display:flex;height:80px} #t{height:stretch}";
+    assert_eq!(boxes(css, "<div id=f><div><div id=t></div></div></div>", "t")[0][3], 80.0);
 }
 
 #[test]

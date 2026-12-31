@@ -31,7 +31,7 @@ use crate::values::anchor::{AnchorPart, Depths};
 use crate::values::font::{FontFace, FontPalette};
 use crate::values::position_try::Try;
 use crate::values::registered::Registration;
-use crate::values::{Color, Declaration, Gauge, Language, Longhand, UserSelect, Value};
+use crate::values::{Color, Declaration, Gauge, Language, LengthPercentage, Longhand, UserSelect, Value};
 use spook_dom::{Document, Element, Mode, Namespace, NodeId};
 use spook_encoding::Encoding;
 use std::cell::{Cell, RefCell};
@@ -874,9 +874,14 @@ impl StyleEngine {
         // with a border or background from the page:
         // <https://drafts.csswg.org/css-ui/#appearance-disabling-properties>
         let is_gauge = ["meter", "progress"].iter().any(|name| element.is_html(name));
-        let is_restyled = (is_gauge
-            || ["button", "input", "select", "textarea"].iter().any(|name| element.is_html(name)))
+        let is_control = ["button", "input", "select", "textarea"].iter().any(|name| element.is_html(name));
+        let is_restyled = (is_gauge || is_control)
             && matched.iter().any(|(key, d)| matches!(key.0, 1 | 2) && *key != weakest && is_own_look(d));
+        // Those that draw what they are set to, whatever their look is.
+        let is_drawn =
+            is_gauge || element.is_html("input") && matches!(element.input_type(), "range" | "color");
+        let has_own_corners = is_control
+            && matched.iter().any(|(key, d)| key.0 != 0 && matches!(d.property, Longhand::BorderRadius(_)));
         if is_restyled && !is_gauge {
             matched.retain(|(key, d)| key.0 != 0 || !matches!(d.property, Longhand::BorderRadius(_)));
         }
@@ -906,7 +911,10 @@ impl StyleEngine {
                 return;
             }
             super::mathml::settle(style, element);
-            if is_gauge {
+            if is_control && !style.appearance && !has_own_corners {
+                style.border_radius = [const { [LengthPercentage::ZERO; 2] }; 4];
+            }
+            if is_drawn {
                 style.gauge = if style.appearance && !is_restyled { Gauge::Native } else { Gauge::Plain };
             }
             style.in_editor = in_editor;
@@ -952,8 +960,11 @@ impl StyleEngine {
                 ComputedStyle::compute(cascaded, parent, root, viewport, substitutions, units, overlay)
             };
             let mut base = style(&declarations, None);
-            // The default textarea height and rows hint size a fixed field only.
-            if base.field_sizing_content && element.is_html("textarea") {
+            // The default textarea height and the rows of fields and lists are
+            // only for those that do not go by their content or by nothing.
+            if base.field_sizing_content && (element.is_html("textarea") || element.is_html("select"))
+                || element.is_html("select") && base.containment(false).height
+            {
                 let is_hint = |(key, d): &(Key, &Declaration)| {
                     d.property == Longhand::Height && (key.0 == 0 || *key == weakest)
                 };

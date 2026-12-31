@@ -211,6 +211,7 @@ const COMPUTED: &[&str] = &[
     "margin-left",
     "margin-right",
     "margin-top",
+    "margin-trim",
     "math-depth",
     "math-shift",
     "math-style",

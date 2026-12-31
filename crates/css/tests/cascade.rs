@@ -1503,6 +1503,9 @@ fn computed_text_says_what_was_declared() {
         ("font-feature-settings", "'tnum', 'dlig' 3, 'tnum' off", "\"dlig\" 3, \"tnum\" 0"),
         ("font-synthesis", "small-caps weight", "weight small-caps"),
         ("font-synthesis-style", "none", "none"),
+        ("quotes", "Match-Parent", "match-parent"),
+        ("quotes", "'a' ''", "\"a\" \"\""),
+        ("quotes", "none", "none"),
     ] {
         let style = style_of(&format!("#t {{ {name}: {declared} }}"), html);
         assert_eq!(style.value_text(name).as_deref(), Some(computed), "{name}: {declared}");

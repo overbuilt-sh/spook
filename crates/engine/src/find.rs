@@ -142,6 +142,8 @@ pub struct Finds {
     pub places: Vec<Placed>,
     /// The text of those that only show once something around them opens.
     pub hidden: HashMap<usize, NodeId>,
+    /// The element that each find starts in.
+    pub holders: Vec<Option<NodeId>>,
     /// By the address of the text.
     marks: HashMap<*const Fragment, Vec<Mark>>,
 }
@@ -220,12 +222,15 @@ struct Run<'a> {
     start: usize,
     around: Around,
     link: Link,
+    holder: Option<NodeId>,
 }
 
 struct Finder<'a> {
     remaining: usize,
     document: &'a Document,
     styles: &'a StyleMap,
+    /// The innermost element around what is looked at.
+    holder: Option<NodeId>,
     movers: &'a Tree,
     fonts: &'a Fonts,
     search: &'a Search,
@@ -248,8 +253,19 @@ pub fn find(place: &Place, fonts: &Fonts, search: &Search) -> Finds {
     let Place { document, styles, root, movers } = *place;
     let (runs, folded, finds) = Default::default();
     let remaining = if search.directive.is_some() { 1024 * 1024 } else { usize::MAX };
-    let mut finder =
-        Finder { document, styles, movers, fonts, search, runs, folded, end: 0, finds, remaining };
+    let mut finder = Finder {
+        document,
+        styles,
+        movers,
+        fonts,
+        search,
+        runs,
+        folded,
+        end: 0,
+        finds,
+        remaining,
+        holder: None,
+    };
     finder.walk(root, Around::default());
     if finder.remaining != 0 {
         finder.finish_block();
@@ -306,7 +322,15 @@ impl<'a> Finder<'a> {
                         return;
                     }
                 }
-                self.add(Run { fragment, hidden: None, text, start: self.end, around, link });
+                self.add(Run {
+                    fragment,
+                    hidden: None,
+                    text,
+                    start: self.end,
+                    around,
+                    link,
+                    holder: self.holder,
+                });
             }
             return;
         }
@@ -315,6 +339,8 @@ impl<'a> Finder<'a> {
         if is_apart {
             self.block_edge();
         }
+        let outer = self.holder;
+        self.holder = fragment.node.or(outer);
         if fragment.style.skips_content() {
             self.walk_hidden(fragment, around, link);
         }
@@ -324,6 +350,7 @@ impl<'a> Finder<'a> {
                 return;
             }
         }
+        self.holder = outer;
         if is_apart {
             self.block_edge();
         }
@@ -359,7 +386,8 @@ impl<'a> Finder<'a> {
                 let around_it = document.flat_parent(node).and_then(|parent| styles.get(&parent));
                 if around_it.is_some_and(|style| style.visible) {
                     self.folded.add(text, self.end);
-                    self.runs.push(Run { fragment, hidden: Some(node), text, start: self.end, around, link });
+                    let (start, holder) = (self.end, self.holder);
+                    self.runs.push(Run { fragment, hidden: Some(node), text, start, around, link, holder });
                     self.end += text.len();
                 }
                 continue;
@@ -457,6 +485,9 @@ impl<'a> Finder<'a> {
                 let mark = Mark { from, to, is_active };
                 self.finds.marks.entry(run.fragment).or_default().push(mark);
                 place = place.or_else(|| Some(run.around.place(run.fragment, [from, to], run.link)));
+            }
+            if place.is_some() {
+                self.finds.holders.push(self.runs.get(first).and_then(|run| run.holder));
             }
             self.finds.places.extend(place);
         }

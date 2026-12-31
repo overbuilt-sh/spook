@@ -38,7 +38,19 @@ pub struct Content {
 pub type CounterChanges = Rc<[(Rc<str>, i32)]>;
 
 /// Opening and closing marks for each level of quotes.
-pub type Quotes = Rc<[[Rc<str>; 2]]>;
+pub type Pairs = Rc<[[Rc<str>; 2]]>;
+
+/// <https://drafts.csswg.org/css-content/#quotes>
+#[derive(Clone, Debug, Default, PartialEq)]
+pub enum Quotes {
+    /// Those of the language around the element.
+    #[default]
+    Auto,
+    /// Those that the parent uses, whatever the language.
+    MatchParent,
+    /// There are no pairs if it is `none`.
+    Pairs(Pairs),
+}
 
 /// Properties of generated content that few elements have.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -244,15 +256,15 @@ pub fn counter_changes(mut cursor: Cursor, default: i32) -> Option<CounterChange
     (!changes.is_empty()).then(|| changes.into())
 }
 
-/// Pairs of strings. `None` inside is `auto`.
-pub fn quotes(mut cursor: Cursor) -> Option<Option<Quotes>> {
+pub fn quotes(mut cursor: Cursor) -> Option<Quotes> {
     if let Some(Token::Ident(word)) = cursor.peek() {
         cursor.next();
         cursor.skip_whitespace();
         return match word.to_ascii_lowercase().as_str() {
             _ if !cursor.is_empty() => None,
-            "auto" => Some(None),
-            "none" => Some(Some(Vec::new().into())),
+            "auto" => Some(Quotes::Auto),
+            "match-parent" => Some(Quotes::MatchParent),
+            "none" => Some(Quotes::Pairs(Vec::new().into())),
             _ => None,
         };
     }
@@ -263,5 +275,5 @@ pub fn quotes(mut cursor: Cursor) -> Option<Option<Quotes>> {
         cursor.skip_whitespace();
     }
     let (pairs, rest) = marks.as_chunks::<2>();
-    (!pairs.is_empty() && rest.is_empty()).then(|| Some(pairs.to_vec().into()))
+    (!pairs.is_empty() && rest.is_empty()).then(|| Quotes::Pairs(pairs.to_vec().into()))
 }

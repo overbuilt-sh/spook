@@ -121,10 +121,10 @@ impl Flow {
 
     /// Tells about a box with this content area, if anyone wants to know. The
     /// limits are those of its height.
-    pub fn enter_clamped(&mut self, limits: [f32; 2], inset: f32, margin: f32) -> bool {
+    pub fn enter_clamped(&mut self, limits: [f32; 2], inset: f32, margin: f32, trims: bool) -> bool {
         let limits = limits.map(|height| height + self.origin[1] as f32);
         let clamp = self.clamp.as_mut();
-        clamp.map(|clamp| clamp.enter(Around { limits, inset, margin })).is_some()
+        clamp.map(|clamp| clamp.enter(Around { limits, inset, margin, trims })).is_some()
     }
 
     /// Takes note of a line that ends at `bottom`.

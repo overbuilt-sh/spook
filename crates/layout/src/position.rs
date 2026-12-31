@@ -498,18 +498,22 @@ impl Layout<'_> {
         let (horizontal, vertical) = (inset.left + inset.right, inset.top + inset.bottom);
 
         // Without either, the box can reach from its own place to the edge.
-        let taken = match (left, right) {
-            (None, None) => match align[0] {
-                0.0 => place.x - containing.x,
-                1.0 => containing.x + width - place.x - place.width,
-                _ => {
-                    // As far as it goes to both sides.
-                    let middle = place.x + place.width / 2.0 - containing.x;
-                    (width - 2.0 * middle.min(width - middle)).max(0.0)
-                }
-            },
-            _ => left.unwrap_or(0.0) + right.unwrap_or(0.0),
+        let taken = |[start, end]: [Option<f32>; 2], [at, length]: [f32; 2], room: f32, align: f32| {
+            match (start, end) {
+                (None, None) => match align {
+                    0.0 => at,
+                    1.0 => room - at - length,
+                    _ => {
+                        // As far as it goes to both sides.
+                        let middle = at + length / 2.0;
+                        (room - 2.0 * middle.min(room - middle)).max(0.0)
+                    }
+                },
+                _ => start.unwrap_or(0.0) + end.unwrap_or(0.0),
+            }
         };
+        let above = taken([top, bottom], [place.y - containing.y, place.height], height, align[1]);
+        let taken = taken([left, right], [place.x - containing.x, place.width], width, align[0]);
         let given = width - taken - margin.left - margin.right - horizontal;
         let [across, down] = containing_block.alignment(style, writing);
         let is_usual = |place: Place| matches!(place, Place::Auto | Place::Normal);
@@ -521,11 +525,9 @@ impl Layout<'_> {
             Place::Stretch => Sizing::Fill,
             _ => Sizing::ShrinkToFit,
         };
+        let without = |ends: f32| (height - ends - margin.top - margin.bottom - vertical).max(0.0);
         let size = |size: &Size| match size {
-            Size::Stretch => Some(height).map(|height| {
-                let ends = top.unwrap_or(0.0) + bottom.unwrap_or(0.0);
-                (height - ends - margin.top - margin.bottom - vertical).max(0.0)
-            }),
+            Size::Stretch => Some(without(above)),
             size => content_size(size, Some(height), vertical, style),
         };
         let clamp = |content: f32| {
@@ -548,7 +550,7 @@ impl Layout<'_> {
         let by_basis = |size: &Size| matches!(size, Size::Fixed(size) if size.has_percentage());
         let room = match style.height == Size::Auto && node.across().is_some() {
             true if !by_basis(&style.min_height) && !by_basis(&style.max_height) => {
-                size(&Size::Stretch).map_or(height, |content| content + vertical)
+                without(top.unwrap_or(0.0) + bottom.unwrap_or(0.0)) + vertical
             }
             _ => height,
         };

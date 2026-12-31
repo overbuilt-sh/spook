@@ -113,6 +113,7 @@ pub fn click_target(cx: &Cx, path: &[(NodeId, bool)], bubbles: bool) -> Option<N
                 && match element.name.as_str() {
                     "details" | "embed" | "iframe" | "select" | "textarea" => true,
                     "img" => element.attr("usemap").is_some(),
+                    "object" => element.holds_document(),
                     _ => false,
                 }
             {

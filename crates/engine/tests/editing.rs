@@ -7653,3 +7653,83 @@ fn text_from_markup_has_the_lines_of_pre() {
     run(&mut page, &format!("document.execCommand('insertHTML', false, '{markup}')"));
     assert_eq!(run(&mut page, "e.innerHTML"), "a<br>bd e");
 }
+
+#[test]
+fn controls_have_the_same_proportions_in_vertical_text() {
+    let controls = [
+        "<input>",
+        "<input type=password>",
+        "<input type=color>",
+        "<input type=file>",
+        "<textarea rows=4 cols=9></textarea>",
+        "<textarea></textarea>",
+        "<select multiple size=3><option>one<option>two<option>three<option>four<option>five</select>",
+        "<select><option>one<option>two</select>",
+        "<button></button>",
+    ];
+    for control in controls {
+        for writing in ["vertical-rl", "vertical-lr", "sideways-lr"] {
+            let mut page = Page::new(400.0, 600.0);
+            let turned = control.replacen('>', &format!(" style='writing-mode:{writing}'>"), 1);
+            page.load_html(&format!("<!doctype html>{control}{turned}"), None);
+            page.wait();
+            let script = "const [a, b] = Array.from(document.body.children, e => e.getBoundingClientRect());
+                [Math.abs(a.width - b.height) < 1, Math.abs(a.height - b.width) < 1, a.width > 0].join()";
+            assert_eq!(run(&mut page, script), "true,true,true", "{control} {writing}");
+        }
+    }
+}
+
+#[test]
+fn list_boxes_show_as_many_rows_as_they_say_and_scroll() {
+    let options = "<option>1<option>2<option>3<option>4<option>5<option>6<option>7<option>8";
+    let mut page = load(&format!(
+        "<select id=a size=3>{options}</select><select id=b multiple>{options}</select>
+         <select id=c size=3 style='height:120px'>{options}</select>
+         <select id=d size=3 style='field-sizing:content'>{options}</select>"
+    ));
+    let rows = "[a,b].map(s => Math.round(s.clientHeight / s.options[0].offsetHeight)).join()";
+    assert_eq!(run(&mut page, rows), "3,4");
+    assert_eq!(
+        run(&mut page, "a.size = 5; [a.scrollHeight > a.clientHeight, c.offsetHeight].join()"),
+        "true,120"
+    );
+    assert_eq!(run(&mut page, rows), "5,4");
+    assert_eq!(run(&mut page, "d.scrollHeight <= d.clientHeight"), "true");
+    for (writing, next, previous, side) in [
+        ("horizontal-tb", "ArrowDown", "ArrowUp", "scrollTop > 0"),
+        ("vertical-lr", "ArrowRight", "ArrowLeft", "scrollLeft > 0"),
+        ("vertical-rl", "ArrowLeft", "ArrowRight", "scrollLeft < 0"),
+    ] {
+        run(
+            &mut page,
+            &format!("b.style.writingMode='{writing}'; b.selectedIndex=0; b.focus(); b.scrollTo(0,0)"),
+        );
+        keys(&mut page, previous);
+        assert_eq!(run(&mut page, "b.value"), "1", "{writing}");
+        keys(&mut page, &[next; 6].join(" "));
+        assert_eq!(run(&mut page, &format!("b.value + (b.{side})")), "7true", "{writing}");
+        keys(&mut page, previous);
+        assert_eq!(run(&mut page, "b.value"), "6", "{writing}");
+    }
+}
+
+#[test]
+fn colors_and_plain_sliders_are_drawn() {
+    let mut page = load(
+        "<style>input{display:block}</style><input type=color id=c value='#12ab34'>
+         <input type=range id=r style='appearance:none;width:200px;height:20px;margin:0'>",
+    );
+    let pixel = |image: &[u8], x: u32, y: u32| -> [u8; 3] {
+        image[((y * WIDTH + x) * 4) as usize..][..3].try_into().unwrap()
+    };
+    assert_eq!(page.element_rect("c"), Some([0.0, 0.0, 50.0, 27.0]));
+    let image = drawn(&mut page);
+    assert_eq!(pixel(&image, 25, 13), [0x12, 0xab, 0x34]);
+    // The thumb is in the middle, with nothing next to it.
+    assert_ne!(pixel(&image, 100, 37), [255; 3]);
+    assert_eq!(pixel(&image, 30, 37), [255; 3]);
+    run(&mut page, "c.style.appearance = 'none'; c.value = '#ff0000'");
+    assert_eq!(pixel(&drawn(&mut page), 25, 13), [255, 0, 0]);
+    assert_eq!(run(&mut page, "getComputedStyle(c).borderTopLeftRadius"), "0px");
+}

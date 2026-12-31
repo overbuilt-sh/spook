@@ -244,7 +244,13 @@ pub(super) fn key(cx: &mut Cx, select: NodeId, key: &input::Key) -> bool {
     if control || meta || alt {
         return false;
     }
-    let name = key.key.as_str();
+    // Where lines run down, the options are next to each other.
+    let next_side = cx.view_of(select).layout_style(select).map_or(2, |style| style.writing.side(2));
+    let name = match (next_side, key.key.as_str()) {
+        (1, "ArrowRight") | (3, "ArrowLeft") => "ArrowDown",
+        (1, "ArrowLeft") | (3, "ArrowRight") => "ArrowUp",
+        (_, name) => name,
+    };
     let state = &cx.world.input.choices;
     let document = cx.world.document.borrow();
     let list = is_list(&document, select);

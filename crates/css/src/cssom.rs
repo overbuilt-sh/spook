@@ -581,6 +581,7 @@ fn checked(name: &str, mut value: Cursor) -> Option<String> {
             return Some(inline::text_box(*trims, *edges));
         }
         [Value::TextBoxEdge(edges)] => return Some(inline::edges(*edges)),
+        [Value::MarginTrim(trims)] => return Some(inline::margin_trim(*trims).to_owned()),
         _ if name == "vertical-align" => {
             let [source, line, shift] = inline::vertical_align_parts(&parts::words(&text));
             return Some(inline::vertical_align(source, line, shift));
@@ -1381,6 +1382,7 @@ impl ComputedStyle {
             "text-box" => inline::text_box(self.text_box_trim, self.text.box_edges),
             "text-box-trim" => word(inline::trim(self.text_box_trim)),
             "text-box-edge" => inline::edges(self.text.box_edges),
+            "margin-trim" => word(inline::margin_trim(self.margin_trim)),
             "white-space" => {
                 white_space_value(self.white_space.spaces, self.white_space.wraps, self.white_space_trim)
             }
@@ -1780,7 +1782,7 @@ impl ComputedStyle {
                 crate::ReadingFlow::NAMES.iter().find(|(_, flow)| *flow == flex.reading_flow)?.0.to_owned()
             }
             "content" => generated::content(self.generated.content.as_deref()),
-            "quotes" => generated::quotes(self.quotes.as_deref()),
+            "quotes" => generated::quotes(&self.quotes),
             "counter-reset" => generated::resets(self.generated.reset.as_deref()),
             "view-transition-name" | "view-transition-class" => {
                 let names = if name == "view-transition-name" {
