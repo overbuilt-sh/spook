@@ -32,7 +32,7 @@ pub struct Picture(pub(crate) Arc<Bitmap>);
 impl Picture {
     /// Decodes PNG, JPEG, GIF, WebP, BMP or ICO.
     pub fn decode(bytes: &[u8]) -> Option<Self> {
-        Some(Self(Bitmap::decode(bytes)?.into()))
+        Some(Self(Bitmap::decode_partial(bytes)?.into()))
     }
 
     /// Its size, and its pixels as RGBA that is not multiplied by the alpha.
@@ -364,7 +364,7 @@ fn load_icon(url: Url, network: &Network) -> Option<Found> {
         return None;
     }
     if response.mime_type() != "image/svg+xml" && !is_named_vector {
-        return Some(Found::Bitmap(Bitmap::decode(&response.body)?));
+        return Some(Found::Bitmap(Bitmap::decode_partial(&response.body)?));
     }
     let (text, _) = spook_html::decode_xml(&response.body, response.charset().as_deref());
     let document = spook_html::parse_xml(&text);

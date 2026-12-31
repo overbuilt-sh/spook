@@ -1,6 +1,6 @@
 use crate::profile::{self, Profile};
 use crate::surface::Picture;
-use crate::{density, gamut, partial};
+use crate::{density, gamut, icon, partial};
 use image::metadata::Orientation;
 use image::{DynamicImage, ImageDecoder, ImageReader, Limits, RgbaImage};
 use spook_css::color_space::Space;
@@ -142,6 +142,12 @@ impl Bitmap {
     /// animation, only the first frame is kept. Photos are turned the way that
     /// the camera says, and have the colors that their profile says.
     pub fn decode(bytes: &[u8]) -> Option<Self> {
+        if icon::is_icon(bytes) { icon::read(bytes) } else { Self::decode_as_is(bytes) }
+    }
+
+    /// The same, but this takes what icon files say about what is in them as it
+    /// is.
+    pub(crate) fn decode_as_is(bytes: &[u8]) -> Option<Self> {
         let bytes = &*with_colors(bytes);
         let mut reader = ImageReader::new(Cursor::new(bytes)).with_guessed_format().ok()?;
         let mut limits = Limits::default();

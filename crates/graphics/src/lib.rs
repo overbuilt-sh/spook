@@ -15,6 +15,7 @@ pub mod effects;
 mod filter;
 pub mod gamut;
 mod gradient;
+mod icon;
 mod kept;
 mod line;
 mod live;
