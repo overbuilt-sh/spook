@@ -22,6 +22,8 @@ pub enum Work {
     Margins,
     /// Sizing the columns of a grid again now that the height of its rows is known.
     Again,
+    /// Comparing a place in a text with where a box in it ends.
+    Box,
 }
 
 #[cfg(not(test))]
@@ -182,5 +184,13 @@ mod tests {
         let body = |count: usize| format!("<div><p>{}</p></div>", "a<br>".repeat(count));
         let growth = growth(Work::Line, "div{columns:2}", &body, [10, 40]);
         assert!(growth <= 6.0, "{growth} times as much");
+    }
+
+    #[test]
+    fn letters_are_not_compared_with_all_notes() {
+        let body = |count: usize| format!("<p>{}</p>", "あい<ruby>う<rt>e</rt></ruby>えお".repeat(count));
+        let growth = growth(Work::Box, "", &body, [25, 100]);
+        // It would be 16 times as much if each were compared with all.
+        assert!(growth <= 8.0, "{growth} times as much");
     }
 }
