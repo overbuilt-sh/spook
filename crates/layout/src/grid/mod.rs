@@ -14,7 +14,9 @@ mod tracks;
 
 use crate::Rect;
 use crate::align::{Baseline, clamp_baseline, own_ends};
-use crate::block::{Contents, Intrinsic, Layout, Sizing, Space, asks_for_height, content_size, inset};
+use crate::block::{
+    Contents, Intrinsic, Layout, Measured, Sizing, Space, asks_for_height, content_size, inset,
+};
 use crate::boxes::BoxNode;
 use crate::breaks::{Groups, Row};
 use crate::counts::{self, Work};
@@ -280,13 +282,21 @@ impl Item<'_> {
         self.node.across().is_some() && style.height == Size::Auto && style.aspect_ratio.ratio.is_none()
     }
 
+    /// How high it is, and its baselines if anyone asks for those.
+    fn measure(&self, layout: &Layout, space: Space) -> Measured {
+        let is_plain = self.baselines[0].is_none();
+        let height = is_plain.then(|| layout.turned_height(self.node, space)).flatten();
+        height.map_or_else(|| layout.measure(self.node, space), Measured::of_height)
+    }
+
     /// Whether its ratio makes it as wide as the height of its rows asks for, or
     /// its lines are as long as those are high while it shares the columns.
     /// What is in it can also be as wide as its height asks for.
     fn follows_rows(&self) -> bool {
         let style = &self.node.style;
         if self.node.across().is_some() {
-            return subgrid::shares(self.node, 1) || style.width == Size::Auto && self.is_turned_freely();
+            return subgrid::shares(self.node, 1)
+                || style.width == Size::Auto && self.is_turned_freely() && !self.node.turns_too_often();
         }
         let has_height = asks_for_height(style) || self.stretches_down();
         let is_plain = self.node.replaced.is_none() && self.node.across().is_none();
@@ -639,7 +649,7 @@ impl Layout<'_> {
         let spaces: Vec<Space> =
             grid.items.iter().map(|item| self.item_space(item, columns.length(&item.place[1]))).collect();
         let measured: Vec<_> =
-            grid.items.iter().zip(&spaces).map(|(item, space)| self.measure(item.node, *space)).collect();
+            grid.items.iter().zip(&spaces).map(|(item, space)| item.measure(self, *space)).collect();
         let margins: Vec<[f32; 2]> = grid
             .items
             .iter()

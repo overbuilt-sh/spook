@@ -366,11 +366,13 @@ impl Layout<'_> {
         let exact = Space { exact_width: Some(area.width), exact_height: Some(area.height), ..space };
         let mut fragment = self.block(node, exact).fragment;
         let height = (area.height - edges.top - edges.bottom).max(0.0);
-        let free = area.width - edges.left - edges.right - self.turned_extent(inner, height);
+        let free = || area.width - edges.left - edges.right - self.turned_extent(inner, height);
         let content = node.style.flex.align_content;
         let offset = match node.style.vertical_align.in_cell() {
-            _ if !content.is_normal() && !content.is_baseline() => spare_before(content, free.max(0.0)),
-            part => free.max(0.0) * part.unwrap_or(0.0),
+            _ if !content.is_normal() && !content.is_baseline() => spare_before(content, free().max(0.0)),
+            // Most do not have to know, and it takes another layout.
+            Some(part) if part != 0.0 => free().max(0.0) * part,
+            _ => 0.0,
         };
         crate::breaks::stretch(&mut fragment, area.height);
         fragment.rect = area;

@@ -26,6 +26,8 @@ pub enum Work {
     Box,
     /// Going on to the next piece of a box that repeats its borders.
     Piece,
+    /// Laying out what is in a turned box.
+    Turn,
 }
 
 #[cfg(not(test))]
@@ -34,7 +36,7 @@ pub fn count(_: Work) {}
 
 #[cfg(test)]
 thread_local! {
-    static COUNTS: [std::cell::Cell<usize>; 9] = Default::default();
+    static COUNTS: [std::cell::Cell<usize>; 10] = Default::default();
 }
 
 #[cfg(test)]
@@ -143,6 +145,27 @@ mod tests {
         // Without any there is nothing to do again, however deep.
         let css = "section{display:grid;grid:auto/auto auto}";
         assert_eq!(count(Work::Again, css, &body(12)), 0);
+    }
+
+    #[test]
+    fn turned_boxes_in_each_other_do_not_double_the_work() {
+        // Each level is turned against the one around it, with text that wraps.
+        let body = |depth: usize| {
+            let level = |at: usize| {
+                let writing = if at % 2 == 0 { "vertical-rl" } else { "horizontal-tb" };
+                format!("<section style=writing-mode:{writing}><p>a b c d e f</p>")
+            };
+            let start: String = (0..depth).map(level).collect();
+            format!("<div>{start}<i>a b</i>{}</div>", "</section>".repeat(depth))
+        };
+        for display in ["block", "flex", "grid", "grid;grid:auto/auto auto", "grid;justify-items:start"] {
+            let css = format!("section{{display:{display}}}");
+            // It would be 256 times as much or more if it doubled with each.
+            let growth = growth(Work::Width, &css, &body, [4, 12]);
+            assert!(growth <= 40.0, "{growth} times as much for {display}");
+            let growth = self::growth(Work::Turn, &css, &body, [4, 12]);
+            assert!(growth <= 40.0, "{growth} times as much for {display}");
+        }
     }
 
     #[test]
