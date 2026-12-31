@@ -467,9 +467,16 @@ fn drawings_with_only_a_ratio_do_not_vanish_as_items_or_in_cells() {
     both("div{display:flex;width:200px;align-items:start} #t{flex:none}", "200,50");
     // <https://wpt.live/css/css-flexbox/svg-root-as-flex-item-004.html>
     both("div{display:flex;width:200px;flex-direction:column;align-items:flex-start}", "200,50");
-    // No test says what these are in browsers.
-    both("div{display:flex;width:200px;align-items:start} b{flex:none}", "200,50");
-    both("div{display:flex;width:200px;align-items:start} #t{flex-grow:1} b{flex:none}", "200,50");
+    // No test says what these are in browsers. An `<svg>` hides its overflow, so
+    // it can get narrower than its content, like other boxes that do.
+    let squeezed = |css: &str| {
+        let css = format!("div{{display:flex;width:200px;align-items:start}} b{{flex:none}} {css}");
+        sizes_of_bare_drawings(&css, "<div>@<b></b></div>")
+    };
+    assert_eq!(squeezed(""), ["140,35", "200,50"]);
+    assert_eq!(squeezed("#t{flex-grow:1}"), ["140,35", "200,50"]);
+    assert_eq!(squeezed("#t{overflow:visible}"), ["200,50"; 2]);
+    assert_eq!(squeezed("#t{overflow:hidden}"), ["140,35"; 2]);
     both("div{display:inline-flex;align-items:start} b{width:0}", "300,75");
     both("div{display:grid;grid-template-columns:auto 1fr}", "300,75");
     both("div{display:grid;width:200px;grid-template-columns:minmax(0,1fr) minmax(0,1fr)}", "100,25");
