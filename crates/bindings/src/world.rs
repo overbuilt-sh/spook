@@ -1625,8 +1625,10 @@ impl World {
             return Some(Rest::Never);
         }
         // Without workers there is only one post box, which tells by itself.
-        (!has_workers || post::sent() == sent)
-            .then(|| rest.min(self.sockets.rest()).min(self.sources.rest()).min(self.players.rest()))
+        (!has_workers || post::sent() == sent).then(|| {
+            let sound = self.players.rest().min(self.audio.rest());
+            rest.min(self.sockets.rest()).min(self.sources.rest()).min(sound)
+        })
     }
 }
 

@@ -9,6 +9,7 @@ use super::{
     open, set_state, size_hint, tell_ended,
 };
 use crate::html::media;
+use crate::post::Rest;
 use crate::streams;
 use crate::webidl::Member::{Async, Get, Method};
 use crate::webidl::{Cx, Interface, interface};
@@ -103,6 +104,11 @@ impl Contexts {
                 tracer.value(context.object.get());
             }
         }
+    }
+
+    pub fn rest(&self) -> Rest {
+        let all = self.all();
+        all.iter().filter_map(|context| Some(context.live()?.engine.rest())).min().unwrap_or(Rest::Forever)
     }
 
     /// Forgets the nodes of worklets that are gone.

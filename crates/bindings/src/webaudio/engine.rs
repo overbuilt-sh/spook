@@ -7,6 +7,7 @@
 //!
 //! Whoever needs both locks takes the graph before the state.
 
+use crate::post::Rest;
 use spook_media::{Moment, RATE, Resampler, Source};
 use spook_webaudio::{Graph, Guard, Shared};
 use std::collections::VecDeque;
@@ -54,6 +55,8 @@ struct Inside {
     has_thread: bool,
     /// Whether the page knows that there is news.
     is_told: bool,
+    /// Whether the page waits for this to find out if anything plays.
+    is_awaited: bool,
 
     /// What is to be heard next.
     ring: VecDeque<Moment>,
@@ -151,6 +154,7 @@ impl Engine {
             is_kicked: false,
             has_thread: false,
             is_told: false,
+            is_awaited: false,
             ring: VecDeque::new(),
             end: 0.0,
             ahead: (latency * f64::from(RATE)).ceil() as usize,
@@ -209,6 +213,25 @@ impl Engine {
     pub fn has_plans(&self) -> bool {
         let state = self.lock();
         state.idle.is_none() || state.next.is_some() || state.is_kicked
+    }
+
+    /// Whether scripts may hear something of this without doing anything more. The
+    /// page is told if that turns out to be wrong.
+    pub fn rest(&self) -> Rest {
+        let mut state = self.lock();
+        let now = Instant::now();
+        match (state.goal, state.idle) {
+            (Goal::Suspended | Goal::Closed, _) => Rest::Forever,
+            (Goal::Running, None) => Rest::Until(now + Duration::from_secs(1)),
+            (Goal::Running, Some(_)) if state.is_kicked => {
+                state.is_awaited = true;
+                Rest::Until(now)
+            }
+            (Goal::Running, Some(idle)) => state.next.map_or(Rest::Forever, |next| {
+                let frames = next.saturating_sub(idle.frame_at(now, self.rate));
+                Rest::Until(now + Duration::from_secs_f64((frames as f64 / self.rate).min(LONGEST)))
+            }),
+        }
     }
 
     /// Brings the graph to the time that it is, if nothing plays.
@@ -410,7 +433,8 @@ impl Engine {
             if !is_near && !graph.is_due() {
                 state.next = next;
                 if state.idle.is_some() {
-                    return false;
+                    let is_awaited = std::mem::take(&mut state.is_awaited);
+                    return is_awaited && !std::mem::replace(&mut state.is_told, true);
                 }
                 state.idle = Some(Idle { since: now, frame: graph.frame() });
                 state.ring.clear();
@@ -585,6 +609,28 @@ mod tests {
         let _late = stage.play(1.0, start, f64::INFINITY);
         stage.until("it does not notice", |stage| stage.engine.lock().next.is_some());
         assert!(stage.engine.is_idle() && stage.engine.has_plans());
+    }
+
+    #[test]
+    fn the_page_is_not_at_rest_before_the_last_sound() {
+        let stage = stage();
+        assert_eq!(stage.engine.rest(), Rest::Forever);
+        stage.engine.set_goal(Goal::Running);
+        assert_eq!(stage.engine.rest(), Rest::Forever);
+        let _source = stage.play(1.0, 0.0, 0.01);
+        assert_ne!(stage.engine.rest(), Rest::Forever);
+        stage.until("it never rests", |stage| stage.engine.rest() == Rest::Forever);
+        assert!(stage.shared.lock().has_ended());
+        // Whoever asked before it was clear that nothing plays hears of that.
+        stage.engine.heed();
+        let told = stage.told.load(Ordering::Relaxed);
+        stage.engine.kick();
+        if stage.engine.rest() != Rest::Forever {
+            stage.until("nobody hears of it", |stage| stage.told.load(Ordering::Relaxed) > told);
+        }
+        stage.until("it is awaited for ever", |stage| stage.engine.rest() == Rest::Forever);
+        let _late = stage.play(1.0, stage.time() + 100.0, f64::INFINITY);
+        assert_ne!(stage.engine.rest(), Rest::Forever);
     }
 
     #[test]
