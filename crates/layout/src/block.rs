@@ -687,6 +687,13 @@ impl Layout<'_> {
         }
     }
 
+    /// Whether what is too high for a box scrolls. That is always so for a
+    /// `<textarea>`, whatever its `overflow` is.
+    pub fn scrolls_down(&self, node: &BoxNode) -> bool {
+        let is_area = |id| self.document.element(id).is_some_and(|e| e.is_html("textarea"));
+        node.style.overflow_y.scrolls() || node.node.is_some_and(is_area)
+    }
+
     /// Lays out the legend that a fieldset shows over its border. `width` and
     /// `height` are those of the content if there was no legend.
     /// <https://html.spec.whatwg.org/multipage/rendering.html#the-fieldset-and-legend-elements>
@@ -1165,8 +1172,8 @@ impl Layout<'_> {
                 pending = pending.join(margins.bottom);
             } else {
                 at_top = false;
-                let clamped =
-                    |at: f32| clamp_baseline(at, laid.fragment.rect.height, style.overflow_y.scrolls()) + top;
+                let scrolls = self.scrolls_down(block);
+                let clamped = |at: f32| clamp_baseline(at, laid.fragment.rect.height, scrolls) + top;
                 contents.first_baseline = contents.first_baseline.or(laid.first_baseline.map(clamped));
                 contents.last_baseline = laid.last_baseline.map(clamped).or(contents.last_baseline);
                 y = top + laid.fragment.rect.height;

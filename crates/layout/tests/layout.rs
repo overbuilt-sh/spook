@@ -2239,6 +2239,21 @@ fn buttons_that_scroll_line_up_with_their_text() {
 }
 
 #[test]
+fn baselines_do_not_come_from_what_a_text_area_does_not_show() {
+    let css = "textarea{border:0;padding:0;width:50px;height:40px;min-height:0;font:20px/20px a} b{display:inline-block}";
+    let top = |body: &str| {
+        let all = texts(css, &format!("<div>x{body}</div>"));
+        all.into_iter().find(|text| text[0] == 0.0).unwrap()[1]
+    };
+    let area = |own: &str| format!("<textarea style='{own}'>a\nb\nc\nd\ne</textarea>");
+    let bottom = top(&area("overflow:scroll"));
+    assert_eq!(bottom, 25.0);
+    assert_eq!(top(&area("")), bottom);
+    assert_eq!(top(&format!("<b>{}</b>", area("display:block"))), bottom);
+    assert_eq!(top(&format!("<b>{}</b>", area("display:block;overflow:scroll"))), bottom);
+}
+
+#[test]
 fn baselines_do_not_come_from_outside_of_what_scrolls() {
     let css = "b{display:inline-block} b div{height:10px}";
     let top = |own: &str| {

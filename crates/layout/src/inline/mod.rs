@@ -252,7 +252,6 @@ fn as_atomic(
             .last_baseline
             .filter(|_| !scrolls || node.is_button || node.style.display != Display::InlineBlock),
     };
-    let baseline = baseline.map(|b| clamp_baseline(b, laid.fragment.rect.height, scrolls));
     Atomic {
         width: margin.left + laid.fragment.rect.width + margin.right,
         height: outer,
@@ -765,7 +764,11 @@ impl Layout<'_> {
             let own = &node.style.height;
             let passes_on = own.has_percentage() || *own == spook_css::Size::Auto && node.replaced.is_none();
             let height = height.filter(|_| !is_borrowed || passes_on);
-            let laid = self.inline_block(node, width, height);
+            let mut laid = self.inline_block(node, width, height);
+            let (size, scrolls) = (laid.fragment.rect.height, self.scrolls_down(node));
+            for baseline in [&mut laid.first_baseline, &mut laid.last_baseline] {
+                *baseline = baseline.map(|at| clamp_baseline(at, size, scrolls));
+            }
             as_atomic(node, laid, (width, height), block)
         };
         if flow.is_done() {
