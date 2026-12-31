@@ -4922,7 +4922,7 @@ impl Embedder for View {
             return inside.map(f64::from);
         }
         if let Some((_, scroller)) = laid.movers.of_node(node) {
-            let [across, down] = scroller.range.map(|[least, most]| most - least);
+            let [across, down] = scroller.beyond;
             return [scroller.port.width + across, scroller.port.height + down].map(f64::from);
         }
         let fragment = laid.find(&self.document.borrow(), node);

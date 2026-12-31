@@ -2758,6 +2758,22 @@ fn overflow_is_known_from_its_parts() {
 }
 
 #[test]
+fn boxes_can_scroll_in_one_direction_and_be_cut_off_in_the_other() {
+    const PAGE: &str = "<style>div{width:100px;height:100px} p{width:300px;height:300px;margin:0}</style>
+        <div id=a style='overflow:clip scroll'><p></div><div id=b style='overflow:auto clip'><p></div>
+        <div id=c style='overflow:auto clip;direction:rtl'><p></div><div id=d style='overflow:hidden'><p></div>";
+    let mut page = load(serve(&[("/", HTML, PAGE)]));
+    let script = "[a,b,c,d].map(e=>{e.scrollTo(e==c?-40:40,50);
+        return [getComputedStyle(e).overflow,e.scrollLeft,e.scrollTop,e.scrollWidth,e.scrollHeight].join()}).join('|')";
+    let expected =
+        "clip scroll,0,50,300,300|auto clip,40,0,300,300|auto clip,-40,0,300,300|hidden,40,50,300,300";
+    assert_eq!(page.evaluate(script).unwrap(), expected);
+    // What scrolled there before does not stay so.
+    let script = "d.style.overflowY='clip';[d.scrollLeft,d.scrollTop,d.scrollHeight].join()";
+    assert_eq!(page.evaluate(script).unwrap(), "40,0,300");
+}
+
+#[test]
 fn an_ellipsis_belongs_to_the_element_that_it_cuts_off() {
     const PAGE: &str = "<div style='position:absolute;left:0;top:0;width:60px;font:20px/20px monospace;
         white-space:nowrap;overflow:hidden;text-overflow:ellipsis'><b

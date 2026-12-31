@@ -1740,14 +1740,13 @@ impl ComputedStyle {
         style.decorate();
         // It takes both properties, and the lines may be in an anonymous block.
         style.ellipsis = style.wants_ellipsis && style.overflow_x != Overflow::Visible;
-        // Scrolling in one direction rules out plain overflow in the other.
+        // Scrolling in one direction rules out plain overflow in the other. It can
+        // still be cut off without ever scrolling.
         if style.overflow_x.scrolls() != style.overflow_y.scrolls() {
             for overflow in [&mut style.overflow_x, &mut style.overflow_y] {
-                *overflow = match *overflow {
-                    Overflow::Visible => Overflow::Auto,
-                    Overflow::Clip => Overflow::Hidden,
-                    other => other,
-                };
+                if *overflow == Overflow::Visible {
+                    *overflow = Overflow::Auto;
+                }
             }
         }
         if style.shows_pictures() {

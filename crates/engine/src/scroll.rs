@@ -207,6 +207,9 @@ pub struct Scroller {
     padding: Edges<f32>,
     /// The least and greatest offsets, across and down.
     pub range: [[f32; 2]; 2],
+    /// By how much its content is larger than the port, also where that is only
+    /// cut off.
+    pub beyond: [f32; 2],
     pub overflow: [Overflow; 2],
     pub overscroll: [Overscroll; 2],
     pub snaps: Option<Snaps>,
@@ -511,7 +514,9 @@ impl Tree {
             let padding = style.padding.map(|length| length.resolve_size(around.content.width));
             let range = [[0.0; 2]; 2];
             let is_empty = style.skips_content() && fragment.children.is_empty();
-            let scroller = Scroller { port, padding, range, overflow, overscroll, snaps: None, is_empty };
+            let beyond = [0.0; 2];
+            let scroller =
+                Scroller { port, padding, range, beyond, overflow, overscroll, snaps: None, is_empty };
             self.add(fragment, own, around.linear, Kind::Scroller(scroller));
             index
         });
@@ -585,14 +590,20 @@ impl Tree {
         let is_nothing = around.hollow || fragment.is_piece() || fragment.is_empty_place();
         let mut shown = if is_nothing { NOTHING } else { bounds(rect) };
         if let Some(index) = scroller {
-            let range = range(fragment, port, rect, content);
+            let mut range = range(fragment, port, rect, content);
+            let beyond = range.map(|[least, most]| most - least);
+            let scrolls = [style.overflow_x, style.overflow_y].map(Overflow::scrolls);
+            if scrolls[0] != scrolls[1] {
+                // A box can scroll in one direction only.
+                range[usize::from(scrolls[0])] = [0.0; 2];
+            }
             if style.generated.is_marker_group
                 && let Some(host) = fragment.node
             {
                 self.groups.insert(host, (index, marker_areas(fragment, rect, port, range)));
             }
             if let Kind::Scroller(scroller) = &mut self.movers[index as usize].kind {
-                scroller.range = range;
+                (scroller.range, scroller.beyond) = (range, beyond);
                 scroller.snaps = Snaps::new(style, port, range, std::mem::take(&mut areas));
             }
         } else if let Some(clip) = fragment.clip() {
