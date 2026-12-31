@@ -4693,6 +4693,37 @@ fn controls_with_percentages_shrink() {
 }
 
 #[test]
+fn fields_as_wide_as_what_is_around_them_stay_usable_in_forms() {
+    let css = "body,input,p,dialog{margin:0} dialog{border:0;padding:0;max-width:none}
+        input{border:0;padding:0;font:20px a;width:100%} table{border-spacing:0} td{padding:0}";
+    let width = |room: u32, form: &str| {
+        let html = format!("<!doctype html><div style='position:relative;width:{room}px'>{form}</div>");
+        boxes(css, &html, "a")[0][2].round()
+    };
+    // Twenty letters fit in a field. Whatever shrinks to fit leaves it as wide as
+    // that if there is room, and next to a label of 40 pixels it gets the rest.
+    let label = "<p>aaaa</p>";
+    for (form, roomy, narrow) in [
+        ("<table><tr><td>aaaa<td><input id=a></table>".to_owned(), 200.0, 50.0),
+        ("<div style='display:inline-block'><input id=a></div>".to_owned(), 200.0, 90.0),
+        ("<div style='float:left'><input id=a></div>".to_owned(), 200.0, 90.0),
+        ("<dialog open><input id=a></dialog>".to_owned(), 200.0, 90.0),
+        (format!("<div style='display:flex'>{label}<input id=a></div>"), 560.0, 50.0),
+        (format!("<div style='display:flex'>{label}<div><input id=a></div></div>"), 200.0, 50.0),
+        (
+            format!("<div style='display:grid;grid-template-columns:auto 1fr'><input id=a>{label}</div>"),
+            200.0,
+            50.0,
+        ),
+    ] {
+        assert_eq!([width(600, &form), width(90, &form)], [roomy, narrow], "{form}");
+    }
+    // Only what asks for no width at all leaves it none.
+    let none = "<table style='width:0'><tr><td><input id=a></table>";
+    assert_eq!(width(600, none), 0.0);
+}
+
+#[test]
 fn columns_do_not_stretch_boxes_past_their_limit() {
     let css = "#c{columns:2;column-gap:0;column-fill:auto;width:100px;height:100px} #a{height:50px} #b{height:150px;contain:size}";
     let html = |style: &str| {
