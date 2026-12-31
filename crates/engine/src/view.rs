@@ -36,7 +36,7 @@ use crate::playing::{Playing, holds_movers};
 use crate::prefetch::Prefetched;
 use crate::responsive::{self, Choices, Screen};
 use crate::scroll::{Gesture, Link, Offsets, Tree, WheelTarget, clamp};
-use crate::selecting::{Article, Shown};
+use crate::selecting::{Article, Selected, Shown};
 use crate::sheets::{LoadedSheet, Sheets};
 use crate::snaps::{Aim, Snaps};
 use crate::svg_queries;
@@ -430,8 +430,12 @@ pub struct Frame {
     /// See [`View::decks`].
     decks: u64,
     search: Option<Search>,
-    finds: Option<Finds>,
+    finds: Option<Rc<Finds>>,
     selected: Shown,
+    /// What that comes to in the boxes.
+    marks: Option<Rc<Selected>>,
+    /// How often boxes had turned.
+    turns: u64,
     /// See [`View::restyled`]. Unset if nothing is highlighted.
     marked: Option<u64>,
     pub painting: Painting,
@@ -1705,10 +1709,24 @@ impl View {
         }
         self.turning.borrow_mut().tidy();
         self.web_fonts.borrow().activate();
+        // Pictures that move have the page painted often, but the words in it are
+        // where they were.
+        let turns = self.turning.borrow().count;
+        let same = last.as_ref().filter(|old| Rc::ptr_eq(&old.laid, &laid) && old.turns == turns);
         let asks = self.styles.borrow().container_asks();
-        let mut selected = (shown != Shown::default()).then(|| self.selected(&laid, shown));
-        if let Some(article) = self.article.borrow().as_ref() {
-            let _ = article.paint(self, &laid, selected.get_or_insert_with(Default::default));
+        let mut selected = same
+            .filter(|old| old.selected == shown && old.marked == marked)
+            .and_then(|old| old.marks.clone());
+        if selected.is_none() {
+            #[cfg(test)]
+            tests::READ.set(tests::READ.get() + u64::from(shown != Shown::default()));
+            let mut new = (shown != Shown::default()).then(|| self.selected(&laid, shown));
+            if let Some(article) = self.article.borrow().as_ref() {
+                let _ = article.paint(self, &laid, new.get_or_insert_with(Default::default));
+            }
+            let highlights = new.as_mut().map(|new| std::mem::take(&mut new.highlights));
+            self.highlights.replace(highlights.filter(|all| !all.is_empty()).map(Rc::new));
+            selected = new.map(Rc::new);
         }
         if self.styles.borrow().container_asks() != asks {
             // Highlights only get their styles here, and nothing knew the size
@@ -1721,17 +1739,22 @@ impl View {
         self.images.borrow_mut().forget_shown();
         let loaded = (self.images.borrow().generation, self.scale.get());
         let document = &*self.document.borrow();
-        let (search, finds) = self.finds(&laid.tree, &laid.movers);
-        let highlights = selected.as_mut().map(|selected| std::mem::take(&mut selected.highlights));
-        self.highlights.replace(highlights.filter(|all| !all.is_empty()).map(Rc::new));
+        let search = self.search.borrow().clone();
+        let finds = match same.filter(|old| old.search == search) {
+            Some(old) => old.finds.clone(),
+            None => {
+                let find = |search| self.find_in(&laid.tree, &laid.movers, search);
+                search.as_ref().and_then(find).map(Rc::new)
+            }
+        };
         let decks = self.decks.borrow();
         let painting = self.with_scene(document, |scene, find| {
             let source = paint::Source {
                 decks: &decks,
                 tree: &laid.tree,
                 movers: &laid.movers,
-                finds: finds.as_ref(),
-                selected: selected.as_ref(),
+                finds: finds.as_deref(),
+                selected: selected.as_deref(),
                 turning: Some(&turning),
                 paper: None,
                 loaded,
@@ -1756,6 +1779,8 @@ impl View {
             search,
             finds,
             selected: shown,
+            marks: selected,
+            turns,
             marked,
             painting,
         });
@@ -1791,14 +1816,10 @@ impl View {
         }
     }
 
-    /// What is searched for, and where that is.
-    fn finds(&self, tree: &LayoutTree, movers: &Tree) -> (Option<Search>, Option<Finds>) {
-        let search = self.search.borrow().clone();
-        let finds = search.as_ref().and_then(|search| self.find_in(tree, movers, search));
-        (search, finds)
-    }
-
+    /// Where something is that is searched for.
     fn find_in(&self, tree: &LayoutTree, movers: &Tree, search: &Search) -> Option<Finds> {
+        #[cfg(test)]
+        tests::READ.set(tests::READ.get() + 1);
         let (document, styles) = (self.document.borrow(), self.styles.borrow());
         let root = tree.root.as_ref()?;
         let place = find::Place { document: &document, styles: styles.map(), root, movers };
@@ -5410,6 +5431,8 @@ mod tests {
         pub static WOKEN: Cell<u64> = const { Cell::new(0) };
         /// How often a document was painted.
         pub static PAINTED: Cell<u64> = const { Cell::new(0) };
+        /// How often all text was gone through for a search or a selection.
+        pub static READ: Cell<u64> = const { Cell::new(0) };
         /// How often a layout was searched for drawings.
         pub static WALKED: Cell<u64> = const { Cell::new(0) };
     }
@@ -5550,6 +5573,39 @@ mod tests {
         // A rule that only highlights go by still counts.
         let count = paintings(".other:hover::highlight(note) { background: red }");
         assert!(count >= 19, "{count} paintings");
+    }
+
+    #[test]
+    fn words_are_looked_for_once_while_they_stay_where_they_are() {
+        let mut page = Page::new(200.0, 200.0);
+        page.load_html(
+            "<!doctype html><style>b { display: block; height: 9px; outline: none }</style>
+            <b id=x tabindex=0></b><b id=y tabindex=0></b><p id=text>some words and more words</p>
+            <script>getSelection().selectAllChildren(text)</script>",
+            None,
+        );
+        page.wait();
+        assert_eq!(page.find("words").count, 2);
+        let mut focus = |id: &str| {
+            page.evaluate(&format!("{id}.focus({{ preventScroll: true }}); 0")).unwrap();
+            page.wait();
+            page.scene(1.0);
+        };
+        focus("x");
+        focus("y");
+        let (painted, read) = (PAINTED.get(), READ.get());
+        for _ in 0..5 {
+            focus("x");
+            focus("y");
+        }
+        assert!(PAINTED.get() - painted >= 10, "{} paintings", PAINTED.get() - painted);
+        assert_eq!(READ.get(), read);
+        // It is there again after something else moved it.
+        page.evaluate("text.textContent = 'more words'; 0").unwrap();
+        page.wait();
+        page.scene(1.0);
+        assert!(READ.get() > read);
+        assert_eq!(page.find("words").count, 1);
     }
 
     #[test]
