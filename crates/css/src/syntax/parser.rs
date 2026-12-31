@@ -2,7 +2,7 @@
 
 use super::condition::Condition;
 use super::function::Function;
-use super::{ContainerQueries, Cursor, MediaQueryList, Token, tokenize};
+use super::{ContainerQueries, Cursor, MediaQueryList, NavigationRule, Token, tokenize};
 use crate::cascade::{Keyframe, Viewport};
 use crate::cssom::declared_namespaces;
 use crate::selectors::scope::ScopeRule;
