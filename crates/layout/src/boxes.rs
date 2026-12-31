@@ -573,12 +573,13 @@ impl Builder<'_> {
             return;
         }
         let thumb = thumb.map(turned).unwrap_or_else(|| {
+            const HALF: LengthPercentage = LengthPercentage::Percent(50.0);
             let side = Size::Fixed(LengthPercentage::Px(16.0 * style.scale));
             let ink = style.slider_colors(self.document.is_disabled(id))[1];
             change(&plain(), |thumb| {
                 (thumb.width, thumb.height) = (side.clone(), side.clone());
                 thumb.background_color = ink;
-                thumb.border_radius = [const { [LengthPercentage::Percent(50.0); 2] }; 4];
+                thumb.border_radius = [const { [HALF; 2] }; 4];
             })
         });
         let in_place = |part: &mut ComputedStyle| {
