@@ -3464,6 +3464,19 @@ impl Loader for Background {
 }
 
 impl View {
+    /// What passes the answer to a request of a script on to the page.
+    fn answers_to(
+        &self,
+        id: u64,
+    ) -> impl FnOnce(Result<Response, spook_net::Error>) + Send + 'static + use<> {
+        let (sender, signal) = (self.sender.clone(), self.signal.clone());
+        move |result| {
+            if sender.send((id, result.map_err(|error| error.to_string()))).is_ok() {
+                signal.wake();
+            }
+        }
+    }
+
     /// Lets other pages reach the scripts of this one.
     pub fn share_post(&self, post: &Arc<Post>) {
         let mut posts = self.session.posts.borrow_mut();
@@ -3489,13 +3502,10 @@ impl Embedder for View {
         }
     }
 
+    /// This is also for the frames of the page, which must not get what was
+    /// asked for ahead of the page itself.
     fn request(&self, id: u64, request: Request) {
-        let (sender, signal) = (self.sender.clone(), self.signal.clone());
-        let loading = self.network.load(request, move |result| {
-            if sender.send((id, result.map_err(|error| error.to_string()))).is_ok() {
-                signal.wake();
-            }
-        });
+        let loading = self.network.load_anew(request, self.answers_to(id));
         if let Some(loading) = loading {
             self.requests.borrow_mut().insert(id, loading);
         }
@@ -3505,7 +3515,10 @@ impl Embedder for View {
         if !self.network.has_early(&request) {
             return Some(request);
         }
-        self.request(id, request);
+        let loading = self.network.load(request, self.answers_to(id));
+        if let Some(loading) = loading {
+            self.requests.borrow_mut().insert(id, loading);
+        }
         None
     }
 

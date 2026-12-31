@@ -1890,6 +1890,27 @@ fn what_scripts_write_is_asked_for_ahead() {
 }
 
 #[test]
+fn frames_do_not_get_what_the_page_asked_for_ahead() {
+    let server = serve("");
+    let mut page = Page::new(100.0, 100.0);
+    // What comes after the markup of the second script is only text.
+    let html = r#"<!doctype html><script>document.write(`<script src=/slow.js><\/script>
+        <script>document.write('<plaintext>')<\/script><script src=/a.js><\/script>`)</script>"#;
+    page.load_html(html, Some(server.url.join("parent").unwrap()));
+    wait_for(&mut page, |page| run(page, "document.readyState") == "complete");
+    assert_eq!(run(&mut page, "String(window.ran)"), "undefined");
+    assert_seen_once(&server, &["/a.js"]);
+    run(
+        &mut page,
+        "window.f = document.createElement('iframe'); f.onload = () => f.ready = true;
+         f.srcdoc = '<script src=/a.js></script>'; document.body.append(f); 0",
+    );
+    wait_for(&mut page, |page| run(page, "String(f.ready && f.contentWindow.ran)") == "1");
+    let seen = server.seen.lock().unwrap();
+    assert_eq!(seen.iter().filter(|path| *path == "/a.js").count(), 2, "{seen:?}");
+}
+
+#[test]
 fn what_scripts_write_is_not_asked_for_against_a_policy() {
     let server = serve("");
     let mut page = Page::new(100.0, 100.0);
