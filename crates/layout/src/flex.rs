@@ -714,7 +714,7 @@ impl Layout<'_> {
                 sizes.into_iter().for_each(|size| *size = Size::Auto);
                 if row {
                     // One without a size of its own can get as narrow as it has to.
-                    let available = Some(available).filter(|_| intrinsic == Intrinsic::Max);
+                    let available = (intrinsic == Intrinsic::Max).then_some(available);
                     natural.used_width(&bare, (None, inner), &edges, available) + inset
                 } else {
                     natural.height_for(&bare, cross.size - horizontal, proportion) + inset
