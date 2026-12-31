@@ -818,6 +818,21 @@ fn traps_are_held_to_what_their_target_has() {
 }
 
 #[test]
+fn instances_get_the_prototype_of_the_moment() {
+    check(&[
+        ("function F() {} const a = new F, old = F.prototype; F.prototype = { x: 1 }; const b = new F; F.prototype = 5; const c = new F;
+          [a instanceof Object, Object.getPrototypeOf(a) === old, b.x, Object.getPrototypeOf(c) === Object.prototype]", "true,true,1,true"),
+        ("class A {} class B extends A {} const make = C => new C; [A, B, A, B].map(C => Object.getPrototypeOf(make(C)) === C.prototype)",
+            "true,true,true,true"),
+        ("class A { constructor() { this.t = new.target.name } } function N() {} N.prototype = null;
+          const o = Reflect.construct(A, [], N); [o.t, Object.getPrototypeOf(o) === Object.prototype]", "N,true"),
+        ("let n = 0; const P = new Proxy(function () {}, { get(t, k) { if (k === 'prototype') n++; return t[k] } }); new P; new P; n", "2"),
+        ("let n = 0; const f = function () {}.bind(); Object.defineProperty(f, 'prototype', { get() { n++; return Array.prototype } });
+          const o = [1, 2].map(() => Reflect.construct(Object, [], f)); [n, o.every(o => o instanceof Array)]", "2,true"),
+    ]);
+}
+
+#[test]
 fn literals_make_objects() {
     check(&[
         (

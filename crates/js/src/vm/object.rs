@@ -1204,7 +1204,7 @@ impl Vm {
         default: fn(&Intrinsics) -> ObjectId,
     ) -> JsResult<ObjectId> {
         let Value::Object(constructor) = new_target else { return Ok(default(self.intrinsics())) };
-        if let Value::Object(prototype) = self.get(constructor, self.names.prototype)? {
+        if let Value::Object(prototype) = self.get_known(new_target, self.names.prototype)? {
             return Ok(prototype);
         }
         let realm = self.function_realm(constructor)?;
