@@ -454,16 +454,19 @@ fn prepare_here(cx: &mut Cx, node: NodeId) {
     if source.is_none() && text.is_empty() {
         return;
     }
-    let kind = match (attr("type"), attr("language")) {
+    let language = attr("language").filter(|_| !is_svg(cx, node));
+    let kind = match (attr("type"), language) {
         (Some(kind), _) if kind.is_empty() => "text/javascript".to_owned(),
-        (Some(kind), _) => kind,
+        (Some(kind), _) => kind.trim_ascii().to_owned(),
         (None, Some(language)) if !language.is_empty() => format!("text/{language}"),
         _ => "text/javascript".to_owned(),
     };
     let is_module = kind.eq_ignore_ascii_case("module");
     let is_map = kind.eq_ignore_ascii_case("importmap");
     let is_speculation = kind.eq_ignore_ascii_case("speculationrules");
-    if !is_module && !is_map && !is_speculation && !is_javascript(&kind) {
+    // Languages count only without any space around them.
+    let is_classic = kind.trim_ascii() == kind && is_javascript(&kind);
+    if !is_module && !is_map && !is_speculation && !is_classic {
         return;
     }
     let is_async = attr("async").is_some();
@@ -471,8 +474,8 @@ fn prepare_here(cx: &mut Cx, node: NodeId) {
     let has_defer = attr("defer").is_some();
     let no_module = attr("nomodule").is_some();
     let for_other_event = attr("for").zip(attr("event")).is_some_and(|(target, event)| {
-        !target.trim().eq_ignore_ascii_case("window")
-            || !matches!(event.trim().to_ascii_lowercase().as_str(), "onload" | "onload()")
+        !target.trim_ascii().eq_ignore_ascii_case("window")
+            || !matches!(event.trim_ascii().to_ascii_lowercase().as_str(), "onload" | "onload()")
     });
     if let Some(element) = cx.world.document.borrow_mut().element_mut(node) {
         let extra = element.extra_mut();

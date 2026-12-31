@@ -4,6 +4,29 @@ mod common;
 use common::{Page, output};
 
 #[test]
+fn only_plain_spaces_around_types_do_not_matter() {
+    let ways = [
+        ("type=' text/javascript\t'", true),
+        ("type='text/javascript\u{b}'", false),
+        ("type='text/javascript\u{a0}'", false),
+        ("type=' '", false),
+        ("language=JavaScript1.5", true),
+        ("language='javascript '", false),
+        ("language=javascript1.6", false),
+        ("for=' window' event='onload '", true),
+        ("for='\u{a0}window' event=onload", false),
+        ("for=window event='onload\u{a0}'", false),
+    ];
+    for (attributes, runs) in ways {
+        let log = output(&format!("<script {attributes}>console.log('ran')</script>"), &[]);
+        assert_eq!(log == "ran", runs, "{attributes:?}");
+    }
+    // Those in pictures never had another way to say what they are.
+    let picture = "<svg><script language='javascript1.6'>console.log('ran')</script></svg>";
+    assert_eq!(output(picture, &[]), "ran");
+}
+
+#[test]
 fn scripts_run_in_the_order_of_the_document() {
     let markup = "<!doctype html><title>t</title>
         <script>console.log('inline', document.title, document.body === null)</script>

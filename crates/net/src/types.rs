@@ -6,7 +6,7 @@ use spook_policy::Destination;
 
 pub fn is_javascript(kind: &str) -> bool {
     matches!(
-        kind.trim().to_ascii_lowercase().as_str(),
+        kind.trim_ascii().to_ascii_lowercase().as_str(),
         "application/ecmascript"
             | "application/javascript"
             | "application/x-ecmascript"
