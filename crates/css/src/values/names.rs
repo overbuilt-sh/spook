@@ -332,6 +332,7 @@ pub const LONGHANDS: &[&str] = &[
     "text-wrap-style",
     "timeline-scope",
     "top",
+    "touch-action",
     "transform",
     "transform-box",
     "transform-origin",

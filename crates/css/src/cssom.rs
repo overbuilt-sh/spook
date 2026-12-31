@@ -293,6 +293,10 @@ fn shorthand_text(name: &str, declarations: &[Declaration]) -> Option<String> {
             }
             _ => None,
         },
+        "touch-action" => match &declarations.first()?.value {
+            Value::RuleKeyword(action) => Some((*action).to_owned()),
+            _ => None,
+        },
         "text-autospace" => match &declarations.first()?.value {
             Value::TextAutospace(space) => Some(space.text()),
             _ => None,
@@ -1409,6 +1413,7 @@ impl ComputedStyle {
             "visibility" if table.collapsed => word("collapse"),
             "visibility" => on(self.visible, "visible", "hidden"),
             "pointer-events" => word(self.pointer_events.name()),
+            "touch-action" => word(self.touch_action),
             "interactivity" => word(if self.is_inert() { "inert" } else { "auto" }),
             "user-select" | "-webkit-user-select" => word(self.user_select.name()),
             "color-scheme" => self.color_scheme.text().to_owned(),
@@ -1814,8 +1819,8 @@ impl ComputedStyle {
             match name {
                 "perspective" | "resize" | "contain" | "float-reference" => "none",
                 "mix-blend-mode" => "normal",
-                "will-change" | "touch-action" | "caret-color" | "accent-color" | "columns"
-                | "column-count" | "column-width" => "auto",
+                "will-change" | "caret-color" | "accent-color" | "columns" | "column-count"
+                | "column-width" => "auto",
                 _ => return None,
             }
             .to_owned(),
