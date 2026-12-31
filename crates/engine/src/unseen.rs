@@ -252,21 +252,24 @@ impl View {
     /// Whether the last of some boxes is hidden, or in one that nothing shows of.
     fn shows_nothing(&self, document: &Document, path: &[Located]) -> bool {
         let Ok(animations) = self.motion.animations.try_borrow() else { return false };
-        let is_about = |property: &Longhand| matches!(property, Longhand::Opacity | Longhand::Visibility);
         // It may show soon, without another layout.
-        let may_change = |node: NodeId| {
+        let may_change = |node: NodeId, property: Longhand| {
             let all = animations.of(node);
-            all.iter().any(|one| one.try_borrow().map_or(true, |one| one.properties().iter().any(is_about)))
+            all.iter().any(|one| one.try_borrow().map_or(true, |one| one.properties().contains(&property)))
         };
         let Some((own, ..)) = path.last() else { return false };
         // Boxes that only fade keep the style that they were laid out with.
         let Ok(styles) = self.styles.try_borrow() else { return false };
+        // What is in one that is clear cannot do anything about that.
         let is_clear = path.iter().any(|(fragment, ..)| {
             let now = fragment.node.and_then(|node| styles.map().get(&node));
             now.unwrap_or(&fragment.style).opacity == 0.0
+                && !fragment.node.is_some_and(|node| may_change(node, Longhand::Opacity))
         });
-        (is_clear || self.is_hidden_box(document, own, &mut 0))
-            && !path.iter().filter_map(|(fragment, ..)| fragment.node).any(may_change)
+        let mut nodes = path.iter().filter_map(|(fragment, ..)| fragment.node);
+        is_clear
+            || self.is_hidden_box(document, own, &mut 0)
+                && !nodes.any(|node| may_change(node, Longhand::Visibility))
     }
 
     /// Whether nothing in a box is visible.
