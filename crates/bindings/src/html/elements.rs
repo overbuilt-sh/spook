@@ -1245,7 +1245,8 @@ fn details_group(cx: &Cx, node: NodeId) -> Vec<NodeId> {
     };
     let arriving = cx.world.overlays.arriving.borrow();
     let is_other = |n: &NodeId| *n != node && !arriving.contains(n);
-    document.descendants(document.root_of(node)).filter(|n| is_one(n) && is_other(n)).collect()
+    let named = document.elements_named(document.root_of(node), &name);
+    named.into_iter().filter(|n| is_one(n) && is_other(n)).collect()
 }
 
 // Scripting.
