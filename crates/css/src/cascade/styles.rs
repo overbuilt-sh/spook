@@ -1543,24 +1543,26 @@ impl Styles {
 
     /// All in an element may be disabled, enabled or selected now.
     fn controls_changed(&self, document: &Document, around: NodeId, events: &mut Events) {
+        let mut features = vec![
+            State::Enabled,
+            State::Disabled,
+            State::Checked,
+            State::ReadWrite,
+            State::ReadOnly,
+            State::Valid,
+            State::Invalid,
+            State::UserValid,
+            State::UserInvalid,
+            State::InRange,
+            State::OutOfRange,
+        ];
+        features.retain(|state| self.uses(Feature::State(*state)));
+        if features.is_empty() {
+            return;
+        }
         for id in document.descendants(around).filter(|id| document.element(*id).is_some()) {
-            for state in [
-                State::Enabled,
-                State::Disabled,
-                State::Checked,
-                State::ReadWrite,
-                State::ReadOnly,
-                State::Valid,
-                State::Invalid,
-                State::UserValid,
-                State::UserInvalid,
-                State::InRange,
-                State::OutOfRange,
-            ] {
-                if self.uses(Feature::State(state)) {
-                    events.features.push((id, Feature::State(state)));
-                }
-            }
+            work::extra();
+            events.features.extend(features.iter().map(|state| (id, Feature::State(*state))));
         }
     }
 
