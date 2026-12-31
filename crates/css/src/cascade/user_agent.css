@@ -114,7 +114,7 @@ input[type="file" i] {
 }
 input[type="image" i] { border: none; padding: 0; overflow-clip-margin: content-box }
 input[type="checkbox" i], input[type="radio" i] {
-  width: 13px; height: 13px; min-block-size: 0; padding: 0; margin: 3px 3px 3px 4px; border: none;
+  min-block-size: 0; padding: 0; margin: 3px 3px 3px 4px; border: none;
   border-radius: 0; box-sizing: border-box; background-color: transparent; cursor: default
 }
 input[type="radio" i] { margin: 3px 3px 0 5px }
