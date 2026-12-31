@@ -320,6 +320,16 @@ impl Layout<'_> {
         self.settle_in(fragment, [x, y], around, &[]);
     }
 
+    /// The same for all that is in a strip of columns, which starts at the origin.
+    pub fn settle_strip(&self, strip: &mut Fragment, around: Surroundings) {
+        // The lines of the box with the columns are right in the strip.
+        let mut found = Vec::new();
+        Self::find_split(&strip.children, [0.0; 2], strip.style.rtl, &mut found);
+        strip.children.edit(|children| {
+            children.iter_mut().for_each(|child| self.settle_in(child, [0.0; 2], around, &found));
+        });
+    }
+
     /// The same in a block with the inline boxes of `split`.
     fn settle_in(
         &self,

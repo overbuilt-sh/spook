@@ -424,9 +424,7 @@ impl Layout<'_> {
         };
         let around = Surroundings::unknown(style.writing);
         let settling = self.settling.replace(Settling::Early);
-        strip.children.edit(|children| {
-            children.iter_mut().for_each(|child| self.settle(child, 0.0, 0.0, around));
-        });
+        self.settle_strip(&mut strip, around);
         self.settling.set(settling);
 
         hoist(&mut strip, false, false);
@@ -684,9 +682,7 @@ impl Layout<'_> {
         let (was_cutting, left) = (self.cutting.replace(true), self.fills.get());
         let around = Surroundings::unknown(style.writing);
         let settling = self.settling.replace(Settling::Late);
-        strip.children.edit(|children| {
-            children.iter_mut().for_each(|child| self.settle(child, 0.0, 0.0, around));
-        });
+        self.settle_strip(&mut strip, around);
         self.settling.set(settling);
         self.cutting.set(was_cutting);
         self.fills.set(left);

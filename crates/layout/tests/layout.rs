@@ -2972,6 +2972,20 @@ fn positioned_boxes_are_cut_wherever_their_containing_block_is() {
 }
 
 #[test]
+fn absolute_boxes_in_split_inline_boxes_right_in_columns() {
+    let css = format!("{COLUMNS}#m{{height:60px}}s{{position:relative}}#t{{position:absolute;inset:0}}");
+    let place = |css: &str, html: &str| boxes(css, &format!("<div id=m>{html}</div>"), "t");
+    let whole = [[30.0, 0.0, 20.0, 60.0], [130.0, 0.0, 20.0, 40.0]];
+    assert_eq!(place(&css, "aa <s>bb<br>cccc<br>cccc<br>cccc<br>ddddd<i id=t></i></s>"), whole);
+    assert_eq!(place(&css, "aa <s>bb<p>c</p>cccc<br>cccc<br>ddddd<i id=t></i></s>"), whole);
+    let rtl = format!("{css}#m{{direction:rtl}}");
+    assert_eq!(
+        place(&rtl, "aa <s>bb<br>cccc<br>cccc<br>cccc<br>ddddd<i id=t></i></s>"),
+        [[150.0, 0.0, 50.0, 60.0], [50.0, 0.0, 50.0, 40.0]]
+    );
+}
+
+#[test]
 fn padding_stays_with_the_end_of_the_content() {
     let css = format!("{COLUMNS}b{{display:block;height:40px;contain:size}}#p{{padding-bottom:30px}}");
     let html = "<div id=m><div id=p><b></b><b id=t></b></div></div>";
