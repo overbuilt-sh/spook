@@ -121,6 +121,12 @@ impl Loading {
 }
 
 impl Source {
+    /// Whether it does not apply while the page has the look of this name.
+    fn is_off_with(&self, preferred: &str) -> bool {
+        let is_other = if self.title.is_empty() { self.is_alternate } else { self.title != preferred };
+        is_other && !self.is_enabled
+    }
+
     /// Whether an element still asks for the same, though maybe for other
     /// media. What addresses are relative to only counts when it asks, and not
     /// when scripts change the address of the page later.
@@ -266,8 +272,7 @@ fn choose(sources: &mut [(NodeId, Source)], preferred: &mut String) {
         *preferred = titles.find(|title| !title.is_empty()).cloned().unwrap_or_default();
     }
     for (_, source) in sources {
-        let is_other = if source.title.is_empty() { source.is_alternate } else { source.title != *preferred };
-        source.is_off = is_other && !source.is_enabled;
+        source.is_off = source.is_off_with(preferred);
     }
 }
 
@@ -294,14 +299,31 @@ pub fn gather(
 ) -> Vec<LoadedSheet> {
     let loading = loading(network.clone(), encoding);
     let mut sources = find(document, document.root(), base, encoding);
-    choose(&mut sources, &mut String::new());
-    // Without scripts, nobody chooses them.
-    sources.retain(|(_, source)| !source.is_off);
+    let order: Vec<NodeId> = sources.iter().map(|(node, _)| *node).collect();
+    let mut all = Vec::new();
+    // Without scripts, nobody chooses the others. They only have their turn if
+    // none with the first title could be loaded.
+    loop {
+        let mut preferred = String::new();
+        choose(&mut sources, &mut preferred);
+        let (off, on): (Vec<_>, Vec<_>) = sources.into_iter().partition(|(_, source)| source.is_off);
+        all.extend(gather_these(document, on, &loading));
+        let is_there = |sheet: &LoadedSheet| !sheet.source.title.is_empty() && sheet.loaded.is_some();
+        if preferred.is_empty() || off.is_empty() || all.iter().any(is_there) {
+            break;
+        }
+        sources = off;
+    }
+    all.sort_by_key(|sheet| order.iter().position(|node| *node == sheet.node));
+    all
+}
+
+fn gather_these(document: &Document, sources: Vec<(NodeId, Source)>, loading: &Loading) -> Vec<LoadedSheet> {
     thread::scope(|scope| {
         let tasks: Vec<_> = sources
             .into_iter()
             .map(|(node, source)| {
-                let (wanted, loading) = (source.clone(), &loading);
+                let wanted = source.clone();
                 let texts = if matches!(source.content, Content::Inline(_)) {
                     Ok(wanted.load(loading))
                 } else {
@@ -399,6 +421,8 @@ pub struct Sheets {
     registrations: Vec<Rc<Registration>>,
     /// The title of the sheets that apply, besides those without one.
     preferred: String,
+    /// Whether one of those was there. Until then others can take their place.
+    is_settled: bool,
     loading: Loading,
     signal: Arc<Signal>,
     parsed: Rc<ParsedSheets>,
@@ -417,8 +441,9 @@ impl Sheets {
         signal: Arc<Signal>,
         parsed: Rc<ParsedSheets>,
     ) -> Self {
-        let mut titles = loaded.iter().map(|sheet| &sheet.source.title);
-        let preferred = titles.find(|title| !title.is_empty()).cloned().unwrap_or_default();
+        let titled = || loaded.iter().filter(|sheet| !sheet.source.title.is_empty());
+        let first = titled().find(|sheet| sheet.loaded.is_some()).or_else(|| titled().next());
+        let preferred = first.map(|sheet| sheet.source.title.clone()).unwrap_or_default();
         let sheets = loaded
             .into_iter()
             .map(|LoadedSheet { node, around, shadow, source, loaded }| Sheet {
@@ -431,6 +456,7 @@ impl Sheets {
             adopted: Vec::new(),
             registrations: Vec::new(),
             preferred,
+            is_settled: false,
             loading: loading(network, encoding),
             signal,
             parsed,
@@ -558,6 +584,7 @@ impl Sheets {
             });
         }
         self.adopted.retain(|(root, _)| document.contains(*root));
+        changed |= self.settle();
         if changed || !old.is_empty() {
             self.changed();
         }
@@ -583,8 +610,39 @@ impl Sheets {
             }
         }
         if changed {
+            self.settle();
             self.changed();
         }
+    }
+
+    /// Lets the next title decide what applies if all sheets of the first one
+    /// could not be loaded or are gone before they were, as those were never
+    /// added to the page. Returns whether that changed something.
+    fn settle(&mut self) -> bool {
+        if self.is_settled || self.preferred.is_empty() {
+            return false;
+        }
+        let mut own = self.sheets.iter().filter(|sheet| sheet.source.title == self.preferred);
+        self.is_settled = own.clone().any(|sheet| matches!(sheet.state, State::Ready { .. }));
+        if self.is_settled || own.any(Sheet::is_loading) {
+            return false;
+        }
+        let can_decide = |sheet: &&Sheet| {
+            let Source { title, is_alternate, .. } = &sheet.source;
+            !title.is_empty() && !is_alternate && !matches!(sheet.state, State::Failed)
+        };
+        let Some(next) = self.sheets.iter().find(can_decide) else { return false };
+        self.preferred = next.source.title.clone();
+        self.is_settled = matches!(next.state, State::Ready { .. });
+        for sheet in &mut self.sheets {
+            let is_off = sheet.source.is_off_with(&self.preferred);
+            if std::mem::replace(&mut sheet.source.is_off, is_off) != is_off
+                && let Some(script) = &sheet.script
+            {
+                script.disable(is_off);
+            }
+        }
+        true
     }
 
     /// Whether any sheet that applies is on its way.
@@ -639,7 +697,7 @@ impl Sheets {
             let media = source.media.clone();
             let script = ScriptSheet::loaded(text.into(), media, base, address, is_readable, imported);
             if source.is_off {
-                script.disable();
+                script.disable(true);
             }
             script
         };

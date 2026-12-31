@@ -883,6 +883,136 @@ fn only_the_first_title_applies() {
     assert_eq!(page.evaluate("log.join('; ')").as_deref(), Ok("copy 3, 3, 3; b 4, 4, 4"));
 }
 
+const TITLED: &[(&str, &str, &str)] = &[
+    ("/a.css", "text/css", "p { color: rgb(1, 1, 1) }"),
+    ("/b.css", "text/css", "p { margin-top: 2px }"),
+    ("/c.css", "text/css", "p { padding-top: 3px }"),
+    ("/d.css", "text/css", "p { text-indent: 4px }"),
+];
+
+/// What a page has of the sheets in `TITLED`, once it has loaded and `script`
+/// has run.
+fn titled(html: &'static str, script: &str) -> String {
+    let mut routes = vec![("/", HTML, html)];
+    routes.extend(TITLED);
+    let mut page = load(serve(routes.leak()));
+    page.evaluate(&format!("{script}; 0")).unwrap();
+    page.run_until(Duration::from_millis(500), &mut |_| false);
+    let look = "(({ color, marginTop, paddingTop, textIndent }) =>
+        [color == 'rgb(1, 1, 1)' && 'a', marginTop == '2px' && 'b', paddingTop == '3px' && 'c', textIndent == '4px' && 'd']
+            .filter(Boolean).join(''))(getComputedStyle(document.querySelector('p')))";
+    page.evaluate(look).unwrap()
+}
+
+#[test]
+fn sheets_with_titles_apply_like_pages_expect() {
+    let add = "const add = (name, attributes, before) => {
+            const element = document.createElement(name);
+            for (const name in attributes) element.setAttribute(name, attributes[name]);
+            if (name == 'style') element.textContent = attributes.text;
+            document.head.insertBefore(element, before ?? null);
+            return element;
+        };";
+    for (html, script, expected) in [
+        // All with the first title, and all without one wherever they are.
+        (
+            "<!doctype html><link rel=stylesheet href=a.css><link rel=stylesheet title=x href=b.css>
+             <link rel=stylesheet title=x href=c.css><link rel=stylesheet href=d.css><p>a",
+            "",
+            "abcd",
+        ),
+        (
+            "<!doctype html><link rel=stylesheet title=x href=a.css><link rel=stylesheet title=y href=b.css>
+             <link rel=stylesheet title='' href=c.css><style>p { text-indent: 4px }</style><p>a",
+            "",
+            "acd",
+        ),
+        // Alternate ones do not decide it, but are part of it.
+        (
+            "<!doctype html><link rel='alternate stylesheet' title=y href=a.css>
+             <link rel='alternate stylesheet' title=x href=b.css><link rel=stylesheet title=x href=c.css>
+             <link rel=stylesheet href=d.css><p>a",
+            "",
+            "bcd",
+        ),
+        // Without a preferred look there are only the others.
+        (
+            "<!doctype html><link rel='alternate stylesheet' title=y href=a.css><link rel=stylesheet href=d.css><p>a",
+            "",
+            "d",
+        ),
+        (
+            "<!doctype html><style title=x>p { color: rgb(1, 1, 1) }</style><style title=y>p { margin-top: 2px }</style>
+             <style title=x>p { padding-top: 3px }</style><style>p { text-indent: 4px }</style><p>a",
+            "",
+            "acd",
+        ),
+        // Those that come late.
+        (
+            "<!doctype html><link rel=stylesheet href=d.css><p>a",
+            "add('link', { rel: 'stylesheet', title: 'x', href: 'a.css' })",
+            "ad",
+        ),
+        ("<!doctype html><p>a", "add('style', { title: 'x', text: 'p { color: rgb(1, 1, 1) }' })", "a"),
+        (
+            "<!doctype html><p>a",
+            "add('link', { rel: 'alternate stylesheet', title: 'y', href: 'b.css' });
+             setTimeout(() => add('link', { rel: 'stylesheet', title: 'x', href: 'a.css' }), 50)",
+            "a",
+        ),
+        (
+            "<!doctype html><link rel=stylesheet title=x href=a.css><p>a",
+            "add('link', { rel: 'stylesheet', title: 'x', href: 'b.css' }, document.head.firstChild);
+             add('link', { rel: 'stylesheet', title: 'y', href: 'c.css' }, document.head.firstChild);
+             add('link', { rel: 'stylesheet', href: 'd.css' }, document.head.firstChild)",
+            "abd",
+        ),
+        // Links that load first for no media, as many pages have it.
+        (
+            "<!doctype html><link rel=stylesheet title=x href=a.css media=print onload='this.media=\"all\"'><p>a",
+            "",
+            "a",
+        ),
+        // Those that failed or never came decide nothing.
+        (
+            "<!doctype html><link rel=stylesheet title=x href=missing.css><link rel=stylesheet title=y href=b.css>
+             <link rel=stylesheet title=z href=c.css><link rel=stylesheet href=d.css><p>a",
+            "",
+            "bd",
+        ),
+        (
+            "<!doctype html><p>a",
+            "add('link', { rel: 'stylesheet', title: 'x', href: 'missing.css' }).onerror = () =>
+                 add('link', { rel: 'stylesheet', title: 'y', href: 'b.css' })",
+            "b",
+        ),
+        (
+            "<!doctype html><p>a",
+            "add('link', { rel: 'stylesheet', title: 'x', href: 'a.css' }).remove();
+             add('link', { rel: 'stylesheet', title: 'y', href: 'b.css' })",
+            "b",
+        ),
+        // How pages with a choice of looks switch between them.
+        (
+            "<!doctype html><link rel=stylesheet title=x href=a.css><link rel='alternate stylesheet' title=y href=b.css>
+             <link rel=stylesheet href=d.css><p>a",
+            "for (const link of document.querySelectorAll('link[title]')) {
+                 link.disabled = true;
+                 if (link.title == 'y') link.disabled = false;
+             }",
+            "bd",
+        ),
+        (
+            "<!doctype html><link rel=stylesheet title=x href=a.css><link rel='alternate stylesheet' title=y href=b.css>
+             <script></script><p>a",
+            "setTimeout(() => { for (const sheet of document.styleSheets) sheet.disabled = sheet.title != 'y' }, 200)",
+            "b",
+        ),
+    ] {
+        assert_eq!(titled(html, &format!("{add} {script}")), expected, "{html} {script}");
+    }
+}
+
 #[test]
 fn links_keep_their_style_sheet_until_the_next_one_is_there() {
     let mut page = load(serve(&[
