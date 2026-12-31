@@ -161,7 +161,8 @@ pub fn run_due(world: &Rc<World>, vm: &mut Vm, before: Option<f64>) -> bool {
             let window: Value = cx.vm.global_this().into();
             if let Value::String(_) = timer.callback {
                 let source = cx.text(timer.callback).unwrap_or_default();
-                let result = cx.vm.run_script(&source, "setTimeout");
+                let (name, place) = super::script::place_of_text(cx);
+                let result = cx.vm.run_script_at(&source, &name, place);
                 cx.check(result);
             } else {
                 cx.call_back(timer.callback, window, &timer.arguments);

@@ -2,7 +2,7 @@
 
 use crate::dom::events::{self, Event};
 use crate::webidl::Cx;
-use spook_js::{ObjectId, Value};
+use spook_js::{JsResult, ObjectId, Value};
 
 /// Where an error came from: the script, line and column at the top of its stack.
 pub(super) fn place(description: &str) -> (String, f64, f64) {
@@ -38,6 +38,26 @@ impl Report {
 /// <https://html.spec.whatwg.org/multipage/webappapis.html#report-an-exception>
 pub fn report(cx: &mut Cx, error: Value) {
     let (report, error) = examine(cx, error);
+    pass_on(cx, report, error);
+}
+
+/// <https://html.spec.whatwg.org/multipage/webappapis.html#dom-reporterror>
+pub fn report_given(cx: &mut Cx) -> JsResult {
+    let (error, at) = (cx.arg(0), cx.vm.reportable_position());
+    // What was thrown and caught before has nothing to do with this.
+    cx.vm.forget_thrown();
+    let (mut report, error) = examine(cx, error);
+    if let Some((file, line, column)) = at.filter(|_| report.file.is_empty()) {
+        (report.file, report.line, report.column) = (file, line.into(), column.into());
+    }
+    // This may be a function of another window than the one it is called on.
+    let target = cx.this.as_object().and_then(|object| cx.world.window_by(cx.vm, object));
+    let realm = target.map_or(cx.vm.current_realm(), |window| window.realm);
+    cx.in_realm(realm, |cx| pass_on(cx, report, error));
+    Ok(Value::Undefined)
+}
+
+fn pass_on(cx: &mut Cx, report: Report, error: Value) {
     let window = cx.window();
     // An error while reporting one goes only to the console.
     let handled = !window.reporting.replace(true) && {

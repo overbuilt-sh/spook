@@ -369,8 +369,9 @@ fn compile(cx: &mut Cx, listener: &Listener, element: Value, node: Option<NodeId
         arguments.join(", ")
     );
     // The text itself has to be a function body, not something that closes it.
-    let checked = cx.vm.check_function(parameters, &source);
-    let result = checked.and_then(|()| cx.vm.run_script(&text, "event handler"));
+    let (name, place) = super::script::place_of_text(cx);
+    let checked = cx.vm.check_function(parameters, &source, &name, place.clone());
+    let result = checked.and_then(|()| cx.vm.run_script_at(&text, &name, place));
     let made = cx.check(result).and_then(|make| {
         let result = cx.vm.call(make, Value::Undefined, &around);
         cx.check(result)
