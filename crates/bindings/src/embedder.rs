@@ -678,11 +678,11 @@ pub trait Embedder {
     /// Has the user choose files for a control.
     fn choose_files(&self, _: FileRequest) {}
 
-    /// Saves something as a file, maybe with a name for it. Returns whether that
-    /// is possible.
-    fn download(&self, _: Request, _name: Option<String>) -> bool {
-        false
-    }
+    /// Loads something and saves it as a file, maybe with a name for it.
+    fn download(&self, _: Request, _name: Option<String>) {}
+
+    /// Saves what came instead of a document as a file.
+    fn save(&self, _: Response) {}
 
     /// Reveals an element that gets the focus by scrolling. Unlike what
     /// <https://html.spec.whatwg.org/multipage/interaction.html#dom-focus> says,

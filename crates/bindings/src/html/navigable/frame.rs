@@ -1,7 +1,7 @@
 //! A child navigation belongs to the navigable until commit, then to the
 //! document's parser. Only the navigation callback can create that parser.
 
-use super::{Cx, Encoding, Load, Markup, Navigated, Request, Response, Window, markup};
+use super::{Cx, Encoding, Load, Markup, Navigated, Request, Response, Window, files, markup};
 use crate::embedder::Loader;
 use crate::html::feed::Feed;
 use crate::html::markup::Decoding;
@@ -102,9 +102,9 @@ impl FrameStream {
         match event {
             Event::Start(response) => {
                 cx.world.embedder.clear_as_asked();
-                // The player asks for what it needs itself.
+                // The player asks for what it needs itself, and files are not shown.
                 if response.is_ok()
-                    && markup::is_film(&response.mime_type())
+                    && (markup::is_film(&response.mime_type()) || files::is_attached(&response))
                     && let Some(arrived) = self.arrived.take()
                 {
                     arrived(cx, Ok(*response), None);

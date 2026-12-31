@@ -28,7 +28,7 @@ use spook_encoding::Encoding;
 use spook_js::{JsResult, ObjectId, Value, Vm};
 use spook_net::policies::isolation::{self, Opener};
 use spook_net::policies::{Cause, Inline, Sandbox};
-use spook_net::{Control, Load, Navigated, files};
+use spook_net::{Control, Files, Load, Navigated, files};
 use std::cell::{Cell, OnceCell, RefCell};
 use std::rc::{Rc, Weak};
 use std::sync::Arc;
@@ -1176,6 +1176,7 @@ pub fn send(cx: &mut Cx, navigable: &Rc<Navigable>, mut request: Request, trip: 
         }
     }
     let own = cx.world.info(source.document.get()).policies();
+    let may_save = [&source, &target].iter().all(|window| window.sandbox.allows(Sandbox::DOWNLOADS));
     request.mode = Mode::Navigate;
     request.is_by_user = source.user.is_active();
     request.replaces = target.services.client.get().cloned();
@@ -1197,6 +1198,7 @@ pub fn send(cx: &mut Cx, navigable: &Rc<Navigable>, mut request: Request, trip: 
         target.view.navigate(Navigation::To { request, replace: kind == Kind::Replace, own: trip.own });
         return;
     }
+    request.files = Files::Unshown;
     // Those that traverse were asked before.
     if !matches!(kind, Kind::Traverse(_)) && !window::may_leave(cx, navigable) || navigable.is_closed.get() {
         return;
@@ -1298,6 +1300,12 @@ pub fn send(cx: &mut Cx, navigable: &Rc<Navigable>, mut request: Request, trip: 
             let mut response = match result {
                 // Nothing to show, so what is there stays.
                 Ok(response) if matches!(response.status, 204 | 205) => return,
+                Ok(response) if files::is_attached(&response) => {
+                    if may_save {
+                        cx.world.embedder.save(response);
+                    }
+                    return;
+                }
                 Ok(response) => response,
                 Err(_) => return fail(cx, &navigable),
             };

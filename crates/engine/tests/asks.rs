@@ -268,6 +268,48 @@ fn files_are_saved_while_the_page_stays() {
 }
 
 #[test]
+fn frames_save_files_and_stay_as_they_are() {
+    const ATTACHED: &str =
+        "200 OK\r\nContent-Type: text/html\r\nContent-Disposition: attachment; filename=a.html";
+    const FRAMES: &str = "<iframe name=free src=inside></iframe>
+        <iframe name=bound src=inside sandbox=allow-same-origin></iframe>";
+    const LINKS: &str =
+        "<a id=attached href=attached>attached</a><a id=named href=own download=b.txt>named</a>";
+    let url = serve(&[
+        ("/", HTML, FRAMES),
+        ("/inside", HTML, LINKS),
+        ("/attached", ATTACHED, "<b>saved</b>"),
+        ("/own", HTML, "own"),
+    ]);
+    let (mut page, _) = page(None);
+    page.navigate(url);
+    page.wait();
+    let click = |page: &mut Page, frame: &str, link: &str| {
+        page.evaluate(&format!("frames.{frame}.document.getElementById('{link}').click(); 0")).unwrap();
+    };
+    let places = "[frames.free, frames.bound].map(frame => frame.location.pathname).join()";
+    // Nothing comes out of a sandbox that does not say so.
+    click(&mut page, "bound", "attached");
+    click(&mut page, "bound", "named");
+    page.wait();
+    assert!(page.downloads().is_empty());
+    for (link, name, text) in [("attached", "a.html", "<b>saved</b>"), ("named", "b.txt", "own")] {
+        click(&mut page, "free", link);
+        let mut download = wait_for_download(&mut page);
+        let mut got = String::new();
+        download.body.read_to_string(&mut got).unwrap();
+        assert_eq!((download.name.as_str(), got.as_str()), (name, text));
+    }
+    // Links to files lead nowhere either where nobody keeps those.
+    page.set_saves_files(false);
+    click(&mut page, "free", "attached");
+    click(&mut page, "free", "named");
+    page.wait();
+    assert!(page.downloads().is_empty());
+    assert_eq!(page.evaluate(places).unwrap(), "/inside,/inside");
+}
+
+#[test]
 fn servers_can_ask_for_a_password() {
     let url = serve(&[("/secret", HTML, "welcome"), ("/secret/b", HTML, "inside"), ("/", HTML, "open")]);
     let (mut page, _) = page(None);

@@ -20,14 +20,17 @@ impl Files {
         response.is_ok()
             && match self {
                 Self::Never => false,
-                Self::Unshown => {
-                    let disposition = response.header("content-disposition").unwrap_or("");
-                    let kind = disposition.split(';').next().unwrap_or("").trim();
-                    kind.eq_ignore_ascii_case("attachment") || !is_shown(&response.mime_type())
-                }
+                Self::Unshown => is_attached(response) || !is_shown(&response.mime_type()),
                 Self::Always => true,
             }
     }
+}
+
+/// Whether a server says that something is a file to save.
+pub fn is_attached(response: &Response) -> bool {
+    let disposition = response.header("content-disposition").unwrap_or("");
+    let kind = disposition.split(';').next().unwrap_or("").trim();
+    response.is_ok() && kind.eq_ignore_ascii_case("attachment")
 }
 
 /// Whether documents of a type are XML.

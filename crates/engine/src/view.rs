@@ -3827,12 +3827,12 @@ impl Embedder for View {
         self.signal.wake();
     }
 
-    fn download(&self, request: Request, name: Option<String>) -> bool {
-        let saves_files = self.tabs.asks.saves_files.get();
-        if saves_files {
-            self.tabs.asks.download(request, name, self.network.clone(), self.signal.clone());
-        }
-        saves_files
+    fn download(&self, request: Request, name: Option<String>) {
+        self.tabs.asks.download(request, name, self.network.clone(), self.signal.clone());
+    }
+
+    fn save(&self, response: Response) {
+        self.tabs.asks.save(response, &self.signal);
     }
 
     fn scroll_into_view(&self, node: NodeId, place: [Alignment; 2], behavior: Behavior) {

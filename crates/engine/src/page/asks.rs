@@ -11,8 +11,12 @@ use spook_bindings::{
 use spook_dom::NodeId;
 use spook_net::{Files, Request, Response, Url};
 use std::cell::{Cell, RefCell};
+use std::io::Read;
 use std::rc::Rc;
 use std::sync::{Arc, Mutex};
+
+/// How much is read of a file that nobody keeps.
+const MAX_PASSED: u64 = 1 << 20;
 
 /// Shows a dialog and waits for the answer, which is `None` for a no.
 pub type Asker = Rc<dyn Fn(&Dialog, Option<&Url>) -> Option<String>>;
@@ -77,7 +81,7 @@ impl Asks {
         signal: Arc<Signal>,
     ) {
         request.files = Files::Always;
-        let downloads = self.downloads.clone();
+        let (downloads, saves_files) = (self.downloads.clone(), self.saves_files.get());
         std::thread::spawn(move || {
             let result = match network.fetch(&request) {
                 Ok(response) if !response.is_ok() => {
@@ -86,10 +90,31 @@ impl Asks {
                 Ok(response) => Ok(Download::new(response, name.as_deref())),
                 Err(error) => Err(error.to_string()),
             };
-            lock(&downloads).push(result);
-            signal.wake();
+            if saves_files {
+                lock(&downloads).push(result);
+                signal.wake();
+            } else if let Ok(download) = result {
+                pass_over(download);
+            }
         });
     }
+
+    /// Saves what came instead of a document.
+    pub fn save(&self, response: Response, signal: &Signal) {
+        let download = Download::new(response, None);
+        if self.saves_files.get() {
+            lock(&self.downloads).push(Ok(download));
+            signal.wake();
+        } else {
+            std::thread::spawn(move || pass_over(download));
+        }
+    }
+}
+
+/// Reads a file that nobody keeps. The server sees it arrive like elsewhere,
+/// unless it is large.
+fn pass_over(download: Download) {
+    _ = std::io::copy(&mut download.body.take(MAX_PASSED), &mut std::io::sink());
 }
 
 /// A server that wants to know who the user is before it shows a page:
