@@ -38,10 +38,7 @@ fn simplify_in(tokens: &[Token], depth: usize) -> Vec<Token> {
             let mut ahead = cursor;
             if let Some(node) = function(name, ahead.block(&Token::CloseParen), depth) {
                 cursor = ahead;
-                // One in `calc()` stays in there, as WPT's
-                // calc-complex-unresolved-serialize wants it. The standard would
-                // take the outer one away.
-                write_whole(&node, name.eq_ignore_ascii_case("calc"), &mut out);
+                write_whole(&node, &mut out);
                 continue;
             }
         }
@@ -400,9 +397,9 @@ fn rounded(name: &str, word: Option<&str>, n: f64, step: f64) -> f64 {
     exact(calc::round(how, n as f32, step as f32))
 }
 
-/// Writes a function of its own as it is, unless it already was in `calc()`. Anything else goes in there.
-fn write_whole(node: &Node, is_in_calc: bool, out: &mut Vec<Token>) {
-    if !is_in_calc && matches!(node, Node::Call(..)) {
+/// Writes a function of its own, or puts anything else into `calc()`.
+fn write_whole(node: &Node, out: &mut Vec<Token>) {
+    if matches!(node, Node::Call(..)) {
         return write(node, false, out);
     }
     out.push(Token::Function("calc".to_owned()));
@@ -571,7 +568,6 @@ mod tests {
         is("progress(no-clamp 200px, 0px, 100px) progress(1%, 0%, 100%)", "calc(2) calc(0.01)");
         is("progress(no-clamp 10em, 0px, 10rem)", "progress(no-clamp 10em, 0px, 10rem)");
         is("rotate(acos(0.5)) rotate(atan2(1s, 1000ms))", "rotate(calc(60deg)) rotate(calc(45deg))");
-        is("calc(pow(2, sign(1em - 18px)))", "calc(pow(2, sign(1em - 18px)))");
         is("scale(hypot(3, 4)) sign(-2px) abs(-1em)", "scale(calc(5)) calc(-1) calc(1em)");
     }
 
