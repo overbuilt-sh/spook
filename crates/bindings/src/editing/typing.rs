@@ -851,7 +851,9 @@ impl Editor<'_, '_> {
     /// Each line of a text gets its own, as if it was typed.
     fn paste_text(&mut self, text: &str) {
         let text = text.replace("\r\n", "\n").replace('\r', "\n");
-        let is_plain = self.is_plain_text(self.ends().0.0);
+        let ((node, _), _) = self.ends();
+        // Pages with such styles read the lines from one text.
+        let is_plain = self.is_plain_text(node) || self.breaks_in_text(node);
         for (index, line) in text.split('\n').enumerate() {
             if index > 0 {
                 if is_plain { self.insert_line_break() } else { self.insert_paragraph() }

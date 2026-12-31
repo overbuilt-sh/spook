@@ -6303,6 +6303,44 @@ fn paste_requires_rich_editing_throughout_dispatch() {
 }
 
 #[test]
+fn pasting_with_shift_only_takes_the_text() {
+    let plain = Modifiers { shift: true, ..COMMAND };
+    let key = |modifiers| Key { key: "v".into(), modifiers, ..Key::default() };
+    for (space, expected) in [
+        ("pre", "<p>abc\ndef\n\nghi</p>"),
+        ("pre-line", "<p>abc\ndef\n\nghi</p>"),
+        ("pre-wrap", "<p>abc\ndef\n\nghi</p>"),
+        ("normal", "<p>abc</p><p>def</p><p><br></p><p>ghi</p>"),
+    ] {
+        let mut page = load(&format!(
+            "<pre id=src>abc\ndef\n\nghi</pre><div id=q contenteditable style='white-space:{space}'><p><br></p></div>"
+        ));
+        run(
+            &mut page,
+            "const s=getSelection(), original=q.innerHTML, types=[];
+             q.onpaste=e=>types.push(e.clipboardData.types.join('+')); s.selectAllChildren(src)",
+        );
+        let clip = page.copy(false).unwrap();
+        run(&mut page, "q.focus(); s.collapse(q.firstChild,0)");
+        assert!(page.key_pressed(&key(plain)));
+        page.paste(&clip);
+        assert_eq!(run(&mut page, "q.innerHTML"), expected, "{space}");
+        press(&mut page, "z", COMMAND);
+        assert_eq!(run(&mut page, "q.innerHTML===original"), "true", "{space}");
+        // The next one has the markup again, with its key and from a menu.
+        for with_key in [true, false] {
+            run(&mut page, "q.innerHTML=original; s.collapse(q.firstChild,0)");
+            if with_key {
+                assert!(page.key_pressed(&key(COMMAND)));
+            }
+            page.paste(&clip);
+            assert_eq!(run(&mut page, "q.innerHTML"), "<pre>abc\ndef\n\nghi</pre>", "{space}");
+        }
+        assert_eq!(run(&mut page, "types.join()"), "text/plain,text/plain+text/html,text/plain+text/html");
+    }
+}
+
+#[test]
 fn text_and_markup_are_pasted() {
     let mut page = load(&format!("<div id=e contenteditable>ab</div>{SCRIPT}"));
     page.click(13.0, 15.0);
