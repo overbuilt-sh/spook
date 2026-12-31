@@ -347,10 +347,14 @@ pub fn fire_input(cx: &mut Cx, node: NodeId) {
 /// `beside` has the link open in another tab, which is in front if true.
 pub fn follow(cx: &mut Cx, node: NodeId, beside: Option<bool>) {
     let href = crate::svg::animated::address(cx, node);
-    if let Some(url) = href.and_then(|href| cx.world.resolve(node, &href))
-        && super::is_shown(cx, node)
+    // Scripts often click links that they never put into the page.
+    // <https://html.spec.whatwg.org/multipage/links.html#cannot-navigate>
+    let window = cx.world.window_for(node).filter(navigation::is_active);
+    let can_navigate = html_name(cx, node) == "a" || super::is_shown(cx, node);
+    if let Some(window) = window.filter(|_| can_navigate)
+        && let Some(url) = href.and_then(|href| cx.world.resolve(node, &href))
     {
-        let realm = cx.world.window_for(node).unwrap_or_else(|| cx.window()).realm;
+        let realm = window.realm;
         // By the letter of the standard an empty target selects this window.
         // Every other browser lets it inherit the base target, as WPT expects.
         let own = mutation::attr(cx, node, "target").filter(|target| !target.is_empty());

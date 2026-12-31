@@ -394,9 +394,19 @@ pub fn run(cx: &mut Cx, listener: &Listener, event: &Event, object: Value, curre
     let arguments = if is_error { super::error::handler_arguments(event) } else { vec![object] };
     let result = cx.call_back(function, current, &arguments);
     let Some(result) = result else { return event.has_thrown.set(true) };
-    if *listener.kind == *"beforeunload" && cx.is(object, "BeforeUnloadEvent") {
-        if !result.is_nullish() {
+    if *listener.kind == *"beforeunload" {
+        // What this returns is text, or nothing.
+        if result.is_nullish() {
+            return;
+        }
+        let text = cx.text(result).map(|text| cx.vm.new_string(&text));
+        let Some(text) = cx.check(text) else { return };
+        if cx.is(object, "BeforeUnloadEvent") {
             event.cancel();
+            let old = event.field("returnValue");
+            if old == Value::Null || cx.text(old).is_ok_and(|old| old.is_empty()) {
+                event.set_field("returnValue", text);
+            }
         }
     } else if (is_error && result == Value::TRUE) || (!is_error && result == Value::FALSE) {
         event.cancel();

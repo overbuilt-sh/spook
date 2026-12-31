@@ -1264,14 +1264,22 @@ fn tell_open(cx: &mut Cx, node: NodeId, is_open: bool) {
     overlays::queue_toggle(cx, node, overlays::Kind::Details, is_open, None);
 }
 
+/// The parser added elements, some of which may be `<details>`.
+pub fn find_details(cx: &mut Cx, new: &[NodeId]) {
+    let all: Vec<NodeId> = {
+        let tree = cx.world.document.borrow();
+        let is_details = |node: &NodeId| tree.element(*node).is_some_and(|e| e.is_html("details"));
+        new.iter().copied().filter(is_details).collect()
+    };
+    // The first one with a name stays open, as the others came after it.
+    cx.world.overlays.arriving.borrow_mut().extend(&all);
+    all.into_iter().for_each(|node| details_connected(cx, node));
+}
+
 /// A `<details>` joined others with the same name. It closes if one of them is
 /// open.
 pub fn details_connected(cx: &mut Cx, node: NodeId) {
     cx.world.overlays.arriving.borrow_mut().retain(|n| *n != node);
-    if mutation::attr(cx, node, "open").is_some() && !details_group(cx, node).is_empty() {
-        mutation::remove_attr(cx, node, "open");
-        return;
-    }
     // The parser may have made it open.
     let is_news = cx
         .world
@@ -1281,6 +1289,9 @@ pub fn details_connected(cx: &mut Cx, node: NodeId) {
         .is_some_and(|e| e.attr("open").is_some() && !e.extra.as_ref().is_some_and(|e| e.told_open));
     if is_news {
         tell_open(cx, node, true);
+    }
+    if mutation::attr(cx, node, "open").is_some() && !details_group(cx, node).is_empty() {
+        mutation::remove_attr(cx, node, "open");
     }
 }
 

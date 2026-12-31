@@ -640,7 +640,20 @@ fn load_attributes(cx: &mut Cx, navigable: &Rc<Navigable>, node: NodeId, is_new:
                 history::update(cx, blank.clone(), &Kind::Replace, None, None, history::Change::Address);
             });
         }
-        return loaded(cx, navigable, navigable.is_leaving());
+        if !is_object {
+            return loaded(cx, navigable, navigable.is_leaving());
+        }
+        // Unlike for frames, this only comes after the script.
+        let id = cx.world.next_id();
+        navigable.navigation.set(Some(id));
+        let navigable = navigable.clone();
+        cx.world.queue_for(None, Vec::new(), move |cx, _| {
+            if navigable.navigation.get() == Some(id) && !navigable.is_closed.get() {
+                navigable.navigation.set(None);
+                loaded(cx, &navigable, navigable.is_leaving());
+            }
+        });
+        return;
     }
     let load = FrameLoad { is_new, url, policy: referrer_policy(cx, node) };
     if !is_object && loads::put_off(cx, node, Lazy::Frame(load.clone())) {
@@ -1066,7 +1079,9 @@ fn show(cx: &mut Cx, navigable: &Rc<Navigable>, source: Source, creator: Option<
         sandbox = sandbox.and(around.sandbox);
         origin.policies.inside(&cx.world.info(around.document.get()).policies());
     }
-    if let Some(creator) = creator.filter(|_| !is_written) {
+    // Those that others go to know what a request for them would tell.
+    let is_asked_for = !is_first && origin.url.as_str() != "about:srcdoc";
+    if let Some(creator) = creator.filter(|_| !is_written && !is_asked_for) {
         let info = cx.world.info(creator.document.get());
         let (from, policy) = (info.client(), info.policies().referrer());
         // What a window shows before anything else tells all.
@@ -1428,6 +1443,9 @@ pub fn send(cx: &mut Cx, navigable: &Rc<Navigable>, mut request: Request, trip: 
         let id = cx.world.next_id();
         navigable.navigation.set(Some(id));
         let mut navigable = navigable.clone();
+        let policy = request.referrer_policy.or(own.referrer());
+        let from = request.client.as_ref().filter(|_| !own.is_nameless());
+        let referrer = from.and_then(|from| policy.referrer(from, &request.url));
         let url = request.url;
         let is_due = navigable.is_due.get();
         let run = move |cx: &mut Cx, _: &[Value]| {
@@ -1445,7 +1463,8 @@ pub fn send(cx: &mut Cx, navigable: &Rc<Navigable>, mut request: Request, trip: 
                         navigable = separate(cx, &navigable);
                     }
                 }
-                let new = Source::from(url, Markup::default(), policies).with(coming);
+                let mut new = Source::from(url, Markup::default(), policies).with(coming);
+                new.origin.referrer = referrer.map(String::from).unwrap_or_default();
                 show(cx, &navigable, new, Some(&source));
                 loaded(cx, &navigable, navigable.is_leaving());
             }

@@ -46,11 +46,6 @@ impl Reader<'_> {
 
     fn find_role(&self, node: NodeId) -> Role {
         let role = self.author_role(node).unwrap_or_else(|| self.native_role(node));
-        // A popover is nothing before it shows.
-        let is_closed = |element: &Element| element.attr("popover").is_some() && self.has_no_box(node);
-        if role.is_plain() && self.element(node).is_some_and(is_closed) {
-            return Role::None;
-        }
         // <https://w3c.github.io/html-aam/#minimum-role>
         let is_more = |element: &Element| {
             let has = |name: &str| element.attr(name).is_some();

@@ -101,9 +101,8 @@ impl Loaded {
 
     fn read(response: &Response, is_named_vector: bool) -> Option<(Self, bool)> {
         let is_shared = response.kind != ResponseKind::Opaque;
-        if response.status >= 400 {
-            return None;
-        }
+        // Servers can send a picture to say that something is missing.
+        // <https://html.spec.whatwg.org/multipage/images.html#update-the-image-data>
         Self::decode(response, is_named_vector, 0).map(|loaded| (loaded, is_shared))
     }
 

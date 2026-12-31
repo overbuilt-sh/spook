@@ -1161,7 +1161,7 @@ fn what_is_fullscreen_is_no_popover() {
     press(&mut page);
     assert_eq!(page.eval("document.fullscreenElement === a && show()"), "InvalidStateError");
     page.run("document.exitFullscreen()");
-    assert_eq!(page.eval("show() + a.matches(':popover-open')"), "undefinedtrue");
+    assert_eq!(page.eval("[String(show()), a.matches(':popover-open')].join()"), "undefined,true");
 }
 
 #[test]
@@ -2224,6 +2224,39 @@ fn popovers_and_dialogs() {
         "aopen bopen abhm bclosed aclosed aopen hm true auto NotSupportedError InvalidStateError InvalidStateError \
          show-modal c dopen true button dclosed done false false true true 1 cancel close closed-open"
     );
+}
+
+#[test]
+fn details_that_the_page_has_open_say_so_and_only_one_with_a_name_stays_open() {
+    let markup = "<script>const log = [];
+            const say = e => log.push([e.target.id, e.oldState, e.newState, e.target.open].join(' '))</script>
+        <details id=a ontoggle=say(event) open></details><details id=b ontoggle=say(event)></details>
+        <details id=c ontoggle=say(event) name=x open></details>
+        <details id=d ontoggle=say(event) name=x open></details><script>log.push(c.open, d.open)</script>
+        <details id=e ontoggle=say(event) name=x open></details>";
+    let mut page = Page::new(markup, &[]);
+    let expected =
+        "true,false,a closed open true,c closed open true,d closed closed false,e closed closed false";
+    assert_eq!(page.eval("log.join()"), expected);
+}
+
+#[test]
+fn commands_stay_in_the_tree_of_what_they_are_for() {
+    let mut page = Page::new("<div id=outer></div>", &[]);
+    let log = page.run(
+        "const root = outer.attachShadow({ mode: 'open' }), host = document.createElement('div');
+         root.append(host);
+         const button = document.createElement('button');
+         host.attachShadow({ mode: 'open' }).append(button);
+         button.command = '--own'; button.commandForElement = host;
+         document.addEventListener('command', () => console.log('document'), true);
+         host.addEventListener('command', e => {
+             const path = e.composedPath();
+             console.log(e.composed, e.source === host, path.length, path[0] === host, path[1] === root);
+         });
+         button.click()",
+    );
+    assert_eq!(log, "false true 2 true true");
 }
 
 #[test]

@@ -179,6 +179,39 @@ fn frames_hear_that_they_may_be_left() {
 }
 
 #[test]
+fn what_handlers_say_before_a_page_is_left_is_text() {
+    let mut page = Page::new("<iframe id=f src=a.html></iframe>", &[("a.html", ""), ("b.html", "")]);
+    page.run(
+        "const ask = event => {
+             onbeforeunload = () => false;
+             dispatchEvent(event); onbeforeunload = null;
+             return event.defaultPrevented;
+         };
+         console.log(ask(new CustomEvent('beforeunload', { cancelable: true })))",
+    );
+    assert_eq!(page.log(), "false");
+    // The handler runs first, as it was there before the listener.
+    for (handler, expected) in [
+        ("null", "false,"),
+        ("undefined", "false,"),
+        ("''", "true,"),
+        ("false", "true,false"),
+        ("0", "true,0"),
+        ("(e.returnValue = 'own', 'other')", "true,own"),
+        ("(e.returnValue = '', 'other')", "true,other"),
+        ("({ toString() { throw 1 } })", "false,"),
+    ] {
+        let log = page.run(&format!(
+            "{{ const w = f.contentWindow;
+               w.onbeforeunload = e => {handler};
+               w.addEventListener('beforeunload', e => console.log([e.defaultPrevented, e.returnValue].join()));
+               w.location = 'b.html' }}"
+        ));
+        assert_eq!(log.lines().last(), Some(expected), "{handler}");
+    }
+}
+
+#[test]
 fn documents_hear_what_takes_their_place_and_when_they_are_seen() {
     let mut page = Page::new(
         "<iframe id=a src=a.html></iframe>",
@@ -1552,7 +1585,7 @@ fn pages_wait_for_the_script_addresses_that_they_send_frames_to() {
 #[test]
 fn what_a_frame_waits_for_does_not_depend_on_who_is_gone_by_then() {
     // The document that the form is sent to makes way for another one before.
-    let markup = "<form id=s target=f action=other.html></form><script>var log = []; onload = () => log.push('page')</script>
+    let markup = "<form id=s method=post target=f action=other.html></form><script>var log = []; onload = () => log.push('page')</script>
         <iframe name=f srcdoc=one onload=\"log.push('frame');
             if (log.length == 1) { this.srcdoc = 'two'; s.submit() }\"></iframe>";
     let mut page = Page::new(markup, &[("other.html", "other")]);
@@ -1580,6 +1613,34 @@ fn documents_that_scripts_in_addresses_make_keep_the_referrer() {
         let state = "[frames[0].document.body.textContent, frames[0].document.referrer].join()";
         assert_eq!(page.eval(state), "new,https://example.org/dir/page.html", "{policy}");
     }
+}
+
+#[test]
+fn empty_documents_know_as_much_of_who_asked_for_them_as_another_site_would() {
+    let mut page = Page::new("<iframe id=f></iframe>", &[("child.html", "")]);
+    assert_eq!(page.eval("frames[0].document.referrer"), "https://example.org/dir/page.html");
+    for (go, expected) in [
+        ("f.src = 'about:blank'", "https://example.org/"),
+        ("f.referrerPolicy = 'no-referrer'; f.src = 'about:blank?2'", ""),
+        ("f.referrerPolicy = 'unsafe-url'; f.src = 'about:blank?3'", "https://example.org/dir/page.html"),
+        ("f.referrerPolicy = ''; frames[0].location = 'about:blank?4'", "https://example.org/"),
+    ] {
+        page.run(go);
+        assert_eq!(page.eval("frames[0].document.referrer"), expected, "{go}");
+    }
+}
+
+#[test]
+fn objects_can_show_empty_documents() {
+    let mut page = Page::new("<body>", &[]);
+    let log = page.run(
+        "const o = document.createElement('object');
+         o.onload = () => console.log('load', o.contentDocument.URL, o.contentWindow.location.ancestorOrigins.length);
+         o.data = 'about:blank'; document.body.append(o);
+         console.log(frames.length, o.contentWindow === frames[0])",
+    );
+    assert_eq!(log, "1 true\nload about:blank 1");
+    assert_eq!(page.eval("o.data = 'about:blank.png'; frames.length"), "0");
 }
 
 #[test]

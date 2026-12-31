@@ -48,9 +48,9 @@ fn find(document: &Document, id: &str) -> NodeId {
 }
 
 #[test]
-fn popovers_are_groups_once_they_show() {
+fn popovers_are_groups_whether_they_show_or_not() {
     let role = |html: &str| about("", html).0;
-    assert_eq!(role("<div id=t popover>a</div>"), Role::None);
+    assert_eq!(role("<div id=t popover>a</div>"), Role::Group);
     assert_eq!(role("<div id=t popover style='display:block'>a</div>"), Role::Group);
     assert_eq!(role("<nav id=t popover>a</nav>"), Role::Navigation);
 }

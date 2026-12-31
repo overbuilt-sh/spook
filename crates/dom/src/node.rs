@@ -479,7 +479,7 @@ impl Element {
                     ".png", ".apng", ".jpg", ".jpeg", ".gif", ".webp", ".avif", ".bmp", ".ico", ".svg",
                     ".swf", ".pdf", ".mid", ".midi", ".class", ".dcr",
                 ]),
-                false => ends_with(&[".html", ".htm", ".xhtml", ".xht"]),
+                false => path == "about:blank" || ends_with(&[".html", ".htm", ".xhtml", ".xht"]),
             }
         };
         (is_wanted && !address.is_empty()).then_some(address)

@@ -3660,6 +3660,35 @@ impl View {
     }
 }
 
+/// Takes out the steps back and forward that wait in the end, as the document
+/// changed its entry, which is at `index`, or got a new one after it. They come
+/// after that, but lead where they did. Nothing is ahead of a new entry.
+/// <https://html.spec.whatwg.org/multipage/browsing-the-web.html#sync-navigations-jump-queue>
+fn take_steps(waiting: &mut Vec<Navigation>, index: usize, is_new: bool) -> Vec<Navigation> {
+    let stays = |navigation: &Navigation| {
+        use Navigation::{Note, RestoreScroll, SameDocument, Traverse};
+        matches!(navigation, Traverse(_) | SameDocument { .. } | Note { .. } | RestoreScroll { .. })
+    };
+    let start = waiting.iter().rposition(|navigation| !stays(navigation)).map_or(0, |at| at + 1);
+    let mut steps = Vec::new();
+    let mut place = index;
+    for navigation in waiting.split_off(start) {
+        let Navigation::Traverse(by) = navigation else {
+            waiting.push(navigation);
+            continue;
+        };
+        let target = isize::try_from(by).ok().and_then(|by| place.checked_add_signed(by));
+        if !is_new {
+            steps.push(navigation);
+        } else if let Some(target) = target.filter(|target| *target <= index) {
+            place = target;
+            // The first one starts from the new entry.
+            steps.push(Navigation::Traverse(if steps.is_empty() { by.saturating_sub(1) } else { by }));
+        }
+    }
+    steps
+}
+
 impl Embedder for View {
     fn frame_loader(&self) -> Option<Arc<dyn Loader>> {
         Some(self.loader())
@@ -3875,12 +3904,19 @@ impl Embedder for View {
             let before = steps.partition_point(|step| step <= current);
             self.history.set((count.saturating_sub(steps.len()).max(1), index.saturating_sub(before)));
         }
+        let mut steps = Vec::new();
+        if let Navigation::SameDocument { replace, .. } = &navigation {
+            steps = take_steps(&mut self.navigations.borrow_mut(), self.history.get().1, !replace);
+        }
         if matches!(navigation, Navigation::SameDocument { replace: false, .. } | Navigation::Inside { .. }) {
             let (_, index) = self.history.get();
             let count = (index + 2).min(MAX_STEPS);
             self.history.set((count, count - 1));
         }
-        self.navigations.borrow_mut().push(navigation);
+        let mut navigations = self.navigations.borrow_mut();
+        navigations.push(navigation);
+        navigations.extend(steps);
+        drop(navigations);
         self.signal.wake();
     }
 
