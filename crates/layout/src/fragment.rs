@@ -186,6 +186,9 @@ pub struct Summary {
     pub is_simple: bool,
     /// The left, upper, right and lower edges of all inside, if that is simple.
     pub reach: [f32; 4],
+    /// Whether that has boxes in it that nobody scrolls to, see
+    /// [`Fragment::is_piece`] and [`Fragment::is_empty_line`].
+    pub has_hollow: bool,
     /// Whether any of these is painted with the other blocks.
     pub has_blocks: bool,
     /// Whether any float is inside, however deep.
@@ -205,6 +208,7 @@ static NOTHING: Summary = Summary {
     is_simple: true,
     // Edges around nothing.
     reach: [f32::INFINITY, f32::INFINITY, f32::NEG_INFINITY, f32::NEG_INFINITY],
+    has_hollow: false,
     has_blocks: false,
     has_floats: false,
     has_layers: false,
@@ -288,6 +292,7 @@ impl Summary {
             let (rect, inside) = (child.rect, child.children.summary());
             all.is_open |= inside.is_open || matches!(child.content, FragmentContent::OutOfFlow(_));
             all.is_simple &= inside.is_simple && child.is_simple();
+            all.has_hollow |= inside.has_hollow || child.is_piece() || child.is_empty_line();
             let painted = child.painted();
             all.has_blocks |= painted == Painted::Block;
             all.has_floats |= inside.has_floats || painted == Painted::Float;
