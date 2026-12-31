@@ -891,6 +891,21 @@ mod tests {
         assert!(steps >= 1000, "{steps} steps");
     }
 
+    /// How much a document takes that plain ones do not.
+    fn extras(css: &str, html: &str) -> u64 {
+        EXTRAS.set(0);
+        steps(css, html);
+        EXTRAS.get()
+    }
+
+    #[test]
+    fn only_parts_look_for_their_hosts() {
+        let html = |inside| format!("<x-a><template shadowrootmode=open><b>{inside}</b></template></x-a>");
+        let css = "x-a::part(p){color:red}";
+        assert_eq!(extras(css, &html("<i>x</i>")), 0);
+        assert!(extras(css, &html("<i part=p>x</i>")) > 0);
+    }
+
     #[test]
     fn our_rules_for_lists_do_not_matter_when_the_mouse_moves() {
         let extras = |css| {

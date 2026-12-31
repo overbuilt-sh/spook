@@ -24,7 +24,7 @@ use crate::selectors::names::{Filter, Name, Names};
 use crate::selectors::scope::ScopeRule;
 use crate::selectors::{
     Compound, CueSelector, Facts, PseudoElement, Reach, Selector, Specificity, Tree, matches, matches_around,
-    matches_states,
+    matches_states, work,
 };
 use crate::syntax::{
     ContainerQueries, CounterStyleRule, FontFaceRule, FontFeatureValuesRule, FontPaletteRule, FunctionRule,
@@ -812,7 +812,11 @@ impl StyleEngine {
             slot = document.slot_of(around);
         }
         let mut names: Vec<&str> = element.attr("part").unwrap_or("").split_ascii_whitespace().collect();
-        let mut host = document.host(document.root_of(id));
+        let outer = |id: NodeId| {
+            work::extra();
+            document.host(document.root_of(id))
+        };
+        let mut host = if names.is_empty() { None } else { outer(id) };
         let mut is_first = true;
         while let Some(around) = host.filter(|_| !names.is_empty()) {
             // The tree can style its own parts through its host.
@@ -839,7 +843,7 @@ impl StyleEngine {
             }
             is_first = false;
             names = exported(document.element(around), &names);
-            host = document.host(document.root_of(around));
+            host = outer(around);
         }
         found
     }
