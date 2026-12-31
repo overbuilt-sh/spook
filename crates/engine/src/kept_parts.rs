@@ -357,6 +357,96 @@ pub mod tests {
         }
     }
 
+    /// A box knows nothing of these, so each of them has to come with a new one.
+    #[test]
+    fn every_state_of_a_control_shows_at_once() {
+        const CONTROLS: &str = "<!doctype html><style>
+                * { margin: 0; font: 10px sans-serif } body { width: 200px } textarea { height: 24px; width: 60px }
+                option:checked { background: gold } #number { width: 60px; height: 20px } #text { width: 60px }
+            </style><p id=field>first</p><form id=form>
+            <p><input type=checkbox id=check> some <b>text</b> <input type=radio name=n id=one><input type=radio name=n id=two>
+                <input type=color id=color></p>
+            <p><input type=range id=range> <progress id=progress value=.2></progress></p>
+            <p><input type=number id=number value=5> <input id=text placeholder=hint value=one></p>
+            <p><input type=date id=date> <textarea id=area>text</textarea></p>
+            <p><select id=select><option>one<option>two</select> <select id=list size=3 multiple><option>a<option>b</select></p>
+            <p><meter id=meter max=10 value=3></meter> <input type=submit id=button value=send></p></form>";
+        let mut page = Page::new(200.0, 400.0);
+        page.load_html(CONTROLS, None);
+        page.wait();
+        let mut last = draw(&mut page);
+        for step in [
+            "check.checked = true",
+            "check.indeterminate = true",
+            "check.indeterminate = false",
+            "check.disabled = true",
+            "check.disabled = false",
+            "check.style.accentColor = 'red'",
+            "check.style.accentColor = ''",
+            "form.style.accentColor = 'green'",
+            "form.style.colorScheme = 'dark'",
+            "form.style.colorScheme = ''",
+            "check.type = 'radio'",
+            "check.type = 'checkbox'",
+            "check.style.appearance = 'none'",
+            "check.style.appearance = ''",
+            "one.checked = true",
+            // The other one is off from then on.
+            "two.checked = true",
+            "color.value = '#00ff00'",
+            "range.value = 80",
+            "range.min = 50",
+            "range.max = 81",
+            "range.disabled = true",
+            "progress.value = .5",
+            "progress.max = 4",
+            "progress.removeAttribute('value')",
+            "number.value = 7",
+            "number.readOnly = true",
+            "number.readOnly = false",
+            "number.disabled = true",
+            "text.setAttribute('value', 'two')",
+            "text.value = 'three'",
+            "text.value = ''",
+            "text.placeholder = 'other'",
+            "text.type = 'password'; text.value = 'four'",
+            "date.value = '2020-02-03'",
+            "area.value = 'a\\nb\\nc\\nd\\ne\\nf'",
+            "area.scrollTop = 20",
+            "area.scrollTop = 0",
+            "select.selectedIndex = 1",
+            "select.options[1].text = 'three'",
+            "list.options[1].selected = true",
+            "meter.value = 5",
+            "meter.optimum = 8; meter.low = 7",
+            "meter.optimum = 1",
+            "meter.optimum = 10; meter.high = 8",
+            "meter.max = 20",
+            "button.value = 'go'",
+            // The ring around it, and the caret.
+            "check.focus({ focusVisible: true })",
+            "text.focus()",
+            "text.setSelectionRange(0, 3)",
+            "text.blur()",
+            "form.reset()",
+        ] {
+            // Everything is kept from this one, if anything can be.
+            page.evaluate("field.append('.')").unwrap();
+            let before = draw(&mut page);
+            assert!(before != last, "before {step}");
+            let kept = page.frame().painting.kept_items();
+            assert!(kept > 0, "nothing is kept before {step}");
+            page.evaluate(step).unwrap();
+            let pixels = draw(&mut page);
+            assert!(pixels != before, "{step} does not show");
+            let kept = page.frame();
+            page.drop_boxes();
+            last = draw(&mut page);
+            assert!(pixels == last, "after {step}");
+            assert!(kept.painting.is_like(&page.frame().painting), "after {step}");
+        }
+    }
+
     /// Lists often have an icon or a control in each row.
     #[test]
     fn rows_with_icons_and_controls_stay() {
