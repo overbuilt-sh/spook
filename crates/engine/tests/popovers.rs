@@ -235,6 +235,14 @@ fn what_is_on_top_starts_in_the_corner_of_the_window() {
     is(&mut page, "places()", "300,0 300,0");
     page.evaluate("b.style.top = '20px'").unwrap();
     is(&mut page, "places()", "300,0 300,20");
+    // It is the window that they are aligned in.
+    page.evaluate(
+        "document.documentElement.dir = ''; a.style.justifySelf = 'end'; b.style.placeSelf = 'end center'",
+    )
+    .unwrap();
+    is(&mut page, "places()", "300,0 150,20");
+    page.evaluate("b.style.top = ''").unwrap();
+    is(&mut page, "places()", "300,0 150,260");
 }
 
 fn middle_when_open(page: &mut Page, id: &str) -> (f32, f32) {

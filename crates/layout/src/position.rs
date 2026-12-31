@@ -467,7 +467,10 @@ impl Layout<'_> {
             if is_on_top {
                 // Where it would be in the page does not count:
                 // <https://drafts.csswg.org/css-position-4/#top-styling>
-                (align, safe) = (containing.ends.map(f32::from), [None; 2]);
+                let starts = containing.ends.map(f32::from);
+                let own = containing.alignment(&node.style, around.writing);
+                align = [0, 1].map(|axis| own[axis].part().unwrap_or(starts[axis]));
+                safe = [0, 1].map(|axis| (own[axis].how.safe == Some(true)).then_some(starts[axis]));
                 place = containing.area;
             } else if let Some([across, down]) = area.as_deref() {
                 let edges = |origin: f32, [start, end]: [Option<f32>; 2], from: f32, length: f32| {
