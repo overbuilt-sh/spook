@@ -264,6 +264,8 @@ pub struct View {
     transition: Cell<Option<Box<transition::Transition>>>,
     /// What the mouse drags, if this is the view of the whole window.
     dragged: RefCell<Option<dragged::Dragged>>,
+    /// And where that would land if it is text.
+    drop_caret: Cell<Option<Point>>,
     pub styles: RefCell<Styles>,
     /// What the styles were computed from.
     basis: Cell<Option<Basis>>,
@@ -503,6 +505,7 @@ impl View {
             drawing: RefCell::default(),
             transition: Cell::default(),
             dragged: RefCell::default(),
+            drop_caret: Cell::default(),
             styles: RefCell::default(),
             basis: Cell::new(None),
             unit_fonts: RefCell::default(),
@@ -4165,6 +4168,10 @@ impl Embedder for View {
 
     fn move_dragged(&self, to: Option<[f64; 2]>) {
         self.drag_to(to);
+    }
+
+    fn show_drop_caret(&self, at: Option<Point>) {
+        self.set_drop_caret(at);
     }
 
     fn number_step_at(&self, node: NodeId, x: f64, y: f64) -> Option<bool> {

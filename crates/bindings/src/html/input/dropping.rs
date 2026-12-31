@@ -20,6 +20,16 @@ pub enum Place {
     Editor(NodeId, Point),
 }
 
+impl Place {
+    /// The node with the text, and how far in that.
+    pub fn point(self) -> Point {
+        match self {
+            Self::Field(node, at) => (node, at),
+            Self::Editor(_, at) => at,
+        }
+    }
+}
+
 /// The text of what is dragged. That of a link is its address.
 pub fn text_of(items: &[(String, String)]) -> Option<&str> {
     let find = |kind: &str| items.iter().find(|(known, _)| known == kind).map(|(_, text)| text.as_str());

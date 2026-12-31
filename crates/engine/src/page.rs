@@ -93,8 +93,8 @@ pub struct Page {
     drawn: Option<Stamp>,
     /// How the scrollbars looked then.
     drawn_bars: Looks,
-    /// And where the mouse had what it drags.
-    drawn_drag: Option<[f32; 2]>,
+    /// And where the mouse had what it drags, with the caret for that.
+    drawn_drag: (Option<[f32; 2]>, Option<spook_bindings::Point>),
     shows_bars: bool,
     has_caret: bool,
     keys_glide: bool,
@@ -342,7 +342,7 @@ impl Page {
             previous: None,
             drawn: None,
             drawn_bars: Looks::new(),
-            drawn_drag: None,
+            drawn_drag: (None, None),
             shows_bars: false,
             has_caret: false,
             keys_glide: false,

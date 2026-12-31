@@ -437,11 +437,20 @@ pub fn follow(cx: &mut Cx, mouse: Mouse, is_new: bool) {
         // without that.
         let told =
             under.and_then(|node| Some((node, tell(cx, &drag, node, "dragover", mouse, usual, None)?)));
+        let mut place = None;
         drag.effect = match told {
-            Some((node, told)) if told.goes_on => own_effect(cx, &drag, node, mouse, moves).to_owned(),
+            Some((node, told)) if told.goes_on => {
+                let effect = own_effect(cx, &drag, node, mouse, moves);
+                if effect != "none" {
+                    place = dropping::place_at(cx, node, mouse).map(Place::point);
+                }
+                effect.to_owned()
+            }
             Some((_, told)) if allows(&drag.allowed, &told.effect) => told.effect,
             _ => "none".to_owned(),
         };
+        // The page shows itself where something goes that it takes.
+        world.embedder.show_drop_caret(place);
     }
     world.input.dragging.replace(Some(drag));
 }
@@ -454,6 +463,7 @@ pub fn end(cx: &mut Cx, mouse: Mouse, drops: bool) {
     let world = cx.world.clone();
     let Some(drag) = world.input.dragging.take() else { return };
     world.embedder.move_dragged(None);
+    world.embedder.show_drop_caret(None);
     world.input.buttons.set(world.input.buttons.get() & !button_bit(0));
     let effect = if drops { drag.effect.as_str() } else { "none" };
     if let Some(over) = drag.over {

@@ -893,3 +893,41 @@ fn what_is_dragged_shows_at_the_mouse() {
     assert_eq!(pixel(&mut page, 230, 155), WHITE);
     page.mouse_released(205.0, 155.0, 0, none);
 }
+
+#[test]
+fn a_caret_shows_where_dropped_text_will_land() {
+    let mut page = load(
+        "<div id=a draggable=true style='height:30px'></div>\
+         <input id=field value='      ' style='display:block;border:0;width:200px;font:inherit;caret-color:#f00'>\
+         <div id=editor contenteditable style='white-space:pre;caret-color:#00f'>      </div>\
+         <input readonly value='      ' style='display:block;border:0;width:200px;font:inherit;caret-color:#f00'>\
+         <script>a.ondragstart = e => {
+             e.dataTransfer.setData('text', 'new'); e.dataTransfer.setDragImage(new Image, 0, 0) }</script>",
+    );
+    let none = Modifiers::default();
+    let before = drawn(&mut page);
+    let (red, blue) = ([255, 0, 0, 255], [0, 0, 255, 255]);
+    page.mouse_pressed(5.0, 5.0, 0, none);
+    page.mouse_moved(15.0, 5.0, none);
+    assert!(drawn(&mut page) == before);
+    page.mouse_moved(26.0, 45.0, none);
+    assert!(page.needs_drawing());
+    assert_eq!(pixel(&mut page, 24, 45), red);
+    assert_eq!(pixel(&mut page, 36, 45), WHITE);
+    page.mouse_moved(38.0, 45.0, none);
+    assert_eq!([24, 36].map(|x| pixel(&mut page, x, 45)), [WHITE, red]);
+    page.mouse_moved(26.0, 75.0, none);
+    assert_eq!([pixel(&mut page, 36, 45), pixel(&mut page, 24, 75)], [WHITE, blue]);
+    // Not where nobody can write, nor where the page takes it.
+    page.mouse_moved(26.0, 105.0, none);
+    assert!(drawn(&mut page) == before);
+    page.evaluate("editor.ondragover = e => e.preventDefault()").unwrap();
+    page.mouse_moved(26.0, 75.0, none);
+    assert!(drawn(&mut page) == before);
+    // It goes away with what is dragged.
+    page.mouse_moved(26.0, 45.0, none);
+    assert_eq!(pixel(&mut page, 24, 45), red);
+    page.key_pressed(&Key { key: "Escape".into(), ..Key::default() });
+    assert!(drawn(&mut page) == before);
+    page.mouse_released(26.0, 45.0, 0, none);
+}
