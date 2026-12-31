@@ -955,18 +955,15 @@ fn shape_run(
     let is_reversed = buffer.direction() == Direction::RightToLeft;
     let is_enlarged = face.change == Some(Change::Enlarged) && !upright;
     for (index, (info, position)) in infos.iter().zip(buffer.glyph_positions()).enumerate() {
-        // It goes after the letter, wherever that is.
-        let next = if is_reversed { index.checked_sub(1) } else { Some(index + 1) };
-        let ends = next.and_then(|next| infos.get(next)).is_none_or(|next| next.cluster != info.cluster);
+        // It goes to the right of the letter in both directions, as letters are
+        // spaced once they are in order.
+        let ends = infos.get(index + 1).is_none_or(|next| next.cluster != info.cluster);
         let mut extra = 0.0;
         if is_spaced && ends {
             let c = text.get(info.cluster as usize..).and_then(|rest| rest.chars().next());
             extra = c.map_or(0.0, |c| spacing(request, c));
         }
         let left = shaped.width;
-        if is_reversed {
-            shaped.width += std::mem::take(&mut extra);
-        }
         let offset = [position.x_offset, position.y_offset].map(|offset| offset as f32 * scale);
         let (x, y, advance) = match upright {
             // Down is along the line, and left is below it.
