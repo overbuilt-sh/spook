@@ -390,6 +390,34 @@ fn frames_load_before_their_document_is_shown() {
     assert_eq!(page.evaluate("log.join()").unwrap(), "load,gone");
 }
 
+/// Tells how both promises of a method of `navigation` end.
+const OUTCOME: &str = "const outcome = pair => Promise.allSettled([pair.committed, pair.finished])
+    .then(all => log.push(...all.map(one => one.reason?.name ?? one.status)));";
+
+#[test]
+fn a_sandboxed_frame_hears_that_it_may_not_move_its_page() {
+    let mut page = load("/top");
+    page.evaluate(
+        "const frame = document.createElement('iframe'); frame.sandbox = 'allow-scripts allow-same-origin';
+         frame.src = '/a'; document.body.append(frame); 0",
+    )
+    .unwrap();
+    expect(&mut page, "frame.contentDocument.title", "/a");
+    page.wait();
+    page.evaluate(OUTCOME).unwrap();
+    page.evaluate("const nav = frame.contentWindow.navigation; nav.navigate('#b'); 0").unwrap();
+    page.wait();
+    page.evaluate("outcome(nav.back()); 0").unwrap();
+    expect(&mut page, "log.join()", "fulfilled,fulfilled");
+    page.evaluate("log.length = 0; nav.forward(); 0").unwrap();
+    expect(&mut page, "nav.currentEntry.index", "1");
+    page.evaluate("location.hash = 'c'; navigation.onnavigate = () => log.push('navigate'); 0").unwrap();
+    page.wait();
+    page.evaluate("outcome(nav.back()); 0").unwrap();
+    expect(&mut page, "log.join()", "SecurityError,SecurityError");
+    assert_eq!(page.evaluate("[nav.currentEntry.index, location.hash].join()").unwrap(), "1,#c");
+}
+
 #[test]
 fn intercepted_fragments_fire_neither_popstate_nor_hashchange() {
     let mut page = load("/start");

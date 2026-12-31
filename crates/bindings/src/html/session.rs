@@ -416,38 +416,48 @@ pub fn traverse_by(cx: &mut Cx, navigable: &Rc<Navigable>, by: i32) {
     });
 }
 
-/// Goes to the entry of a window with a key, by as few steps as possible.
-/// Returns whether there is one.
-pub fn traverse_to(cx: &mut Cx, navigable: &Rc<Navigable>, key: &str) -> bool {
+/// Why a window cannot go to one of its entries.
+pub enum Blocked {
+    Missing,
+    /// It would move something else, which its sandbox does not allow.
+    Sandbox,
+}
+
+/// Takes a window to its entry with a key, by as few steps as possible.
+pub fn traverse_to(cx: &mut Cx, window: &Rc<Window>, key: &str) -> Result<(), Blocked> {
+    let navigable = &window.navigable;
     let top = navigable.top();
-    let step = {
+    let (at, is_exact) = {
         let all = navigable.entries.all.borrow();
-        let Some(place) = all.iter().position(|entry| entry.key == key) else { return false };
+        let place = all.iter().position(|entry| entry.key == key).ok_or(Blocked::Missing)?;
         // Going back, the last step at which this window was there is nearest.
         let next = all.get(place + 1).map(|next| next.step);
         next.filter(|_| place < navigable.entries.at.get())
             .map_or((all[place].step, true), |next| (next, false))
     };
+    let steps = match is_page(cx, &top) {
+        true => known_steps(&all_in(cx, &top)),
+        false => top.entries.steps.borrow().0.clone(),
+    };
+    let step = match is_exact {
+        true => steps.iter().find(|step| **step >= at),
+        false => steps.iter().rfind(|step| **step < at),
+    };
+    if step.is_some_and(|step| !lets_out(cx, window, &top, *step)) {
+        return Err(Blocked::Sandbox);
+    }
     if is_page(cx, &top) {
         let is_own = Rc::ptr_eq(navigable, &top);
         let target = if is_own {
             Navigation::TraverseTo(key.to_owned())
         } else {
-            Navigation::TraverseToStep { step: step.0, before: !step.1 }
+            Navigation::TraverseToStep { step: at, before: !is_exact }
         };
         cx.world.embedder.navigate(target);
-        return true;
+        return Ok(());
     }
-    let (at, is_exact) = step;
-    let step = {
-        let steps = top.entries.steps.borrow();
-        let mut known = steps.0.iter().copied();
-        if is_exact { known.find(|step| *step >= at) } else { known.take_while(|step| *step < at).last() }
-    };
-    if let Some(step) = step {
-        go_to(cx, &top, step);
-    }
-    step.is_some()
+    go_to(cx, &top, *step.ok_or(Blocked::Missing)?);
+    Ok(())
 }
 
 /// Shows in every window what it showed at a step:

@@ -250,7 +250,7 @@ pub fn intercepted(cx: &mut Cx, window: &Rc<Window>, ongoing: &Rc<Ongoing>) -> b
                     return;
                 }
                 *own.navigation.agreed.borrow_mut() = Some(entry.id.clone());
-                if !session::traverse_to(cx, &own.navigable, &entry.key) && is_ongoing(&own, &now) {
+                if session::traverse_to(cx, &own, &entry.key).is_err() && is_ongoing(&own, &now) {
                     abort(cx, &own, None);
                 }
             }
@@ -598,17 +598,30 @@ pub fn gone(cx: &mut Cx, window: &Rc<Window>) {
 }
 
 /// A method wanted to go to an entry, which did not work.
-pub fn not_there(cx: &mut Cx, window: &Rc<Window>, queued: &Rc<Tracker>) {
+pub fn not_there(cx: &mut Cx, window: &Rc<Window>, queued: &Rc<Tracker>, blocked: session::Blocked) {
+    let reason = match blocked {
+        session::Blocked::Missing => ["InvalidStateError", "The window cannot go to this entry"],
+        session::Blocked::Sandbox => ["SecurityError", "A sandbox keeps the window from moving others"],
+    };
+    fail_waiting(cx, window, |_, tracker| Rc::ptr_eq(tracker, queued), reason);
+}
+
+fn fail_waiting(
+    cx: &mut Cx,
+    window: &Rc<Window>,
+    is_meant: impl Fn(&str, &Rc<Tracker>) -> bool,
+    [name, message]: [&str; 2],
+) {
     let tracker = {
         let mut waiting = window.navigation.traversing.borrow_mut();
-        let place = waiting.iter().position(|(_, tracker)| Rc::ptr_eq(tracker, queued));
+        let place = waiting.iter().position(|(key, tracker)| is_meant(key, tracker));
         place.map(|place| waiting.remove(place).1)
     };
     if let Some(tracker) = tracker {
         // Removing the tracker above also removed its JS roots.
         tracker.hold(cx);
         cx.in_realm(window.realm, |cx| {
-            let error = cx.new_exception("InvalidStateError", "The window cannot go to this entry");
+            let error = cx.new_exception(name, message);
             cx.hold(&[error]);
             tracker.failed(cx, error);
         });
