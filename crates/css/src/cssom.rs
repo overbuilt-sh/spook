@@ -1871,6 +1871,7 @@ impl ComputedStyle {
             "visibility" => on(self.visible, "visible", "hidden"),
             "pointer-events" => word(self.pointer_events.name()),
             "touch-action" => word(self.touch_action),
+            "resize" => word(self.resize),
             "interactivity" => word(if self.is_inert() { "inert" } else { "auto" }),
             "user-select" | "-webkit-user-select" => word(self.user_select.name()),
             "color-scheme" => self.color_scheme.text().to_owned(),
@@ -2359,7 +2360,7 @@ impl ComputedStyle {
     fn initial_text(&self, name: &str) -> Option<String> {
         Some(
             match name {
-                "resize" | "float-reference" => "none",
+                "float-reference" => "none",
                 "caret-color" | "columns" | "column-count" | "column-width" => "auto",
                 _ => return None,
             }

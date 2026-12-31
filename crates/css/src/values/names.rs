@@ -262,6 +262,7 @@ pub const LONGHANDS: &[&str] = &[
     "r",
     "reading-flow",
     "reading-order",
+    "resize",
     "right",
     "rotate",
     "row-gap",

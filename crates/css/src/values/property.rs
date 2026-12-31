@@ -260,6 +260,7 @@ pub enum Longhand {
     WillChange,
     PointerEvents,
     TouchAction,
+    Resize,
     Interactivity,
     UserSelect,
     Appearance,
@@ -1310,6 +1311,7 @@ pub fn longhands(name: &str) -> Option<Vec<Longhand>> {
         _ if let Some(part) = MotionPart::from_name(name) => vec![Longhand::Motion(part)],
         "pointer-events" => vec![Longhand::PointerEvents],
         "touch-action" => vec![Longhand::TouchAction],
+        "resize" => vec![Longhand::Resize],
         "interactivity" => vec![Longhand::Interactivity],
         "user-select" | "-webkit-user-select" => vec![Longhand::UserSelect],
         "color-scheme" => vec![Longhand::ColorScheme],
@@ -1605,6 +1607,11 @@ pub(super) fn single(mut cursor: Cursor, property: Longhand) -> Option<Value> {
         }
         Longhand::PointerEvents => keyword(&mut cursor, &PointerEvents::NAMES).map(Value::PointerEvents)?,
         Longhand::TouchAction => Value::RuleKeyword(touch_action(&mut cursor)?),
+        // Known gap: there is no corner to drag.
+        Longhand::Resize => {
+            let words = ["none", "both", "horizontal", "vertical", "block", "inline"];
+            Value::RuleKeyword(keyword(&mut cursor, &words.map(|word| (word, word)))?)
+        }
         Longhand::Interactivity => Value::Flag(keyword(&mut cursor, &[("auto", false), ("inert", true)])?),
         Longhand::UserSelect => keyword(&mut cursor, &UserSelect::NAMES).map(Value::UserSelect)?,
         // Only whether controls look like the system's.

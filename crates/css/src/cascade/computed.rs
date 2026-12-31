@@ -155,6 +155,7 @@ pub struct ComputedStyle {
     pub table: TableStyle,
     pub pointer_events: PointerEvents,
     pub touch_action: &'static str,
+    resize: &'static str,
     /// `None` defers inheritance on ::scroll-marker to its generated group.
     pub interactivity_inert: Option<bool>,
     /// The computed value stays `auto` even when a parent prevents selection.
@@ -614,6 +615,7 @@ impl Default for ComputedStyle {
             table: TableStyle::default(),
             pointer_events: PointerEvents::Auto,
             touch_action: "auto",
+            resize: "none",
             interactivity_inert: Some(false),
             user_select: UserSelect::Auto,
             used_user_select: UserSelect::Text,
@@ -1153,6 +1155,7 @@ impl ComputedStyle {
         }
         like.pointer_events = other.pointer_events;
         like.touch_action = other.touch_action;
+        like.resize = other.resize;
         like.user_select = other.user_select;
         like.used_user_select = other.used_user_select;
         like.in_editor = other.in_editor;
@@ -2879,6 +2882,7 @@ impl ComputedStyle {
             (Longhand::ColorScheme | Longhand::Zoom, _) => {}
             (Longhand::PointerEvents, Value::PointerEvents(events)) => self.pointer_events = *events,
             (Longhand::TouchAction, Value::RuleKeyword(action)) => self.touch_action = action,
+            (Longhand::Resize, Value::RuleKeyword(axes)) => self.resize = axes,
             (Longhand::Interactivity, Value::Flag(inert)) => self.interactivity_inert = Some(*inert),
             (Longhand::UserSelect, Value::UserSelect(value)) => self.user_select = *value,
             (Longhand::Appearance, Value::Appearance(name)) => {
@@ -3607,6 +3611,7 @@ impl ComputedStyle {
             }
             Longhand::PointerEvents => self.pointer_events = from.pointer_events,
             Longhand::TouchAction => self.touch_action = from.touch_action,
+            Longhand::Resize => self.resize = from.resize,
             Longhand::Interactivity => self.interactivity_inert = from.interactivity_inert,
             Longhand::UserSelect => self.user_select = from.user_select,
             Longhand::ColorScheme => {

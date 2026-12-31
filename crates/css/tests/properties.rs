@@ -266,3 +266,17 @@ fn strings_in_sets_of_pictures_are_addresses() {
     let expected = "image-set(url(\"x/a\") 1dppx type(\"image/png\"), url(\"x/b\") 2dppx), url(\"x/c\")";
     assert_eq!(text.as_deref(), Some(expected));
 }
+
+#[test]
+fn elements_say_how_they_may_be_resized() {
+    for value in ["none", "both", "horizontal", "vertical", "block", "inline"] {
+        assert_eq!(value_text("resize", value).as_deref(), Some(value));
+        assert_eq!(texts(&format!("#t {{ resize: {value} }}"), "resize"), value);
+    }
+    for value in ["auto", "both 0", "horizontal vertical"] {
+        assert_eq!(value_text("resize", value), None, "{value}");
+    }
+    assert_eq!(texts("#p { resize: both }", "resize"), "none", "it is not inherited");
+    let (document, styles) = styles("", "<textarea id=t></textarea>");
+    assert_eq!(styles[&find(&document, "t")].value_text("resize").as_deref(), Some("both"));
+}
