@@ -23,6 +23,11 @@ pub fn side_names(shorthand: &str) -> Option<Vec<String>> {
             let names = if logical { corners::LOGICAL } else { corners::PHYSICAL };
             indices.iter().map(|&i| names[usize::from(i)].to_owned()).collect()
         }
+        ("border", _) if let Some(indices) = corners::side_radii(shorthand) => {
+            let logical = rest.starts_with("block-") || rest.starts_with("inline-");
+            let names = if logical { LOGICAL_CORNERS } else { CORNERS };
+            indices.iter().map(|&i| names[usize::from(i)].to_owned()).collect()
+        }
         ("inset", "") => with(&SIDES, "", ""),
         ("gap", "") => with(&["row", "column"], "", "-gap"),
         ("margin" | "padding", "") => with(&SIDES, &format!("{group}-"), ""),
@@ -48,6 +53,12 @@ const CORNERS: [&str; 4] = [
     "border-top-right-radius",
     "border-bottom-right-radius",
     "border-bottom-left-radius",
+];
+const LOGICAL_CORNERS: [&str; 4] = [
+    "border-start-start-radius",
+    "border-start-end-radius",
+    "border-end-end-radius",
+    "border-end-start-radius",
 ];
 
 /// The properties that a shorthand sets, if its value can be taken apart.
@@ -228,6 +239,15 @@ pub fn join_sides(values: Vec<String>) -> String {
             let mut values = values.into_iter();
             two(values.next().unwrap_or_default(), values.next().unwrap_or_default())
         }
+    }
+}
+
+/// The same for a shorthand with a name, as some have a way of their own.
+pub fn join_values(name: &str, values: Vec<String>) -> String {
+    match <[String; 2]>::try_from(values) {
+        Ok(pair) if corners::side_radii(name).is_some() => join_side_corners(pair),
+        Ok(pair) => join_sides(pair.into()),
+        Err(values) => join_sides(values),
     }
 }
 
@@ -421,6 +441,26 @@ pub fn order_corners(value: &str) -> String {
     corners(value).map_or_else(|| value.to_owned(), |corners| join_corners(&corners))
 }
 
+/// The radii of both corners in a value like that of `border-top-radius`.
+pub fn side_corners(value: &str) -> Option<[String; 2]> {
+    let spaced = border_image::spaced(value);
+    let words = words(&spaced);
+    let (first, second) = match words.iter().position(|word| *word == "/") {
+        Some(at) => (&words[..at], &words[at + 1..]),
+        None => (&words[..], &words[..]),
+    };
+    let one = |radii: &[&str]| match radii {
+        [both] => Some((*both).to_owned()),
+        [across, down] => Some(two((*across).to_owned(), (*down).to_owned())),
+        _ => None,
+    };
+    Some([one(first)?, one(second)?])
+}
+
+pub fn join_side_corners([first, second]: [String; 2]) -> String {
+    if first == second { first } else { format!("{first} / {second}") }
+}
+
 /// Puts the value of a border in the order that everyone expects.
 pub fn order_line(value: &str) -> String {
     let Some(parts) = line_parts(value) else { return value.to_owned() };
@@ -447,8 +487,12 @@ impl DeclarationText {
 
     /// Sets a property through the CSSOM.
     pub fn set_in(self, list: &mut Vec<Self>) {
-        if self.name.starts_with("corner-") {
-            // Shape shorthands can have just one corner in common. A replacement
+        let is_side = |name: &str| corners::side_radii(name).is_some();
+        let has_corners = self.name.starts_with("corner-")
+            || is_side(&self.name)
+            || self.name.ends_with("-radius") && list.iter().any(|d| is_side(&d.name));
+        if has_corners {
+            // Shorthands can have just one corner in common. A replacement
             // must follow every earlier declaration that sets any of its corners.
             remove_parts(list, &self.name, true);
             list.push(self);
@@ -687,6 +731,9 @@ impl DeclarationText {
         if !self.is_plain() {
             return Some(self.undivided());
         }
+        if corners::side_radii(&self.name).is_some() {
+            return Some(self.with(&side_corners(&self.value)?[side]));
+        }
         Some(self.with(spread(&self.value, parts.len())?[side]))
     }
 }
@@ -716,7 +763,7 @@ pub fn find_sided(list: &[DeclarationText], name: &str) -> Option<DeclarationTex
         }
         list[at + 1..].iter().any(|d| {
             names.contains(&d.name)
-                || (name.contains("rule") || name.starts_with("corner-"))
+                || (name.contains("rule") || name.starts_with("corner-") || name.ends_with("-radius"))
                     && part_names(&d.name).is_some_and(|v| v.iter().any(|n| names.contains(n)))
                 || name == "grid" && d.name == "grid-template"
                 || name == "grid-area" && matches!(d.name.as_str(), "grid-row" | "grid-column")
@@ -788,7 +835,7 @@ pub fn find_sided(list: &[DeclarationText], name: &str) -> Option<DeclarationTex
             Some(mask) => mask,
             None => return nothing,
         },
-        _ => join_sides(values.collect()),
+        _ => join_values(name, values.collect()),
     };
     Some(DeclarationText { name: name.to_owned(), value, ..first })
 }
@@ -917,6 +964,37 @@ mod tests {
         let list = declaration_texts("corner-inline-end-shape: notch superellipse(3)");
         assert_eq!(find_sided(&list, "corner-start-end-shape").unwrap().value, "notch");
         assert_eq!(find_sided(&list, "corner-end-end-shape").unwrap().value, "superellipse(3)");
+    }
+
+    #[test]
+    fn radii_of_a_side_share_corners() {
+        for (name, input, expected) in [
+            ("border-top-radius", "1px 0", "1px 0px"),
+            ("border-bottom-radius", "1px 1px / 2px 2px", "1px / 2px"),
+            ("border-block-end-radius", "1px 2%/1px 2%", "1px 2%"),
+            ("border-inline-start-radius", "1px / 1px 2%", "1px / 1px 2%"),
+            ("border-left-radius", "INHERIT", "inherit"),
+        ] {
+            assert_eq!(value_text(name, input).as_deref(), Some(expected), "{name}: {input}");
+        }
+        for invalid in ["auto", "-1px", "1px 2px 3px", "1px /", "/ 1px", "1px / 2px / 3px"] {
+            assert_eq!(value_text("border-top-radius", invalid), None, "{invalid}");
+        }
+        let mut list = declaration_texts("border-radius: 1px; border-bottom-radius: 2px 3px / 4px");
+        let read = |list: &[DeclarationText], name: &str| find_sided(list, name).map(|d| d.value);
+        assert_eq!(read(&list, "border-bottom-left-radius").as_deref(), Some("2px 3px"));
+        assert_eq!(read(&list, "border-right-radius").as_deref(), Some("1px / 4px"));
+        assert_eq!(read(&list, "border-radius").as_deref(), Some("1px 1px 4px 2px / 1px 1px 4px 3px"));
+        for change in declaration_texts("border-left-radius: 5px") {
+            change.set_in(&mut list);
+        }
+        assert_eq!(read(&list, "border-radius").as_deref(), Some("5px 1px 4px 5px"));
+        remove_declaration(&mut list, "border-top-right-radius");
+        assert_eq!(read(&list, "border-radius"), None);
+        assert_eq!(read(&list, "border-bottom-radius").as_deref(), Some("5px / 4px"));
+        let list = declaration_texts("border-inline-end-radius: 1px / 2px");
+        assert_eq!(read(&list, "border-start-end-radius").as_deref(), Some("1px"));
+        assert_eq!(read(&list, "border-end-end-radius").as_deref(), Some("2px"));
     }
 
     #[test]

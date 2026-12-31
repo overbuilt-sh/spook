@@ -321,6 +321,20 @@ fn math_is_written_back_in_few_terms() {
 }
 
 #[test]
+fn radii_of_a_side_go_to_its_corners() {
+    let css = "p { border-bottom-radius: 1px 2px / 3px }
+               i { direction: rtl; border-block-start-radius: 1px 2px / 3px }";
+    let style = style_of(css, "<p id=t>");
+    assert_eq!(style.value_text("border-radius").as_deref(), Some("0px 0px 3px 1px / 0px 0px 3px 2px"));
+    assert_eq!(style.value_text("border-bottom-radius").as_deref(), Some("1px 2px / 3px"));
+    assert_eq!(style.value_text("border-right-radius").as_deref(), Some("0px / 3px"));
+    let style = style_of(css, "<i id=t>");
+    assert_eq!(style.value_text("border-top-right-radius").as_deref(), Some("1px 2px"));
+    assert_eq!(style.value_text("border-top-left-radius").as_deref(), Some("3px"));
+    assert_eq!(style.value_text("border-block-start-radius").as_deref(), Some("1px 2px / 3px"));
+}
+
+#[test]
 fn computed_colors_keep_their_space() {
     for (value, right) in [
         ("lab(50% 50% -20% / 50%)", "lab(50 62.5 -25 / 0.5)"),

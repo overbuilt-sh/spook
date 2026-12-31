@@ -25,6 +25,18 @@ pub(crate) fn shape_indices(name: &str) -> Option<&'static [u8]> {
     })
 }
 
+/// The corners of a shorthand like `border-top-radius`, in the same order:
+/// <https://drafts.csswg.org/css-borders-4/#corner-sizing-side-shorthands>
+pub(crate) fn side_radii(name: &str) -> Option<&'static [u8]> {
+    Some(match name.strip_prefix("border-")?.strip_suffix("-radius")? {
+        "top" | "block-start" => &[0, 1],
+        "right" | "inline-end" => &[1, 2],
+        "bottom" | "block-end" => &[3, 2],
+        "left" | "inline-start" => &[0, 3],
+        _ => return None,
+    })
+}
+
 /// Position of the curve on its diagonal, measured from the center of the
 /// ellipse. Negative parameters reflect the curve across the bevel.
 fn half_corner(k: f32) -> f64 {

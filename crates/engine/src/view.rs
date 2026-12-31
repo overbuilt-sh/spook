@@ -63,7 +63,7 @@ use spook_css::svg::SvgProperty;
 use spook_css::{
     Changes, Color, ComputedStyle, CounterStyles, Display, Edges, FontRequest, LengthPercentage, MouseCursor,
     PointerEvents, Position, PseudoElement, Size, StyleInput, StyleMap, Styles, Viewport, is_in_corners,
-    join_sides, media_matches, side_names,
+    join_values, media_matches, side_names,
 };
 use spook_dom::{Document, Element, Interaction, Namespace, NodeId};
 use spook_encoding::Encoding;
@@ -4704,7 +4704,7 @@ impl Embedder for View {
         if let Some(sides) = side_names(property).filter(|sides| sides.len() == 2) {
             let values: Option<_> =
                 sides.iter().map(|side| self.computed_value(node, pseudo, side)).collect();
-            return values.map(join_sides);
+            return values.map(|values| join_values(property, values));
         }
         let property = &*style.placed_name(property);
         if let Some(pseudo) = pseudo {
@@ -4796,7 +4796,7 @@ impl Embedder for View {
         let style = self.style_of(node)?.without_zoom();
         if let Some(sides) = side_names(property).filter(|sides| sides.len() == 2) {
             let values: Option<_> = sides.iter().map(|side| self.computed_style_text(node, side)).collect();
-            return values.map(join_sides);
+            return values.map(|values| join_values(property, values));
         }
         let property = &*style.placed_name(property);
         if property == "transform"

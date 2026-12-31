@@ -19,7 +19,7 @@ mod transforms;
 
 pub(crate) use calculation::simplify as simplify_sums;
 pub use motion::easing as easing_text;
-pub use parts::{find_sided, join_sides, part_names, remove_declaration, side_names};
+pub use parts::{find_sided, join_sides, join_values, part_names, remove_declaration, side_names};
 pub(crate) use rules::declared_namespaces;
 pub use rules::{
     FunctionText, IN_FUNCTION, ImportText, PAGED, RuleKind, RuleText, SCOPED, container_text,
@@ -475,7 +475,8 @@ fn checked(name: &str, mut value: Cursor) -> Option<String> {
     if axis || is_position_property(own) {
         return layers::positions(&tokens, axis);
     }
-    let is_list = ["margin", "padding", "inset", "gap", "border-radius", "border-width"].contains(&name);
+    let is_list = ["margin", "padding", "inset", "gap", "border-radius", "border-width"].contains(&name)
+        || corners::side_radii(name).is_some();
     if takes_length(name)
         && (tokens.len() == 1 || is_list)
         && !tokens.iter().any(|t| matches!(t, Token::Function(_)))
@@ -544,6 +545,9 @@ fn checked(name: &str, mut value: Cursor) -> Option<String> {
             return Some(shapes::specified(&tokens, usual));
         }
         "border-radius" => return Some(parts::order_corners(&text)),
+        _ if corners::side_radii(own).is_some() => {
+            return Some(parts::side_corners(&text).map_or(text, parts::join_side_corners));
+        }
         "max-lines" => {
             if let Some(&Value::MaxLines(lines, fits)) = declarations.first().map(|d| &d.value) {
                 return Some(LineClamp { lines, fits, ..LineClamp::default() }.lines_text());
@@ -2033,6 +2037,10 @@ impl ComputedStyle {
                 k => number(k),
             };
             return Some(format!("superellipse({value})"));
+        }
+        if corners::side_radii(name).is_some() {
+            let one = |name: &String| self.sided(&self.placed_name(name));
+            return Some(parts::join_values(name, side_names(name)?.iter().map(one).collect::<Option<_>>()?));
         }
         let sides = |prefix: &str, suffix: &str, value: &dyn Fn(u8) -> String| {
             if name.strip_prefix(prefix).map(|r| r.trim_start_matches('-')) == Some(suffix) {
