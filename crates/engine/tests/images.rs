@@ -715,3 +715,15 @@ fn pixels_of_scaled_pictures_keep_their_edges_if_pages_ask_for_that() {
     page.evaluate("document.body.style.imageRendering = 'smooth'").unwrap();
     assert_eq!(sharp(&mut page), [false; 3]);
 }
+
+#[test]
+fn frames_that_are_gone_have_no_screen() {
+    let mut page = Page::new(200.0, 100.0);
+    page.load_html("<!doctype html><iframe id=f></iframe>", None);
+    page.wait();
+    let read = "(s => [s.width, s.height, s.availWidth, s.availHeight, s.colorDepth].join())";
+    page.evaluate("own = f.contentWindow; 0").unwrap();
+    assert_eq!(page.evaluate(&format!("{read}(own.screen)")).as_deref(), Ok("200,100,200,100,24"));
+    assert_eq!(page.evaluate(&format!("f.remove(); {read}(own.screen)")).as_deref(), Ok("0,0,0,0,24"));
+    assert_eq!(page.evaluate(&format!("{read}(screen)")).as_deref(), Ok("200,100,200,100,24"));
+}

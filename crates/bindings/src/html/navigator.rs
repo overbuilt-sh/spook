@@ -55,6 +55,10 @@ pub const NAVIGATOR: Interface = interface("Navigator")
     .mixins(&[EVERYWHERE, super::plugins::OF_NAVIGATOR]);
 
 fn screen_size(cx: &mut Cx, axis: usize) -> JsResult {
+    // Without a page there is no screen that shows it.
+    if cx.window().navigable.is_gone() {
+        return Ok(0.0.into());
+    }
     Ok(cx.view().screen_size()[axis].into())
 }
 
