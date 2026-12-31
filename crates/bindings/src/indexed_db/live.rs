@@ -7,7 +7,7 @@ use super::transaction::{self, Tx};
 use crate::webidl::{Cx, Platform};
 use crate::window::Window;
 use crate::world::World;
-use spook_databases::{Failure, Listener, Notice};
+use spook_databases::{Failure, Listener, Name, Notice, Origin};
 use spook_js::{ObjectId, Tracer, Value};
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -36,8 +36,20 @@ struct Client {
     request: Value,
     /// The connection, if it is open.
     database: Option<(ObjectId, Rc<Platform>)>,
-    /// Whether another connection has to close first.
-    is_blocked: bool,
+    /// What this is a request for.
+    place: Rc<(Arc<Origin>, Name)>,
+    /// Whether the request heard that other connections are in its way.
+    was_blocked: bool,
+}
+
+impl Client {
+    /// Whether the databases still work on its request, and not only wait until
+    /// another connection closes.
+    fn is_waiting(&self) -> bool {
+        let (origin, name) = &*self.place;
+        // That connection may be closed by the time that the request hears of it.
+        self.request.is_object() && !(self.was_blocked && origin.is_blocked(name))
+    }
 }
 
 impl Live {
@@ -84,16 +96,16 @@ impl Live {
         self.fresh.borrow_mut().retain(|tx| !is_over(tx));
     }
 
-    pub fn add_request(&self, id: u64, realm: u32, request: Value) {
-        self.clients.borrow_mut().insert(id, Client { realm, request, database: None, is_blocked: false });
+    pub fn add_request(&self, id: u64, realm: u32, request: Value, place: (Arc<Origin>, Name)) {
+        let client = Client { realm, request, database: None, place: Rc::new(place), was_blocked: false };
+        self.clients.borrow_mut().insert(id, client);
     }
 
     /// Whether the databases still work on something for this world.
     pub fn is_busy(&self) -> bool {
-        let is_waiting = |client: &Client| client.request.is_object() && !client.is_blocked;
         !self.transactions.borrow().is_empty()
             || !self.lists.borrow().is_empty()
-            || self.clients.borrow().values().any(is_waiting)
+            || self.clients.borrow().values().any(Client::is_waiting)
     }
 
     fn client(&self, id: u64) -> Option<Client> {
@@ -114,15 +126,12 @@ impl Live {
     pub fn add_connection(&self, id: u64, object: ObjectId, platform: Rc<Platform>) {
         if let Some(client) = self.clients.borrow_mut().get_mut(&id) {
             client.database = Some((object, platform));
-            client.is_blocked = false;
         }
     }
 
     /// A connection was closed, and needs to hear nothing any more.
     pub fn connection_closed(&self, id: u64) {
         let mut clients = self.clients.borrow_mut();
-        // Others may have waited for this one.
-        clients.values_mut().for_each(|client| client.is_blocked = false);
         if let Some(client) = clients.get_mut(&id) {
             client.database = None;
             if !client.request.is_object() {
@@ -248,7 +257,7 @@ fn react(cx: &mut Cx, id: u64, notice: Notice) {
         }
         Notice::Blocked { old, new } => {
             if let Some(client) = world.databases.clients.borrow_mut().get_mut(&id) {
-                client.is_blocked = true;
+                client.was_blocked = true;
             }
             factory::fire_version_change(cx, client.request, "blocked", old, new);
         }

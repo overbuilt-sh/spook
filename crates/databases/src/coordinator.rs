@@ -748,6 +748,14 @@ impl Origin {
         self.advance(&mut state, name);
     }
 
+    /// Whether the next request for a database waits for connections that know of
+    /// it and are still open.
+    pub fn is_blocked(&self, name: &Name) -> bool {
+        let state = lock(&self.state);
+        let next = state.known.get(name).and_then(|known| known.requests.front());
+        next.is_some_and(|request| matches!(request.stage, Stage::Blocked))
+    }
+
     /// Closes a connection once its transactions are done, or `now`, which
     /// ends them.
     pub fn close(self: &Arc<Self>, name: &Name, connection: u64, now: bool) {
@@ -964,7 +972,10 @@ mod tests {
         let Notice::VersionChange { old: 1, new: None, told } = next(&first) else { panic!() };
         // However busy the thread of the databases is.
         told.tell();
+        assert!(origin.is_blocked(&name("db")));
         origin.close(&name("db"), connection.id, false);
+        // Whoever only now hears of it must not think that this lasts.
+        assert!(!origin.is_blocked(&name("db")));
         drop(told);
         assert!(matches!(next(&second), Notice::Blocked { old: 1, new: None }));
         assert!(matches!(next(&second), Notice::Deleted { old: 1 }));

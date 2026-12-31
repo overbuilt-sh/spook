@@ -29,7 +29,7 @@ fn ask(cx: &mut Cx, send: impl FnOnce(&Arc<Origin>, Name, spook_databases::Liste
     let origin = origin(cx)?;
     let request = cx.create("IDBOpenDBRequest", Request::new(Value::Null, Value::Null))?;
     let id = cx.world.next_id();
-    cx.world.databases.add_request(id, cx.window().realm, request);
+    cx.world.databases.add_request(id, cx.window().realm, request, (origin.clone(), name.clone()));
     send(&origin, name, live::listener(&cx.world, id));
     Ok(request)
 }
