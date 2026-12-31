@@ -467,10 +467,10 @@ fn submit_from(
             let (body, boundary) = form_data::to_multipart(cx, &entries, charset);
             (body, format!("multipart/form-data; boundary={boundary}"))
         }
-        "text/plain" => (form_data::to_plain_text(cx, &entries, charset), "text/plain".to_owned()),
+        "text/plain" => (form_data::to_plain_text(cx, &entries, charset).into(), "text/plain".to_owned()),
         _ => {
             let query = form_data::to_query(cx, &entries, charset);
-            (query.into_bytes(), "application/x-www-form-urlencoded".to_owned())
+            (query.into_bytes().into(), "application/x-www-form-urlencoded".to_owned())
         }
     };
     let mut request = Request::get(url, client);

@@ -9,6 +9,7 @@ use crate::webidl::{Cx, Interface, State, interface};
 use spook_dom::NodeId;
 use spook_encoding::Encoding;
 use spook_js::{JsResult, Tracer, Value};
+use spook_net::{Contents, ContentsBuilder};
 use std::borrow::Cow;
 use std::cell::RefCell;
 use unicode_segmentation::UnicodeSegmentation;
@@ -347,7 +348,7 @@ fn multipart_name(body: &mut Vec<u8>, encoding: Encoding, name: &str) {
 
 /// The body for `multipart/form-data` and what separates its parts:
 /// <https://html.spec.whatwg.org/multipage/form-control-infrastructure.html#multipart/form-data-encoding-algorithm>
-pub fn to_multipart(cx: &mut Cx, entries: &Entries, encoding: Encoding) -> (Vec<u8>, String) {
+pub fn to_multipart(cx: &mut Cx, entries: &Entries, encoding: Encoding) -> (Contents, String) {
     let mut random = [0; 12];
     // Without random numbers it is only easier to guess.
     _ = getrandom::fill(&mut random);
@@ -356,10 +357,11 @@ pub fn to_multipart(cx: &mut Cx, entries: &Entries, encoding: Encoding) -> (Vec<
         .chain(random.iter().flat_map(|b| format!("{b:02x}").into_bytes()).map(char::from))
         .collect();
     let lines = |text: &str| text.replace("\r\n", "\n").replace('\r', "\n").replace('\n', "\r\n");
-    let mut body = Vec::new();
+    let mut whole = ContentsBuilder::default();
     for (name, entry) in entries {
+        let body = whole.bytes();
         body.extend(format!("--{boundary}\r\nContent-Disposition: form-data; name=\"").bytes());
-        multipart_name(&mut body, encoding, &lines(name));
+        multipart_name(body, encoding, &lines(name));
         body.push(b'"');
         match entry {
             Entry::Text(text) => body.extend(encode(encoding, &format!("\r\n\r\n{}", lines(text)))),
@@ -367,15 +369,15 @@ pub fn to_multipart(cx: &mut Cx, entries: &Entries, encoding: Encoding) -> (Vec<
                 let Some(blob) = cx.state_of::<Blob>(*file) else { continue };
                 let kind = if blob.kind.is_empty() { "application/octet-stream" } else { &blob.kind };
                 body.extend(b"; filename=\"");
-                multipart_name(&mut body, encoding, blob.name.as_deref().unwrap_or("blob"));
+                multipart_name(body, encoding, blob.name.as_deref().unwrap_or("blob"));
                 body.extend(format!("\"\r\nContent-Type: {kind}\r\n\r\n").bytes());
-                body.extend(blob.bytes.iter());
+                whole.add(&blob.bytes);
             }
         }
-        body.extend(b"\r\n");
+        whole.bytes().extend(b"\r\n");
     }
-    body.extend(format!("--{boundary}--\r\n").bytes());
-    (body, boundary)
+    whole.bytes().extend(format!("--{boundary}--\r\n").bytes());
+    (whole.finish(), boundary)
 }
 
 /// Whether an element's `enctype` or `formenctype` is this one.

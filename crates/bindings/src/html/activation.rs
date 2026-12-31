@@ -424,7 +424,7 @@ fn tell(cx: &Cx, ping: Url, target: &Url) {
     let is_told = from.origin() == ping.origin() || from.scheme() != "https";
     let mut request = Request::get(ping, info.client());
     request.method = "POST".to_owned();
-    request.body = Some(b"PING".to_vec());
+    request.body = Some(b"PING"[..].into());
     request.headers = vec![
         ("Content-Type".to_owned(), "text/ping".to_owned()),
         ("Ping-To".to_owned(), target.as_str().to_owned()),

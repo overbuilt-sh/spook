@@ -470,7 +470,7 @@ async fn send(
         method: Method::try_from(request.method.as_str()).map_err(|e| Error::Network(e.to_string()))?,
         url: url.clone(),
         headers,
-        body: request.body.clone().filter(|_| !is_get).map(Into::into),
+        body: request.body.clone().filter(|_| !is_get),
         upload: request.upload.clone(),
         urgency: urgency(request),
     };

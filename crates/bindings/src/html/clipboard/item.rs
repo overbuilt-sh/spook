@@ -180,7 +180,7 @@ impl Writing {
             if Part::of(&blob.kind) != Some(part) {
                 return cx.throw("NotAllowedError", "The data has another type than the item says");
             }
-            blob.bytes.clone()
+            blob::now(cx, &blob.bytes)?
         } else if part == Part::Png {
             return cx.type_error("A picture has to be a Blob");
         } else {

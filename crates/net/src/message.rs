@@ -4,7 +4,7 @@ use crate::MimeType;
 use crate::metadata::Distance;
 use crate::server_timing::{self, Metric};
 use crate::wire::{count, moment, moment_or_none, names};
-use crate::{Control, Files, Place, Upload};
+use crate::{Contents, Control, Files, Place, Upload};
 use serde::{Deserialize, Serialize};
 use spook_policy::{Cause, Destination, Policies, ReferrerPolicy, Space};
 use std::fmt;
@@ -99,7 +99,7 @@ impl Priority {
 /// What the address of a blob stood for at some time.
 #[derive(Clone, Debug)]
 pub struct KeptBlob {
-    pub bytes: Arc<[u8]>,
+    pub bytes: Contents,
     pub kind: String,
 }
 
@@ -113,7 +113,7 @@ pub struct Request {
     pub blob: Option<KeptBlob>,
     pub method: String,
     pub headers: Vec<(String, String)>,
-    pub body: Option<Vec<u8>>,
+    pub body: Option<Contents>,
     pub mode: Mode,
     pub credentials: Credentials,
     pub redirect: Redirect,

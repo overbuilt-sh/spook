@@ -120,7 +120,7 @@ impl Writer {
     }
 
     fn blob(&mut self, blob: &Blob) {
-        self.bytes(&blob.bytes);
+        self.bytes(blob.bytes.memory().map_or(&[][..], |bytes| &bytes[..]));
         self.bytes(blob.kind.as_bytes());
         self.optional(blob.name.as_ref(), |out, name| out.bytes(name.as_bytes()));
         self.number(blob.modified);
@@ -406,6 +406,22 @@ impl Object {
 }
 
 impl Stored {
+    /// Takes what is in files into memory, as those may change. Has to come before
+    /// [`Self::to_bytes`].
+    pub fn read_files(&mut self) -> std::io::Result<()> {
+        for object in &mut self.objects {
+            let blobs = match object {
+                Object::Blob(blob) => std::slice::from_mut(blob),
+                Object::Files(files) => files.as_mut_slice(),
+                _ => continue,
+            };
+            for blob in blobs.iter_mut().filter(|blob| blob.bytes.memory().is_none()) {
+                blob.bytes = blob.bytes.read()?.into();
+            }
+        }
+        Ok(())
+    }
+
     pub fn to_bytes(&self) -> Vec<u8> {
         let mut out = Writer(vec![FORMAT]);
         out.part(&self.root);

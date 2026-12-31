@@ -417,6 +417,8 @@ pub struct Browser {
 
     mouse: (f32, f32),
     is_over_page: bool,
+    /// Whether the page knows of files that the user holds over it.
+    has_files_over: bool,
     page_cursor: MouseCursor,
     /// Whether an input method still changes the text it typed.
     is_composing: bool,
@@ -492,6 +494,7 @@ impl Browser {
             basis: (0, None),
             mouse: (0.0, 0.0),
             is_over_page: false,
+            has_files_over: false,
             page_cursor: MouseCursor::Default,
             is_composing: false,
             link: None,
@@ -1363,14 +1366,38 @@ impl Browser {
         }
     }
 
+    /// Whether there is a page at this place, with nothing over it.
+    fn is_page_at(&self, x: f32, y: f32) -> bool {
+        let is_covered = self.menu.is_some() || self.overlays.iter().any(|(_, panel)| panel.contains(x, y));
+        !is_covered && self.is_in_page(x, y) && self.shows_page() && self.sheet().is_none()
+    }
+
+    /// The user holds files over the window, and may drop them.
+    pub fn files_over(&mut self, paths: &[PathBuf], (x, y): (f32, f32), modifiers: Modifiers) {
+        if !self.is_page_at(x, y) {
+            return self.files_left();
+        }
+        self.has_files_over = true;
+        let at = self.to_page(x, y).into();
+        self.send(Order::Hovering(self.id, Some(Dropped { paths: paths.to_vec(), at, modifiers })));
+    }
+
+    /// They are elsewhere now.
+    pub fn files_left(&mut self) {
+        if std::mem::take(&mut self.has_files_over) {
+            self.send(Order::Hovering(self.id, None));
+        }
+    }
+
     /// Files are dropped in the window. A page there may want them, and gets some
     /// time to say so.
     pub fn files_dropped(&mut self, paths: Vec<PathBuf>, (x, y): (f32, f32), modifiers: Modifiers) {
-        let is_covered = self.menu.is_some() || self.overlays.iter().any(|(_, panel)| panel.contains(x, y));
-        if !is_covered && self.is_in_page(x, y) && self.shows_page() && self.sheet().is_none() {
+        if self.is_page_at(x, y) {
+            self.has_files_over = false;
             let at = self.to_page(x, y).into();
             self.send(Order::Dropping(self.id, Dropped { paths, at, modifiers }));
         } else {
+            self.files_left();
             self.effects.push(Effect::OpenFiles(paths));
         }
     }

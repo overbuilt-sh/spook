@@ -109,7 +109,7 @@ fn an_offer_is_taken() {
     assert_eq!(text(client.fetch(&get)), "old");
     std::thread::sleep(Duration::from_millis(20));
     assert_eq!(text(client.fetch(&get)), format!("GET {url} "));
-    let post = Request { method: "POST".into(), body: Some(b"body".to_vec()), ..get.clone() };
+    let post = Request { method: "POST".into(), body: Some(b"body".to_vec().into()), ..get.clone() };
     assert_eq!(text(client.fetch(&post)), format!("POST {url} body"));
     assert_eq!(old.load(Ordering::SeqCst), 1);
     // Others were not told.

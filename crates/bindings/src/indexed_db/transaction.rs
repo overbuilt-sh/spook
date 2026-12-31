@@ -487,6 +487,8 @@ fn run(cx: &mut Cx, tx: &Tx, data: &mut Transaction, op: Op) -> Result<Answer, F
                 let keys = value.index_keys(&index.path, index.is_multi_entry);
                 in_indexes.extend(keys.into_iter().map(|key| (index.id, key)));
             }
+            let unreadable = |_| ("NotReadableError", "A file was changed or is gone".to_owned());
+            value.read_files().map_err(unreadable)?;
             let bytes = value.to_bytes();
             let wanted = tx.size.get() + data.written() + bytes.len() as u64;
             if wanted > QUOTA {

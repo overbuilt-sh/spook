@@ -15,6 +15,7 @@ use quinn::crypto::rustls::QuicClientConfig;
 use quinn::{ClientConfig, Endpoint, IdleTimeout, TransportConfig, VarInt};
 use rustls::pki_types::CertificateDer;
 use std::collections::HashMap;
+use std::future::poll_fn;
 use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::sync::Arc;
 use std::task::{Context, Poll, ready};
@@ -160,19 +161,20 @@ impl Sender {
         let request = hyper::Request::from_parts(parts, ());
         let mut stream = self.requests.send_request(request).await.map_err(|e| (true, network(e)))?;
         let answer = async {
-            while let Some(bytes) = body.next_piece() {
-                stream.send_data(bytes).await?;
+            while let Some(bytes) = poll_fn(|cx| body.poll_piece(cx)).await {
+                // Without the rest, dropping the stream tells the server.
+                stream.send_data(bytes.map_err(network)?).await.map_err(network)?;
             }
-            stream.finish().await?;
+            stream.finish().await.map_err(network)?;
             loop {
-                let answer = stream.recv_response().await?;
+                let answer = stream.recv_response().await.map_err(network)?;
                 // Others come before the real one.
                 if !answer.status().is_informational() {
                     return Ok(answer.map(|()| Incoming(stream)));
                 }
             }
         };
-        answer.await.map_err(|e: h3::error::StreamError| (false, network(e)))
+        answer.await.map_err(|error: Error| (false, error))
     }
 }
 

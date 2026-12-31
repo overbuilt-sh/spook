@@ -38,6 +38,8 @@ use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoopProxy, OwnedDispl
 use winit::keyboard::ModifiersState;
 use winit::window::{self, CursorIcon, Fullscreen, WindowId};
 
+/// How often to look where the user holds files, which nothing else tells.
+const LOOK: Duration = Duration::from_millis(50);
 /// What changed about the tabs is written at most this often.
 const SAVE_INTERVAL: Duration = Duration::from_secs(2);
 /// Who runs for this long did not crash because of the tabs that were restored.
@@ -127,6 +129,10 @@ struct Window {
     gives_up: bool,
     /// Files that were just dropped, of which the system tells one after the other.
     dropped: Vec<PathBuf>,
+    /// The same for those that the user still holds over it.
+    hovering: Vec<PathBuf>,
+    /// When to look next where those are.
+    look_at: Option<Instant>,
     /// What screen readers know of it.
     told: Option<accessible::Window>,
 }
@@ -278,6 +284,8 @@ impl App {
             seen: Instant::now(),
             gives_up: false,
             dropped: Vec::new(),
+            hovering: Vec::new(),
+            look_at: None,
             told: None,
         };
         window.resize();
@@ -1032,7 +1040,14 @@ impl ApplicationHandler<Wake> for App {
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
         let modifiers = self.held_modifiers();
         for index in (0..self.windows.len()).rev() {
-            let Window { window, browser, dropped, .. } = &mut self.windows[index];
+            let Window { window, browser, dropped, hovering, look_at, .. } = &mut self.windows[index];
+            if !hovering.is_empty() && look_at.is_none_or(|time| time <= Instant::now()) {
+                *look_at = Some(Instant::now() + LOOK);
+                // Without a place, pages hear of them once they are dropped.
+                if let Some(at) = title_bar::pointer_in(window) {
+                    browser.files_over(hovering, at, modifiers);
+                }
+            }
             if !dropped.is_empty() {
                 let at = title_bar::pointer_in(window).unwrap_or_else(|| browser.mouse());
                 browser.files_dropped(std::mem::take(dropped), at, modifiers);
@@ -1063,6 +1078,7 @@ impl ApplicationHandler<Wake> for App {
         }
         let mut next = self.save_at;
         for window in &mut self.windows {
+            next = next.into_iter().chain(window.look_at).min();
             if window.page_fullscreen.is_some() {
                 window.follow_fullscreen();
             }
@@ -1250,6 +1266,18 @@ impl ApplicationHandler<Wake> for App {
             }
             WindowEvent::DroppedFile(path) => {
                 window.dropped.push(path);
+                window.hovering.clear();
+                window.look_at = None;
+                return;
+            }
+            WindowEvent::HoveredFile(path) => {
+                window.hovering.push(path);
+                return;
+            }
+            WindowEvent::HoveredFileCancelled => {
+                window.hovering.clear();
+                window.look_at = None;
+                browser.files_left();
                 return;
             }
             _ => return,

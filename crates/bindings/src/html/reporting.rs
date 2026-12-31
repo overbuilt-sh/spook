@@ -97,7 +97,7 @@ pub fn post(cx: &Cx, target: Url, client: &Url, referrer: Option<&Url>, kind: &s
     let request = Request {
         method: "POST".to_owned(),
         headers: vec![("Content-Type".to_owned(), kind.to_owned())],
-        body: Some(body.into_bytes()),
+        body: Some(body.into_bytes().into()),
         credentials: Credentials::SameOrigin,
         redirect: Redirect::Error,
         keepalive: true,

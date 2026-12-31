@@ -27,6 +27,12 @@ pub struct Resources(
     Arc<OnceLock<OpenSocket>>,
 );
 
+/// What a request sends, if that is in memory.
+#[allow(dead_code)]
+pub fn sent(request: &Request) -> Option<&[u8]> {
+    Some(request.body.as_ref()?.memory()?)
+}
+
 impl Loader for Resources {
     fn load(&self, request: Request, done: Box<dyn FnOnce(Result<Response, String>) + Send>) {
         self.1.lock().unwrap().push(request.clone());

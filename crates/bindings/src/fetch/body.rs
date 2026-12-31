@@ -16,8 +16,7 @@ use crate::webidl::Cx;
 use crate::webidl::Member::{self, Async, Get, Method};
 use spook_encoding::Encoding;
 use spook_js::{Error, JsResult, Tracer, Value};
-use spook_net::MimeType;
-use spook_net::Writer;
+use spook_net::{Contents, MimeType, Writer};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::Arc;
@@ -25,7 +24,7 @@ use std::sync::Arc;
 /// Bytes that are there already, or a stream. Neither if there is no body.
 #[derive(Default)]
 pub struct Body {
-    bytes: RefCell<Option<Arc<[u8]>>>,
+    bytes: RefCell<Option<Contents>>,
     /// Undefined until a script asks for it.
     stream: Cell<Value>,
     /// Whether the bytes were read without a stream.
@@ -38,11 +37,15 @@ pub struct Body {
 
 impl Body {
     pub fn new(bytes: Option<Vec<u8>>) -> Rc<Self> {
-        Self::of_bytes(bytes.map(Arc::from))
+        Self::of(bytes.map(Contents::from))
     }
 
     pub fn of_bytes(bytes: Option<Arc<[u8]>>) -> Rc<Self> {
-        Rc::new(Self { bytes: RefCell::new(bytes), ..Self::default() })
+        Self::of(bytes.map(Contents::from))
+    }
+
+    pub fn of(contents: Option<Contents>) -> Rc<Self> {
+        Rc::new(Self { bytes: RefCell::new(contents), ..Self::default() })
     }
 
     pub fn arriving(body: Rc<Arriving>) -> Rc<Self> {
@@ -56,7 +59,8 @@ impl Body {
     pub fn trace(&self, tracer: &mut Tracer) {
         tracer.value(self.stream.get());
         self.arriving.iter().for_each(|arriving| arriving.trace(tracer));
-        tracer.add_bytes(self.bytes.borrow().as_ref().map_or(0, |bytes| bytes.len()));
+        let contents = self.bytes.borrow();
+        tracer.add_bytes(contents.as_ref().and_then(Contents::memory).map_or(0, |bytes| bytes.len()));
     }
 
     pub fn is_none(&self) -> bool {
@@ -81,7 +85,7 @@ impl Body {
     }
 
     /// The bytes, which are taken away, unless there is a stream.
-    fn take(&self) -> Option<Arc<[u8]>> {
+    fn take(&self) -> Option<Contents> {
         let bytes = self.bytes.borrow_mut().as_mut().map(std::mem::take);
         self.used.set(bytes.is_some());
         bytes
@@ -90,7 +94,7 @@ impl Body {
     fn stream(&self, cx: &mut Cx) -> JsResult {
         let bytes = self.bytes.take();
         if let Some(bytes) = bytes {
-            let stream = readable::from_bytes(cx, bytes)?;
+            let stream = blob::stream_of(cx, bytes)?;
             self.stream.set(stream);
             if self.used.get() {
                 readable::use_up(cx, stream)?;
@@ -159,10 +163,25 @@ impl Body {
         }
         if stream.is_undefined() {
             let bytes = self.take().unwrap_or_default();
-            f(cx, &values, Ok(bytes.to_vec()));
+            blob::read(cx, &bytes, values, f);
             return Ok(());
         }
         collect(cx, stream, values, f)
+    }
+
+    /// The same for what is sent, for which files stay on the disk.
+    pub fn read_contents(
+        &self,
+        cx: &mut Cx,
+        values: Vec<Value>,
+        f: impl FnOnce(&mut Cx, &[Value], Result<Contents, Value>) + 'static,
+    ) -> JsResult<()> {
+        if self.arriving.is_none() && self.stream.get().is_undefined() {
+            let contents = self.take().unwrap_or_default();
+            f(cx, &values, Ok(contents));
+            return Ok(());
+        }
+        self.read(cx, values, |cx, values, bytes| f(cx, values, bytes.map(Contents::from)))
     }
 }
 
@@ -179,13 +198,19 @@ impl Body {
 
     /// Sends everything to `writer`, piece by piece, and calls `done` after that.
     pub fn write(&self, cx: &mut Cx, writer: Writer, done: impl FnOnce(&mut Cx) + 'static) {
+        if self.bytes.borrow().as_ref().is_some_and(|contents| contents.memory().is_none()) {
+            // The disk is read piece by piece.
+            let stream = self.stream(cx);
+            cx.check(stream);
+        }
         let stream = self.stream.get();
         if let Some(arriving) = self.arriving.as_ref().filter(|_| stream.is_undefined()) {
             self.used.set(true);
             return arriving.write(cx, writer, done);
         }
         if stream.is_undefined() {
-            if let Some(bytes) = self.take().filter(|bytes| !bytes.is_empty()) {
+            let contents = self.take();
+            if let Some(bytes) = contents.as_ref().and_then(Contents::memory).filter(|b| !b.is_empty()) {
                 writer.push(bytes.to_vec());
             }
             writer.end();
@@ -211,7 +236,7 @@ impl Body {
 pub fn from_init(cx: &mut Cx, value: Value, keepalive: bool) -> JsResult<(Rc<Body>, Option<String>)> {
     if !readable::is_readable(cx, value) {
         let (bytes, kind) = extract(cx, value)?;
-        return Ok((Body::new(Some(bytes)), kind));
+        return Ok((Body::of(Some(bytes)), kind));
     }
     if keepalive {
         return cx.type_error("A stream cannot go on without the page");
@@ -223,13 +248,13 @@ pub fn from_init(cx: &mut Cx, value: Value, keepalive: bool) -> JsResult<(Rc<Bod
 
 /// The bytes of a `BodyInit` that is no stream, and what type they have:
 /// <https://fetch.spec.whatwg.org/#concept-bodyinit-extract>
-pub fn extract(cx: &mut Cx, value: Value) -> JsResult<(Vec<u8>, Option<String>)> {
+pub fn extract(cx: &mut Cx, value: Value) -> JsResult<(Contents, Option<String>)> {
     if let Some(blob) = cx.state_of::<Blob>(value) {
         let kind = Some(blob.kind.clone()).filter(|k| !k.is_empty());
-        return Ok((blob.bytes.to_vec(), kind));
+        return Ok((blob.bytes.clone(), kind));
     }
     if let Some(bytes) = cx.vm.buffer_source_bytes(value) {
-        return Ok((bytes, None));
+        return Ok((bytes.into(), None));
     }
     if let Some(form) = cx.state_of::<FormData>(value) {
         let entries = form.0.borrow().clone();
@@ -238,9 +263,9 @@ pub fn extract(cx: &mut Cx, value: Value) -> JsResult<(Vec<u8>, Option<String>)>
     }
     if let Some(params) = cx.state_of::<Params>(value) {
         let kind = "application/x-www-form-urlencoded;charset=UTF-8";
-        return Ok((params.text().into_bytes(), Some(kind.to_owned())));
+        return Ok((params.text().into_bytes().into(), Some(kind.to_owned())));
     }
-    Ok((cx.text(value)?.into_bytes(), Some("text/plain;charset=UTF-8".to_owned())))
+    Ok((cx.text(value)?.into_bytes().into(), Some("text/plain;charset=UTF-8".to_owned())))
 }
 
 /// The body of this request or response, and its type.

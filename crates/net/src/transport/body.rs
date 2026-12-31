@@ -4,9 +4,8 @@ use super::decode::Decoder;
 use super::pool::{Arriving, Connection};
 use super::{PATIENCE, network};
 use crate::dictionaries::Dictionary;
-use crate::{Error, Upload};
+use crate::{Contents, ContentsReader, Error, Upload};
 use hyper::body::{Body as _, Bytes, Frame, SizeHint};
-use std::convert::Infallible;
 use std::future::poll_fn;
 use std::io;
 use std::pin::Pin;
@@ -14,51 +13,96 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::task::{Context, Poll, ready};
 use std::time::{Duration, Instant};
+use tokio::task::JoinHandle;
 
-/// The body of a request, which is there from the start.
+/// The body of a request, which goes out piece by piece.
 pub struct Once {
-    rest: Option<Bytes>,
+    source: Source,
+    size: usize,
     passed: usize,
     upload: Option<Upload>,
 }
 
+type Piece = io::Result<Option<Bytes>>;
+
+/// Where the next piece comes from.
+enum Source {
+    Nothing,
+    Memory(ContentsReader),
+    Disk(ContentsReader),
+    /// Another thread waits for the disk.
+    Reading(JoinHandle<(ContentsReader, Piece)>),
+}
+
 impl Once {
-    /// How much goes at once if somebody watches.
+    /// How much goes at once.
     const PIECE: usize = 1 << 16;
 
-    pub fn new(body: Option<Bytes>, upload: Option<Upload>) -> Self {
-        Self { rest: body.filter(|body| !body.is_empty()), passed: 0, upload }
+    pub fn new(body: Option<&Contents>, upload: Option<Upload>) -> Self {
+        let source = match body.filter(|body| !body.is_empty()) {
+            None => Source::Nothing,
+            Some(body) if body.memory().is_some() => Source::Memory(body.reader()),
+            Some(body) => Source::Disk(body.reader()),
+        };
+        Self { source, size: body.map_or(0, Contents::len), passed: 0, upload }
     }
 
-    /// The next piece, which counts as sent.
-    pub fn next_piece(&mut self) -> Option<Bytes> {
-        let Some(upload) = &self.upload else { return self.rest.take() };
-        let mut rest = self.rest.take()?;
-        let piece = rest.split_to(rest.len().min(Self::PIECE));
-        self.rest = Some(rest).filter(|rest| !rest.is_empty());
-        self.passed += piece.len();
-        upload.reached(self.passed);
-        Some(piece)
+    /// The next piece, which counts as sent. This fails if a file was changed.
+    pub fn poll_piece(&mut self, cx: &mut Context<'_>) -> Poll<Option<io::Result<Bytes>>> {
+        let piece = loop {
+            match std::mem::replace(&mut self.source, Source::Nothing) {
+                Source::Nothing => return Poll::Ready(None),
+                Source::Memory(mut reader) => {
+                    let piece = reader.next_piece(Self::PIECE);
+                    self.source = Source::Memory(reader);
+                    break piece;
+                }
+                Source::Disk(mut reader) => {
+                    self.source = Source::Reading(tokio::task::spawn_blocking(move || {
+                        let piece = reader.next_piece(Self::PIECE);
+                        (reader, piece)
+                    }));
+                }
+                Source::Reading(mut task) => match Pin::new(&mut task).poll(cx) {
+                    Poll::Pending => {
+                        self.source = Source::Reading(task);
+                        return Poll::Pending;
+                    }
+                    Poll::Ready(Ok((reader, piece))) => {
+                        self.source = Source::Disk(reader);
+                        break piece;
+                    }
+                    Poll::Ready(Err(error)) => break Err(io::Error::other(error)),
+                },
+            }
+        };
+        if !matches!(piece, Ok(Some(_))) {
+            self.source = Source::Nothing;
+        }
+        if let Ok(Some(piece)) = &piece {
+            self.passed += piece.len();
+            if let Some(upload) = &self.upload {
+                upload.reached(self.passed);
+            }
+        }
+        Poll::Ready(piece.transpose())
     }
 }
 
 impl hyper::body::Body for Once {
     type Data = Bytes;
-    type Error = Infallible;
+    type Error = io::Error;
 
-    fn poll_frame(
-        mut self: Pin<&mut Self>,
-        _: &mut Context<'_>,
-    ) -> Poll<Option<Result<Frame<Bytes>, Infallible>>> {
-        Poll::Ready(self.next_piece().map(|bytes| Ok(Frame::data(bytes))))
+    fn poll_frame(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<io::Result<Frame<Bytes>>>> {
+        self.poll_piece(cx).map(|piece| piece.map(|piece| piece.map(Frame::data)))
     }
 
     fn is_end_stream(&self) -> bool {
-        self.rest.is_none()
+        self.passed >= self.size
     }
 
     fn size_hint(&self) -> SizeHint {
-        SizeHint::with_exact(self.rest.as_ref().map_or(0, |bytes| bytes.len() as u64))
+        SizeHint::with_exact(self.size.saturating_sub(self.passed) as u64)
     }
 }
 

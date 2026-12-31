@@ -1,7 +1,7 @@
 //! <https://html.spec.whatwg.org/multipage/imagebitmap-and-animations.html#images-2>
 
 use super::{Backing, Source, pixels, size};
-use crate::fetch::blob::Blob;
+use crate::fetch::blob::{self, Blob};
 use crate::webidl::Member::{Get, Method};
 use crate::webidl::{Cx, Interface, State, interface};
 use spook_css::Color;
@@ -161,7 +161,8 @@ pub fn create(cx: &mut Cx) -> JsResult {
     if let Some(blob) = cx.state_of::<Blob>(value) {
         cx.queue(vec![promise.into()], move |cx, values| {
             // A broken picture must not take everything down with it.
-            let decode = || spook_graphics::Bitmap::decode(&blob.bytes);
+            let bytes = blob::now(cx, &blob.bytes).unwrap_or_default();
+            let decode = || spook_graphics::Bitmap::decode(&bytes);
             let decoded = std::panic::catch_unwind(std::panic::AssertUnwindSafe(decode)).unwrap_or(None);
             let source = decoded.map(|bitmap| Source::new(Picture::of(&bitmap), true));
             settle(cx, values[0], &plan, source);

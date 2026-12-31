@@ -193,6 +193,8 @@ pub enum Order {
     },
     /// The files that the user chose for what the page asked last, if any.
     Files(TabId, Vec<ChosenFile>),
+    /// The user holds files over a pane, or no longer does.
+    Hovering(PaneId, Option<Dropped>),
     /// The user drops files on a pane. The answer is [`News::WantsDropped`] or
     /// [`News::LeavesDropped`], or nothing if the page refuses them.
     Dropping(PaneId, Dropped),
@@ -1139,6 +1141,14 @@ impl Host {
                 self.tell_finding(tab);
             }
             Order::Files(tab, files) => _ = self.with(tab, |tab| tab.page.give_files(files)),
+            Order::Hovering(pane, held) => {
+                self.in_pane(pane, |page, zoom| match held {
+                    Some(Dropped { paths, at: [x, y], modifiers }) => {
+                        page.files_over(x / zoom, y / zoom, modifiers, &files::kinds(&paths));
+                    }
+                    None => page.files_left(),
+                });
+            }
             Order::Dropping(pane, mut dropped) => {
                 let Some(tab) = self.panes.get(&pane).and_then(|pane| pane.tab) else { return };
                 let kinds = files::kinds(&dropped.paths);
@@ -1801,6 +1811,7 @@ fn replaces(next: &Order, order: &Order) -> bool {
     match (next, order) {
         (Order::Find(a, _), Order::Find(b, _)) => a == b,
         (Order::Moved(a, ..), Order::Moved(b, ..)) | (Order::Area(a, _), Order::Area(b, _)) => a == b,
+        (Order::Hovering(a, Some(_)), Order::Hovering(b, Some(_))) => a == b,
         _ => false,
     }
 }

@@ -15,7 +15,7 @@ use crate::window::Window;
 use spook_encoding::{Decoder, Encoding};
 use spook_js::{JsResult, Tracer, Value};
 use spook_net::policies::Feature;
-use spook_net::{KeptBlob, MimeType};
+use spook_net::{Contents, KeptBlob, MimeType};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
@@ -346,7 +346,7 @@ fn say_utf_8(given: &mut String) {
 }
 
 /// The bytes of what is sent, and what type they have by themselves.
-fn read(cx: &mut Cx, data: Value) -> JsResult<(Vec<u8>, Option<String>)> {
+fn read(cx: &mut Cx, data: Value) -> JsResult<(Contents, Option<String>)> {
     let document = cx.node_of(data).filter(|_| cx.is(data, "Document"));
     let Some(document) = document else {
         if data.as_object().is_some_and(|object| cx.vm.is_shared_buffer(object)) {
@@ -356,7 +356,7 @@ fn read(cx: &mut Cx, data: Value) -> JsResult<(Vec<u8>, Option<String>)> {
     };
     if !cx.world.document.borrow().kind(document).xml {
         let text = parsing::serialize_children(cx, document)?;
-        return Ok((text.into_bytes(), Some("text/html;charset=UTF-8".to_owned())));
+        return Ok((text.into_bytes().into(), Some("text/html;charset=UTF-8".to_owned())));
     }
     let markup = cx.vm.builtin("XMLSerializer")?;
     let serializer = cx.vm.construct_object(markup, &[])?;
@@ -364,7 +364,7 @@ fn read(cx: &mut Cx, data: Value) -> JsResult<(Vec<u8>, Option<String>)> {
     let text = cx.vm.call(method, serializer, &[data])?;
     let is_html = *cx.world.info(document).content_type.borrow() == "text/html";
     let kind = if is_html { "text/html" } else { "application/xml" };
-    Ok((cx.text(text)?.into_bytes(), Some(format!("{kind};charset=UTF-8"))))
+    Ok((cx.text(text)?.into_bytes().into(), Some(format!("{kind};charset=UTF-8"))))
 }
 
 fn send(cx: &mut Cx) -> JsResult {
@@ -398,7 +398,7 @@ fn send(cx: &mut Cx) -> JsResult {
         }
         request.body = Some(bytes);
     }
-    let size = request.body.as_ref().map_or(0, Vec::len);
+    let size = request.body.as_ref().map_or(0, Contents::len);
     xhr.sent.set(true);
     let (this, upload) = (cx.this, xhr.upload.get());
     if xhr.waits.get() {

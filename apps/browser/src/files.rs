@@ -1,11 +1,7 @@
 //! Files that the user gives to pages.
 
-use spook_engine::{ChosenFile, Modifiers};
+use spook_engine::{ChosenFile, FILE_KINDS, Modifiers};
 use std::path::{Path, PathBuf};
-use std::time::UNIX_EPOCH;
-
-/// All of them are in memory while they are sent.
-const MOST: u64 = 512 << 20;
 
 /// Files that the user drops on a page, and where.
 #[derive(Clone, Debug, PartialEq)]
@@ -16,61 +12,13 @@ pub struct Dropped {
     pub modifiers: Modifiers,
 }
 
-/// The MIME types of files by their endings.
-const KINDS: &[(&str, &str)] = &[
-    ("aac", "audio/aac"),
-    ("avif", "image/avif"),
-    ("bmp", "image/bmp"),
-    ("csv", "text/csv"),
-    ("doc", "application/msword"),
-    ("docx", "application/vnd.openxmlformats-officedocument.wordprocessingml.document"),
-    ("epub", "application/epub+zip"),
-    ("flac", "audio/flac"),
-    ("gif", "image/gif"),
-    ("gz", "application/gzip"),
-    ("heic", "image/heic"),
-    ("htm", "text/html"),
-    ("html", "text/html"),
-    ("ico", "image/x-icon"),
-    ("ics", "text/calendar"),
-    ("jpeg", "image/jpeg"),
-    ("jpg", "image/jpeg"),
-    ("js", "text/javascript"),
-    ("json", "application/json"),
-    ("m4a", "audio/mp4"),
-    ("md", "text/markdown"),
-    ("mov", "video/quicktime"),
-    ("mp3", "audio/mpeg"),
-    ("mp4", "video/mp4"),
-    ("ods", "application/vnd.oasis.opendocument.spreadsheet"),
-    ("odt", "application/vnd.oasis.opendocument.text"),
-    ("ogg", "audio/ogg"),
-    ("pdf", "application/pdf"),
-    ("png", "image/png"),
-    ("ppt", "application/vnd.ms-powerpoint"),
-    ("pptx", "application/vnd.openxmlformats-officedocument.presentationml.presentation"),
-    ("rtf", "application/rtf"),
-    ("svg", "image/svg+xml"),
-    ("tif", "image/tiff"),
-    ("tiff", "image/tiff"),
-    ("txt", "text/plain"),
-    ("wav", "audio/wav"),
-    ("webm", "video/webm"),
-    ("webp", "image/webp"),
-    ("xls", "application/vnd.ms-excel"),
-    ("xlsx", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"),
-    ("xml", "text/xml"),
-    ("zip", "application/zip"),
-];
-
-fn kind(path: &Path) -> &'static str {
-    let end = path.extension().and_then(|end| end.to_str()).unwrap_or("").to_ascii_lowercase();
-    KINDS.iter().find(|(known, _)| *known == end).map_or("", |(_, kind)| kind)
-}
-
 /// The types of files, as far as pages may know them before they are dropped.
 pub fn kinds(paths: &[PathBuf]) -> Vec<String> {
-    paths.iter().map(|path| kind(path).to_owned()).collect()
+    let kind = |path: &PathBuf| match path.file_name().and_then(|name| name.to_str()) {
+        Some(name) if !path.is_dir() => spook_engine::kind_of_file(name).to_owned(),
+        _ => String::new(),
+    };
+    paths.iter().map(kind).collect()
 }
 
 /// The endings of files that a page accepts, or none if those are not known
@@ -86,7 +34,7 @@ pub fn endings(accept: &[String]) -> Vec<String> {
             Some(start) => kind.starts_with(start) && start.ends_with('/'),
             None => kind == wanted,
         };
-        let known: Vec<_> = KINDS.iter().filter(|(_, kind)| is_meant(kind)).collect();
+        let known: Vec<_> = FILE_KINDS.iter().filter(|(_, kind)| is_meant(kind)).collect();
         if known.is_empty() {
             return Vec::new();
         }
@@ -97,19 +45,23 @@ pub fn endings(accept: &[String]) -> Vec<String> {
     endings
 }
 
-/// Reads what the user chose, or says why that is not possible.
+/// What the user chose, or why that cannot be read. What is in the files is read
+/// later, once a page wants it.
 pub fn read(paths: &[PathBuf]) -> Result<Vec<ChosenFile>, String> {
-    let mut left = MOST;
     let mut files = Vec::new();
     for path in paths {
         let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
         let failed = |error: std::io::Error| format!("“{name}” could not be read: {error}");
         let about = std::fs::metadata(path).map_err(failed)?;
-        left = left.checked_sub(about.len()).ok_or("These files are too large for Spook")?;
-        let bytes = std::fs::read(path).map_err(failed)?;
-        let modified = about.modified().ok().and_then(|time| time.duration_since(UNIX_EPOCH).ok());
-        let modified = modified.map_or(0.0, |time| time.as_millis() as f64);
-        files.push(ChosenFile { kind: kind(path).to_owned(), name, bytes, modified });
+        // Now is the time to say so if that is not allowed.
+        if about.is_dir() {
+            std::fs::read_dir(path).map_err(failed)?;
+        } else if about.is_file() {
+            std::fs::File::open(path).map_err(failed)?;
+        } else {
+            return Err(format!("“{name}” is not a file"));
+        }
+        files.push(ChosenFile::at(path).map_err(failed)?);
     }
     Ok(files)
 }
@@ -132,7 +84,8 @@ mod tests {
         let path = std::env::temp_dir().join(format!("spook-files-{}.PDF", std::process::id()));
         std::fs::write(&path, "hello").unwrap();
         let files = read(std::slice::from_ref(&path)).unwrap();
-        assert_eq!((files[0].kind.as_str(), files[0].bytes.as_slice()), ("application/pdf", &b"hello"[..]));
+        assert_eq!(files[0].kind, "application/pdf");
+        assert_eq!((files[0].bytes.len(), files[0].bytes.read().unwrap()), (5, b"hello".to_vec()));
         assert!(files[0].modified > 1.6e12);
         std::fs::remove_file(&path).unwrap();
         assert!(read(&[path]).is_err());

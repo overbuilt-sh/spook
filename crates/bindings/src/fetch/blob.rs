@@ -1,24 +1,29 @@
 //! <https://w3c.github.io/FileAPI/>
 
-use super::body::{decoded, text_of};
+use super::arriving::Arriving;
+use super::body::{decoded, settle, text_of};
 use super::headers;
 use crate::embedder::{Destination, Policies, Request, Response, ResponseKind};
 use crate::html::encoding::new_bytes;
 use crate::html::structured_clone::new_buffer;
+use crate::jobs;
 use crate::post::Post;
 use crate::streams::readable;
 use crate::webidl::Member::{Async, Get, Method};
 use crate::webidl::{Cx, Interface, State, interface};
-use spook_js::{JsResult, ObjectId};
-use spook_net::{KeptBlob, MimeType};
+use spook_js::{Error, JsResult, ObjectId, Value};
+use spook_net::{Contents, ContentsBuilder, ContentsReader, KeptBlob, MimeType};
+use std::cell::Cell;
 use std::collections::HashMap;
 use std::ops::Range;
+use std::rc::Rc;
 use std::sync::{Arc, Mutex, PoisonError, Weak};
 
 /// The data of a `Blob`, or of a `File` if it has a name.
 #[derive(Clone, Debug, Default)]
 pub struct Blob {
-    pub bytes: Arc<[u8]>,
+    /// Files that the user chose stay on the disk.
+    pub bytes: Contents,
     pub kind: String,
     pub name: Option<String>,
     /// In milliseconds since 1970.
@@ -31,6 +36,51 @@ pub fn object(cx: &mut Cx, blob: Blob) -> JsResult {
     cx.create(if blob.name.is_some() { "File" } else { "Blob" }, blob)
 }
 
+fn unreadable(cx: &mut Cx) -> Value {
+    cx.new_exception("NotReadableError", "The file was changed or is gone, or it is too large")
+}
+
+/// All of it at once, for what cannot wait for the disk.
+pub fn now(cx: &mut Cx, contents: &Contents) -> JsResult<Arc<[u8]>> {
+    if let Some(bytes) = contents.memory() {
+        return Ok(bytes.clone());
+    }
+    contents.read().map(Arc::from).map_err(|_| Error::Exception(unreadable(cx)))
+}
+
+/// Calls `f` with all of it, and with values that are kept until then: now if it
+/// is in memory, or in a task once another thread has read it.
+pub fn read(
+    cx: &mut Cx,
+    contents: &Contents,
+    values: Vec<Value>,
+    f: impl FnOnce(&mut Cx, &[Value], Result<Vec<u8>, Value>) + 'static,
+) {
+    if let Some(bytes) = contents.memory() {
+        return f(cx, &values, Ok(bytes.to_vec()));
+    }
+    let contents = contents.clone();
+    let work = move || contents.read().ok();
+    jobs::start(cx, values, work, move |cx, values, bytes| {
+        let bytes = bytes.flatten().ok_or_else(|| unreadable(cx));
+        f(cx, values, bytes);
+    });
+}
+
+/// What `make` makes of the bytes of this blob, or a promise for that.
+fn read_as(cx: &mut Cx, make: fn(&mut Cx, &[u8]) -> JsResult) -> JsResult {
+    let contents = cx.state::<Blob>()?.bytes.clone();
+    if let Some(bytes) = contents.memory() {
+        return make(cx, bytes);
+    }
+    let promise = cx.vm.new_host_promise();
+    read(cx, &contents, vec![promise.into()], move |cx, values, bytes| {
+        let result = bytes.map_err(Error::Exception).and_then(|bytes| make(cx, &bytes));
+        settle(cx, values[0], result);
+    });
+    Ok(promise.into())
+}
+
 /// A type in lower case, or nothing if it has other characters than it should.
 pub fn clean_type(kind: &str) -> String {
     if kind.bytes().all(|b| (0x20..=0x7E).contains(&b)) { kind.to_ascii_lowercase() } else { String::new() }
@@ -38,7 +88,7 @@ pub fn clean_type(kind: &str) -> String {
 
 /// Something that a blob is made of.
 enum Part {
-    Blob(Arc<[u8]>),
+    Blob(Contents),
     Bytes(Vec<u8>),
     Text(String),
 }
@@ -73,10 +123,11 @@ fn joined(cx: &mut Cx, parts: Vec<Part>, options: Option<ObjectId>) -> JsResult<
         Some(_) => return cx.type_error("The endings are neither 'transparent' nor 'native'"),
     };
     let kind = cx.member_string(options, "type")?.unwrap_or_default();
-    let mut bytes = Vec::new();
+    let mut all = ContentsBuilder::default();
     for part in parts {
+        let bytes = all.bytes();
         match part {
-            Part::Blob(part) => bytes.extend_from_slice(&part),
+            Part::Blob(part) => all.add(&part),
             Part::Bytes(part) => bytes.extend(part),
             Part::Text(text) if native => {
                 bytes.extend(text.replace("\r\n", "\n").replace('\r', "\n").into_bytes());
@@ -84,7 +135,7 @@ fn joined(cx: &mut Cx, parts: Vec<Part>, options: Option<ObjectId>) -> JsResult<
             Part::Text(text) => bytes.extend(text.into_bytes()),
         }
     }
-    Ok(Blob { bytes: bytes.into(), kind: clean_type(&kind), ..Blob::default() })
+    Ok(Blob { bytes: all.finish(), kind: clean_type(&kind), ..Blob::default() })
 }
 
 pub const BLOB: Interface = interface("Blob")
@@ -115,30 +166,55 @@ pub const BLOB: Interface = interface("Blob")
             }
             let (start, end) = (ends[0] as usize, ends[1].max(ends[0]) as usize);
             let kind = clean_type(&cx.string_or(2, "")?);
-            object(cx, Blob { bytes: blob.bytes[start..end].into(), kind, ..Blob::default() })
+            object(cx, Blob { bytes: blob.bytes.slice(start..end), kind, ..Blob::default() })
         }),
         Method("stream", 0, |cx| {
-            let bytes = cx.state::<Blob>()?.bytes.clone();
-            readable::from_bytes(cx, bytes)
+            let contents = cx.state::<Blob>()?.bytes.clone();
+            stream_of(cx, contents)
         }),
         Method("textStream", 0, |cx| {
-            let bytes = cx.state::<Blob>()?.bytes.clone();
-            let stream = readable::from_bytes(cx, bytes)?;
+            let contents = cx.state::<Blob>()?.bytes.clone();
+            let stream = stream_of(cx, contents)?;
             decoded(cx, stream)
         }),
-        Async("text", 0, |cx| {
-            let text = text_of(&cx.state::<Blob>()?.bytes);
-            cx.new_string(&text)
-        }),
-        Async("arrayBuffer", 0, |cx| {
-            let bytes = cx.state::<Blob>()?.bytes.to_vec();
-            new_buffer(cx, bytes)
-        }),
-        Async("bytes", 0, |cx| {
-            let bytes = cx.state::<Blob>()?.bytes.to_vec();
-            new_bytes(cx, bytes)
-        }),
+        Async("text", 0, |cx| read_as(cx, |cx, bytes| cx.new_string(&text_of(bytes)))),
+        Async("arrayBuffer", 0, |cx| read_as(cx, |cx, bytes| new_buffer(cx, bytes.to_vec()))),
+        Async("bytes", 0, |cx| read_as(cx, |cx, bytes| new_bytes(cx, bytes.to_vec()))),
     ]);
+
+/// How much a stream of a file reads at once.
+const PIECE: usize = 1 << 18;
+
+/// A byte stream, for which only as much is read from the disk as somebody wants.
+pub fn stream_of(cx: &mut Cx, contents: Contents) -> JsResult {
+    if let Some(bytes) = contents.memory() {
+        return readable::from_bytes(cx, bytes.clone());
+    }
+    let reader = Rc::new(Cell::new(Some(contents.reader())));
+    Arriving::on_demand(move |cx, body| read_on(cx, body, reader.clone())).stream(cx)
+}
+
+/// Lets a body hear the next piece of a file, unless that is on its way.
+fn read_on(cx: &mut Cx, body: Rc<Arriving>, reader: Rc<Cell<Option<ContentsReader>>>) {
+    let Some(mut own) = reader.take() else { return };
+    let work = move || {
+        let piece = own.next_piece(PIECE);
+        (own, piece)
+    };
+    // This also keeps what the stream is made of.
+    let stream = body.known_stream();
+    jobs::start(cx, vec![stream], work, move |cx, _, result| match result {
+        Some((own, Ok(Some(bytes)))) => {
+            reader.set(Some(own));
+            body.hear(cx, &bytes);
+        }
+        Some((_, Ok(None))) => body.finish(cx, Ok(())),
+        Some((_, Err(_))) | None => {
+            let reason = unreadable(cx);
+            body.finish(cx, Err(reason));
+        }
+    });
+}
 
 pub(crate) fn modified_now() -> f64 {
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
@@ -188,15 +264,20 @@ struct Entry {
 /// bytes until delivery: many tracks can queue the very same file in one turn.
 pub struct BlobResponse {
     response: Response,
-    shared: Option<Arc<[u8]>>,
+    shared: Option<Contents>,
 }
 
 impl BlobResponse {
-    pub fn read(mut self) -> Response {
-        if let Some(bytes) = self.shared {
-            self.response.body = bytes.to_vec();
+    /// Whether [`Self::read`] waits for the disk.
+    pub fn is_on_disk(&self) -> bool {
+        self.shared.as_ref().is_some_and(|contents| contents.memory().is_none())
+    }
+
+    pub fn read(mut self) -> Result<Response, String> {
+        if let Some(contents) = self.shared {
+            self.response.body = contents.read().map_err(|error| error.to_string())?;
         }
-        self.response
+        Ok(self.response)
     }
 }
 
@@ -256,10 +337,10 @@ impl Blobs {
     pub fn respond(&self, request: &Request) -> Result<BlobResponse, String> {
         let mut address = request.url.clone();
         address.set_fragment(None);
-        let known = self.known();
+        let known = |address: &str| self.known().get(address).map(|entry| entry.blob.clone());
         let found = match &request.blob {
-            Some(KeptBlob { bytes, kind }) => Some((bytes, kind)),
-            None => known.get(address.as_str()).map(|entry| (&entry.blob.bytes, &entry.blob.kind)),
+            Some(KeptBlob { bytes, kind }) => Some((bytes.clone(), kind.clone())),
+            None => known(address.as_str()).map(|blob| (blob.bytes, blob.kind)),
         };
         let found = found.filter(|_| request.method == "GET");
         let (bytes, kind) = found.ok_or_else(|| "there is no such blob".to_owned())?;
@@ -272,8 +353,7 @@ impl Blobs {
             None => 0..size,
         };
         let mut headers = vec![("Content-Length".to_owned(), range.len().to_string())];
-        let is_known = MimeType::parse(kind).is_some();
-        let kind = if is_known { kind.clone() } else { String::new() };
+        let kind = if MimeType::parse(&kind).is_some() { kind } else { String::new() };
         headers.push(("Content-Type".to_owned(), kind));
         let (mut status, mut status_text) = (200, "OK");
         if wanted.is_some() {
@@ -282,10 +362,10 @@ impl Blobs {
             headers.push(("Content-Range".to_owned(), said));
         }
         // A request for a byte range should not keep the entire blob alive.
-        let (body, shared) = if request.destination == Destination::Track && wanted.is_none() {
-            (Vec::new(), Some(bytes.clone()))
-        } else {
-            (bytes[range].to_vec(), None)
+        let is_shared = request.destination == Destination::Track && wanted.is_none();
+        let (body, shared) = match bytes.memory() {
+            Some(bytes) if !is_shared => (bytes[range].to_vec(), None),
+            _ => (Vec::new(), Some(bytes.slice(range))),
         };
         let response = Response {
             before: Vec::new(),

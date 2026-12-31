@@ -1,6 +1,6 @@
 //! <https://w3c.github.io/FileAPI/#reading-data-section>
 
-use super::blob::Blob;
+use super::blob::{self, Blob};
 use super::xhr::progress;
 use crate::html::encoding::to_base64;
 use crate::html::structured_clone::new_buffer;
@@ -18,6 +18,7 @@ const DONE: u8 = 2;
 struct Reader {
     state: Cell<u8>,
     result: Cell<Value>,
+    error: Cell<Value>,
     /// How many reads there were, as those that were aborted have events queued.
     reads: Cell<u32>,
 }
@@ -25,6 +26,7 @@ struct Reader {
 impl State for Reader {
     fn trace(&self, tracer: &mut Tracer) {
         tracer.value(self.result.get());
+        tracer.value(self.error.get());
     }
 }
 
@@ -38,22 +40,22 @@ enum Form {
 }
 
 /// <https://w3c.github.io/FileAPI/#blob-package-data>
-fn package(cx: &mut Cx, blob: &Blob, form: Form) -> JsResult {
+fn package(cx: &mut Cx, bytes: &[u8], kind: &str, form: Form) -> JsResult {
     match form {
-        Form::Buffer => new_buffer(cx, blob.bytes.to_vec()),
-        Form::Binary => Ok(cx.vm.new_js_string(spook_js::JsString::from_latin1(&blob.bytes))),
+        Form::Buffer => new_buffer(cx, bytes.to_vec()),
+        Form::Binary => Ok(cx.vm.new_js_string(spook_js::JsString::from_latin1(bytes))),
         Form::Text(encoding) => {
             let from_type = || {
-                let parameters = blob.kind.split(';').skip(1);
+                let parameters = kind.split(';').skip(1);
                 let label = parameters.filter_map(|p| p.trim().strip_prefix("charset=")).next()?;
                 Encoding::from_label(label.trim_matches('"'))
             };
             let encoding = encoding.or_else(from_type).unwrap_or(Encoding::Utf8);
-            cx.new_string(&spook_encoding::decode(&blob.bytes, encoding))
+            cx.new_string(&spook_encoding::decode(bytes, encoding))
         }
         Form::Address => {
-            let kind = if blob.kind.is_empty() { "application/octet-stream" } else { &blob.kind };
-            cx.new_string(&format!("data:{kind};base64,{}", to_base64(&blob.bytes)))
+            let kind = if kind.is_empty() { "application/octet-stream" } else { kind };
+            cx.new_string(&format!("data:{kind};base64,{}", to_base64(bytes)))
         }
     }
 }
@@ -77,30 +79,52 @@ fn read(cx: &mut Cx, form: Form) -> JsResult {
     }
     reader.state.set(LOADING);
     reader.result.set(Value::Null);
+    reader.error.set(Value::Null);
     let read = reader.reads.get().wrapping_add(1);
     reader.reads.set(read);
     let size = blob.bytes.len();
-    let events = if size > 0 { &["loadstart", "progress"][..] } else { &["loadstart"] };
-    for kind in events {
-        cx.queue(vec![this], move |cx, values| {
-            if is_reading(cx, values[0], read) {
-                progress(cx, values[0], kind, if *kind == "progress" { size } else { 0 }, size);
-            }
-        });
-    }
-    cx.queue(vec![this], move |cx, values| {
-        let this = values[0];
-        let Some(reader) = cx.state_of::<Reader>(this).filter(|_| is_reading(cx, this, read)) else { return };
-        let result = package(cx, &blob, form);
-        reader.state.set(DONE);
-        reader.result.set(cx.check(result).unwrap_or(Value::Null));
-        progress(cx, this, "load", size, size);
-        // The event may have started another read.
-        if reader.state.get() != LOADING {
-            progress(cx, this, "loadend", size, size);
+    let tell = move |cx: &mut Cx, this: Value, kind: &str, loaded: usize| {
+        if is_reading(cx, this, read) {
+            progress(cx, this, kind, loaded, size);
         }
-    });
+    };
+    cx.queue(vec![this], move |cx, values| tell(cx, values[0], "loadstart", 0));
+    let Some(bytes) = blob.bytes.memory().cloned() else {
+        let kind = blob.kind;
+        blob::read(cx, &blob.bytes, vec![this], move |cx, values, bytes| {
+            if bytes.is_ok() && size > 0 {
+                tell(cx, values[0], "progress", size);
+            }
+            finish(cx, values[0], read, bytes.as_deref().map_err(|reason| *reason), &kind, form);
+        });
+        return Ok(Value::Undefined);
+    };
+    if size > 0 {
+        cx.queue(vec![this], move |cx, values| tell(cx, values[0], "progress", size));
+    }
+    cx.queue(vec![this], move |cx, values| finish(cx, values[0], read, Ok(&bytes), &blob.kind, form));
     Ok(Value::Undefined)
+}
+
+fn finish(cx: &mut Cx, this: Value, read: u32, bytes: Result<&[u8], Value>, kind: &str, form: Form) {
+    let Some(reader) = cx.state_of::<Reader>(this).filter(|_| is_reading(cx, this, read)) else { return };
+    let (event, size) = match bytes {
+        Ok(bytes) => {
+            let result = package(cx, bytes, kind, form);
+            reader.result.set(cx.check(result).unwrap_or(Value::Null));
+            ("load", bytes.len())
+        }
+        Err(reason) => {
+            reader.error.set(reason);
+            ("error", 0)
+        }
+    };
+    reader.state.set(DONE);
+    progress(cx, this, event, size, size);
+    // The event may have started another read.
+    if reader.state.get() != LOADING {
+        progress(cx, this, "loadend", size, size);
+    }
 }
 
 fn is_reading(cx: &Cx, reader: Value, read: u32) -> bool {
@@ -124,7 +148,10 @@ fn abort(cx: &mut Cx) -> JsResult {
 pub const FILE_READER: Interface = interface("FileReader")
     .everywhere()
     .extends("EventTarget")
-    .constructor(0, |cx| cx.construct(Reader { result: Cell::new(Value::Null), ..Reader::default() }))
+    .constructor(0, |cx| {
+        let null = || Cell::new(Value::Null);
+        cx.construct(Reader { result: null(), error: null(), ..Reader::default() })
+    })
     .members(&[
         Const("EMPTY", EMPTY as f64),
         Const("LOADING", LOADING as f64),
@@ -139,8 +166,7 @@ pub const FILE_READER: Interface = interface("FileReader")
         Method("abort", 0, abort),
         Get("readyState", |cx| Ok(u32::from(cx.state::<Reader>()?.state.get()).into())),
         Get("result", |cx| Ok(cx.state::<Reader>()?.result.get())),
-        // What is in memory can always be read.
-        Get("error", |cx| cx.state::<Reader>().map(|_| Value::Null)),
+        Get("error", |cx| Ok(cx.state::<Reader>()?.error.get())),
         Handler("onloadstart"),
         Handler("onprogress"),
         Handler("onload"),
@@ -151,7 +177,8 @@ pub const FILE_READER: Interface = interface("FileReader")
 
 fn read_now(cx: &mut Cx, form: Form) -> JsResult {
     let blob = blob_of(cx)?;
-    package(cx, &blob, form)
+    let bytes = blob::now(cx, &blob.bytes)?;
+    package(cx, &bytes, &blob.kind, form)
 }
 
 pub const FILE_READER_SYNC: Interface =

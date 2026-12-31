@@ -305,7 +305,7 @@ pub fn seen(cx: &mut Cx, request: Request, signal: Value) -> JsResult {
         blob: request.blob,
         method: request.method,
         headers: headers::object(cx, headers, Guard::Immutable)?,
-        body: Body::new(request.body),
+        body: Body::of(request.body),
         mode: request.mode,
         credentials: request.credentials,
         // Whoever goes there follows redirects by itself.
