@@ -35,7 +35,7 @@ use spook_bindings::user_activation;
 use spook_bindings::{
     Behavior, Clip, Coming, Connect, Embedder, Entry as Place, Home, Input, Kind, MAX_STEPS,
     Navigation as Wanted, Origin, Past, Region, Rest, SessionAreas, Sight, State, TextRequest, World, left,
-    may_traverse, next_serial, open, reactivated_with_bounds, speculation, traversed,
+    may_traverse, next_serial, open, reactivated_with_bounds, speculation, traversal_refused, traversed,
 };
 use spook_css::{MouseCursor, Needs, Viewport};
 use spook_dom::{Document, Interaction, NodeId};
@@ -281,6 +281,8 @@ struct Entry {
 }
 
 struct Navigation {
+    /// Whether the page asked for it, and may stop it.
+    is_by_page: bool,
     text: TextRequest,
     url: Url,
     kind: NavigationKind,
@@ -585,13 +587,24 @@ impl Page {
     }
 
     pub fn reload(&mut self) {
-        if let Some(entry) = self.history.get(self.current) {
-            let request = Request {
-                cache: CacheMode::NoCache,
-                revisit: Revisit::Reload,
-                ..navigation_to(entry.place.url.clone())
-            };
-            self.start(request, NavigationKind::Traverse(self.current));
+        self.reload_now();
+    }
+
+    /// Returns whether that began, as the user can want to stay.
+    fn reload_now(&mut self) -> bool {
+        let Some(entry) = self.history.get(self.current) else { return false };
+        let request = Request {
+            cache: CacheMode::NoCache,
+            revisit: Revisit::Reload,
+            ..navigation_to(entry.place.url.clone())
+        };
+        self.start(request, NavigationKind::Traverse(self.current))
+    }
+
+    /// The page asked for what is loading now.
+    fn loads_for_page(&mut self) {
+        if let Some(navigation) = &mut self.loading {
+            navigation.is_by_page = true;
         }
     }
 
@@ -631,7 +644,7 @@ impl Page {
     }
 
     fn traverse(&mut self, index: usize) {
-        let Entry { place, scroll, .. } = self.history[index].clone();
+        let Entry { place, scroll, step, .. } = self.history[index].clone();
         let is_same = self.history.get(self.current).is_some_and(|now| now.place.id == place.id);
         // A static reload can inherit several fragment entries. Install its
         // deferred activation before moving off that entry, while the view
@@ -642,7 +655,7 @@ impl Page {
         if let Some(Scripts { vm, world }) = &mut self.shown.scripts
             && !may_traverse(vm, world, &place)
         {
-            return;
+            return traversal_refused(vm, world, step);
         }
         let (url, document) = (place.url, place.document);
         let is_kept = self.kept.has(document);
@@ -650,10 +663,13 @@ impl Page {
             // This should look as it did, and not as it does now.
             let request =
                 Request { cache: CacheMode::ForceCache, revisit: Revisit::History, ..navigation_to(url) };
-            return self.start(request, NavigationKind::Traverse(index));
+            if !self.start(request, NavigationKind::Traverse(index)) {
+                self.refuse_traversal(step);
+            }
+            return;
         }
         if document != self.shown.id && !self.may_leave() {
-            return;
+            return self.refuse_traversal(step);
         }
         self.loading = None;
         self.save_scroll();
@@ -711,15 +727,23 @@ impl Page {
         self.signal.wake();
     }
 
-    fn start(&mut self, mut request: Request, kind: NavigationKind) {
-        // Traversals go to where the user was, and not to text again.
-        loader::take_directives(&mut request.url);
-        self.start_with_text(request, kind, TextRequest::default());
+    /// The user wants to stay, which scripts that asked for a step hear of.
+    fn refuse_traversal(&mut self, step: u64) {
+        if let Some(Scripts { vm, world }) = &mut self.shown.scripts {
+            traversal_refused(vm, world, step);
+        }
     }
 
-    fn start_with_text(&mut self, mut request: Request, kind: NavigationKind, text: TextRequest) {
+    /// Returns whether that began, as the user can want to stay.
+    fn start(&mut self, mut request: Request, kind: NavigationKind) -> bool {
+        // Traversals go to where the user was, and not to text again.
+        loader::take_directives(&mut request.url);
+        self.start_with_text(request, kind, TextRequest::default())
+    }
+
+    fn start_with_text(&mut self, mut request: Request, kind: NavigationKind, text: TextRequest) -> bool {
         if !self.may_leave() {
-            return;
+            return false;
         }
         request.files = self.files_of_navigations();
         // Replacing `loading` drops the old receiver, which cancels delivery.
@@ -745,7 +769,9 @@ impl Page {
             };
             loader::load(&request, ahead, network, show, || signal.wake());
         });
-        self.loading = Some(Navigation { url, kind, text, started: Instant::now(), result });
+        let started = Instant::now();
+        self.loading = Some(Navigation { is_by_page: false, url, kind, text, started, result });
+        true
     }
 
     /// Lets the page go on: takes in finished background work and runs
@@ -913,6 +939,10 @@ impl Page {
 
     /// Goes where scripts want to go.
     fn follow(&mut self) {
+        // What it asks for from then on is still wanted.
+        if self.shown.view.stops_navigating.take() {
+            self.loading.take_if(|navigation| navigation.is_by_page);
+        }
         for wanted in self.shown.view.navigations() {
             match wanted {
                 Wanted::To { request, replace, own, mut text } => {
@@ -926,14 +956,18 @@ impl Page {
                         if text.asker == here {
                             text.is_by_user |= self.shown.view.carries_text.take();
                         }
-                        self.start_with_text(request, kind, text);
+                        if self.start_with_text(request, kind, text) {
+                            self.loads_for_page();
+                        }
                     }
                 }
                 Wanted::Reload { own } => {
                     if own.is_some() {
                         self.note(own);
                     }
-                    self.reload();
+                    if self.reload_now() {
+                        self.loads_for_page();
+                    }
                 }
                 Wanted::Note { id, own } => {
                     for entry in self.history.iter_mut().filter(|entry| entry.place.id == id) {
@@ -1377,7 +1411,13 @@ impl Page {
         }
     }
 
+    /// Notes how the page is left.
     fn save_scroll(&mut self) {
+        // Those after it only hear its address if it says so by now.
+        let (id, policy) = (self.shown.id, self.shown.view.policies().referrer());
+        for entry in self.history.iter_mut().filter(|entry| entry.place.document == id) {
+            entry.place.referrer_policy = policy;
+        }
         if let Some(entry) = self.history.get_mut(self.current) {
             self.shown.view.save_boxes();
             entry.scroll = self.shown.view.page_scroll();
@@ -2372,6 +2412,8 @@ impl Page {
 fn what_nobody_observes_costs_nothing() {
     let mut page = Page::new(200.0, 100.0);
     page.load_html("<!doctype html><p id=p>text</p><script></script>", None);
+    // With scripts, the document is only read once the page goes on.
+    page.wait();
     let show = |page: &mut Page| {
         for step in 0..3 {
             page.evaluate(&format!("p.style.transform = 'translate({step}px)'")).unwrap();
@@ -2391,6 +2433,7 @@ fn what_nobody_observes_costs_nothing() {
     // Whoever comes late hears of what is there.
     let mut page = Page::new(200.0, 100.0);
     page.load_html("<!doctype html><p id=p>text</p><script></script>", None);
+    page.wait();
     show(&mut page);
     page.evaluate(
         "all = []; watch = new PerformanceObserver(list => all.push(...list.getEntries()));

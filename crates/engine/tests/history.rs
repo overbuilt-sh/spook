@@ -343,6 +343,292 @@ fn a_navigation_from_a_finished_traversal_keeps_both_history_events_and_the_newe
 }
 
 #[test]
+fn rejected_handlers_end_a_navigation_before_scripts_that_come_later() {
+    let expected = [
+        ("navigation.navigate('#next')", "handler,abort,error,committed,microtask,finished"),
+        ("navigation.reload()", "handler,abort,error,committed,microtask,finished"),
+        ("(location.hash = 'next', null)", "handler,abort,error,microtask"),
+    ];
+    for (action, expected) in expected {
+        let mut page = load("/start");
+        page.evaluate(&format!(
+            "const reason = new Error('no');
+             navigation.onnavigate = e => {{
+                 e.signal.onabort = () => log.push(e.signal.reason === reason && 'abort');
+                 e.intercept({{handler() {{ log.push('handler'); return Promise.reject(reason) }}}});
+             }};
+             navigation.onnavigateerror = e => log.push(e.error === reason && 'error');
+             const result = {action};
+             result?.committed.then(() => log.push('committed'));
+             result?.finished.catch(e => log.push(e === reason && 'finished'));
+             queueMicrotask(() => log.push('microtask')); 0"
+        ))
+        .unwrap();
+        page.wait();
+        assert_eq!(page.evaluate("log.join()").unwrap(), expected, "{action}");
+    }
+}
+
+#[test]
+fn frames_load_before_their_document_is_shown() {
+    let mut page = at(serve(|path| {
+        let script = "<script>onload = () => parent.log.push('load');
+            onpageshow = () => parent.log.push('pageshow')</script>";
+        html(path, if path == "/child" { script } else { "" })
+    }));
+    page.evaluate(
+        "const frame = document.createElement('iframe'); frame.src = '/child';
+         frame.onload = () => log.push('frame'); document.body.append(frame); 0",
+    )
+    .unwrap();
+    expect(&mut page, "log.join()", "load,frame,pageshow");
+    // What a listener takes away is not shown anymore.
+    page.evaluate("frame.onload = () => { log.push('gone'); frame.remove() }; log.length = 0; 0").unwrap();
+    page.evaluate("frame.src = '/child'; 0").unwrap();
+    expect(&mut page, "log.join()", "load,gone");
+    page.wait();
+    assert_eq!(page.evaluate("log.join()").unwrap(), "load,gone");
+}
+
+/// Tells how both promises of a method of `navigation` end.
+const OUTCOME: &str = "const outcome = pair => Promise.allSettled([pair.committed, pair.finished])
+    .then(all => log.push(...all.map(one => one.reason?.name ?? one.status)));";
+
+#[test]
+fn frames_hear_that_their_page_does_not_go_back() {
+    let mut page = load("/top");
+    page.evaluate(
+        "const frame = document.createElement('iframe'); frame.src = '/a'; document.body.append(frame); 0",
+    )
+    .unwrap();
+    expect(&mut page, "frame.contentDocument.title", "/a");
+    page.wait();
+    page.evaluate(OUTCOME).unwrap();
+    page.evaluate("const nav = frame.contentWindow.navigation; nav.navigate('#b'); 0").unwrap();
+    page.wait();
+    page.evaluate("navigation.navigate('#c'); 0").unwrap();
+    page.wait();
+    page.evaluate(
+        "const first = nav.entries()[0].key;
+         navigation.onnavigate = e => e.preventDefault();
+         nav.onnavigate = nav.onnavigateerror = e => log.push(e.type);
+         outcome(nav.traverseTo(first)); 0",
+    )
+    .unwrap();
+    expect(&mut page, "log.join()", "AbortError,AbortError");
+    let state = "[nav.currentEntry.index, navigation.currentEntry.index, location.hash].join()";
+    assert_eq!(page.evaluate(state).unwrap(), "1,1,#c");
+    // Nothing of that is in the way of the next time.
+    page.evaluate("log.length = 0; navigation.onnavigate = null; outcome(nav.traverseTo(first)); 0").unwrap();
+    expect(&mut page, "log.join()", "navigate,fulfilled,fulfilled");
+    assert_eq!(page.evaluate(state).unwrap(), "0,0,");
+}
+
+#[test]
+fn a_sandboxed_frame_hears_that_it_may_not_move_its_page() {
+    let mut page = load("/top");
+    page.evaluate(
+        "const frame = document.createElement('iframe'); frame.sandbox = 'allow-scripts allow-same-origin';
+         frame.src = '/a'; document.body.append(frame); 0",
+    )
+    .unwrap();
+    expect(&mut page, "frame.contentDocument.title", "/a");
+    page.wait();
+    page.evaluate(OUTCOME).unwrap();
+    page.evaluate("const nav = frame.contentWindow.navigation; nav.navigate('#b'); 0").unwrap();
+    page.wait();
+    page.evaluate("outcome(nav.back()); 0").unwrap();
+    expect(&mut page, "log.join()", "fulfilled,fulfilled");
+    page.evaluate("log.length = 0; nav.forward(); 0").unwrap();
+    expect(&mut page, "nav.currentEntry.index", "1");
+    page.evaluate("location.hash = 'c'; navigation.onnavigate = () => log.push('navigate'); 0").unwrap();
+    page.wait();
+    page.evaluate("outcome(nav.back()); 0").unwrap();
+    expect(&mut page, "log.join()", "SecurityError,SecurityError");
+    assert_eq!(page.evaluate("[nav.currentEntry.index, location.hash].join()").unwrap(), "1,#c");
+}
+
+#[test]
+fn documents_are_asked_before_their_frame_hears_that_it_goes_back() {
+    let mut page = load("/top");
+    page.evaluate(
+        "const frame = document.createElement('iframe'); frame.src = '/a'; document.body.append(frame); 0",
+    )
+    .unwrap();
+    expect(&mut page, "frame.contentDocument.title", "/a");
+    page.wait();
+    page.evaluate("frame.src = '/b'; 0").unwrap();
+    expect(&mut page, "frame.contentDocument.title", "/b");
+    page.wait();
+    page.evaluate(
+        "const child = frame.contentWindow;
+         child.onbeforeunload = child.navigation.onnavigate = e => { log.push(e.type) };
+         child.navigation.back(); 0",
+    )
+    .unwrap();
+    expect(&mut page, "frame.contentDocument.title", "/a");
+    assert_eq!(page.evaluate("log.join()").unwrap(), "beforeunload,navigate");
+}
+
+#[test]
+fn a_traversal_that_another_one_leads_to_comes_after_all_of_its_events() {
+    let mut page = open_child(with_form("<title>/form</title>"));
+    page.evaluate("for (const hash of 'abc') child.history.pushState(0, '', '#' + hash); 0").unwrap();
+    page.evaluate(
+        "const first = child.navigation.entries().at(-3).key;
+         child.navigation.onnavigate = () => {
+             child.navigation.onnavigate = null; child.navigation.traverseTo(first);
+         };
+         child.onhashchange = () => log.push(child.location.hash);
+         child.history.back(); 0",
+    )
+    .unwrap();
+    expect(&mut page, "log.join()", "#b,#a");
+}
+
+#[test]
+fn documents_that_refresh_themselves_are_reloaded() {
+    let mut visits = 0;
+    let mut page = at(serve(move |path| {
+        visits += 1;
+        let refresh = "<meta http-equiv=refresh content=0><script>";
+        html(
+            path,
+            &format!("{}window.visits = {visits}</script>", if visits == 1 { refresh } else { "<script>" }),
+        )
+    }));
+    expect(&mut page, "visits", "2");
+    let state = "[navigation.activation.navigationType, history.length].join()";
+    assert_eq!(page.evaluate(state).unwrap(), "reload,1");
+}
+
+#[test]
+fn forms_that_send_something_to_their_own_address_add_an_entry() {
+    let mut page = load("/form");
+    page.evaluate(
+        "document.body.innerHTML = '<form><input name=a value=1></form>';
+         navigation.onnavigate = e => { log.push(e.navigationType, e.formData?.get('a')); e.preventDefault() };
+         const [form] = document.forms;
+         form.method = 'post'; form.requestSubmit(); 0",
+    )
+    .unwrap();
+    expect(&mut page, "log.join()", "push,1");
+    page.evaluate("log.length = 0; navigation.navigate(location.href).finished.catch(() => {}); 0").unwrap();
+    assert_eq!(page.evaluate("log.join()").unwrap(), "replace,");
+}
+
+#[test]
+fn frames_hear_of_new_markup_and_can_refuse_it() {
+    let mut page = load("/top");
+    page.evaluate(
+        "const frame = document.createElement('iframe'); frame.src = '/a'; document.body.append(frame); 0",
+    )
+    .unwrap();
+    expect(&mut page, "frame.contentDocument.title", "/a");
+    page.wait();
+    page.evaluate(
+        "frame.contentWindow.navigation.onnavigate = e => {
+             log.push(e.navigationType, e.canIntercept, e.destination.url, e.destination.sameDocument);
+             if (log.length === 4) e.preventDefault();
+         };
+         frame.srcdoc = '<title>refused</title>'; 0",
+    )
+    .unwrap();
+    page.wait();
+    let state = "[...log, frame.contentDocument.title].join()";
+    assert_eq!(page.evaluate(state).unwrap(), "push,false,about:srcdoc,false,/a");
+    page.evaluate("log.length = 4; log.push('again'); frame.srcdoc = '<title>shown</title>'; 0").unwrap();
+    expect(&mut page, "frame.contentDocument.title", "shown");
+    assert_eq!(page.evaluate("log.slice(4).join()").unwrap(), "again,push,false,about:srcdoc,false");
+}
+
+#[test]
+fn documents_that_ask_for_no_referrer_later_hide_their_address_from_those_after_them() {
+    let hide = "document.head.insertAdjacentHTML('beforeend', '<meta name=referrer content=no-referrer>')";
+    let state = "[navigation.entries()[0].url === null, navigation.activation.from.url === null].join()";
+    let mut page = load("/first");
+    page.evaluate(&format!("{hide}; navigation.navigate('/second'); 0")).unwrap();
+    expect(&mut page, "document.title", "/second");
+    assert_eq!(page.evaluate(state).unwrap(), "true,true");
+    page.go_back();
+    expect(&mut page, "document.title + (navigation.entries()[0].url === location.href)", "/firsttrue");
+
+    let mut page = load("/top");
+    page.evaluate(
+        "const frame = document.createElement('iframe'); frame.src = '/first'; document.body.append(frame); 0",
+    )
+    .unwrap();
+    expect(&mut page, "frame.contentDocument.title", "/first");
+    page.wait();
+    page.evaluate(&format!(
+        "frame.contentWindow.eval(`{hide}`); frame.contentWindow.navigation.navigate('/second'); 0"
+    ))
+    .unwrap();
+    expect(&mut page, "frame.contentDocument.title", "/second");
+    assert_eq!(page.evaluate(&format!("frame.contentWindow.eval('{state}')")).unwrap(), "true,true");
+}
+
+#[test]
+fn frames_that_were_empty_so_far_come_from_nowhere() {
+    let mut page = load("/top");
+    page.evaluate(
+        "const frame = document.createElement('iframe'); document.body.append(frame);
+         log.push(frame.contentWindow.navigation.activation);
+         frame.contentWindow.navigation.navigate('/a'); 0",
+    )
+    .unwrap();
+    expect(&mut page, "frame.contentDocument.title", "/a");
+    let state = "(({activation, currentEntry}) => [...log, activation.from, activation.navigationType,
+        activation.entry === currentEntry])(frame.contentWindow.navigation).join()";
+    assert_eq!(page.evaluate(state).unwrap(), ",,replace,true");
+}
+
+#[test]
+fn pages_can_stop_what_they_load_but_not_what_the_user_asked_for() {
+    let site = serve(|path| {
+        if path == "/slow" {
+            std::thread::sleep(Duration::from_millis(200));
+        }
+        html(path, "")
+    });
+    let mut page = at(site.join("/start").unwrap());
+    let go = "navigation.navigate('/slow').committed.catch(e => log.push(e.name)); 0";
+    page.evaluate(&format!("{go}; window.stop()")).unwrap();
+    page.run_until(Duration::from_millis(400), &mut |_| false);
+    assert_eq!(page.evaluate("log.join() + document.title").unwrap(), "AbortError/start");
+
+    // It is already on its way.
+    page.evaluate(go).unwrap();
+    page.poll();
+    assert!(page.is_loading());
+    page.evaluate("window.stop(); 0").unwrap();
+    page.run_until(Duration::from_millis(400), &mut |_| false);
+    assert_eq!(page.evaluate("log.join() + document.title").unwrap(), "AbortError,AbortError/start");
+    // Only what came before is stopped.
+    page.evaluate("location = '/slow'; window.stop(); location = '/next'; 0").unwrap();
+    expect(&mut page, "document.title", "/next");
+
+    page.navigate(site.join("/slow").unwrap());
+    page.evaluate("window.stop(); 0").unwrap();
+    expect(&mut page, "document.title", "/slow");
+}
+
+#[test]
+fn pages_from_the_web_stay_when_they_ask_for_local_files() {
+    let mut page = load("/web");
+    page.evaluate(
+        "navigation.onnavigate = () => log.push('navigate');
+         const {committed, finished} = navigation.navigate('file:///');
+         committed.catch(e => log.push(e.name));
+         finished.catch(e => log.push(e.name));
+         location = 'file:///'; 0",
+    )
+    .unwrap();
+    page.wait();
+    assert_eq!(page.evaluate("log.join() + document.title").unwrap(), "AbortError,AbortError/web");
+}
+
+#[test]
 fn intercepted_fragments_fire_neither_popstate_nor_hashchange() {
     let mut page = load("/start");
     let script = "history.replaceState({n:1}, '');
@@ -1043,7 +1329,7 @@ fn links_go_to_article_text_in_a_tab_that_no_other_site_knows() {
     let other = serve(|path| html(path, HIDDEN));
     let url = serve(move |path| {
         let link = format!(
-            "<style>body{{margin:0}}a{{display:block;height:50px}}</style>\
+            "<style>body{{margin:0}}a{{display:block;height:30px}}</style>\
              <a href='{other}to#:~:text=destination' target=_blank>Alone</a>\
              <a href='{other}to#:~:text=destination' target=_blank rel=opener>Known</a>\
              <a href='/to#:~:text=destination' target=_blank rel=opener>Own</a>"
@@ -1051,13 +1337,14 @@ fn links_go_to_article_text_in_a_tab_that_no_other_site_knows() {
         html(path, if path == "/" { &link } else { HIDDEN })
     });
     let (shown, hidden) = ("true,false,false,true,true", "false,until-found,until-found,false,false");
-    for (y, expected) in [(20.0, shown), (70.0, hidden), (120.0, shown)] {
+    for (y, expected) in [(15.0, shown), (45.0, hidden), (75.0, shown)] {
         let mut page = Page::new(200.0, 100.0);
         page.set_opens_tabs(true);
         page.navigate(url.clone());
         page.wait();
         page.click(20.0, y);
         let new = page.new_tabs();
+        assert_eq!(new.len(), 1, "{y}");
         let mut tab = page.open(&new[0]);
         expect(&mut tab, "document.readyState + location.hash", "complete");
         tab.wait();
@@ -3794,6 +4081,47 @@ fn detaching_a_navigating_frame_keeps_live_parent_callbacks() {
         page.wait();
         assert_eq!(page.evaluate("log.join()").unwrap(), "remove,parent", "{option}");
     }
+}
+
+#[test]
+fn a_removed_frame_hears_once_that_its_navigation_ends_and_where_that_was() {
+    let mut page = load("/parent");
+    page.evaluate(
+        "const frame = document.createElement('iframe');
+         frame.src = '/child'; document.body.append(frame); 0",
+    )
+    .unwrap();
+    expect(&mut page, "frame.contentDocument.title", "/child");
+    page.wait();
+    page.evaluate(
+        "const nav = frame.contentWindow.navigation, steps = history.length;
+         nav.onnavigate = e => e.intercept({handler:() => new Promise(() => {})});
+         nav.onnavigateerror = e => {
+             log.push(e.error.name, e.lineno > 0, nav.currentEntry === entry);
+             nav.navigate('#again').finished.catch(e => log.push(e.name));
+         };
+         let entry; nav.navigate('#pending').committed.then(e => entry = e); 0",
+    )
+    .unwrap();
+    page.wait();
+    page.evaluate("frame.remove(); 0").unwrap();
+    page.wait();
+    assert_eq!(page.evaluate("log.join()").unwrap(), "AbortError,true,true,InvalidStateError");
+    assert_eq!(page.evaluate("nav.currentEntry === null && history.length === steps").unwrap(), "true");
+}
+
+#[test]
+fn navigations_that_no_script_ends_name_the_document() {
+    let mut page = load("/start");
+    page.evaluate("navigation.navigate('#next'); 0").unwrap();
+    page.wait();
+    page.evaluate(
+        "navigation.onnavigate = e => e.preventDefault();
+         navigation.onnavigateerror = e => log.push(e.filename === location.href, e.lineno, e.colno);
+         navigation.back().finished.catch(e => log.push(e.name)); 0",
+    )
+    .unwrap();
+    expect(&mut page, "log.join()", "true,0,0,AbortError");
 }
 
 #[test]

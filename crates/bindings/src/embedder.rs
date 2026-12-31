@@ -609,6 +609,9 @@ pub trait Embedder {
 
     fn navigate(&self, navigation: Navigation);
 
+    /// The page does not want to load what it asked for last anymore.
+    fn stop_navigating(&self) {}
+
     /// The view of a document inside of this one, whose size is that of the
     /// element that shows it, or of one in a window of its own.
     fn open_view(

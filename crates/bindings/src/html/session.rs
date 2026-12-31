@@ -246,8 +246,9 @@ pub(super) fn discard_frame(cx: &Cx, frame: &Rc<Navigable>) {
     }
 }
 
-/// Gives a new document its entry.
-pub fn enter(cx: &mut Cx, window: &Rc<Window>, coming: Coming) {
+/// Gives a new document its entry. Nobody was at the one before if that only
+/// belonged to the empty document that windows start with.
+pub fn enter(cx: &mut Cx, window: &Rc<Window>, coming: Coming, was_blank: bool) {
     let (navigable, Coming { kind, own, past }) = (&window.navigable, coming);
     let from = match past {
         Some(Past { entries, at, step, from }) => {
@@ -261,7 +262,7 @@ pub fn enter(cx: &mut Cx, window: &Rc<Window>, coming: Coming) {
             from
         }
         None => {
-            let from = navigable.entries.current();
+            let from = navigable.entries.current().filter(|_| !was_blank);
             let info = cx.world.info(window.document.get());
             let entry = Entry {
                 origin: window.origin.clone(),
@@ -406,7 +407,7 @@ pub fn traverse_by(cx: &mut Cx, navigable: &Rc<Navigable>, by: i32) {
         }
         return cx.world.embedder.navigate(Navigation::Traverse(by));
     }
-    cx.world.clone().queue_for(None, Vec::new(), move |cx, _| {
+    queue_traversal(cx, navigable, move |cx| {
         let target = {
             let steps = top.entries.steps.borrow();
             let place = isize::try_from(by).ok().and_then(|by| steps.1.checked_add_signed(by));
@@ -420,38 +421,78 @@ pub fn traverse_by(cx: &mut Cx, navigable: &Rc<Navigable>, by: i32) {
     });
 }
 
-/// Goes to the entry of a window with a key, by as few steps as possible.
-/// Returns whether there is one.
-pub fn traverse_to(cx: &mut Cx, navigable: &Rc<Navigable>, key: &str) -> bool {
+/// Goes back or forward in a task. What an earlier traversal queued, such as
+/// `hashchange`, comes before that, even if its listeners asked for this one.
+/// The host sees to that for the page itself.
+pub fn queue_traversal(cx: &Cx, navigable: &Rc<Navigable>, run: impl FnOnce(&mut Cx) + 'static) {
+    let world = &cx.world;
+    if is_page(cx, &navigable.top()) {
+        return world.queue_for(None, Vec::new(), move |cx, _| run(cx));
+    }
+    world.queue_for(None, Vec::new(), move |cx, _| {
+        cx.world.queue_for(None, Vec::new(), move |cx, _| run(cx));
+    });
+}
+
+/// Why a window cannot go to one of its entries.
+pub enum Blocked {
+    Missing,
+    /// It would move something else, which its sandbox does not allow.
+    Sandbox,
+}
+
+/// Takes a window to its entry with a key, by as few steps as possible.
+pub fn traverse_to(cx: &mut Cx, window: &Rc<Window>, key: &str) -> Result<(), Blocked> {
+    let navigable = &window.navigable;
     let top = navigable.top();
-    let step = {
+    let (at, is_exact) = {
         let all = navigable.entries.all.borrow();
-        let Some(place) = all.iter().position(|entry| entry.key == key) else { return false };
+        let place = all.iter().position(|entry| entry.key == key).ok_or(Blocked::Missing)?;
         // Going back, the last step at which this window was there is nearest.
         let next = all.get(place + 1).map(|next| next.step);
         next.filter(|_| place < navigable.entries.at.get())
             .map_or((all[place].step, true), |next| (next, false))
     };
+    let steps = match is_page(cx, &top) {
+        true => known_steps(&all_in(cx, &top)),
+        false => top.entries.steps.borrow().0.clone(),
+    };
+    let step = match is_exact {
+        true => steps.iter().find(|step| **step >= at),
+        false => steps.iter().rfind(|step| **step < at),
+    };
+    if step.is_some_and(|step| !lets_out(cx, window, &top, *step)) {
+        return Err(Blocked::Sandbox);
+    }
     if is_page(cx, &top) {
         let is_own = Rc::ptr_eq(navigable, &top);
         let target = if is_own {
             Navigation::TraverseTo(key.to_owned())
         } else {
-            Navigation::TraverseToStep { step: step.0, before: !step.1 }
+            Navigation::TraverseToStep { step: at, before: !is_exact }
         };
         cx.world.embedder.navigate(target);
-        return true;
+        return Ok(());
     }
-    let (at, is_exact) = step;
-    let step = {
-        let steps = top.entries.steps.borrow();
-        let mut known = steps.0.iter().copied();
-        if is_exact { known.find(|step| *step >= at) } else { known.take_while(|step| *step < at).last() }
-    };
-    if let Some(step) = step {
-        go_to(cx, &top, step);
+    go_to(cx, &top, *step.ok_or(Blocked::Missing)?);
+    Ok(())
+}
+
+/// Something kept a page and its frames from going to a step. Scripts that asked
+/// for that hear of it, unless whatever intercepted it still thinks about it.
+pub fn refused(cx: &mut Cx, top: &Rc<Navigable>, step: u64) {
+    if top.window().is_some_and(|window| navigation::holds_traversal(&window)) {
+        return;
     }
-    step.is_some()
+    for navigable in all_in(cx, top) {
+        let key = {
+            let all = navigable.entries.all.borrow();
+            all.iter().rfind(|entry| entry.step <= step).map(|entry| entry.key.clone())
+        };
+        if let (Some(key), Some(window)) = (key, navigable.window()) {
+            navigation::refused(cx, &window, &key);
+        }
+    }
 }
 
 /// Shows in every window what it showed at a step:
@@ -473,10 +514,11 @@ pub fn go_to(cx: &mut Cx, top: &Rc<Navigable>, step: u64) -> bool {
         inside.filter_map(target).collect()
     };
     // The one around decides for all, and only it can object.
-    for (navigable, entry) in &changes {
-        if !navigation::may_traverse(cx, navigable, entry) && navigable.is_top() {
-            return false;
-        }
+    if let Some((_, entry)) = changes.iter().find(|(navigable, _)| navigable.is_top())
+        && !navigation::may_traverse(cx, top, entry)
+    {
+        refused(cx, top, step);
+        return false;
     }
     let mut agreed = Vec::with_capacity(changes.len());
     for (navigable, entry) in changes {
@@ -484,8 +526,15 @@ pub fn go_to(cx: &mut Cx, top: &Rc<Navigable>, step: u64) -> bool {
         if stays || crate::window::may_leave(cx, &navigable) {
             agreed.push((navigable, entry));
         } else if navigable.is_top() {
+            refused(cx, top, step);
             return false;
+        } else if let Some(window) = navigable.window() {
+            navigation::refused(cx, &window, &entry.key);
         }
+    }
+    // Frames only hear of it once nothing that goes away objects.
+    for (navigable, entry) in agreed.iter().filter(|(navigable, _)| !navigable.is_top()) {
+        navigation::may_traverse(cx, navigable, entry);
     }
     if is_page(cx, top) {
         cx.world.step.set(step);

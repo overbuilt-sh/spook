@@ -1415,13 +1415,18 @@ fn finish(cx: &mut Cx) {
     }
     performance::loaded(cx);
     window.view.page_loaded();
+    // Every browser tells the element around it before `pageshow`, unlike HTML.
+    let stream = scripts.rewrites.get();
+    super::navigable::loaded(cx, &window.navigable, is_leaving);
+    if window.is_closed.get() || window.document.get() != document || scripts.rewrites.get() != stream {
+        return;
+    }
     let values = [("persisted", Value::FALSE)];
     let show = events::create(cx, "PageTransitionEvent", "pageshow", [true, true, false], &values);
     scripts.is_showing.set(true);
     events::dispatch_as(cx, window.this.into(), show, true);
     scripts.is_showing.set(false);
     super::refresh::start(cx, document);
-    super::navigable::loaded(cx, &window.navigable, is_leaving);
 }
 
 /// There is nothing left to parse, which the document says before anything else

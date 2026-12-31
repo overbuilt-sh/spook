@@ -2,7 +2,7 @@
 //! header: <https://html.spec.whatwg.org/multipage/semantics.html#shared-declarative-refresh-steps>
 
 use super::script::ReadyState;
-use super::{navigable, timers};
+use super::{location, navigable, timers};
 use crate::webidl::{Cx, world_of};
 use spook_dom::NodeId;
 use spook_js::Value;
@@ -61,8 +61,15 @@ pub fn start(cx: &mut Cx, document: NodeId) {
         let Some(world) = world_of(vm) else { return Ok(Value::Undefined) };
         let mut cx = Cx::new(vm, &world);
         let window = cx.window();
-        let planned = world.info(window.document.get()).refresh.replace(Refresh::Started);
+        let info = world.info(window.document.get());
+        let planned = info.refresh.replace(Refresh::Started);
         if let Refresh::Planned(_, url) = planned {
+            // Nothing else would show what is new at the same address.
+            let is_own = *info.url.borrow() == url;
+            if is_own && !window.navigable.is_initial.get() {
+                location::reload(&mut cx);
+                return Ok(Value::Undefined);
+            }
             navigable::navigate(&mut cx, &window.navigable, url, true);
         }
         Ok(Value::Undefined)

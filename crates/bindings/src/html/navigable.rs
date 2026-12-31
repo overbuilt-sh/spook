@@ -625,6 +625,15 @@ fn load_now(cx: &mut Cx, navigable: &Rc<Navigable>, node: NodeId, load: FrameLoa
     let FrameLoad { is_new, url, policy } = load;
     let kind = kind_for(cx, navigable);
     if let Some(text) = markup_of(cx, node) {
+        // As for others, only a frame of the same origin hears of this before.
+        if let Some(window) = navigable.window().filter(|window| !is_new && window.origin == parent.origin) {
+            let address = Url::parse("about:srcdoc").expect("this is a valid address");
+            let going = Going::to(address, kind.clone(), false);
+            let goes_on = cx.in_realm(parent.realm, |cx| navigation::may_go(cx, &window, going));
+            if !goes_on || navigable.is_closed.get() {
+                return;
+            }
+        }
         cancel(cx, navigable);
         return show_markup(cx, navigable, text, parent, Coming { kind, ..Coming::default() });
     }
@@ -733,6 +742,9 @@ pub fn stop(cx: &mut Cx, navigable: &Rc<Navigable>) -> bool {
     let can_stop = window.as_ref().is_none_or(|window| navigation::can_stop(window));
     if can_stop {
         cancel(cx, navigable);
+        if Rc::ptr_eq(navigable, &cx.world.main()) {
+            cx.world.embedder.stop_navigating();
+        }
     }
     if let Some(window) = &window {
         window.scripts.restore.set(None);
@@ -846,6 +858,7 @@ fn leave(cx: &mut Cx, window: &Rc<Window>) -> (Instant, Instant) {
         close(cx, &child);
     }
     fullscreen::unloading(cx, window);
+    super::pointer_lock::unloading(cx, window);
     cx.world.close_window(window);
     (before, after)
 }
@@ -914,7 +927,13 @@ fn show(cx: &mut Cx, navigable: &Rc<Navigable>, source: Source, creator: Option<
             cx.world.clone().close_realm(cx.vm, old);
             return;
         }
+        let info = cx.world.info(old.document.get());
         let (before, after) = leave(cx, old);
+        // A `<meta>` may have changed it since the document came.
+        let policy = info.policies().referrer();
+        for entry in navigable.entries.all.borrow_mut().iter_mut().filter(|e| e.document == old.serial) {
+            entry.referrer_policy = policy;
+        }
         left = (!navigable.is_initial.get()).then(|| (before, after, old.origin.clone()));
         if navigable.is_closed.get() {
             cx.world.clone().close_realm(cx.vm, old);
@@ -1188,6 +1207,11 @@ pub fn send_form(cx: &mut Cx, navigable: &Rc<Navigable>, request: Request, trip:
 
 /// Loads the document that answers a request.
 pub fn send(cx: &mut Cx, navigable: &Rc<Navigable>, mut request: Request, trip: Trip) {
+    // As in other browsers, nothing happens then. It would not be opened anyway.
+    let is_local = |url: &Url| url.scheme() == "file";
+    if is_local(&request.url) && request.client.as_ref().is_some_and(|client| !is_local(client)) {
+        return;
+    }
     request.place = navigable.parent.as_ref().and_then(|parent| parent.window()).map(|w| w.view.place());
     let source = cx.window();
     let mut text = TextRequest {
@@ -1215,7 +1239,10 @@ pub fn send(cx: &mut Cx, navigable: &Rc<Navigable>, mut request: Request, trip: 
     }
     let is_own = source.origin == target.origin;
     let kind = trip.kind.clone().unwrap_or_else(|| {
-        let is_same = is_own && *cx.world.info(target.document.get()).url.borrow() == request.url;
+        // What a form sends there can lead to something else.
+        let is_same = is_own
+            && request.body.is_none()
+            && *cx.world.info(target.document.get()).url.borrow() == request.url;
         if is_same { Kind::Replace } else { Kind::New }
     });
     // Nobody can go back to where nothing was.

@@ -588,7 +588,8 @@ pub fn create(cx: &mut Cx, slot: Slot, origin: Origin) -> Rc<Window> {
     window.take_shape(navigable.shape.get());
     window.timeline.began(name, origin.load);
     *navigable.window.borrow_mut() = Rc::downgrade(&window);
-    session::enter(cx, &window, origin.coming);
+    let was_blank = old.as_ref().is_some_and(|(_, is_initial)| *is_initial);
+    session::enter(cx, &window, origin.coming, was_blank);
     if kept.is_some() {
         navigation::taken_over(cx, &window);
     }
@@ -785,6 +786,12 @@ pub fn reactivated_with_bounds(vm: &mut Vm, world: &Rc<World>, past: Past, first
 /// Whether the page lets itself be taken to one of its entries.
 pub fn may_traverse(vm: &mut Vm, world: &Rc<World>, entry: &Entry) -> bool {
     world.task(vm, |cx| session::may_traverse(cx, entry))
+}
+
+/// The page does not go to a step after all.
+pub fn traversal_refused(vm: &mut Vm, world: &Rc<World>, step: u64) {
+    let main = world.main();
+    world.task(vm, |cx| session::refused(cx, &main, step));
 }
 
 /// The document is left for one at an address, or for what it may not know. It

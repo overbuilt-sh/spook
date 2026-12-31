@@ -220,7 +220,7 @@ fn traverse(cx: &mut Cx, window: &Rc<Window>, key: String, info: Value) -> JsRes
     api.traversing.borrow_mut().push((key.clone(), tracker.clone()));
     let own = window.clone();
     let queued = Rc::downgrade(&tracker);
-    cx.world.clone().queue_for(None, Vec::new(), move |cx, _| {
+    session::queue_traversal(cx, &window.navigable, move |cx| {
         // A different traversal may already have consumed this tracker.
         let Some(queued) = queued.upgrade() else { return };
         if !own.navigation.traversing.borrow().iter().any(|(_, t)| Rc::ptr_eq(t, &queued)) {
@@ -234,8 +234,12 @@ fn traverse(cx: &mut Cx, window: &Rc<Window>, key: String, info: Value) -> JsRes
             let (visible, at) = super::visible(&own, &all, entries.at.get());
             visible.iter().position(|entry| entry.key == key).filter(|index| *index != at)
         };
-        if !is_enabled(&own) || target.is_none() || !session::traverse_to(cx, &own.navigable, &key) {
-            super::ongoing::not_there(cx, &own, &queued);
+        let result = match target {
+            Some(_) if is_enabled(&own) => session::traverse_to(cx, &own, &key),
+            _ => Err(session::Blocked::Missing),
+        };
+        if let Err(blocked) = result {
+            super::ongoing::not_there(cx, &own, &queued, blocked);
         }
     });
     tracker.result(cx)

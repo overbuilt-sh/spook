@@ -226,8 +226,18 @@ impl Editor<'_, '_> {
         if self.is_typed && start == end && !self.is_plain_text(start.0) {
             self.leave_terminal_link();
         }
+        let is_kept = start == end && self.is_in_kept_spaces(start);
         let looks = self.record_overrides();
         self.break_line();
+        // A line can break again between the spaces that it starts with.
+        let (at, _) = self.ends();
+        if is_kept
+            && let Some(rest) = self.child(at.0, at.1)
+            && self.space_at((rest, 0)).is_some()
+        {
+            self.canonicalize((rest, 0), true);
+            self.place(at, at);
+        }
         self.restore_overrides(&looks);
     }
 

@@ -208,6 +208,8 @@ pub struct View {
     /// Whether the user asked for this document, and its address named no text
     /// to go to, so that one that it goes on to by itself still may, once.
     pub carries_text: Cell<bool>,
+    /// Whether the page gave up what it already began to load.
+    pub stops_navigating: Cell<bool>,
     /// How far the boxes in the page are scrolled.
     offsets: RefCell<Offsets>,
     /// The boxes with all that `content-visibility: hidden` skips, and what
@@ -561,6 +563,7 @@ impl View {
             due: Cell::new(None),
             wants_frame: Cell::new(false),
             carries_text: Cell::new(false),
+            stops_navigating: Cell::new(false),
             has_scripts: Cell::new(false),
             history: Cell::new((1, 0)),
             nested: RefCell::default(),
@@ -3841,6 +3844,13 @@ impl Embedder for View {
             self.history.set((count, count - 1));
         }
         self.navigations.borrow_mut().push(navigation);
+        self.signal.wake();
+    }
+
+    fn stop_navigating(&self) {
+        let is_load = |n: &Navigation| matches!(n, Navigation::To { .. } | Navigation::Reload { .. });
+        self.navigations.borrow_mut().retain(|navigation| !is_load(navigation));
+        self.stops_navigating.set(true);
         self.signal.wake();
     }
 

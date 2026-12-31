@@ -7116,6 +7116,29 @@ fn whole_documents_can_be_edited_in_frames() {
 }
 
 #[test]
+fn spaces_that_show_stay_as_they_are_when_something_goes_between_them() {
+    let mut page = load("<div id=e contenteditable></div>");
+    let mut after = |html: &str, at: u32, command: &str| {
+        let script = format!(
+            "e.innerHTML = '{html}'; {{ const t = document.createTreeWalker(e, 4).nextNode();
+             getSelection().collapse(t, {at}) }} document.execCommand({command}); e.innerHTML"
+        );
+        run(&mut page, &script).replace("&nbsp;", "_")
+    };
+    let four = "<div>a&nbsp;&nbsp;&nbsp;&nbsp;b</div>";
+    assert_eq!(after(four, 3, "'insertParagraph'"), "<div>a__</div><div>__b</div>");
+    assert_eq!(after(four, 5, "'insertParagraph'"), "<div>a____</div><div>b</div>");
+    let image = "'insertHTML', false, '<img>'";
+    assert_eq!(after("a&nbsp;&nbsp;&nbsp;b", 2, image), "a_<img>__b");
+    // Those at the start of a line take turns, as when they are typed.
+    assert_eq!(after("a&nbsp;&nbsp;&nbsp;&nbsp;b", 2, "'insertLineBreak'"), "a_<br>_ _b");
+    assert_eq!(after("a&nbsp;b", 1, "'insertLineBreak'"), "a<br>_b");
+    // What would not show is still changed.
+    assert_eq!(after("a &nbsp;b", 2, image), "a_<img> b");
+    assert_eq!(after("ab", 1, "'insertText', false, ' '"), "a b");
+}
+
+#[test]
 fn spaces_stay_where_words_go() {
     let mut page = load("<div id=e contenteditable>a <b>b</b> cd</div>");
     page.click(200.0, 15.0);

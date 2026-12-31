@@ -87,6 +87,9 @@ pub const ELEMENT_CAPTURE: &[Member] = &[
         if !cx.world.document.borrow().is_connected(node) {
             return cx.throw("InvalidStateError", "The element is not in a document");
         }
+        if cx.world.input.pointer.get().target().is_some() {
+            return cx.throw("InvalidStateError", "The pointer is locked");
+        }
         let capture = &cx.world.input.capture;
         // Other documents must not take what the user does in this one.
         if cx.world.input.is_pressed() && capture.document.get() == Some(cx.world.info_document(node)) {

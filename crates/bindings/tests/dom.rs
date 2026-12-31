@@ -8,6 +8,38 @@ fn page(body: &str) -> Page {
 }
 
 #[test]
+fn lists_of_nodes_have_them_by_index_and_nobody_can_change_that() {
+    let mut page = page("<div id=box><i></i><i></i><i></i></div>");
+    let script = "(() => {
+        'use strict';
+        const out = [], fails = f => { try { f(); return false } catch (e) { return e.name } };
+        for (const list of [box.querySelectorAll('i'), box.childNodes]) {
+            const [first, second] = box.children;
+            const {value, ...flags} = Object.getOwnPropertyDescriptor(list, 1);
+            out.push(list[1] === second, value === second, Object.values(flags), list[3] === undefined,
+                     Reflect.ownKeys(list), 2 in list, 3 in list, [].indexOf.call(list, second));
+            out.push(fails(() => { list[0] = 1 }), fails(() => { list[3] = 1 }), fails(() => { delete list[0] }),
+                     fails(() => Object.defineProperty(list, 0, {value: 1})), delete list[7], list[0] === first);
+            list.name = 'own';
+            out.push(list.name, list.length, [...list].length);
+            Object.defineProperty(list, 'length', {get: () => 1, configurable: true});
+            out.push(list.length, [].indexOf.call(list, second), list[1] === second);
+            delete list.length;
+            Object.setPrototypeOf(list, {get length() { return 2 }});
+            out.push(list.length, [].indexOf.call(list, second), list[2] === box.children[2]);
+        }
+        return out.join();
+    })()";
+    let one = "true,true,false,true,true,true,0,1,2,true,false,1,\
+               TypeError,TypeError,TypeError,TypeError,true,true,own,3,3,1,-1,true,2,1,true";
+    assert_eq!(page.eval(script), format!("{one},{one}"));
+    // They stay in the list, though nothing else has them.
+    page.run("kept = box.querySelectorAll('i'); kept[1].mark = 'still here'; box.remove()");
+    page.vm.collect_garbage();
+    assert_eq!(page.eval("kept[1].mark + kept.length"), "still here3");
+}
+
+#[test]
 fn interactive_label_descendants_do_not_click_the_first_control() {
     let mut page = page("<label id=wrap><button id=first>First</button></label>");
     let log = page.run(

@@ -2,7 +2,7 @@
 //! handles that keep values alive, jobs and errors nobody caught.
 
 use super::*;
-use crate::heap::{Host, Memory, PropertyKey};
+use crate::heap::{Elements, Host, Memory, PropertyKey};
 use crate::host::{HostClass, HostData};
 
 /// What an object is besides its properties, for copying it.
@@ -459,6 +459,14 @@ impl Vm {
     ) -> ObjectId {
         let prototype = prototype.unwrap_or(self.intrinsics().object_prototype);
         self.heap.new_object(Some(prototype), Kind::Host(Box::new(Host { class, id, data })))
+    }
+
+    /// Gives a new host object all that it will ever have by index. Its class
+    /// has to say so, and to keep scripts from changing any of it.
+    pub fn set_host_elements(&mut self, object: ObjectId, values: Vec<Value>) {
+        let flags = Flags::NONE.with(Flags::ENUMERABLE, true).with(Flags::CONFIGURABLE, true);
+        self.heap.allocated += values.len() * size_of::<Packed>();
+        self.heap[object].elements = Elements::Dense(values.into_iter().map(Packed::new).collect(), flags);
     }
 
     /// Gives an object the internal slot `[[IsHTMLDDA]]`: `typeof` says that it is

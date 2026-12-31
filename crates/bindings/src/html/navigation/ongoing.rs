@@ -251,7 +251,7 @@ pub fn intercepted(cx: &mut Cx, window: &Rc<Window>, ongoing: &Rc<Ongoing>) -> b
                     return;
                 }
                 *own.navigation.agreed.borrow_mut() = Some(entry.id.clone());
-                if !session::traverse_to(cx, &own.navigable, &entry.key) && is_ongoing(&own, &now) {
+                if session::traverse_to(cx, &own, &entry.key).is_err() && is_ongoing(&own, &now) {
                     abort(cx, &own, None);
                 }
             }
@@ -370,7 +370,15 @@ fn invoke_handler(cx: &mut Cx, handler: Value, arguments: &[Value]) -> Value {
     } else {
         cx.vm.call(handler, Value::Undefined, arguments)
     };
-    let promise = promise_of(cx, result);
+    // A promise is taken as it is. One around it would hear of it later.
+    let promise = result.and_then(|value| {
+        cx.hold(&[value]);
+        cx.vm.promise_for(value)
+    });
+    let promise = match promise {
+        Ok(promise) => promise.into(),
+        Err(error) => promise_of(cx, Err(error)),
+    };
     cx.hold(&[promise]);
     promise
 }
@@ -522,11 +530,14 @@ pub(super) fn abort(cx: &mut Cx, window: &Rc<Window>, error: Option<Value>) {
     cx.hold(&[ongoing.event, ongoing.signal]);
     // Capture the initiating script before abort listeners can reenter.
     // Rejected handlers instead report the original exception's location.
-    let caller = if error.is_none() && cx.vm.caller_realm() == window.realm {
-        cx.vm.reportable_position()
-    } else {
-        None
-    };
+    let caller = error.is_none().then(|| {
+        let realm = cx.vm.caller_realm();
+        let is_own = realm == window.realm
+            || cx.world.window_in(realm).is_some_and(|caller| caller.origin == window.origin);
+        let place = if is_own { cx.vm.reportable_position() } else { None };
+        // Without a script, such as for the user, it is about the document.
+        place.unwrap_or_else(|| (cx.world.info(window.document.get()).url.borrow().to_string(), 0, 0))
+    });
     cx.in_realm(window.realm, |cx| {
         let error = error.unwrap_or_else(|| cx.new_exception("AbortError", "The navigation was aborted"));
         cx.hold(&[error]);
@@ -537,7 +548,7 @@ pub(super) fn abort(cx: &mut Cx, window: &Rc<Window>, error: Option<Value>) {
         if let Some(tracker) = tracker {
             tracker.failed(cx, error);
         }
-        if is_active(window)
+        if (is_active(window) || api.is_ending.get())
             && let Ok(target) = object(cx, window)
         {
             // Reporting the reason must not run a user-defined conversion
@@ -577,6 +588,10 @@ pub(super) fn abort(cx: &mut Cx, window: &Rc<Window>, error: Option<Value>) {
 
 /// A window goes away for good: nothing that it began goes on.
 pub fn gone(cx: &mut Cx, window: &Rc<Window>) {
+    // Listeners may still hear of what ends here, but not of what they begin.
+    window.navigation.is_ending.set(true);
+    abort(cx, window, None);
+    window.navigation.is_ending.set(false);
     abort_all(cx, window);
     let waiting = window.navigation.traversing.take();
     for (_, tracker) in &waiting {
@@ -590,18 +605,44 @@ pub fn gone(cx: &mut Cx, window: &Rc<Window>) {
     }
 }
 
+/// Whether a traversal of a window waits for what intercepted it.
+pub fn holds_traversal(window: &Window) -> bool {
+    window.navigation.ongoing.borrow().as_ref().is_some_and(|ongoing| {
+        ongoing.entry.is_some() && matches!(ongoing.stage.get(), Stage::Untouched | Stage::Intercepted)
+    })
+}
+
+/// A window does not go to the entry with a key, as something else objected
+/// before its own listeners heard of that.
+pub fn refused(cx: &mut Cx, window: &Rc<Window>, key: &str) {
+    fail_waiting(cx, window, |of, _| of == key, ["AbortError", "The traversal was canceled"]);
+}
+
 /// A method wanted to go to an entry, which did not work.
-pub fn not_there(cx: &mut Cx, window: &Rc<Window>, queued: &Rc<Tracker>) {
+pub fn not_there(cx: &mut Cx, window: &Rc<Window>, queued: &Rc<Tracker>, blocked: session::Blocked) {
+    let reason = match blocked {
+        session::Blocked::Missing => ["InvalidStateError", "The window cannot go to this entry"],
+        session::Blocked::Sandbox => ["SecurityError", "A sandbox keeps the window from moving others"],
+    };
+    fail_waiting(cx, window, |_, tracker| Rc::ptr_eq(tracker, queued), reason);
+}
+
+fn fail_waiting(
+    cx: &mut Cx,
+    window: &Rc<Window>,
+    is_meant: impl Fn(&str, &Rc<Tracker>) -> bool,
+    [name, message]: [&str; 2],
+) {
     let tracker = {
         let mut waiting = window.navigation.traversing.borrow_mut();
-        let place = waiting.iter().position(|(_, tracker)| Rc::ptr_eq(tracker, queued));
+        let place = waiting.iter().position(|(key, tracker)| is_meant(key, tracker));
         place.map(|place| waiting.remove(place).1)
     };
     if let Some(tracker) = tracker {
         // Removing the tracker above also removed its JS roots.
         tracker.hold(cx);
         cx.in_realm(window.realm, |cx| {
-            let error = cx.new_exception("InvalidStateError", "The window cannot go to this entry");
+            let error = cx.new_exception(name, message);
             cx.hold(&[error]);
             tracker.failed(cx, error);
         });

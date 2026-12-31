@@ -186,6 +186,12 @@ pub trait HostClass {
         false
     }
 
+    /// Whether the elements that the host gave to an object are all there is by
+    /// index, so that nobody has to ask for those. See `Vm::set_host_elements`.
+    fn holds_elements(&self) -> bool {
+        false
+    }
+
     /// Whether the host only answers for names that neither the object nor its
     /// prototypes have. All others are then found as fast as those of other
     /// objects.
