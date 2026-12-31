@@ -20,6 +20,7 @@ impl Browser {
             panels.push(&mut self.screen);
         }
         panels.extend(self.overlays.iter_mut().map(|(_, panel)| panel));
+        panels.extend(self.popup.as_mut().map(|shown| &mut shown.panel));
         panels.extend(self.menu.as_mut().map(|(_, panel)| panel));
         panels
     }
@@ -30,6 +31,9 @@ impl Browser {
         if let Some((menu, panel)) = &self.menu {
             let place = menu.chosen.map_or_else(|| "items".to_owned(), |index| format!("item-{index}"));
             return Some((panel.surface, Some(place)));
+        }
+        if let Some(focus) = self.focus_in_popup() {
+            return Some(focus);
         }
         if let Some(typing) = &self.typing {
             // The suggestion that was gone to is what Enter opens.
@@ -80,7 +84,10 @@ impl Browser {
             surfaces.push(Place { surface: panel.surface, corner: [x, y], zoom: 1.0, is_page: false });
         }
         // What is over the page is read after it.
-        let before = surfaces.len() - self.overlays.len() - usize::from(self.menu.is_some());
+        let before = surfaces.len()
+            - self.overlays.len()
+            - usize::from(self.menu.is_some())
+            - usize::from(self.popup.is_some());
         let focus = focus.map(|(surface, _)| surface).or(page.map(|page| page.surface));
         surfaces.splice(before..before, page);
         Some((Window { id, size, surfaces, focus, ..Window::default() }, updates))

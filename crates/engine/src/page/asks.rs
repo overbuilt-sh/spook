@@ -5,8 +5,8 @@ use crate::downloads::Download;
 use crate::network::{Network, Signal, lock};
 use spook_bindings::{
     ChoiceRequest, ChosenFile, Clip, ClipItem, Dialog, FileRequest, Notice, Noticed, Permission, Permit,
-    Seeker, Tell, TellItem, TellPermit, give_files, may_object, noticed, objects, permits_changed,
-    pick_choice,
+    PickerRequest, Problem, Seeker, Tell, TellItem, TellPermit, give_files, give_value, may_object, noticed,
+    objects, permits_changed, pick_choice,
 };
 use spook_dom::NodeId;
 use spook_net::{Files, Request, Response, Url};
@@ -43,6 +43,8 @@ pub struct Asks {
     pub saves_files: Cell<bool>,
     pub files: RefCell<Option<FileRequest>>,
     pub choices: RefCell<Option<ChoiceRequest>>,
+    pub picker: RefCell<Option<PickerRequest>>,
+    pub problem: RefCell<Option<Problem>>,
     /// Who wants to know what is in the clipboard.
     pub pastes: RefCell<Vec<Tell>>,
     /// The same for those who want more than text.
@@ -287,6 +289,33 @@ impl Page {
         if let Some((_, select)) = self.wants_choice.take().filter(|(id, _)| *id == self.shown.id) {
             let scripts = self.shown.scripts();
             pick_choice(&mut scripts.vm, &scripts.world, select, option);
+            self.after_scripts();
+        }
+    }
+
+    /// The control that wants something chosen for it, once. The answer goes to
+    /// [`Page::give_value`].
+    pub fn picker_request(&mut self) -> Option<PickerRequest> {
+        let request = self.tabs.asks.picker.take()?;
+        self.wants_value = Some((self.shown.id, request.node));
+        Some(request)
+    }
+
+    /// What to tell the user next to a control, once. It can go away as soon as
+    /// the user does something.
+    pub fn problem(&mut self) -> Option<Problem> {
+        self.tabs.asks.problem.take()
+    }
+
+    /// Gives a value to the control that asked last. More can follow until one is
+    /// final.
+    pub fn give_value(&mut self, value: &str, is_final: bool) {
+        if let Some((_, node)) = self.wants_value.filter(|(id, _)| *id == self.shown.id) {
+            if is_final {
+                self.wants_value = None;
+            }
+            let scripts = self.shown.scripts();
+            give_value(&mut scripts.vm, &scripts.world, node, value, is_final);
             self.after_scripts();
         }
     }

@@ -370,6 +370,14 @@ pub fn week(locale: &Locale) -> (usize, Vec<usize>) {
     (first.unwrap_or_else(|| day("first-day")), (1..=7).filter(is_weekend).collect())
 }
 
+/// The day that weeks start with in a locale, with 1 for Monday, and whether its
+/// clocks go up to 12.
+pub fn habits(locale: &str) -> (usize, bool) {
+    let Some(locale) = canonicalize(locale) else { return (1, false) };
+    let has_half_days = matches!(hour_letters(&locale).first(), Some('h' | 'K'));
+    (week(&locale).0, has_half_days)
+}
+
 /// Those that `DateTimeFormat` supports.
 pub const CALENDARS: &[&str] = &[
     "buddhist",
@@ -489,5 +497,14 @@ mod tests {
         assert_eq!(week(&locale("fa")), (6, vec![5]));
         assert_eq!(hour_cycles(&locale("de"))[0], "h23");
         assert_eq!(calendars(&locale("th"))[0], "buddhist");
+    }
+
+    #[test]
+    fn weeks_and_clocks_are_those_of_the_region() {
+        assert_eq!(habits("en-US"), (7, true));
+        assert_eq!(habits("de"), (1, false));
+        assert_eq!(habits("en-GB"), (1, false));
+        assert_eq!(habits("ar-EG"), (6, true));
+        assert_eq!(habits("?"), (1, false));
     }
 }

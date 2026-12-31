@@ -173,14 +173,19 @@ impl<'a> Control<'a> {
     }
 }
 
-/// In border-box coordinates, shared by drawing and pointer hit testing.
+/// The buttons of a number field.
 pub fn stepper(fragment: &Fragment) -> Option<Rect> {
+    fragment.style.appearance.then(|| sign(fragment)).flatten()
+}
+
+/// The place for a sign at the end of a field. In border-box coordinates, shared
+/// by drawing and pointer hit testing.
+pub fn sign(fragment: &Fragment) -> Option<Rect> {
     let style = &fragment.style;
     let border = &fragment.border;
     let width = 16.0 * style.scale;
     let height = fragment.rect.height - border.top - border.bottom;
-    if !style.appearance
-        || style.writing.is_vertical()
+    if style.writing.is_vertical()
         || height < 12.0 * style.scale
         || fragment.rect.width - border.left - border.right < 2.0 * width
     {
@@ -190,17 +195,18 @@ pub fn stepper(fragment: &Fragment) -> Option<Rect> {
     Some(Rect { x, y: border.top, width, height })
 }
 
-fn number_step_width(document: &Document, fragment: &Fragment) -> f32 {
-    if fragment.style.appearance
-        && fragment.node.and_then(|id| document.element(id)).is_some_and(|e| e.is_number_input())
-    {
-        return stepper(fragment).map_or(0.0, |area| area.width);
-    }
-    0.0
+fn sign_width(document: &Document, fragment: &Fragment) -> f32 {
+    let area = match fragment.node.and_then(|id| document.element(id)) {
+        Some(element) if element.is_number_input() => stepper(fragment),
+        // Pages style these without the usual look, and still count on the sign.
+        Some(element) if element.is_dated() => sign(fragment),
+        _ => None,
+    };
+    area.map_or(0.0, |area| area.width)
 }
 
 pub fn text_clip(document: &Document, fragment: &Fragment, mut rect: Rect) -> Rect {
-    let width = number_step_width(document, fragment);
+    let width = sign_width(document, fragment);
     rect.width = (rect.width - width).max(0.0);
     if fragment.style.rtl {
         rect.x += width;
@@ -552,6 +558,27 @@ pub fn draw(
                 [zoom, 0.0, 0.0, sign * zoom, x, y],
             ));
         }
+        return;
+    }
+    if element.is_dated()
+        && let Some(area) = sign(fragment)
+    {
+        let mut color = style.color;
+        if document.is_disabled(node) || element.attr("readonly").is_some() {
+            color.a /= 2;
+        }
+        let [x, y] = [rect.x + area.x + area.width / 2.0, rect.y + area.y + area.height / 2.0];
+        let place = [zoom, 0.0, 0.0, zoom, x, y];
+        items.push(DisplayItem::Border {
+            rect: [x - 5.0 * zoom, y - 5.0 * zoom, 10.0 * zoom, 10.0 * zoom],
+            radii: Radii::round(if kind == "time" { 5.0 } else { 2.0 } * zoom),
+            widths: [1.2 * zoom; 4],
+            colors: [color; 4],
+            styles: [spook_css::BorderStyle::Solid; 4],
+        });
+        let hands = [[0.0, -2.5], [0.0, 0.0], [2.0, 1.0]];
+        let head = [[-4.4, -2.0], [0.0, -2.0], [4.4, -2.0]];
+        items.push(line(if kind == "time" { hands } else { head }, color, 1.2, place));
         return;
     }
     if kind == "range" {

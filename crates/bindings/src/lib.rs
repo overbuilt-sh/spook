@@ -55,7 +55,8 @@ pub use html::files::{ChosenFile, FileRequest, give as give_files};
 pub use html::filled::{Filled, Spot, fill_in, filled, has_custom_state, history_document, restore_custom};
 pub use html::focus::{takes_focus, window_changed as focus_changed};
 pub use html::forms::{
-    editing_value, labeled as labeled_control, selector_range, selector_validity, value as control_value,
+    Problem, editing_value, labeled as labeled_control, selector_range, selector_validity,
+    value as control_value,
 };
 pub use html::geolocation::{NoPlace, Place, Seeker};
 pub use html::hints::{dictionary_request, is_for_image, is_picture_type, preload_request};
@@ -65,6 +66,7 @@ pub use html::markup::{Decoding, Markup, encoding_so_far, escape, read as read_m
 pub use html::media::controls as media_controls;
 pub use html::notifications::{Notice, Noticed, noticed};
 pub use html::permission_status::{Permission, Permit, TellPermit, permits_changed};
+pub use html::pickers::{Offer, Picker, PickerKind, PickerRequest, give as give_value};
 pub use html::policy::{nonce_of, read_meta};
 pub use html::reflect::linked as linked_elements;
 pub use html::rendering::blocks as blocks_rendering;

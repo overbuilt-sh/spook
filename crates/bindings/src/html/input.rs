@@ -14,7 +14,7 @@ pub(crate) mod undo;
 use super::capture::{self, Capture};
 use super::files::ChosenFile;
 use super::overlays::{self, close_watcher};
-use super::{access_keys, activation, choices, focus, forms, user_activation};
+use super::{access_keys, activation, choices, focus, forms, pickers, user_activation};
 use crate::dom::events;
 use crate::dom::range::{self, Point};
 use crate::dom::text::length;
@@ -143,6 +143,11 @@ pub struct Input {
     /// A focus listener may select the field before the click places its caret.
     pub(super) pending_caret: Cell<Option<NodeId>>,
     pub(super) choices: choices::State,
+    /// What was last suggested for the control that the user types in, and the
+    /// version of the document that had it.
+    pub(super) suggested: RefCell<Option<(NodeId, u64, Vec<pickers::Offer>)>>,
+    /// The control that got a value from the host which may still change.
+    pub(super) gave: Cell<Option<NodeId>>,
     history: RefCell<undo::History>,
     /// What an input method selects in its text, for the change it makes next,
     /// and whether that is its last.
@@ -851,6 +856,15 @@ fn press(
             return;
         }
     }
+    if node == target
+        && let Some(window) = cx.world.window_for(node)
+    {
+        let [x, y] = place_of(cx, &window);
+        if window.view.is_picker_sign_at(node, mouse.x - x, mouse.y - y) {
+            pickers::open(cx, node);
+            return;
+        }
+    }
     if date::pick(cx, node, offset.unwrap_or(0)) {
         let drag = FieldDrag { node, anchor: FieldAnchor::Date, changed: false };
         cx.world.input.field_drag.set(Some(drag));
@@ -858,6 +872,10 @@ fn press(
     }
     if keeps_selection {
         return;
+    }
+    if node == target && count == 1 && !mouse.modifiers.shift {
+        cx.world.input.suggested.take();
+        pickers::suggest(cx, node);
     }
     let text = forms::editing_value(&cx.world.document.borrow(), node);
     let limit = length(&text);
@@ -2116,6 +2134,15 @@ fn edit(cx: &mut Cx, node: NodeId, key: &Key) -> bool {
     let modifiers = key.modifiers;
     let is_command = modifiers.meta || modifiers.control;
     let by_word = modifiers.alt || modifiers.control;
+    let is_number = || cx.world.document.borrow().element(node).is_some_and(Element::is_number_input);
+    if key.key == "ArrowDown"
+        && !is_command
+        && !modifiers.shift
+        && (modifiers.alt || !is_number())
+        && pickers::open(cx, node)
+    {
+        return true;
+    }
     if matches!(key.key.as_str(), "ArrowUp" | "ArrowDown")
         && !is_command
         && !modifiers.alt
@@ -2758,6 +2785,7 @@ fn changed(cx: &mut Cx, node: NodeId, target: Value, kind: &str, new: &str) {
         cx.world.input.edited.set(true);
     }
     edit_event(cx, target, "input", kind, new);
+    pickers::suggest(cx, node);
     // The user may have scrolled since focusing the control. Reveal it after
     // editing unless an input handler moved focus elsewhere.
     if cx.world.document.borrow().interaction().focused == Some(node) {
@@ -2790,6 +2818,15 @@ pub fn remember(cx: &mut Cx) {
             range::control_changed(cx, node);
         }
     }
+}
+
+/// The user is done with a value that they chose instead of typing it.
+pub(super) fn commit_given(cx: &mut Cx, node: NodeId) {
+    if cx.world.document.borrow().interaction().focused == Some(node) {
+        remember_value(cx);
+    }
+    forms::show_feedback(&mut cx.world.document.borrow_mut(), node);
+    events::fire_at(cx, node, "change", true, false);
 }
 
 fn remember_value(cx: &Cx) -> Option<NodeId> {

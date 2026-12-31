@@ -531,6 +531,12 @@ impl Element {
         self.is_html("input") && self.attr("type").is_some_and(|kind| kind.eq_ignore_ascii_case("number"))
     }
 
+    /// Whether this is a control for a date or a time.
+    pub fn is_dated(&self) -> bool {
+        self.is_html("input")
+            && matches!(self.input_type(), "date" | "month" | "week" | "time" | "datetime-local")
+    }
+
     pub fn is_email_input(&self) -> bool {
         self.is_html("input") && self.attr("type").is_some_and(|kind| kind.eq_ignore_ascii_case("email"))
     }

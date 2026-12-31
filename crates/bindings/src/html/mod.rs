@@ -50,6 +50,7 @@ pub mod overlays;
 pub mod parsing;
 pub mod permission_status;
 pub mod permissions;
+pub mod pickers;
 pub mod plugins;
 pub mod pointer_lock;
 pub mod policy;

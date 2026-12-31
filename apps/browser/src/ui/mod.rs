@@ -6,6 +6,8 @@
 //! by element id, see [`crate::browser::Browser::control`]. Screen readers go by
 //! the roles and names in it, so all that can be clicked needs both.
 
+pub mod calendar;
+pub mod colors;
 pub mod column;
 pub mod downloads;
 pub mod find;
@@ -13,7 +15,9 @@ pub mod header;
 mod html;
 pub mod library;
 pub mod menu;
+pub mod offers;
 pub mod panel;
+pub mod popup;
 pub mod screens;
 pub mod settings;
 pub mod sheet;
