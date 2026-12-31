@@ -320,3 +320,24 @@ fn lengths_make_numbers() {
     assert_eq!(style.width.resolve(0.0), Some(40.0));
     assert_eq!(style.height.resolve(200.0), Some(200.0));
 }
+
+#[test]
+fn lengths_alone_take_no_percentages_in_math() {
+    for (name, before) in [
+        ("border-left-width", ""),
+        ("outline-width", ""),
+        ("outline-offset", ""),
+        ("column-width", ""),
+        ("column-rule-width", ""),
+        ("box-shadow", "1px "),
+        ("box-shadow", "1px 1px "),
+        ("text-shadow", "1px "),
+    ] {
+        for value in ["2%", "calc(2px + 2%)", "min(1px, 0%)", "max(0%)", "calc(0% + 0%)"] {
+            assert_eq!(value_text(name, &format!("{before}{value}")), None, "{name}: {before}{value}");
+        }
+        for value in ["2px", "calc(2px + 1em)", "min(1px, 1vw)"] {
+            assert!(value_text(name, &format!("{before}{value}")).is_some(), "{name}: {before}{value}");
+        }
+    }
+}

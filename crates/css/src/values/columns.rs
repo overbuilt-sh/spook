@@ -3,8 +3,8 @@
 
 pub(crate) mod gaps;
 use super::counter_style::custom_ident;
-use super::property::{Longhand, Value, integer, keyword, non_negative_length};
-use super::{BorderStyle, Color, Length};
+use super::property::{Longhand, Value, integer, keyword, non_negative_fixed_length};
+use super::{BorderStyle, Color};
 use crate::syntax::{Cursor, Token};
 pub use gaps::{List, Rules};
 
@@ -178,12 +178,8 @@ pub(super) fn parse(cursor: &mut Cursor, property: Longhand) -> Option<Value> {
                 _ => None,
             }
         }
-        Longhand::ColumnWidth | Longhand::ColumnHeight => {
-            keyword(cursor, &[("auto", Value::Auto)]).or_else(|| {
-                let length = non_negative_length(cursor)?;
-                (!matches!(length, Length::Percent(_))).then_some(Value::Length(length))
-            })
-        }
+        Longhand::ColumnWidth | Longhand::ColumnHeight => keyword(cursor, &[("auto", Value::Auto)])
+            .or_else(|| non_negative_fixed_length(cursor).map(Value::Length)),
         Longhand::ColumnWrap => {
             let words =
                 [("auto", ColumnWrap::Auto), ("wrap", ColumnWrap::Wrap), ("nowrap", ColumnWrap::NoWrap)];

@@ -1500,9 +1500,7 @@ pub(super) fn single(mut cursor: Cursor, property: Longhand) -> Option<Value> {
         | Longhand::Orphans
         | Longhand::Widows => columns::parse(&mut cursor, property)?,
         Longhand::OutlineStyle => outline_style(&mut cursor)?,
-        Longhand::OutlineOffset => {
-            length(&mut cursor).filter(|l| !matches!(l, Length::Percent(_))).map(Value::Length)?
-        }
+        Longhand::OutlineOffset => fixed_length(&mut cursor).map(Value::Length)?,
         Longhand::Transform => return transform::transforms(cursor).map(|t| Value::Transforms(t.into())),
         Longhand::TransformOrigin => {
             return transform::origin(cursor).map(|at| Value::TransformOrigin(at.into()));
@@ -2159,6 +2157,11 @@ pub(super) fn non_negative_length(cursor: &mut Cursor) -> Option<Length> {
     non_negative_from(cursor, length)
 }
 
+/// The same without percentages, also in math functions.
+pub(super) fn non_negative_fixed_length(cursor: &mut Cursor) -> Option<Length> {
+    non_negative_from(cursor, fixed_length)
+}
+
 /// Apply the same range to `<length>` and `<length-percentage>` after
 /// checking the units allowed by the property.
 fn non_negative_from(cursor: &mut Cursor, parse: fn(&mut Cursor) -> Option<Length>) -> Option<Length> {
@@ -2289,7 +2292,7 @@ fn clip_margin(cursor: &mut Cursor) -> Option<Value> {
 }
 
 /// A length that depends on no other size.
-fn fixed_length(cursor: &mut Cursor) -> Option<Length> {
+pub(super) fn fixed_length(cursor: &mut Cursor) -> Option<Length> {
     length(cursor).filter(|length| match length {
         Length::Percent(_) => false,
         Length::Calc(calc) => !calc.has_percentage(),
@@ -2911,10 +2914,7 @@ fn display(mut cursor: Cursor) -> Option<Value> {
 
 pub(super) fn border_width(cursor: &mut Cursor) -> Option<Value> {
     let px = |n| Value::Length(Length::Px(n));
-    if matches!(cursor.peek(), Some(Token::Percentage(_))) {
-        return None;
-    }
-    non_negative(cursor).or_else(|| {
+    non_negative_fixed_length(cursor).map(Value::Length).or_else(|| {
         keyword(cursor, &[("hairline", px(1.0)), ("thin", px(1.0)), ("medium", px(3.0)), ("thick", px(5.0))])
     })
 }
