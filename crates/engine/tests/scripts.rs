@@ -769,6 +769,38 @@ fn style_sheets_tell_of_missing_imports_and_alternates() {
     assert_eq!(page.evaluate("log.length").as_deref(), Ok("7"));
 }
 
+#[test]
+fn links_keep_their_style_sheet_until_the_next_one_is_there() {
+    let mut page = load(serve(&[
+        ("/", HTML, "<!doctype html><link rel=stylesheet href=a.css><style></style><p>a</p>"),
+        ("/a.css", "text/css", "p { color: rgb(1, 1, 1) }"),
+        ("/slow.css", "text/css", "p { color: rgb(2, 2, 2) }"),
+    ]));
+    let script = "log = []; link = document.querySelector('link'); before = link.sheet;
+        look = () => getComputedStyle(document.querySelector('p')).color.slice(4, -1) + '; ' +
+            [link.sheet === before, document.styleSheets.length].join('; ');
+        link.onload = () => log.push(look()); link.href = 'slow.css'; look()";
+    assert_eq!(page.evaluate(script).as_deref(), Ok("1, 1, 1; true; 2"));
+    page.run_until(Duration::from_secs(10), &mut |page| {
+        page.evaluate("log.length == 1").is_ok_and(|done| done == "true")
+    });
+    assert_eq!(page.evaluate("log[0]").as_deref(), Ok("2, 2, 2; false; 2"));
+    assert_eq!(page.evaluate("link.removeAttribute('href'); look()").as_deref(), Ok("0, 0, 0; false; 1"));
+}
+
+#[test]
+fn changed_style_elements_have_another_sheet() {
+    let mut page = Page::new(200.0, 100.0);
+    page.load_html("<style id=s>p { color: red }</style>", None);
+    let script = "let sheet = s.sheet;
+        const is_new = change => { change(); const old = sheet; sheet = s.sheet; return sheet !== old };
+        const comment = new Comment('a');
+        [() => s.append(comment), () => comment.appendData('b'), () => comment.remove(),
+         () => s.append(new DocumentFragment()), () => s.normalize(), () => s.media = 'all',
+         () => s.textContent = s.textContent].map(is_new).join()";
+    assert_eq!(page.evaluate(script).as_deref(), Ok("true,true,true,false,false,false,true"));
+}
+
 /// Many pages have most of their style from scripts, and change their address
 /// without loading anything.
 #[test]

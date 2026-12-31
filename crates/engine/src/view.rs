@@ -3653,6 +3653,11 @@ impl Embedder for View {
         self.sheets_changed.set(true);
     }
 
+    fn sheet_renewed(&self, node: NodeId) {
+        self.sheets.borrow_mut().renew(node);
+        self.sheets_changed();
+    }
+
     fn has_pending_sheets(&self) -> bool {
         self.update_sheets();
         self.sheets.borrow().is_pending(|| self.current_viewport())

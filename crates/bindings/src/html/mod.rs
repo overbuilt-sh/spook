@@ -312,7 +312,10 @@ pub fn children_changed(cx: &mut Cx, node: NodeId) {
                 script::prepare(cx, node);
             }
         }
-        "style" => loads::style_changed(cx, node),
+        "style" => {
+            cx.view_of(node).sheet_renewed(node);
+            loads::style_changed(cx, node);
+        }
         "textarea" => forms::default_changed(cx, node),
         "fieldset" => focus::eligibility_changed(cx),
         "audio" | "video" => {

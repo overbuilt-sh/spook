@@ -317,15 +317,34 @@ struct Sheet {
     state: State,
     /// Once a script has asked for it.
     script: Option<Rc<ScriptSheet>>,
+    /// What the same link asked for before, which applies until this is there.
+    former: Option<Box<Sheet>>,
+    /// Whether what is in the element changed, even if it says the same.
+    is_stale: bool,
 }
 
 impl Sheet {
+    fn new(node: NodeId, around: Option<NodeId>, shadow: Option<NodeId>, source: Source) -> Self {
+        let (state, script, former) = (State::Failed, None, None);
+        Self { node, around, shadow, source, state, script, former, is_stale: false }
+    }
+
+    fn is_loading(&self) -> bool {
+        matches!(self.state, State::Loading(_))
+    }
+
+    /// The one that the page has now.
+    fn shown(&self) -> &Self {
+        self.former.as_deref().filter(|_| self.is_loading()).unwrap_or(self)
+    }
+
     /// What applies, if it is there.
     fn rules(&self) -> Option<Rc<[Rc<Stylesheet>]>> {
-        let State::Ready { rules, .. } = &self.state else { return None };
-        match &self.script {
+        let sheet = self.shown();
+        let State::Ready { rules, .. } = &sheet.state else { return None };
+        match &sheet.script {
             Some(script) if script.is_changed() => Some(script.parsed()),
-            _ if self.source.is_alternate => None,
+            _ if sheet.source.is_alternate => None,
             _ => Some(rules.clone()),
         }
     }
@@ -367,12 +386,8 @@ impl Sheets {
         let sheets = loaded
             .into_iter()
             .map(|LoadedSheet { node, around, shadow, source, loaded }| Sheet {
-                node,
-                around,
-                shadow,
-                source,
                 state: ready(loaded, &network, &parsed),
-                script: None,
+                ..Sheet::new(node, around, shadow, source)
             })
             .collect();
         Self {
@@ -408,7 +423,8 @@ impl Sheets {
         for (node, source) in find(document, root, base, self.loading.encoding) {
             let shadow = shadow_of(document, node);
             let is_still = |sheet: &Sheet| {
-                (sheet.node, sheet.shadow) == (node, shadow) && sheet.source.is_still(&source)
+                let is_it = (sheet.node, sheet.shadow) == (node, shadow) && !sheet.is_stale;
+                is_it && sheet.source.is_still(&source)
             };
             let around = around(document, node);
             let known = old.iter().position(is_still);
@@ -430,7 +446,7 @@ impl Sheets {
             });
             if let Some(state) = twin {
                 changed = true;
-                self.sheets.push(Sheet { node, around, shadow, source, state, script: None });
+                self.sheets.push(Sheet { state, ..Sheet::new(node, around, shadow, source) });
                 continue;
             }
             // Nor does it load again if it is only for other media now.
@@ -445,11 +461,26 @@ impl Sheets {
                 changed = true;
                 let state = ready(Some(loaded), &self.loading.network, &self.parsed);
                 script.iter().for_each(|script| script.follow(&source.media));
-                self.sheets.push(Sheet { node, around, shadow, source, state, script });
+                self.sheets.push(Sheet { state, script, ..Sheet::new(node, around, shadow, source) });
                 continue;
             }
             let is_quick = matches!(&source.content, Content::Inline(css) if imports(css).is_empty());
             let script = script.filter(|_| is_quick);
+            // Pages must not lose their look while a link loads something else.
+            let is_link = matches!(source.content, Content::External(_));
+            let is_former = |sheet: &Sheet| is_link && (sheet.node, sheet.shadow) == (node, shadow);
+            let former = match old.iter().position(|sheet| is_former(sheet) && !is_still(sheet)) {
+                Some(at) => {
+                    changed |= at != 0;
+                    let sheet = old.remove(at);
+                    match sheet.state {
+                        State::Loading(_) => sheet.former.map(|former| *former),
+                        State::Ready { .. } => Some(sheet),
+                        State::Failed => None,
+                    }
+                }
+                None => None,
+            };
             let state = if is_quick {
                 changed = true;
                 script.iter().for_each(|script| script.follow(&source.media));
@@ -471,7 +502,8 @@ impl Sheets {
                     Err(_) => State::Failed,
                 }
             };
-            self.sheets.push(Sheet { node, around, shadow, source, state, script });
+            let former = former.map(Box::new);
+            self.sheets.push(Sheet { state, script, former, ..Sheet::new(node, around, shadow, source) });
         }
         self.adopted.retain(|(root, _)| document.contains(*root));
         if changed || !old.is_empty() {
@@ -494,6 +526,7 @@ impl Sheets {
                     Err(TryRecvError::Empty) => continue,
                     Err(TryRecvError::Disconnected) => State::Failed,
                 };
+                sheet.former = None;
                 changed = true;
             }
         }
@@ -504,7 +537,7 @@ impl Sheets {
 
     /// Whether any sheet that applies is on its way.
     pub fn is_pending(&self, viewport: impl FnOnce() -> Viewport) -> bool {
-        let is_loading = |s: &&Sheet| matches!(s.state, State::Loading(_)) && !s.source.is_alternate;
+        let is_loading = |s: &&Sheet| s.is_loading() && !s.source.is_alternate;
         let mut loading = self.sheets.iter().filter(is_loading).peekable();
         if loading.peek().is_none() {
             return false;
@@ -526,6 +559,7 @@ impl Sheets {
     /// A sheet for scripts to look into and change.
     pub fn script(&mut self, node: NodeId) -> Option<Rc<ScriptSheet>> {
         let sheet = self.sheets.iter_mut().find(|sheet| sheet.node == node)?;
+        let sheet = if sheet.is_loading() { sheet.former.as_deref_mut()? } else { sheet };
         let State::Ready { rules, main, .. } = &sheet.state else { return None };
         let make = || {
             let source = &sheet.source;
@@ -552,8 +586,14 @@ impl Sheets {
 
     /// The elements in a tree that have a sheet.
     pub fn nodes(&self, shadow: Option<NodeId>) -> Vec<NodeId> {
-        let has_sheet = |sheet: &&Sheet| sheet.shadow == shadow && matches!(sheet.state, State::Ready { .. });
+        let has_sheet =
+            |sheet: &&Sheet| sheet.shadow == shadow && matches!(sheet.shown().state, State::Ready { .. });
         self.sheets.iter().filter(has_sheet).map(|sheet| sheet.node).collect()
+    }
+
+    /// What is in a `<style>` changed, so it gets another sheet.
+    pub fn renew(&mut self, node: NodeId) {
+        self.sheets.iter_mut().filter(|sheet| sheet.node == node).for_each(|sheet| sheet.is_stale = true);
     }
 
     pub fn rules_changed(&mut self, script: &Rc<ScriptSheet>) {

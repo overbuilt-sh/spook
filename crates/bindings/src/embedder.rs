@@ -673,6 +673,12 @@ pub trait Embedder {
     /// Says that a `<style>` or `<link>` changed, came or went.
     fn sheets_changed(&self);
 
+    /// Says that what is in a `<style>` changed. It gets another sheet even if
+    /// it still says the same.
+    fn sheet_renewed(&self, _node: NodeId) {
+        self.sheets_changed();
+    }
+
     /// Whether scripts have to wait for style sheets before them.
     fn has_pending_sheets(&self) -> bool;
 
