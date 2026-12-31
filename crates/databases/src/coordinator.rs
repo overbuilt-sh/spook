@@ -7,6 +7,7 @@ use crate::lock;
 use crate::schema::{Name, Schema};
 use crate::transaction::{Changes, Transaction};
 use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::thread::JoinHandle;
@@ -111,11 +112,24 @@ pub struct Told {
     name: Name,
     /// The request that waits for this.
     request: u64,
+    is_known: AtomicBool,
+}
+
+impl Told {
+    /// Says so at once, before the connection can do anything else, like close.
+    /// Not for a [`Listener`], as this uses the databases.
+    pub fn tell(&self) {
+        if !self.is_known.swap(true, Ordering::Relaxed) {
+            self.origin.told(&self.name, self.request);
+        }
+    }
 }
 
 impl Drop for Told {
     fn drop(&mut self) {
-        self.origin.send(Job::Told(self.origin.clone(), self.name.clone(), self.request));
+        if !*self.is_known.get_mut() {
+            self.origin.send(Job::Told(self.origin.clone(), self.name.clone(), self.request));
+        }
     }
 }
 
@@ -463,7 +477,13 @@ impl Known {
                 let mut waiting = 0;
                 for connection in self.connections.iter_mut().filter(|connection| !connection.is_closing) {
                     waiting += 1;
-                    let told = Arc::new(Told { origin: origin.clone(), name: name.clone(), request: own });
+                    let told = Told {
+                        origin: origin.clone(),
+                        name: name.clone(),
+                        request: own,
+                        is_known: AtomicBool::new(false),
+                    };
+                    let told = Arc::new(told);
                     if !(connection.listener)(Notice::VersionChange { old, new, told }) {
                         // Nobody is there to close it.
                         connection.is_closing = true;
@@ -932,6 +952,22 @@ mod tests {
         assert!(matches!(next(&second), Notice::Closed));
         assert!(matches!(next(&second), Notice::Upgrade { old: 0, .. }));
         done.recv().unwrap();
+    }
+
+    #[test]
+    fn requests_hear_of_connections_that_close_a_little_later() {
+        let databases = Databases::default();
+        let origin = databases.origin("a");
+        let (connection, _, first) = make(&origin, "db");
+        let (listener, second) = listener();
+        origin.delete(name("db"), listener);
+        let Notice::VersionChange { old: 1, new: None, told } = next(&first) else { panic!() };
+        // However busy the thread of the databases is.
+        told.tell();
+        origin.close(&name("db"), connection.id, false);
+        drop(told);
+        assert!(matches!(next(&second), Notice::Blocked { old: 1, new: None }));
+        assert!(matches!(next(&second), Notice::Deleted { old: 1 }));
     }
 
     #[test]
