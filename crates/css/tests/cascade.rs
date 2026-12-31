@@ -2654,6 +2654,23 @@ fn other_selects_and_elements_look_as_ever() {
 }
 
 #[test]
+fn old_lists_marquees_and_searches_look_like_the_standard_says() {
+    let of = |html: &str| {
+        let style = style_of("", html);
+        ["display", "margin-top", "padding-left", "list-style-type"]
+            .map(|name| style.value_text(name).unwrap())
+    };
+    assert_eq!(of("<dir id=t>"), ["block", "16px", "40px", "disc"]);
+    assert_eq!(of("<ol><dir id=t>"), ["block", "0px", "40px", "circle"]);
+    assert_eq!(of("<dir><ol><menu id=t>"), ["block", "0px", "40px", "square"]);
+    assert_eq!(of("<dir><dl><ul id=t>"), ["block", "0px", "40px", "circle"]);
+    let marquee = style_of("", "<div align=right><marquee id=t>");
+    assert_eq!(marquee.value_text("text-align").as_deref(), Some("start"));
+    let search = style_of("", "<input type=search id=t>");
+    assert_eq!(search.value_text("box-sizing").as_deref(), Some("border-box"));
+}
+
+#[test]
 fn values_of_old_attributes_have_no_case_in_html() {
     let is_one = |selector: &str, html: &str| {
         style_of(&format!("{selector} {{ text-indent: 1px }}"), html).value_text("text-indent").unwrap()
