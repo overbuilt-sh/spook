@@ -1,7 +1,7 @@
 //! The inside of a worker: its thread, and what its scripts see as `self`.
 
 use super::host::Host;
-use super::{Plan, read};
+use super::{Plan, Worker, read};
 use crate::dom::events;
 use crate::embedder::{Credentials, Destination, Policies, Request};
 use crate::html::error::{self, Report};
@@ -286,11 +286,13 @@ pub fn connect(cx: &mut Cx, end: End) {
 pub fn report_outside(world: &World, report: Report) {
     let Some(inside) = world.inside().filter(|inside| !inside.is_shared) else { return };
     let post = world.post.clone();
-    inside.parent.send(move |world, vm| {
-        world.task(vm, |cx| {
-            for object in cx.world.worker_objects(&post) {
-                let realm = cx.vm.realm_of(object.into()).unwrap_or(0);
-                cx.in_realm(realm, |cx| error::report_from_worker(cx, object, &report));
+    inside.parent.send(move |world, _| {
+        let Some((window, object)) = world.worker_place(&post) else { return };
+        // After the messages that the worker sent before.
+        world.queue_for(Some(&window), vec![object.into()], move |cx, values| {
+            // Nothing comes from a worker that was terminated since.
+            if cx.state_of::<Worker>(values[0]).is_some_and(|worker| worker.port.is_open()) {
+                error::report_from_worker(cx, object, &report);
             }
         });
     });

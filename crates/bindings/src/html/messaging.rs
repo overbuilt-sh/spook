@@ -273,6 +273,11 @@ impl Port {
         }
     }
 
+    /// Whether messages can still come and go.
+    pub fn is_open(&self) -> bool {
+        self.end.borrow().is_some()
+    }
+
     pub fn start(&self, cx: &Cx) {
         if self.started.replace(true) {
             return;

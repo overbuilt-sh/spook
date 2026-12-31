@@ -458,6 +458,13 @@ impl World {
         workers.iter().find(|w| Arc::ptr_eq(&w.post, post)).map_or_else(Vec::new, |w| w.objects.clone())
     }
 
+    /// The `Worker` object of a worker that is not shared, and its window.
+    fn worker_place(&self, post: &Arc<Post>) -> Option<(Rc<Window>, ObjectId)> {
+        let workers = self.workers.borrow();
+        let own = workers.iter().find(|w| Arc::ptr_eq(&w.post, post))?;
+        Some((own.windows.first()?.upgrade()?, *own.objects.first()?))
+    }
+
     /// Stops a worker, unless it is over already, and returns its objects.
     fn end_worker(&self, post: &Arc<Post>) -> Vec<ObjectId> {
         let objects = self.worker_objects(post);
