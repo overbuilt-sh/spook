@@ -326,6 +326,101 @@ fn only_scrolling_roots_combine_the_two_observer_margins() {
     );
 }
 
+/// Tells what an observer hears: whether it is seen, where, and the root's size.
+const HEARD: &str = "const seen = [], tell = entries => { for (const e of entries) {
+    const r = e.intersectionRect, b = e.rootBounds;
+    seen.push([e.isIntersecting, r.x, r.y, r.width, r.height, b && b.width, b && b.height].join(':')) } };";
+
+#[test]
+fn targets_in_frames_are_seen_through_the_window_of_the_page() {
+    let mut page = Page::new(200.0, 200.0);
+    let html = format!(
+        "<!doctype html><body style='margin:0'><div style='height:300px'></div>
+         <iframe id=frame style='display:block;width:100px;height:100px;border:5px solid;padding:3px'
+           srcdoc=\"<body style='margin:0;padding-top:20px'><div style='width:50px;height:50px'></div>\"></iframe>
+         <div style='height:300px'></div>
+         <script>{HEARD} frame.onload = () =>
+             new IntersectionObserver(tell).observe(frame.contentDocument.querySelector('div'))</script>"
+    );
+    page.load_html(&html, None);
+    wait_for(&mut page, "seen.join()", "false:0:0:0:0:200:200");
+    // The frame's content begins 308px down, and the target 20px below that.
+    page.evaluate("scrollTo(0, 150)").unwrap();
+    wait_for(&mut page, "seen.slice(1).join()", "true:0:20:50:22:200:200");
+    page.evaluate("scrollTo(0, 0)").unwrap();
+    wait_for(&mut page, "seen.slice(2).join()", "false:0:0:0:0:200:200");
+}
+
+#[test]
+fn what_is_seen_of_targets_in_scaled_frames_is_in_their_own_lengths() {
+    let mut page = Page::new(200.0, 200.0);
+    let html = format!(
+        "<!doctype html><body style='margin:0;padding-top:150px'>
+         <iframe id=frame style='display:block;width:100px;height:100px;border:0;transform:scale(.5);
+             transform-origin:0 0' srcdoc=\"<body style='margin:0'><div style='height:100px'></div>\"></iframe>
+         <script>{HEARD} frame.onload = () => new IntersectionObserver(tell, {{ threshold: [0, .5, 1] }})
+             .observe(frame.contentDocument.querySelector('div'))</script>"
+    );
+    page.load_html(&html, None);
+    wait_for(&mut page, "seen.join()", "true:0:0:100:100:200:200");
+    page.evaluate("frame.style.transform = 'scale(2)'").unwrap();
+    wait_for(&mut page, "seen.slice(1).join()", "true:0:0:100:25:200:200");
+}
+
+#[test]
+fn margins_and_root_bounds_stay_from_frames_of_other_origins() {
+    let mut page = Page::new(200.0, 200.0);
+    let html = format!(
+        "<!doctype html><body style='margin:0'><div style='height:300px'></div>
+         <iframe sandbox=allow-scripts style='display:block;width:100px;height:100px;border:0'
+           srcdoc=\"<body style='margin:0'><div style='width:50px;height:50px'></div><script>
+             {HEARD} new IntersectionObserver(entries => {{ tell(entries); parent.postMessage(seen.at(-1), '*') }},
+                 {{ rootMargin: '500px', scrollMargin: '500px' }}).observe(document.querySelector('div'))
+             </script>\"></iframe><div style='height:300px'></div>
+         <script>const heard = []; onmessage = e => heard.push(e.data)</script>"
+    );
+    page.load_html(&html, None);
+    wait_for(&mut page, "heard.join()", "false:0:0:0:0::");
+    page.evaluate("scrollTo(0, 130)").unwrap();
+    wait_for(&mut page, "heard.slice(1).join()", "true:0:0:50:30::");
+}
+
+#[test]
+fn targets_count_from_the_first_threshold_and_until_they_are_removed() {
+    let mut page = Page::new(200.0, 200.0);
+    let html = format!(
+        "<!doctype html><body style='margin:0'><div id=tray style='overflow:auto;width:100px;height:100px'>
+           <div style='height:80px'></div><div id=tile style='width:50px;height:50px'></div></div>
+         <script>{HEARD} const kept = tile;
+             new IntersectionObserver(tell, {{ root: tray, threshold: .5 }}).observe(tile)</script>"
+    );
+    page.load_html(&html, None);
+    wait_for(&mut page, "seen.join()", "false:0:80:50:20:100:100");
+    page.evaluate("tray.scrollTop = 20").unwrap();
+    wait_for(&mut page, "seen.slice(1).join()", "true:0:60:50:40:100:100");
+    page.evaluate("kept.remove()").unwrap();
+    wait_for(&mut page, "seen.slice(2).join()", "false:0:0:0:0:0:0");
+    // It is still watched when it comes back.
+    page.evaluate("tray.prepend(kept)").unwrap();
+    page.evaluate("tray.scrollTop = 0").unwrap();
+    wait_for(&mut page, "seen.slice(3).join()", "true:0:0:50:50:100:100");
+}
+
+#[test]
+fn intersections_have_times_of_the_window_that_made_the_observer() {
+    let mut page = Page::new(200.0, 200.0);
+    page.load_html(
+        "<!doctype html><p id=text>Text</p><script>
+         let found = '';
+         setTimeout(() => {
+             const frame = document.body.appendChild(document.createElement('iframe')), own = frame.contentWindow;
+             new own.IntersectionObserver(([e]) => found = e.time <= own.performance.now()).observe(text);
+         }, 200)</script>",
+        None,
+    );
+    wait_for(&mut page, "found", "true");
+}
+
 #[test]
 fn an_absolute_descendant_can_bypass_the_observer_root() {
     let mut page = Page::new(320.0, 240.0);

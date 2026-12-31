@@ -1314,6 +1314,11 @@ fn intersection_margins_accept_absolute_lengths_and_percentages() {
     check(&[
         ("new IntersectionObserver(() => {}).scrollMargin", "0px 0px 0px 0px"),
         (
+            "(() => { const { thresholds } = new IntersectionObserver(() => {}, { threshold: [0.5, 0] });
+                return [Object.isFrozen(thresholds), ...thresholds].join() })()",
+            "true,0,0.5",
+        ),
+        (
             "new IntersectionObserver(() => {}, {scrollMargin: '1PC /* right */ -2.5% 1in'}).scrollMargin",
             "16px -2.5% 96px -2.5%",
         ),
