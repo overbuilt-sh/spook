@@ -2426,11 +2426,43 @@ fn images_keep_what_they_chose_when_addresses_become_relative_to_something_else(
         wait_for(&mut page, |page| run(page, "failed.join()").ends_with("far"));
         let addresses = "[...document.images].map(i => new URL(i.currentSrc).pathname).join()";
         assert_eq!(run(&mut page, addresses), "/a/one,/a/two,/a/three", "{change}");
-        assert!(!server.seen.lock().unwrap().iter().any(|path| path.starts_with("/b/")), "{change}");
+        // Each was asked for once, where it was meant to be.
+        let is_picture = |path: &&String| path.starts_with("/a/") || path.starts_with("/b/");
+        let mut seen: Vec<_> = server.seen.lock().unwrap().iter().filter(is_picture).cloned().collect();
+        seen.sort();
+        assert_eq!(seen, ["/a/one", "/a/three", "/a/two"], "{change}");
         // Asking again uses the new addresses, as does `src`.
         assert_eq!(run(&mut page, "new URL(near.src).pathname"), "/b/one", "{change}");
         run(&mut page, "near.src = 'one'");
         wait_for(&mut page, |_| server.has_seen("/b/one"));
         assert_eq!(run(&mut page, addresses), "/b/one,/a/two,/a/three", "{change}");
+    }
+}
+
+#[test]
+fn images_still_show_after_the_page_gets_another_address() {
+    for source in ["src=photo", "srcset='photo 1x'"] {
+        let server = serve_as("image/gif", "");
+        let markup = format!("<style>body{{margin:0}} img{{display:block}}</style><img id=photo {source}>");
+        let mut page = responsive_page(&server, &markup);
+        wait_for(&mut page, |_| server.has_seen("/photo"));
+        server.page.send(GIF_SCREEN).unwrap();
+        wait_for(&mut page, |page| run(page, "photo.naturalWidth") == "40");
+        // The rest of it is still to come.
+        run(&mut page, "history.pushState(1, '', '/b/page')");
+        server.page.send("").unwrap();
+        wait_for(&mut page, |page| run(page, "log.join()") == "load:40");
+        for change in ["history.pushState(2, '', '/c/page')", "history.replaceState(3, '', '/d/page')"] {
+            run(&mut page, change);
+            page.wait();
+            let state =
+                "[photo.complete, photo.naturalWidth, new URL(photo.currentSrc).pathname, log].join()";
+            assert_eq!(run(&mut page, state), "true,40,/photo,load:40", "{source}: {change}");
+            let mut pixels = vec![255; 200 * 100 * 4];
+            assert!(page.render(&mut pixels, 200, 100, 1.0));
+            assert_eq!(pixels[..4], [0, 0, 0, 255], "{source}: {change}");
+        }
+        let seen = server.seen.lock().unwrap();
+        assert_eq!(seen.iter().filter(|path| path.ends_with("photo")).count(), 1, "{source}");
     }
 }

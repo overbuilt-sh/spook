@@ -182,6 +182,7 @@ pub fn update(
         Some((entry.id.clone(), location::moved(cx, url)))
     } else {
         *info.url.borrow_mut() = url;
+        super::loads::base_changed(cx, document);
         None
     };
     cx.view().navigate(Navigation::SameDocument { entry, replace, previous_scroll, scrolls: is_fragment });
