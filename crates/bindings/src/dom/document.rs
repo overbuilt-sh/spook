@@ -656,7 +656,7 @@ pub fn title_element(document: &Document, node: NodeId) -> Option<NodeId> {
         let is_title = |e: &Element| e.namespace == Namespace::Svg && e.name == "title";
         return document.children(root).find(|n| document.element(*n).is_some_and(is_title));
     }
-    document.descendants(node).find(|n| document.element(*n).is_some_and(|e| e.is_html("title")))
+    document.title(node)
 }
 
 fn title(cx: &mut Cx) -> JsResult {

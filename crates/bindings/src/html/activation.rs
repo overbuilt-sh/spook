@@ -432,9 +432,7 @@ pub fn target_of(cx: &Cx, node: NodeId, own: Option<String>) -> String {
     // the document supplies a base target.
     let target = own.or_else(|| {
         let document = cx.world.document.borrow();
-        let mut all = document.descendants(document.owner(node)).filter_map(|n| document.element(n));
-        all.find(|e| e.is_html("base") && e.attr("target").is_some())
-            .and_then(|e| e.attr("target").map(str::to_owned))
+        document.base_target(document.owner(node)).map(str::to_owned)
     });
     let target = target.unwrap_or_default();
     if target.contains('<') && target.contains(['\t', '\n', '\r']) {

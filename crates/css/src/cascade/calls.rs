@@ -45,6 +45,9 @@ pub struct Path {
     cycles: FastMap<Rc<str>, Rc<str>>,
     /// How many calls there were.
     calls: usize,
+    /// How many styles are being worked out that units are relative to. The same
+    /// function can be called for each of them without leading to itself.
+    pub stages: usize,
 }
 
 impl Path {
@@ -124,8 +127,8 @@ pub fn call(
     (function, tree): (Rc<Function>, NodeId),
     arguments: Vec<Option<Found>>,
 ) -> Option<Found> {
-    let name: Rc<str> = format!("({:p}", Rc::as_ptr(&function)).into();
     let path = outer.path();
+    let name: Rc<str> = format!("({:p} {}", Rc::as_ptr(&function), path.stages).into();
     if path.is_open(&name) {
         path.close(&name);
         return None;

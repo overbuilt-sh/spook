@@ -2282,6 +2282,34 @@ fn calendar_times_normalize_local_strings_and_wrap_before_integer_conversion() {
 }
 
 #[test]
+fn forms_have_controls_from_anywhere_in_order() {
+    let names = "k.length + [...new FormData(k).keys()].join('')";
+    check(
+        "<input name=a form=f><form id=f><input name=b><input name=c form=g><input name=d></form>
+         <form id=g></form><input name=e form=f>",
+        &[
+            (format!("(globalThis.k = f, {names})").as_str(), "4abde"),
+            ("g.length + [...new FormData(g).keys()].join('')", "1c"),
+            (format!("(document.body.append(k), {names})").as_str(), "4aebd"),
+            (format!("(k.remove(), {names})").as_str(), "3bcd"),
+        ],
+    );
+}
+
+#[test]
+fn pictures_find_what_is_in_them_by_id() {
+    check(
+        "<p id=a></p><svg id=s><g id=''><rect id=a></rect></g><rect name=b></rect><g id=b></g><g id=a></g></svg>",
+        &[
+            ("s.getElementById('a').localName", "rect"),
+            ("s.getElementById('b').localName", "g"),
+            ("s.getElementById('s')", "null"),
+            ("s.getElementById('')", "null"),
+        ],
+    );
+}
+
+#[test]
 fn forms_have_values() {
     check(
         "<form id=f><input name=t value=a><input type=checkbox name=c checked><select name=s><option>1<option selected>2</select>

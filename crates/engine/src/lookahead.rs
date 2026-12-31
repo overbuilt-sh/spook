@@ -183,9 +183,8 @@ impl Lookahead {
         }
         self.run(&|_| false);
         // The parser also changes what it made before, such as the body.
-        let mut elements = self.document.descendants(self.document.root());
-        let has_scripts = elements.any(|n| self.document.element(n).is_some_and(may_run));
-        let needs_page = has_scripts || self.needs_page();
+        let runs = |n| self.document.element(n).is_some_and(may_run);
+        let needs_page = self.needs_page() || self.document.descendants(self.document.root()).any(runs);
         (self.document, self.bases.now, self.policies, needs_page)
     }
 

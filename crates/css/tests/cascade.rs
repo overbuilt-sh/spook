@@ -2334,6 +2334,11 @@ fn functions_know_the_property_that_has_them() {
     ] {
         assert_eq!(style.value_text(property).as_deref(), Some(value), "{property}");
     }
+    // This one is in a cycle after all.
+    let css = "@function --f(--x <length>: 2em) returns <length> { result: calc(var(--x) + var(--y)) }
+        #o { font-size: 10px } #t { font-size: --f(); --y: --f(1em) }";
+    let style = style_of(css, "<div id=o><p id=t>");
+    assert_eq!(style.value_text("font-size").as_deref(), Some("10px"));
 }
 
 #[test]

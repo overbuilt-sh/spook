@@ -940,6 +940,39 @@ mod tests {
     }
 
     #[test]
+    fn options_that_change_together_look_at_their_list_once() {
+        let extras = |count: usize| {
+            let mut document = spook_html::parse(&format!("<select multiple>{}", "<option>a".repeat(count)));
+            let engine = Rc::new(StyleEngine::new([parse_stylesheet("option:checked{color:red}").into()]));
+            let mut styles = Styles::default();
+            let mut update = |document: &spook_dom::Document| {
+                EXTRAS.set(0);
+                styles.update(&StyleInput {
+                    engine: &engine,
+                    document,
+                    root: document.root(),
+                    container: None,
+                    viewport: Viewport::screen(800.0, 600.0),
+                    units: &|font, _| font.size,
+                    fonts: 0,
+                });
+            };
+            update(&document);
+            let options: Vec<_> = document
+                .descendants(document.root())
+                .filter(|id| document.element(*id).is_some_and(|element| element.name == "option"))
+                .collect();
+            for option in options {
+                let attribute = spook_dom::Attribute::new("selected", "");
+                document.element_mut(option).unwrap().attributes.push(attribute);
+            }
+            update(&document);
+            EXTRAS.get()
+        };
+        is_linear(extras, 100);
+    }
+
+    #[test]
     fn our_rules_for_lists_do_not_matter_when_the_mouse_moves() {
         let extras = |css| {
             steps_of_a_move(css);

@@ -3,7 +3,7 @@
 #[derive(Clone, Debug, PartialEq)]
 pub enum Token {
     Ident(String),
-    /// A name directly followed by `(`.
+    /// A name directly followed by `(`, in lower case unless a page made it up.
     Function(String),
     AtKeyword(String),
     /// A name after `#`, and whether it could be an id. Colors may start with
@@ -293,7 +293,7 @@ impl Tokenizer {
                 return self.unquoted_url();
             }
         }
-        Token::Function(name.to_ascii_lowercase())
+        Token::Function(if name.starts_with("--") { name } else { name.to_ascii_lowercase() })
     }
 
     fn unquoted_url(&mut self) -> Token {

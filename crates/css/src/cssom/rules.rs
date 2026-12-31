@@ -1326,7 +1326,7 @@ mod tests {
         for css in ["p {}", "@layer a {}", "@layer a;", "@function --f() {}", "color: red", "}"] {
             assert_eq!(inner(css), None, "{css}");
         }
-        assert_eq!(function_value_text("result", " 1px  2px ").as_deref(), Some("1px  2px"));
+        assert_eq!(function_value_text("result", " 1px  2px ").as_deref(), Some("1px 2px"));
         assert_eq!(function_value_text("color", "red"), None);
         assert_eq!(function_value_text("result", "1px; --a: b"), None);
     }

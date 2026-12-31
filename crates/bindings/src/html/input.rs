@@ -102,6 +102,7 @@ pub struct Input {
     /// Where the tab key goes on from, including a click inside a focused panel:
     /// <https://html.spec.whatwg.org/multipage/interaction.html#sequential-focus-navigation-starting-point>
     pub(super) start: focus::Start,
+    pub(super) maps: focus::KnownMaps,
     /// Marker focus is exposed through the scroller in document.activeElement.
     pub(super) marker: Cell<Option<(NodeId, focus::markers::Target)>>,
     /// The value of the focused control when it got the focus.
