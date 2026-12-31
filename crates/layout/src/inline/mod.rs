@@ -1250,10 +1250,14 @@ impl Lines<'_> {
             while line.len() > 1 && width(line) > room + 0.01 {
                 self.dropped.extend(line.pop());
             }
-            if let [chunk] = line.as_mut_slice()
-                && chunk.width - chunk.trailing > room + 0.01
+            if width(line) > room + 0.01
+                && let [chunk] = line.as_mut_slice()
             {
-                self.dropped.extend(self.layout.cut(chunk, room, self.width, true));
+                if chunk.width - chunk.trailing > room + 0.01 {
+                    self.dropped.extend(self.layout.cut(chunk, room, self.width, true));
+                }
+                // Places between letters get no hyphen, and one that does not fit
+                // makes this such a place.
                 chunk.hyphen = None;
             }
             self.dropped.reverse();
@@ -1735,11 +1739,17 @@ impl Lines<'_> {
         mark
     }
 
-    /// Removes all spaces and tabs at the end of a line, even those that would
-    /// hang.
+    /// Removes all spaces and tabs at the end of a line that collapse or would
+    /// hang. Those that take room like letters stay.
     fn drop_spaces(&self, pieces: &mut [Piece]) {
         for piece in pieces.iter_mut().rev() {
             match piece {
+                Piece::Text { text, .. } if text.is_empty() => {}
+                Piece::Text { style, .. }
+                    if !style.white_space.hangs() && !style.white_space.collapses_spaces() =>
+                {
+                    return;
+                }
                 Piece::Text { text, shaped, style, level, space, .. } => {
                     let kept = text.trim_end_matches(|c| c == '\t' || text::hangs(c)).len();
                     *space = 0.0;

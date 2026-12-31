@@ -346,6 +346,19 @@ fn long_lines_end_in_an_ellipsis() {
 }
 
 #[test]
+fn clamped_lines_keep_spaces_that_neither_collapse_nor_hang() {
+    let shown = |html: &str| shown_words("p{width:40px;line-clamp:1}", html);
+    assert_eq!(shown("<p style=white-space:pre>a  b\nc"), ["a  ", "…"]);
+    assert_eq!(shown("<p style=white-space:pre-wrap>aa  bbbb"), ["aa", "…"]);
+    assert_eq!(shown("<p>aa  bbbb"), ["aa", "…"]);
+    // There is no hyphen without room for it.
+    let widths =
+        |html: &str| texts("p{width:40px;line-clamp:1}", html).iter().map(|text| text[2]).collect::<Vec<_>>();
+    assert_eq!(widths("<p>aaa&shy;bbbb"), [30.0, 10.0]);
+    assert_eq!(widths("<p>aa&shy;bbbb"), [30.0, 10.0]);
+}
+
+#[test]
 fn lines_in_both_directions_are_cut_off_where_they_are_seen_to_end() {
     let css = "p{width:100px;white-space:pre;overflow:hidden;text-overflow:ellipsis}
                bdo{direction:rtl;unicode-bidi:bidi-override} .r{direction:rtl}";
