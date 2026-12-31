@@ -259,6 +259,30 @@ fn blocks_inside_inlines() {
 }
 
 #[test]
+fn inline_boxes_without_a_line_have_a_place_but_no_size() {
+    let at = |html: &str| boxes("", html, "t");
+    assert_eq!(at("<p>a</p><div>\n<span id=t></span>\n</div>"), [[0.0, 20.0, 0.0, 0.0]]);
+    let start = [0.0; 4];
+    // What starts before a block and ends after it is there too, but what is
+    // between two blocks is nothing.
+    let html = "<div>\n<span id=t>\n<div style=height:50px></div>\n</span>\n</div>";
+    assert_eq!(at(html), [start, [0.0, 0.0, 200.0, 50.0], [0.0, 50.0, 0.0, 0.0]]);
+    let html = "<span id=t><p>a</p> <p>b</p></span>";
+    let parts = [[0.0, 0.0, 200.0, 20.0], [0.0, 20.0, 200.0, 20.0]];
+    assert_eq!(at(html), [start, parts[0], parts[1], [0.0, 40.0, 0.0, 0.0]]);
+    // Margins still meet across it, and a box with nothing else has no height.
+    let html = "<p style=margin-bottom:10px>a</p><b></b><p id=t style=margin-top:30px>b</p>";
+    assert_eq!(at(html), [[0.0, 50.0, 200.0, 20.0]]);
+    assert_eq!(at("<div id=t><b></b></div>"), [[0.0, 0.0, 200.0, 0.0]]);
+    // It does not take the trimming from the first line.
+    let height = |html: &str| boxes("#t{line-height:3;text-box:trim-start}", html, "t")[0][3];
+    assert_eq!(
+        height("<div id=t><section><b></b><p>a</p></section></div>"),
+        height("<div id=t><section><p>a</p></section></div>")
+    );
+}
+
+#[test]
 fn inline_blocks_shrink_to_fit_and_share_the_baseline() {
     let css = "#t{display:inline-block;padding:10px}";
     assert_eq!(boxes(css, "<p>aa <span id=t>bb cc</span>", "t"), [[30.0, 0.0, 70.0, 40.0]]);

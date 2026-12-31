@@ -1113,9 +1113,12 @@ impl Layout<'_> {
     ) -> Contents {
         let is_borrowed = self.borrows.take();
         let trims = self.trims.take();
+        // Text is trimmed in the first and last box that can have some.
+        let own_trim = parent.text_box_trim != [false; 2];
+        let is_edge = |block: &Rc<BoxNode>| is_in_flow(block) && (own_trim || !is_empty_line(block));
         let trimmed = [
-            trims[0].then(|| blocks.iter().position(|block| is_in_flow(block))).flatten(),
-            trims[1].then(|| blocks.iter().rposition(|block| is_in_flow(block))).flatten(),
+            trims[0].then(|| blocks.iter().position(is_edge)).flatten(),
+            trims[1].then(|| blocks.iter().rposition(is_edge)).flatten(),
         ];
         let mut contents = Contents { fragments: Vec::with_capacity(blocks.len()), ..Contents::default() };
         let mut y = 0.0;
@@ -1635,10 +1638,22 @@ fn is_in_flow(block: &BoxNode) -> bool {
     !block.style.position.leaves_flow() && block.style.float == Float::None
 }
 
+/// Whether a block is only there for the boxes of empty elements in it.
+fn is_empty_line(block: &BoxNode) -> bool {
+    let is_aside = |item: &InlineItem| matches!(item, InlineItem::OutOfFlow(_) | InlineItem::Float(_));
+    block.is_anonymous()
+        && matches!(&block.content, BoxContent::Inlines(items)
+            if !makes_line(items) && !items.iter().any(is_aside))
+}
+
 /// Whether a block takes part in deciding where clamped content ends.
 fn shows(block: &BoxNode) -> bool {
-    let nothing =
-        matches!(&block.content, BoxContent::Blocks(blocks) if blocks.is_empty()) && block.legend.is_none();
+    let nothing = match &block.content {
+        BoxContent::Blocks(blocks) => {
+            blocks.iter().all(|block| is_empty_line(block)) && block.legend.is_none()
+        }
+        _ => is_empty_line(block),
+    };
     is_in_flow(block)
         && (!nothing || block.is_slider || block.replaced.is_some() || block.style.height != Size::Auto)
 }

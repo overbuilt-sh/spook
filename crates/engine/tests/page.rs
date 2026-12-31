@@ -4501,6 +4501,27 @@ fn line_breaks_have_a_box_where_their_line_goes_on() {
     assert_eq!(page.evaluate("host.getClientRects().length").unwrap(), "1");
 }
 
+#[test]
+fn links_around_blocks_are_where_the_block_is() {
+    let mut page = Page::new(200.0, 100.0);
+    page.load_html(
+        "<!doctype html><style>body{margin:20px}
+         a{outline:4px solid red;box-shadow:0 0 0 8px red;border-bottom:2px solid red}</style>
+         <section><a id=link><div style='height:50px'></div></a></section><b id=empty></b>",
+        None,
+    );
+    page.wait();
+    let rects = "[...link.getClientRects()].map(r => [r.x, r.y, r.width, r.height].join()).join(' ')";
+    assert_eq!(page.evaluate(rects).unwrap(), "20,20,0,0 20,20,160,50 20,70,0,0");
+    let state = "[link.offsetTop, link.offsetWidth, link.offsetHeight, empty.getClientRects().length,
+        empty.offsetTop, empty.offsetParent === document.body].join()";
+    assert_eq!(page.evaluate(state).unwrap(), "20,160,50,1,70,true");
+    // Nothing is painted around what has no size.
+    for y in [17, 72] {
+        assert_eq!(pixel(&mut page, 17, y), pixel(&mut page, 199, 99), "{y}");
+    }
+}
+
 /// Cards are often links that cover all of it with their `::after`.
 #[test]
 fn boxes_of_elements_leave_their_pseudo_elements_out() {
