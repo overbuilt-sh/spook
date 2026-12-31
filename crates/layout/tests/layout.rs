@@ -367,6 +367,21 @@ fn overflow_strings_reserve_their_shaped_width() {
 }
 
 #[test]
+fn first_lines_are_not_around_what_ends_them() {
+    // Letters are 10px wide on the first line, and the ellipsis is 5px wide.
+    let css = "p{width:75px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+        p::first-line{font-size:20px}";
+    let size = |line: &[f32; 4]| [line[0], line[2]];
+    let base = "p{font-size:10px}";
+    let found: Vec<_> = texts(&format!("{base}{css}"), "<p>aaaaaaaa").iter().map(size).collect();
+    assert_eq!(found, [[0.0, 70.0], [70.0, 5.0]]);
+    // Nor are they around what ends a box after some lines.
+    let css = "p{width:75px;line-clamp:1}p::first-line{font-size:20px}";
+    let found: Vec<_> = texts(&format!("{base}{css}"), "<p>aa<br>bb").iter().map(size).collect();
+    assert_eq!(found, [[0.0, 20.0], [20.0, 5.0]]);
+}
+
+#[test]
 fn long_lines_end_in_an_ellipsis() {
     // 200px hold 20 characters, one of which is the ellipsis.
     let css = "p{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}";

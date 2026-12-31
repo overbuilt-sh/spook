@@ -1266,6 +1266,7 @@ impl Layout<'_> {
             Some((on_line, style)) => (on_line, Some((chunks, block)), style),
             None => (chunks, None, block),
         };
+        let plain = later.as_ref().map_or(block, |(_, plain)| *plain);
         let strut = self.extent(block);
         let [indent, forced_indent, soft_indent] = block.text_indent.starts(width);
         let contents = Contents::default();
@@ -1273,6 +1274,7 @@ impl Layout<'_> {
         let mut lines = Lines {
             layout: self,
             block,
+            plain,
             strut,
             width,
             height,
@@ -1581,6 +1583,8 @@ struct EndMark {
 struct Lines<'a> {
     layout: &'a Layout<'a>,
     block: &'a Style,
+    /// The same without `::first-line`, which is not around what ends a line.
+    plain: &'a Style,
     /// What the block's own font asks of every line.
     strut: Extent,
     width: f32,
@@ -2232,7 +2236,7 @@ impl<'a> Lines<'a> {
     fn end_mark(&self, text: &str, base: u8) -> EndMark {
         let rtl = base % 2 == 1;
         if crate::bidi::is_mixed(text) || (rtl && text.chars().any(char::is_alphabetic)) {
-            let mut style = ComputedStyle::clone(self.block);
+            let mut style = ComputedStyle::clone(self.plain);
             (style.ellipsis, style.rtl) = (false, rtl);
             (style.text_indent, style.text_align) = (Default::default(), TextAlign::Start);
             style.unicode_bidi = Default::default();
@@ -2251,10 +2255,10 @@ impl<'a> Lines<'a> {
                 return EndMark { fragments, width: right - left };
             }
         }
-        let shaped = self.layout.shape(self.block, text, base);
-        let metrics = self.strut.metrics;
-        let lines = self.block.decorations.as_ref().map(|list| {
-            let block = (&**self.block, 0.0);
+        let shaped = self.layout.shape(self.plain, text, base);
+        let metrics = self.layout.shaper.metrics(&self.plain.font());
+        let lines = self.plain.decorations.as_ref().map(|list| {
+            let block = (&**self.plain, 0.0);
             Rc::new(decoration::lines(list, &[], block, (0.0, &metrics), self.layout.shaper))
         });
         let width = shaped.width;
@@ -2268,7 +2272,7 @@ impl<'a> Lines<'a> {
             origin: None,
         };
         let rect = Rect { x: 0.0, y: -metrics.ascent, width, height };
-        let fragment = Fragment { content, ..Fragment::plain(self.block.clone(), rect) };
+        let fragment = Fragment { content, ..Fragment::plain(self.plain.clone(), rect) };
         EndMark { fragments: vec![fragment], width }
     }
 
