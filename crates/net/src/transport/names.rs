@@ -86,6 +86,11 @@ impl Names {
         self.lock().remove(&(key.group.partition.clone(), key.host.clone()));
     }
 
+    /// Forgets all of them, as another network may have others.
+    pub fn clear(&self) {
+        self.lock().clear();
+    }
+
     fn lock(&self) -> std::sync::MutexGuard<'_, Known> {
         self.0.lock().unwrap_or_else(PoisonError::into_inner)
     }

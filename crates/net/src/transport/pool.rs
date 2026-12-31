@@ -5,6 +5,7 @@ use super::body::Once;
 use super::connect::{self, Encryption, Opened};
 use super::names::Names;
 use super::quic::{self, Offers};
+use super::surroundings::Surroundings;
 use super::{network, runtime};
 use crate::Error;
 use hyper::body::Incoming;
@@ -175,6 +176,7 @@ struct State {
     servers: HashMap<Key, Server>,
     encryption: HashMap<Group, Encryption>,
     offers: Offers,
+    surroundings: Surroundings,
 }
 
 #[derive(Default)]
@@ -273,6 +275,17 @@ impl Pool {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
+    /// The same, without connections that this device had elsewhere or before it
+    /// slept.
+    fn look_around(&self) -> MutexGuard<'_, State> {
+        let mut state = self.lock();
+        if state.surroundings.have_changed() {
+            state.leave_all();
+            self.names.clear();
+        }
+        state
+    }
+
     pub async fn acquire(
         self: &Arc<Self>,
         key: &Key,
@@ -280,7 +293,7 @@ impl Pool {
         wants_new: bool,
     ) -> Result<Connection, Error> {
         let waiting = {
-            let mut state = self.lock();
+            let mut state = self.look_around();
             state.clean();
             let server = state.servers.entry(key.clone()).or_default();
             server.used = Some(Instant::now());
@@ -299,7 +312,7 @@ impl Pool {
 
     /// A connection where a stream for something else than HTTP can be opened.
     pub fn tunnels(&self, key: &Key) -> Option<http2::SendRequest<Once>> {
-        let mut state = self.lock();
+        let mut state = self.look_around();
         let server = state.servers.get_mut(key)?;
         let shareable = server.shareable.as_ref()?;
         let Multiplexed::Http2(sender) = &shareable.sender else { return None };
@@ -309,7 +322,7 @@ impl Pool {
 
     /// Opens a connection unless there is one.
     pub fn open_early(self: &Arc<Self>, key: Key) {
-        let mut state = self.lock();
+        let mut state = self.look_around();
         let server = state.servers.entry(key.clone()).or_default();
         server.used = Some(Instant::now());
         server.is_simple |= !key.is_secure;
@@ -476,6 +489,16 @@ impl State {
         known.find(|known| known.also_serves(&key.host, addresses)).cloned()
     }
 
+    /// Uses none of the connections any more that are open. What still arrives on
+    /// them may do so.
+    fn leave_all(&mut self) {
+        for server in self.servers.values_mut() {
+            server.shareable = None;
+            server.count -= server.idle.len();
+            server.idle.clear();
+        }
+    }
+
     /// Closes what nobody used for long.
     fn clean(&mut self) {
         self.servers.retain(|_, server| {
@@ -489,5 +512,56 @@ impl State {
             // What is known about it is worth keeping for a while.
             !is_old || server.count > 0 || server.shareable.is_some() || !server.waiting.is_empty()
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::{Message, Transport};
+    use super::*;
+    use hyper::{HeaderMap, Method};
+    use std::io::{BufRead, BufReader, Write};
+    use std::net::TcpListener;
+    use std::sync::atomic::AtomicUsize;
+
+    #[test]
+    fn connections_from_elsewhere_are_not_used() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = Url::parse(&format!("http://{}/", listener.local_addr().unwrap())).unwrap();
+        let count = Arc::new(AtomicUsize::new(0));
+        let counted = count.clone();
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                counted.fetch_add(1, Ordering::SeqCst);
+                std::thread::spawn(move || {
+                    let mut reader = BufReader::new(stream.unwrap());
+                    loop {
+                        let mut head = String::new();
+                        while !head.ends_with("\r\n\r\n") {
+                            if reader.read_line(&mut head).unwrap_or(0) == 0 {
+                                return;
+                            }
+                        }
+                        reader.get_mut().write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n").unwrap();
+                    }
+                });
+            }
+        });
+        let transport = Transport::default();
+        let get = || {
+            let (method, headers) = (Method::GET, HeaderMap::new());
+            let message = Message { method, url: url.clone(), headers, body: None, urgency: 3 };
+            runtime().block_on(async {
+                let group = Group::default();
+                let mut answer = transport.send(&message, &group, Space::Loopback).await.unwrap();
+                while answer.body.next().await.unwrap().is_some() {}
+            });
+            // It goes back a moment later.
+            std::thread::sleep(Duration::from_millis(50));
+            count.load(Ordering::SeqCst)
+        };
+        assert_eq!([get(), get()], [1, 1]);
+        transport.pool.lock().leave_all();
+        assert_eq!([get(), get()], [2, 2]);
     }
 }
