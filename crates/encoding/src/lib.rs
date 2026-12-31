@@ -2,10 +2,12 @@
 
 mod decode;
 mod encode;
+mod guess;
 mod index;
 
 pub use decode::Decoder;
 pub use encode::encode;
+pub use guess::guess;
 
 /// <https://encoding.spec.whatwg.org/#names-and-labels>
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]

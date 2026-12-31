@@ -70,21 +70,37 @@ pub fn read_inside(response: &Response, around: Option<Encoding>) -> Markup {
     Markup { text, encoding, ..Markup::default() }
 }
 
-pub(super) fn encoding_of(response: &Response, around: Option<Encoding>) -> Encoding {
+/// The encoding that a response says it has.
+fn named(response: &Response) -> Option<Encoding> {
     let declared = response.charset();
-    let found = if matches!(response.mime_type().as_str(), "" | "text/html") {
+    if matches!(response.mime_type().as_str(), "" | "text/html") {
         spook_html::encoding(&response.body, declared.as_deref())
     } else {
         declared.as_deref().and_then(Encoding::from_label)
-    };
+    }
+}
+
+/// Whether this is text of someone who may have forgotten to say in what.
+fn may_guess(response: &Response, around: Option<Encoding>) -> bool {
+    around.is_none() && matches!(response.mime_type().as_str(), "" | "text/html" | "text/plain")
+}
+
+pub(super) fn encoding_of(response: &Response, around: Option<Encoding>) -> Encoding {
     // The web relies on pages that forgot to say so not being UTF-8. Nobody
     // can say so for files.
     let is_utf8 = || {
         let is_new = response.url.scheme() == "file" || response.mime_type() == "application/json";
         is_new && std::str::from_utf8(&response.body).is_ok()
     };
-    let usual = around.unwrap_or(Encoding::WINDOWS_1252);
-    found.unwrap_or_else(|| if is_utf8() { Encoding::Utf8 } else { usual })
+    named(response).unwrap_or_else(|| {
+        if is_utf8() {
+            Encoding::Utf8
+        } else if may_guess(response, around) {
+            spook_encoding::guess(&response.body)
+        } else {
+            around.unwrap_or(Encoding::WINDOWS_1252)
+        }
+    })
 }
 
 /// The encoding of a page of which only the start is there, once that is
@@ -122,6 +138,9 @@ pub struct Decoding {
     decoder: Decoder,
     /// What there was so far, as long as it is searched.
     searched: Option<Vec<u8>>,
+    /// Whether the first text that is not ASCII, which is the same in all that
+    /// can be meant, still has to tell the encoding.
+    is_open: bool,
 }
 
 impl Decoding {
@@ -130,10 +149,19 @@ impl Decoding {
         let mark = spook_encoding::sniff(&response.body);
         let encoding = mark.map_or_else(|| encoding_of(response, around), |(encoding, _)| encoding);
         response.body.drain(..mark.map_or(0, |(_, length)| length));
+        let is_open = mark.is_none()
+            && response.body.is_ascii()
+            && may_guess(response, around)
+            && named(response).is_none();
         let is_told = mark.is_some()
             || !matches!(response.mime_type().as_str(), "" | "text/html")
             || response.charset().as_deref().and_then(Encoding::from_label).is_some();
-        Self { encoding, decoder: Decoder::new(encoding, false), searched: (!is_told).then(Vec::new) }
+        Self {
+            encoding,
+            decoder: Decoder::new(encoding, false),
+            searched: (!is_told).then(Vec::new),
+            is_open,
+        }
     }
 
     /// Decodes the next piece. If all until then is the same in both encodings,
@@ -153,9 +181,15 @@ impl Decoding {
                 (self.encoding, self.decoder) = (encoding, Decoder::new(encoding, false));
                 all = self.searched.take().filter(|_| !is_same);
             }
+            self.is_open &= !matches!(declared, Declared::Found(_));
             if declared != Declared::Unfinished {
                 self.searched = None;
             }
+        }
+        if self.is_open && !bytes.is_ascii() {
+            self.is_open = false;
+            self.encoding = spook_encoding::guess(bytes);
+            self.decoder = Decoder::new(self.encoding, false);
         }
         let text = self.decoder.decode(all.as_deref().unwrap_or(bytes), is_last).unwrap_or_default();
         (text, all.is_some())
@@ -206,6 +240,32 @@ fn the_head_can_name_an_encoding_after_the_start_was_shown() {
     assert_eq!(read(html, &format!("{far}<p>"), meta, true).0, "windows-1252");
     assert_eq!(read("text/html;charset=windows-1252", &far, meta, true).0, "windows-1252");
     assert_eq!(read("text/plain", &far, meta, true).0, "windows-1252");
+}
+
+#[test]
+fn documents_that_say_nothing_are_read_as_what_they_look_like() {
+    let url = spook_net::Url::parse("https://example.org/").unwrap();
+    let russian = Encoding::from_label("windows-1251").unwrap();
+    let text = "Добро пожаловать на наш сайт!";
+    let bytes = spook_encoding::encode(russian, text, &mut |_, _| {});
+    let found = |kind, body: &[u8]| Response::found(url.clone(), kind, body.to_vec());
+    assert_eq!(read(&found("text/html", &bytes)).text, text);
+    assert_eq!(read(&found("text/plain", &bytes)).encoding, russian);
+    // Whoever says something, or is around it, knows better.
+    assert_eq!(read(&found("text/html;charset=latin1", &bytes)).encoding, Encoding::WINDOWS_1252);
+    assert_eq!(read_inside(&found("text/html", &bytes), Some(Encoding::Utf8)).encoding, Encoding::Utf8);
+    // The first text that tells can come late.
+    let late = |start: &str| {
+        let mut response = found("text/html", format!("{start}{}", " ".repeat(1024)).as_bytes());
+        let mut decoding = Decoding::new(&mut response, None);
+        decoding.decode(&response.body, false, false);
+        decoding.decode(b"<p>abc", false, false);
+        let (text, is_all) = decoding.decode(&bytes, true, false);
+        assert!(!is_all);
+        (decoding.encoding.name(), text)
+    };
+    assert_eq!(late("<p>"), ("windows-1251", text.to_owned()));
+    assert_eq!(late("<meta charset=utf-8>").0, "UTF-8");
 }
 
 #[test]
