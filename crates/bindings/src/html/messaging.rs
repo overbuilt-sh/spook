@@ -4,6 +4,7 @@ use super::canvas::{Backing, Bitmap, Holder, Offscreen, bitmap_object, open_canv
 use super::structured_clone::{self, Stored};
 use crate::dom::events;
 use crate::post::{Commons, Post, lock};
+use crate::streams::crossing;
 use crate::webidl::Member::{Get, Handler, Method};
 use crate::webidl::{Cx, Interface, State, interface};
 use crate::world::World;
@@ -24,6 +25,7 @@ pub enum Moved {
     Port(End),
     Bitmap(Bitmap),
     Canvas(Backing),
+    Stream(crossing::Moved),
 }
 
 impl Moved {
@@ -33,6 +35,7 @@ impl Moved {
             Self::Port(end) => open(cx, end),
             Self::Bitmap(bitmap) => bitmap_object(cx, bitmap),
             Self::Canvas(backing) => open_canvas(cx, backing),
+            Self::Stream(stream) => stream.open(cx),
         }
     }
 }
@@ -42,6 +45,7 @@ enum Movable {
     Port(Rc<Port>),
     Bitmap(Rc<Holder>),
     Canvas(Rc<Offscreen>),
+    Stream(Value),
 }
 
 impl Movable {
@@ -52,16 +56,21 @@ impl Movable {
         if let Some(bitmap) = cx.state_of::<Holder>(value) {
             return bitmap.get().filter(|bitmap| bitmap.is_clean).map(|_| Self::Bitmap(bitmap));
         }
+        if crossing::can_move(cx, value) {
+            return Some(Self::Stream(value));
+        }
         let canvas = cx.state_of::<Offscreen>(value)?;
         canvas.backing().map(|_| Self::Canvas(canvas))
     }
 
-    fn take(&self, world: &World) -> Option<Moved> {
-        match self {
-            Self::Port(port) => port.take(world).map(Moved::Port),
+    fn take(&self, cx: &mut Cx) -> JsResult<Option<Moved>> {
+        Ok(match self {
+            Self::Port(port) => port.take(&cx.world).map(Moved::Port),
             Self::Bitmap(bitmap) => bitmap.take().map(Moved::Bitmap),
             Self::Canvas(canvas) => canvas.take().map(Moved::Canvas),
-        }
+            // Something that moved before can have locked it.
+            Self::Stream(stream) => Some(Moved::Stream(crossing::take(cx, *stream)?)),
+        })
     }
 }
 
@@ -230,7 +239,11 @@ impl World {
         let window = self.window_of(known.realm);
         self.queue_for(Some(&window), vec![known.object.into()], move |cx, values| {
             let message = known.port.end.borrow().as_ref().and_then(|end| end.own().waiting.pop_front());
-            if let Some(message) = message {
+            let Some(message) = message else { return };
+            if crossing::is_crossing(cx, values[0]) {
+                let data = structured_clone::load_with(cx, &message.stored, &[]);
+                crossing::receive(cx, values[0], data);
+            } else {
                 receive(cx, values[0], message, None, Value::Null);
             }
         });
@@ -305,12 +318,21 @@ impl Port {
         if moved.contains(&cx.this) {
             return cx.throw("DataCloneError", "A port cannot be sent through itself");
         }
-        let message = pack(cx, cx.arg(0), &moved)?;
-        let end = self.end.borrow();
-        if let Some(end) = &*end {
+        self.send_with(cx, cx.arg(0), &moved)?;
+        Ok(Value::Undefined)
+    }
+
+    /// Sends a copy of a value to the other end.
+    pub fn send(&self, cx: &mut Cx, value: Value) -> JsResult<()> {
+        self.send_with(cx, value, &[])
+    }
+
+    fn send_with(&self, cx: &mut Cx, value: Value, moved: &[Value]) -> JsResult<()> {
+        let message = pack(cx, value, moved)?;
+        if let Some(end) = &*self.end.borrow() {
             end.send(&cx.world, message);
         }
-        Ok(Value::Undefined)
+        Ok(())
     }
 }
 
@@ -464,7 +486,10 @@ fn pack(cx: &mut Cx, value: Value, moved: &[Value]) -> JsResult<Message> {
         }
         cx.vm.detach_array_buffer(buffer);
     }
-    let moved = parts.iter().filter_map(|(_, part)| part.take(&cx.world)).collect();
+    let mut moved = Vec::new();
+    for (_, part) in &parts {
+        moved.extend(part.take(cx)?);
+    }
     Ok(Message { stored, moved })
 }
 

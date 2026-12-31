@@ -10,6 +10,7 @@ pub mod bytes;
 pub mod collect;
 pub mod compression;
 pub mod controller;
+pub mod crossing;
 mod iterable;
 pub mod iterator;
 mod pipe;

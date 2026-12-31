@@ -99,6 +99,16 @@ pub fn create(cx: &mut Cx, transformer: Transformer) -> JsResult {
     Ok(stream)
 }
 
+/// A stream whose sides are there already, and connected elsewhere.
+pub fn from_sides(cx: &mut Cx, readable: Value, writable: Value) -> JsResult {
+    let state = Transform { readable: readable.into(), writable: writable.into(), ..Transform::default() };
+    cx.create("TransformStream", state)
+}
+
+pub fn is_transform(cx: &Cx, value: Value) -> bool {
+    cx.state_of::<Transform>(value).is_some()
+}
+
 /// Both sides of a transform.
 pub fn sides(cx: &Cx, stream: Value) -> (Value, Value) {
     let state = data::<Transform>(cx, stream);
