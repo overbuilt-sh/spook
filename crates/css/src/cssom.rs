@@ -898,7 +898,8 @@ fn px(n: f32) -> String {
     format!("{}px", number(n))
 }
 
-/// The name of a function as scripts see it. Tokens have it in lower case.
+/// The name of a function as scripts see it. Tokens have those that are not from
+/// pages in lower case.
 fn function_name(name: &str) -> &str {
     const AXES: [&str; 11] = [
         "rotateX",
