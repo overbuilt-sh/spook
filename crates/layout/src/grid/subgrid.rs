@@ -149,6 +149,9 @@ pub(super) struct Around<'a> {
     pub fills: bool,
     /// Whether the grid around has lanes, where turned boxes share nothing.
     pub in_lanes: bool,
+    /// Whether it is known that nothing in the item shares a baseline in its
+    /// column with what is outside.
+    pub lacks_baselines: bool,
 }
 
 impl Around<'_> {
@@ -541,7 +544,10 @@ impl Layout<'_> {
     ) {
         let style = &node.style;
         let is_turned = matches!(node.content, BoxContent::Turned(..));
-        if !around.in_lanes && (is_turned && sharing(node, 1).is_some() || has_baselines_in(node, 1)) {
+        if !around.in_lanes
+            && (is_turned && sharing(node, 1).is_some()
+                || !around.lacks_baselines && has_baselines_in(node, 1))
+        {
             let mut ends = edges;
             if root_rtl {
                 ends.reverse();
@@ -604,7 +610,9 @@ impl Layout<'_> {
                 let extra = [if at_left { left } else { half }, if at_right { right } else { half }];
                 let fills = child.node.replaced.is_none() && child.stretches_down();
                 let in_lanes = around.in_lanes || style.display.is_grid_lanes();
-                let around = Around { rows: rows.as_ref(), place: &child.place[0], fills, in_lanes };
+                // That was looked for in all of the box, or does not matter in lanes.
+                let (rows, place) = (rows.as_ref(), &child.place[0]);
+                let around = Around { rows, place, fills, in_lanes, lacks_baselines: true };
                 let span = span.start + start..span.start + end;
                 self.contribute(out, (child.node, span), extra, own_gap, root_rtl, around);
             }
@@ -678,7 +686,9 @@ pub(super) fn inherit(
         *gap = LengthPercentage::Px(parent_gap);
         if let Some(shared) = shared {
             let half = grid.subgrid_inset[own];
-            let inside = shared.iter().filter(|((_, track), _)| span.contains(track));
+            // Only those in there, as a grid can have many.
+            let inside =
+                [0usize, 1].into_iter().flat_map(|side| shared.range((side, span.start)..(side, span.end)));
             let reaches = inside.map(|((side, track), reach)| {
                 let index = track - span.start;
                 let is_end = (*side == 1) != (axis == 1 && item.rtl);
