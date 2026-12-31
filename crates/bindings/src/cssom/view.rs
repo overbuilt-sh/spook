@@ -340,6 +340,7 @@ pub const ELEMENT_GEOMETRY: &[Member] = &[
     }),
     Method("getBoundingClientRect", 0, |cx| {
         let node = cx.this_node()?;
+        crate::svg::smil::catch_up(&cx.world);
         let rect = union(&boxes(cx, node));
         new_rect(cx, rect)
     }),
