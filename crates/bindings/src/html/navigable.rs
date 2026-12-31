@@ -670,6 +670,9 @@ pub fn stop(cx: &mut Cx, navigable: &Rc<Navigable>) -> bool {
     let can_stop = window.as_ref().is_none_or(|window| navigation::can_stop(window));
     if can_stop {
         cancel(cx, navigable);
+        if Rc::ptr_eq(navigable, &cx.world.main()) {
+            cx.world.embedder.stop_navigating();
+        }
     }
     if let Some(window) = &window {
         window.scripts.restore.set(None);

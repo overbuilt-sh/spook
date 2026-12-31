@@ -260,6 +260,8 @@ struct Entry {
 }
 
 struct Navigation {
+    /// Whether the page asked for it, and may stop it.
+    is_by_page: bool,
     text: TextRequest,
     url: Url,
     kind: NavigationKind,
@@ -561,13 +563,24 @@ impl Page {
     }
 
     pub fn reload(&mut self) {
-        if let Some(entry) = self.history.get(self.current) {
-            let request = Request {
-                cache: CacheMode::NoCache,
-                revisit: Revisit::Reload,
-                ..navigation_to(entry.place.url.clone())
-            };
-            self.start(request, NavigationKind::Traverse(self.current));
+        self.reload_now();
+    }
+
+    /// Returns whether that began, as the user can want to stay.
+    fn reload_now(&mut self) -> bool {
+        let Some(entry) = self.history.get(self.current) else { return false };
+        let request = Request {
+            cache: CacheMode::NoCache,
+            revisit: Revisit::Reload,
+            ..navigation_to(entry.place.url.clone())
+        };
+        self.start(request, NavigationKind::Traverse(self.current))
+    }
+
+    /// The page asked for what is loading now.
+    fn loads_for_page(&mut self) {
+        if let Some(navigation) = &mut self.loading {
+            navigation.is_by_page = true;
         }
     }
 
@@ -732,7 +745,8 @@ impl Page {
             };
             loader::load(&request, ahead, network, show, || signal.wake());
         });
-        self.loading = Some(Navigation { url, kind, text, started: Instant::now(), result });
+        let started = Instant::now();
+        self.loading = Some(Navigation { is_by_page: false, url, kind, text, started, result });
         true
     }
 
@@ -899,6 +913,10 @@ impl Page {
 
     /// Goes where scripts want to go.
     fn follow(&mut self) {
+        // What it asks for from then on is still wanted.
+        if self.shown.view.stops_navigating.take() {
+            self.loading.take_if(|navigation| navigation.is_by_page);
+        }
         for wanted in self.shown.view.navigations() {
             match wanted {
                 Wanted::To { request, replace, own, mut text } => {
@@ -912,14 +930,18 @@ impl Page {
                         if text.asker == here {
                             text.is_by_user |= self.shown.view.carries_text.take();
                         }
-                        self.start_with_text(request, kind, text);
+                        if self.start_with_text(request, kind, text) {
+                            self.loads_for_page();
+                        }
                     }
                 }
                 Wanted::Reload { own } => {
                     if own.is_some() {
                         self.note(own);
                     }
-                    self.reload();
+                    if self.reload_now() {
+                        self.loads_for_page();
+                    }
                 }
                 Wanted::Note { id, own } => {
                     for entry in self.history.iter_mut().filter(|entry| entry.place.id == id) {

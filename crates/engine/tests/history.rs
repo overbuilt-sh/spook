@@ -584,6 +584,36 @@ fn frames_that_were_empty_so_far_come_from_nowhere() {
 }
 
 #[test]
+fn pages_can_stop_what_they_load_but_not_what_the_user_asked_for() {
+    let site = serve(|path| {
+        if path == "/slow" {
+            std::thread::sleep(Duration::from_millis(200));
+        }
+        html(path, "")
+    });
+    let mut page = at(site.join("/start").unwrap());
+    let go = "navigation.navigate('/slow').committed.catch(e => log.push(e.name)); 0";
+    page.evaluate(&format!("{go}; window.stop()")).unwrap();
+    page.run_until(Duration::from_millis(400), &mut |_| false);
+    assert_eq!(page.evaluate("log.join() + document.title").unwrap(), "AbortError/start");
+
+    // It is already on its way.
+    page.evaluate(go).unwrap();
+    page.poll();
+    assert!(page.is_loading());
+    page.evaluate("window.stop(); 0").unwrap();
+    page.run_until(Duration::from_millis(400), &mut |_| false);
+    assert_eq!(page.evaluate("log.join() + document.title").unwrap(), "AbortError,AbortError/start");
+    // Only what came before is stopped.
+    page.evaluate("location = '/slow'; window.stop(); location = '/next'; 0").unwrap();
+    expect(&mut page, "document.title", "/next");
+
+    page.navigate(site.join("/slow").unwrap());
+    page.evaluate("window.stop(); 0").unwrap();
+    expect(&mut page, "document.title", "/slow");
+}
+
+#[test]
 fn intercepted_fragments_fire_neither_popstate_nor_hashchange() {
     let mut page = load("/start");
     let script = "history.replaceState({n:1}, '');
