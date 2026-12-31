@@ -38,7 +38,7 @@ use crate::responsive::{self, Choices, Screen};
 use crate::scroll::{Gesture, Link, Offsets, Tree, WheelTarget, clamp};
 use crate::selecting::{Article, Selected, Shown};
 use crate::sheets::{LoadedSheet, Sheets};
-use crate::snaps::{Aim, Snaps};
+use crate::snaps::{Again, Aim, Order, Snaps};
 use crate::svg_queries;
 use crate::timing::{Stage, measure};
 use crate::turning::{Group, Turning};
@@ -2533,17 +2533,46 @@ impl View {
         }
     }
 
+    fn holds(document: &Document) -> impl Fn(NodeId, NodeId) -> bool + '_ {
+        move |outer, inner| document.is_inclusive_descendant(inner, outer)
+    }
+
+    /// Whether something that was laid out before scrolls smoothly by itself.
+    fn is_smooth(&self, node: Option<NodeId>) -> bool {
+        let old = self.laid.borrow();
+        let Some(old) = old.as_ref().filter(|_| !self.current_viewport().needs.less_motion) else {
+            return false;
+        };
+        match node {
+            Some(node) if old.movers.of_node(node).is_none() => false,
+            Some(node) => self.styles.borrow().map().get(&node).is_some_and(|style| style.scroll.is_smooth),
+            None => old.tree.root.as_ref().is_some_and(|root| root.style.scroll.is_smooth),
+        }
+    }
+
     /// Has everything that scrolls stay with what it snapped to in the layout
     /// before: <https://drafts.csswg.org/css-scroll-snap-1/#re-snap>
     fn snap_again(&self, movers: &Tree) {
         let old = self.laid.borrow();
         let document = self.document.borrow();
-        let rank = Self::snap_rank(&document);
+        let (rank, holds) = (Self::snap_rank(&document), Self::holds(&document));
+        let order = Order { rank: &rank, holds: &holds };
         let mut events = self.snap_events.borrow_mut();
         events.clear_missing(movers);
+        let is_known = events.mark(document.interaction().focused, document.targets().collect());
         let mut again = |snaps: &Snaps, before: Option<&Snaps>, at, range, node: Option<NodeId>| {
-            let to = snaps.again(before, at, range, &rank);
-            events.update(node, snaps.targets(to, &rank), true);
+            let chosen = if is_known { events.chosen(node) } else { [None; 2] };
+            let Again { to, kept } = snaps.again(before, at, range, &order, chosen);
+            // It stays with a box at once, but goes to another one as pages ask.
+            let is_smooth = to != at && kept == [None; 2] && at == clamp(at, range) && self.is_smooth(node);
+            events.update(node, snaps.targets(to, &order, kept), !is_smooth);
+            if is_smooth {
+                let now = Instant::now();
+                self.glides.borrow_mut().push(Glide::new(node, at, to, now));
+                self.wake_at(now);
+                self.signal.wake();
+                return at;
+            }
             if to != at {
                 self.note_scroll(node);
             }
@@ -4791,7 +4820,8 @@ impl Embedder for View {
         let laid = self.laid.borrow();
         let Some(laid) = laid.as_ref() else { return events.take() };
         let document = self.document.borrow();
-        let rank = Self::snap_rank(&document);
+        let (rank, holds) = (Self::snap_rank(&document), Self::holds(&document));
+        let order = Order { rank: &rank, holds: &holds };
         for (nodes, settled) in [(moved, false), (ended, true)] {
             for &node in nodes {
                 let snaps = match node {
@@ -4806,7 +4836,8 @@ impl Embedder for View {
                     // Predict the destination, not intermediate stops passed by a glide.
                     snaps.place(Aim { from: at, to: self.destination(node), is_directed: false })
                 };
-                events.update(node, snaps.targets(to, &rank), settled);
+                let chosen = events.chosen(node);
+                events.update(node, snaps.targets(to, &order, chosen), settled);
             }
         }
         events.take()

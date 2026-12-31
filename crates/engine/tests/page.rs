@@ -4070,6 +4070,87 @@ fn scroll_snap_ignores_a_card_that_moved_to_another_row() {
     assert_eq!(page.evaluate(script).unwrap(), "0,0");
 }
 
+#[test]
+fn scroll_snap_stays_with_the_box_that_was_chosen() {
+    let mut page = Page::new(300.0, 300.0);
+    page.load_html(
+        "<style>#port { position: relative; width: 200px; height: 200px; overflow: auto;
+         scroll-snap-type: both mandatory }
+         #port div { position: absolute; scroll-snap-align: start; width: 50px; height: 50px }
+         #port #space { width: 2000px; height: 2000px; scroll-snap-align: none }
+         #a { top: 500px } #b { left: 100px; top: 100px }</style>
+         <div id=port tabindex=0><div id=space></div><div id=a tabindex=0></div>
+         <div id=b tabindex=0><div id=c></div></div></div>",
+        None,
+    );
+    let mut run = |script: &str| {
+        let script = format!("{script}; port.scrollLeft + ',' + port.scrollTop");
+        page.evaluate(&script).unwrap()
+    };
+    let place = "const put = (box, x, y) => { box.style.left = x + 'px'; box.style.top = y + 'px' }";
+    // Of two boxes in one place, the inner one counts.
+    assert_eq!(run(place), "100,100");
+    assert_eq!(run("put(c, 0, 30)"), "100,130");
+    // It stays the one if another one comes there, also if that has the focus.
+    assert_eq!(run("put(c, 0, 0); port.scrollTo(0, 500); a.focus({ preventScroll: true })"), "0,500");
+    assert_eq!(run("port.scrollTo(100, 100)"), "100,100");
+    assert_eq!(run("put(a, 100, 100); a.offsetTop; put(b, 100, 120)"), "100,120");
+    // Another focus chooses again.
+    assert_eq!(run("put(a, 100, 120)"), "100,120");
+    assert_eq!(run("port.focus({ preventScroll: true }); put(b, 100, 170)"), "100,120");
+}
+
+#[test]
+fn scroll_snap_follows_the_better_of_two_boxes_that_go_apart() {
+    let mut page = Page::new(300.0, 300.0);
+    page.load_html(
+        "<style>#port { position: relative; width: 200px; height: 200px; overflow: auto;
+         scroll-snap-type: both mandatory }
+         #port div { position: absolute; scroll-snap-align: start; width: 50px; height: 50px }
+         #a { left: 150px; top: 0 } #b { left: 0; top: 150px }
+         #port #space { width: 2000px; height: 2000px; scroll-snap-align: none }</style>
+         <div id=port><div id=space></div><div id=a tabindex=0></div><div id=b tabindex=0></div></div>",
+        None,
+    );
+    let mut run = |script: &str| {
+        let script = format!("{script}; port.scrollLeft + ',' + port.scrollTop");
+        page.evaluate(&script).unwrap()
+    };
+    assert_eq!(run("a.style.left = '300px'"), "300,0");
+    let back = "a.style.left = ''; port.scrollTo(0, 0)";
+    assert_eq!(run(&format!("{back}; b.focus({{ preventScroll: true }}); a.style.left = '300px'")), "0,150");
+    // Without the box that it was at, it goes to the next one, wherever that is.
+    assert_eq!(run("b.style.scrollSnapAlign = 'none'"), "300,0");
+    // It can stay where it is in a large box that wants to be at another side.
+    assert_eq!(run("a.style.width = a.style.height = '300px'"), "300,0");
+    assert_eq!(run("a.style.scrollSnapAlign = 'end'"), "300,0");
+}
+
+#[test]
+fn scroll_snap_glides_to_another_box_only() {
+    let mut page = Page::new(300.0, 300.0);
+    page.load_html(
+        "<style>#port { width: 200px; height: 100px; overflow: auto; scroll-behavior: smooth;
+         scroll-snap-type: x mandatory } #row { display: flex; width: 800px; height: 50px }
+         #row div { flex: 1 }</style>
+         <div id=port><div id=row><div id=a></div><div id=b></div></div></div><script>1</script>",
+        None,
+    );
+    page.wait();
+    let start = "b.style.scrollSnapAlign = 'start'; port.scrollLeft < 100";
+    assert_eq!(page.evaluate(start).unwrap(), "true");
+    for _ in 0..200 {
+        if page.evaluate("port.scrollLeft").unwrap() == "400" {
+            break;
+        }
+        page.wait();
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    assert_eq!(page.evaluate("port.scrollLeft").unwrap(), "400");
+    // The same box takes it along at once.
+    assert_eq!(page.evaluate("a.style.flex = '0 0 300px'; port.scrollLeft").unwrap(), "300");
+}
+
 fn carousel() -> Page {
     let mut page = Page::new(400.0, 240.0);
     page.load_html(
