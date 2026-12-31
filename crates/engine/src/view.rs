@@ -5105,8 +5105,8 @@ impl Embedder for View {
         engine.navigation_types(self.current_viewport())
     }
 
-    fn capture_for_next(&self) -> bool {
-        View::capture_for_next(self)
+    fn capture_for_next(&self, since: Instant) -> bool {
+        View::capture_for_next(self, since)
     }
 
     fn take_captured(&self) -> Option<Box<dyn Any>> {

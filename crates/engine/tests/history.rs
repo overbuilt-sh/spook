@@ -4492,6 +4492,18 @@ fn view_transitions_go_from_one_document_to_the_next() {
 }
 
 #[test]
+fn view_transitions_do_not_wait_long_for_the_next_document() {
+    let site = transition_site();
+    let mut page = at(site.join("/a").unwrap());
+    let slow = "onpageswap = e => {
+            sessionStorage.swap = !!e.viewTransition;
+            for (const end = Date.now() + 4100; Date.now() < end;);
+        }; location.href = '/b'; 0";
+    page.evaluate(slow).unwrap();
+    expect(&mut page, "location.pathname + log.length + log.join() + sessionStorage.swap", "/b1true");
+}
+
+#[test]
 fn view_transitions_do_not_go_to_typed_addresses() {
     let site = transition_site();
     let mut page = at(site.join("/a").unwrap());
