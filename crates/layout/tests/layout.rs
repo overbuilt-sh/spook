@@ -4123,17 +4123,19 @@ fn lines_break_around_ruby_like_around_its_text() {
 
 #[test]
 fn text_emphasis_vertical_sides_are_physical() {
-    let x = |mode, side| {
-        let css = format!(
-            "#v{{writing-mode:{mode};width:100px;height:60px;text-emphasis:open;\
-             text-emphasis-position:over {side}}}"
-        );
-        texts(&css, "<div id=v>文</div>")[0][0]
-    };
-    assert_eq!(x("vertical-rl", "right"), 70.0);
-    assert_eq!(x("vertical-rl", "left"), 80.0);
-    assert_eq!(x("vertical-lr", "right"), 0.0);
-    assert_eq!(x("vertical-lr", "left"), 10.0);
+    for more in ["over", "under", "over;text-orientation:sideways", "under;text-orientation:sideways"] {
+        let x = |mode, side| {
+            let css = format!(
+                "#v{{writing-mode:{mode};width:100px;height:60px;text-emphasis:open;\
+                 text-emphasis-position:{side} {more}}}"
+            );
+            texts(&css, "<div id=v>文</div>")[0][0]
+        };
+        assert_eq!(x("vertical-rl", "right"), 70.0, "{more}");
+        assert_eq!(x("vertical-rl", "left"), 80.0, "{more}");
+        assert_eq!(x("vertical-lr", "right"), 0.0, "{more}");
+        assert_eq!(x("vertical-lr", "left"), 10.0, "{more}");
+    }
 }
 
 #[test]
@@ -5526,6 +5528,18 @@ fn stretched_boxes_in_grids_follow_their_ratio() {
     assert_eq!(size("align-self:stretch;justify-self:start"), [30.0, 60.0]);
     assert_eq!(size("place-self:stretch"), [100.0, 60.0]);
     assert_eq!(size("height:50%;justify-self:start"), [15.0, 30.0]);
+    // Being told to goes before what is usual in the other direction.
+    assert_eq!(size("align-self:stretch"), [30.0, 60.0]);
+    assert_eq!(size(""), [100.0, 200.0]);
+    // Lines that go down are as long as the row is high.
+    let turned = |item: &str| size(&format!("writing-mode:vertical-lr;{item}"));
+    assert_eq!(turned(""), [30.0, 60.0]);
+    assert_eq!(turned("height:40px"), [20.0, 40.0]);
+    assert_eq!(turned("height:50%"), [15.0, 30.0]);
+    assert_eq!(turned("justify-self:stretch;height:40px"), [100.0, 40.0]);
+    assert_eq!(turned("align-self:start;width:10px"), [10.0, 20.0]);
+    assert_eq!(turned("width:10px;height:min-content"), [10.0, 20.0]);
+    assert_eq!(turned("width:10px;height:1px;min-height:min-content"), [10.0, 20.0]);
 }
 
 #[test]

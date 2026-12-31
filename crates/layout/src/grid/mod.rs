@@ -313,7 +313,9 @@ impl Item<'_> {
     /// nothing but the ratio of the box decides about it.
     fn width_by_ratio(&self, height: f32, basis: f32) -> Option<f32> {
         let style = &self.node.style;
-        if style.width != Size::Auto || self.stretches_across() || self.node.across().is_some() {
+        // Being told to stretch in one direction goes before the usual in the other.
+        let fills = self.stretches_across() && (self.justify, self.align) != (Align::Normal, Align::Stretch);
+        if style.width != Size::Auto || fills || self.node.across().is_some() {
             return None;
         }
         let proportion = Proportion::new(style, self.node.replaced.as_ref(), &inset(style, basis))?;
@@ -490,6 +492,12 @@ impl<'a> Grid<'a> {
             let replaced = node.replaced.is_some();
             // Pictures do not stretch unless they are told to.
             let has_ratio = replaced || node.style.aspect_ratio.ratio.is_some();
+            // Others with a ratio are as long as their lines can be, and that decides
+            // the rest: <https://drafts.csswg.org/css-grid/#grid-item-sizing>
+            let is_natural = match node.across() {
+                Some(_) => [replaced, has_ratio],
+                None => [has_ratio, replaced],
+            };
             let used = |align, natural| if align == Align::Normal && natural { Align::Start } else { align };
             let (align, justify) = (style.flex.align_of(own), style.flex.justify_of(own));
             let align = packing::flow(align, across && reverse);
@@ -505,13 +513,13 @@ impl<'a> Grid<'a> {
                 index,
                 node,
                 place,
-                align: if fills[0] { Align::Stretch } else { used(align.item(down, 0.0), has_ratio) },
+                align: if fills[0] { Align::Stretch } else { used(align.item(down, 0.0), is_natural[0]) },
                 justify: if across && !(lone && justify.place == spook_css::align::Place::Stretch) {
                     Align::Start
                 } else if fills[1] {
                     Align::Stretch
                 } else {
-                    used(justify.item(direction, 0.0), replaced)
+                    used(justify.item(direction, 0.0), is_natural[1])
                 },
                 safe: [align, justify].map(|how| how.safe == Some(true)),
                 rtl: style.rtl,
@@ -1359,8 +1367,9 @@ impl Layout<'_> {
             space.exact_width = Some(content + horizontal);
         }
         let relative = [&style.height, &style.min_height, &style.max_height];
+        let is_turned_by_ratio = item.node.across().is_some() && style.aspect_ratio.ratio.is_some();
         if height_matters(item.node)
-            || stretched.is_some() && item.node.replaced.is_some()
+            || stretched.is_some() && (item.node.replaced.is_some() || is_turned_by_ratio)
             || relative.iter().any(|size| size.has_percentage() || **size == Size::Stretch)
         {
             space.height = Some(area.height);

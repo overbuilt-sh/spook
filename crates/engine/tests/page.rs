@@ -2057,8 +2057,8 @@ fn letters_are_closer_to_spaces_after_the_end_of_an_element() {
     let mut page = Page::new(400.0, 100.0);
     let html = format!(
         "<style>@font-face{{font-family:Joining;src:url('data:font/woff,{}')}}\
-         body{{margin:0}} p{{margin:0;font:40px/1 joining}}</style><p><b id=a>a</b> <b id=b>a</b>\
-         <p>a <b id=c>a</b><p><b id=d style='padding-right:1px'>a</b> <b id=e>a</b>",
+         body{{margin:0}} p{{margin:0;font:40px/1 joining}}</style><p><span id=a>a</span> <span id=b>a</span>\
+         <p>a <span id=c>a</span><p><span id=d style='padding-right:1px'>a</span> <span id=e>a</span>",
         joining_font_with_spaces()
     );
     page.load_html(&html, None);
@@ -4135,6 +4135,8 @@ fn scroll_snap_follows_the_better_of_two_boxes_that_go_apart() {
         let script = format!("{script}; port.scrollLeft + ',' + port.scrollTop");
         page.evaluate(&script).unwrap()
     };
+    // Only boxes that were laid out can go apart.
+    assert_eq!(run(""), "0,0");
     assert_eq!(run("a.style.left = '300px'"), "300,0");
     let back = "a.style.left = ''; port.scrollTo(0, 0)";
     assert_eq!(run(&format!("{back}; b.focus({{ preventScroll: true }}); a.style.left = '300px'")), "0,150");

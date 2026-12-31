@@ -31,9 +31,11 @@ pub(super) fn emphasis(
     }
     let mut font = style.font();
     let vertical = font.vertical.is_some();
+    // Also for letters that all lie on their side.
+    let has_sides = style.writing.stacks_letters();
     let below = match style.text.emphasis_position {
-        Position::Auto => !vertical && matches!(font.language.name(), "zh" | "yue" | "cmn"),
-        Position::Sides { left, .. } if vertical => left,
+        Position::Auto => !has_sides && matches!(font.language.name(), "zh" | "yue" | "cmn"),
+        Position::Sides { left, .. } if has_sides => left,
         Position::Sides { under, .. } => under,
     };
     font.size *= 0.5;
