@@ -329,3 +329,34 @@ fn pickers_stay_open_with_popovers_around_and_in_them() {
     page.evaluate("out.hidePopover()").unwrap();
     is(&mut page, all, "false,false,false");
 }
+
+#[test]
+fn what_the_user_does_on_top_of_the_page_is_not_done_below() {
+    let mut page = Page::new(640.0, 480.0);
+    page.load_html(
+        "<style>[popover] { display: block; position: fixed; inset: 0 auto auto 0; margin: 0; border: 0; padding: 0;
+             width: 100px; height: 100px }
+         .a { color: rgb(1, 1, 1) } .a:hover { color: rgb(2, 2, 2) } .a:focus-within { text-indent: 1px }</style>
+         <div id=outer class=a><dialog id=modal class=a><div id=panel class=a popover=manual>
+         <button id=inside>Inside</button></div></dialog></div>",
+        None,
+    );
+    page.wait();
+    // Whether each is hovered and has the focus, in selectors and in styles.
+    let look = "[outer, modal, panel].map(e => [e.matches(':hover'), e.matches(':focus-within'),
+        getComputedStyle(e).color == 'rgb(2, 2, 2)', parseInt(getComputedStyle(e).textIndent) == 1])
+        .map(all => all.map(Number).join('')).join()";
+    page.evaluate("modal.show(); inside.focus()").unwrap();
+    page.mouse_moved(50.0, 50.0, Modifiers::default());
+    for (script, expected) in [
+        ("0", "1111,1111,1111"),
+        ("panel.showPopover()", "0000,0000,1111"),
+        ("panel.hidePopover(); inside.focus()", "1111,1111,1111"),
+        ("modal.close(); modal.showModal(); inside.focus()", "0000,1111,1111"),
+        ("panel.showPopover()", "0000,0000,1111"),
+    ] {
+        page.evaluate(script).unwrap();
+        page.mouse_moved(50.0, 50.0, Modifiers::default());
+        assert_eq!(page.evaluate(look).unwrap(), expected, "{script}");
+    }
+}

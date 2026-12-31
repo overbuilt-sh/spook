@@ -587,13 +587,25 @@ fn is_root(document: &Document, id: NodeId) -> bool {
     document.parent(id).is_some_and(|p| matches!(document.data(p), Some(NodeData::Document(_))))
 }
 
+/// The elements that also have what the user does with one, the innermost first:
+/// <https://drafts.csswg.org/selectors/#useraction-pseudos>
+fn around_used(document: &Document, inner: NodeId) -> impl Iterator<Item = NodeId> + '_ {
+    let mut is_done = false;
+    document.flat_ancestors(inner).take_while(move |id| {
+        // A list with its picker open is not itself on top of the page.
+        let has_picker = || document.element(*id).is_some_and(Element::is_picker_open);
+        let is_last = document.top_layer().contains(id) && !has_picker();
+        !std::mem::replace(&mut is_done, is_last)
+    })
+}
+
 /// Only the pointer press extends to ancestors. Resolve labels once per
 /// traversal so that a changed `for`, disabled state or tree is reflected.
 fn active(document: &Document) -> Vec<NodeId> {
     let now = document.interaction();
     let mut nodes = Vec::new();
     if let Some(target) = now.active {
-        nodes.extend(document.flat_ancestors(target));
+        nodes.extend(around_used(document, target));
         if let Some(control) = spook_dom::forms::pressed_control(document, target)
             && !nodes.contains(&control)
         {
@@ -612,7 +624,7 @@ fn active(document: &Document) -> Vec<NodeId> {
 pub fn having_state(document: &Document, state: State) -> Option<Vec<NodeId>> {
     let now = document.interaction();
     let around = |inner: Option<NodeId>| {
-        inner.into_iter().flat_map(|inner| document.flat_ancestors(inner)).collect::<Vec<_>>()
+        inner.into_iter().flat_map(|inner| around_used(document, inner)).collect::<Vec<_>>()
     };
     // An element has the focus if something in its shadow tree does.
     let focused = || {
@@ -639,7 +651,7 @@ pub fn having_state(document: &Document, state: State) -> Option<Vec<NodeId>> {
 /// <https://html.spec.whatwg.org/multipage/semantics-other.html#pseudo-classes>
 fn matches_state(state: State, document: &Tree, id: NodeId, element: &Element) -> bool {
     let now = document.interaction();
-    let around = |inner: Option<NodeId>| inner.is_some_and(|n| document.flat_ancestors(n).any(|n| n == id));
+    let around = |inner: Option<NodeId>| inner.is_some_and(|n| around_used(document, n).any(|n| n == id));
     let is_html = element.namespace == Namespace::Html;
     let is_one = |names: &[&str]| is_html && names.contains(&element.name.as_str());
     let is_button = |kind: &str| is_one(&["input"]) && element.input_type() == kind;
