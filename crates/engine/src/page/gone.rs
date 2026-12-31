@@ -100,3 +100,22 @@ fn nothing_is_left_of_closed_pages() {
     assert!(all.iter().any(|(name, _)| *name == "frame"));
     assert_eq!(left(&all), [""; 0]);
 }
+
+#[test]
+fn storage_of_other_sites_is_read_again() {
+    let directory = std::env::temp_dir().join(format!("spook-gone-{}", std::process::id()));
+    let first = Page::with_profile(200.0, 100.0, &directory).unwrap();
+    for count in 0..COUNT {
+        let mut page = open(&first, count, "");
+        page.evaluate("localStorage.own = 'a'.repeat(500_000)").unwrap();
+        page.save();
+    }
+    let areas = first.session.storage.borrow().values().cloned().collect::<Vec<_>>();
+    // Each has a megabyte.
+    assert!(areas.len() < 8, "there are {}", areas.len());
+    drop(areas);
+    let mut page = open(&first, 0, "");
+    assert_eq!(page.evaluate("localStorage.own.length").unwrap(), "500000");
+    drop((page, first));
+    std::fs::remove_dir_all(directory).unwrap();
+}
