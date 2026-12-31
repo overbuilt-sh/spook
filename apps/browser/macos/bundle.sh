@@ -26,9 +26,12 @@ if [ -n "${ARCH_TARGET:-}" ]; then
 else
   built=$target/$profile
   cargo build --profile "$profile" --locked -p spook-browser
-  # Links the whole engine once more, so CI keeps the drawings for as long as what they are made from.
-  if [ -z "${CI:-}" ] || [ ! -f "$icons/icon_512x512@2x.png" ]; then
+  # Links the whole engine once more, so they stay as long as what they are made from. CI looks after that itself.
+  drawn=$(cat apps/browser/assets/spook.svg apps/browser/examples/icon.rs | shasum)
+  [ -z "${CI:-}" ] || [ ! -d "$icons" ] || echo "$drawn" > "$icons.from"
+  if [ ! -f "$icons/icon_512x512@2x.png" ] || [ "$(cat "$icons.from" 2> /dev/null)" != "$drawn" ]; then
     cargo run --profile "$profile" --locked -q -p spook-browser --example icon -- "$icons"
+    echo "$drawn" > "$icons.from"
   fi
 fi
 
@@ -42,7 +45,6 @@ plutil -insert SpookProfile -string "$profile" "$app/Contents/Info.plist"
 [ -z "${TRIAL:-}" ] || plutil -insert SpookTrial -bool true "$app/Contents/Info.plist"
 plutil -insert SpookCLI -integer 1 "$app/Contents/Info.plist"
 iconutil -c icns -o "$app/Contents/Resources/Spook.icns" "$icons"
-[ -n "${ARCH_TARGET:-}${CI:-}" ] || rm -r "$icons"
 plutil -lint -s "$app/Contents/Info.plist"
 codesign --force --sign - "$app"
 codesign --verify --strict "$app"

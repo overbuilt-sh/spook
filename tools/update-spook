@@ -1,19 +1,30 @@
 #!/bin/zsh
-# update-spook: puts the newest Spook that is ready into ~/Applications, in about a minute. It builds nothing.
+# update-spook: brings ~/Applications/Spook.app to the newest version. Only what changed is compiled, on this Mac.
 #
-#   tools/update-spook            install it; if Spook is open, wait up to 10 minutes for it to be closed
+#   tools/update-spook [COMMIT]   build main, or this commit or branch of GitHub, and install it
 #   tools/update-spook --check    only say what it would install
+#   tools/update-spook --github   build nothing: take the newest build that GitHub has ready
 #   tools/update-spook --undo     go back to the version before
 #
-# Ready are the releases of main that passed CI, and trial builds that somebody started for a commit that was tested:
+# It never closes Spook: if it is open, it waits up to 10 minutes for you to quit it. It never installs what does not
+# contain the version that is there. A new version has to open a page with an empty profile first, and the profile is
+# copied before it changes. All this is as the updater does it that runs on a schedule, on the same files; that one
+# replaces what this installs by the first release that contains it.
+#
+# The sources and build files are its own, in ~/Library/Caches, and stay there: SPOOK_BUILD_GB (25) at most. On GitHub
+# are the releases of main that passed CI, and trial builds:
 #   gh workflow run mac-app.yml --ref <branch> -f trial=true [-f commit=<commit>]
-# It never closes Spook, and never installs what does not contain the version that is there. It works on the same files
-# as the updater that runs on a schedule, which replaces a trial build by the first release that contains it.
-export PATH=/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin
+export PATH=/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin:$HOME/.cargo/bin
 R=overbuilt-sh/spook
+HERE=${0:A:h}
 D=${SPOOK_UPDATE_DIR:-$HOME/Library/Caches/spook-preview}
 APP=${SPOOK_APP:-$HOME/Applications/Spook.app}
 P=${SPOOK_PROFILE_DIR:-"$HOME/Library/Application Support/Spook"}
+B=${SPOOK_BUILD_DIR:-$HOME/Library/Caches/spook-build}
+SOURCE=${SPOOK_SOURCE_DIR:-$HOME/Library/Caches/spook-source}
+MOST=${SPOOK_BUILD_GB:-25}
+PROFILE=${SPOOK_PROFILE_NAME:-quick}
+TOOLCHAIN=${SPOOK_TOOLCHAIN:-1.101.0}
 WAIT=${SPOOK_WAIT:-600}
 umask 077
 zmodload zsh/datetime
@@ -28,68 +39,137 @@ plist() { plutil -extract $2 raw "$1/Contents/Info.plist" 2> /dev/null }
 # How many commits the second has that the first has not. Nothing if the first is not part of it.
 ahead() { gh api "repos/$R/compare/$1...$2" --jq 'select(.behind_by == 0) | .ahead_by' 2> /dev/null }
 
-if [[ $1 == --undo ]]; then exec $D/update.sh undo; fi
-[[ -z $1 || $1 == --check ]] || { sed -n '2,/^export/s/^# \{0,1\}//p' $0; exit 2 }
+check= github= wanted=
+for arg; do
+  case $arg in
+    --undo) exec $D/update.sh undo ;;
+    --check) check=1 ;;
+    --github) github=1 ;;
+    -*) sed -n '2,/^export/s/^# \{0,1\}//p' $0; exit 2 ;;
+    *) wanted=$arg ;;
+  esac
+done
 [[ -e $D/hold ]] && fail "updates are held since you went back to an older version: remove $D/hold to have them again"
 
 here=$(plist "$APP" SpookCommit)
 [[ $here =~ '^[0-9a-f]{40}$' ]] || fail "cannot tell which version is in $APP"
 here_trial=$(plist "$APP" SpookTrial)
 
-# What waits already for Spook to be closed counts as there, or an older one could take its place.
-base=$here
-if [[ -d $D/next/Spook.app ]]; then
-  waiting=$(plist $D/next/Spook.app SpookCommit)
-  [[ -n $(ahead $here $waiting) ]] && base=$waiting || waiting=
-fi
-
-# Newest first. Artifacts of forks are left out: anyone can make those.
 W=$(mktemp -d $D/new.XXXXXX) || exit 1
-pid= server= locked=
-cleanup() { [[ -n $pid ]] && kill $pid; [[ -n $server ]] && kill $server; [[ -n $locked ]] && rmdir $D/lock; rm -rf $W } 2> /dev/null
+pid= server= locked= building=
+cleanup() {
+  [[ -n $pid ]] && kill $pid
+  [[ -n $server ]] && kill $server
+  [[ -n $locked ]] && rmdir $D/lock
+  [[ -n $building ]] && rm -r $B/.busy
+  rm -rf $W
+} 2> /dev/null
 trap cleanup EXIT
 trap 'exit 1' INT TERM
-ahead $here main > $W/main &
-lines=(${(f)"$(for page in 1 2; do gh api "repos/$R/actions/artifacts?per_page=100&page=$page" --jq '.artifacts[]
-    | select((.expired | not) and .workflow_run.head_repository_id == .workflow_run.repository_id)
-    | select(.name | test("^spook-(mac|trial)-[0-9a-f]{40}$")) | "\(.workflow_run.id) \(.name)"'; done | head -12)"})
-for line in $lines; do ahead $base ${line##*-} > $W/${line##*-} & done
-wait
-best= most=-1
-for line in $lines; do
-  run=${line% *} name=${line#* } sha=${line##*-}
-  n=$(cat $W/$sha)
-  [[ -n $n ]] || continue
-  if [[ $name == spook-mac-* ]]; then
-    # A release of the same commit is better than a trial build.
-    wanted='.path == ".github/workflows/ci.yml" and .head_branch == "main"' rank=$((2 * n + 1))
-  else
-    wanted='.path == ".github/workflows/mac-app.yml"' rank=$((2 * n))
-  fi
-  ((rank > most)) || continue
-  [[ $sha == "$(cat $D/bad 2> /dev/null)" || "$sha~0" == "$(cat $D/bad 2> /dev/null)" ]] && continue
-  [[ $(gh api repos/$R/actions/runs/$run --jq "select(.conclusion == \"success\" and .event == \"workflow_dispatch\" and $wanted) | .id") == $run ]] || continue
-  best="$run $name $sha" most=$rank
-done
-behind=$(cat $W/main)
-if [[ -z $best || ( ${${=best}[3]} == $here && ( -z $here_trial || $best == *spook-trial-* ) ) ]]; then
-  say "Spook is up to date with what is ready: ${here[1,9]}${here_trial:+ (trial)}"
-  ((${behind:-0} > 0)) && say "main has $behind commits more, of which no build is ready yet"
-  exit 0
-fi
-run=${${=best}[1]} name=${${=best}[2]} sha=${${=best}[3]}
-say "${here[1,9]} -> ${sha[1,9]}, $(($(ahead $here $sha))) commits more$([[ $name == *trial* ]] && print ' (trial build)')"
-[[ $1 == --check ]] && exit 0
 
-if [[ $sha == $waiting && $name == spook-mac-* && -z $(plist $D/next/Spook.app SpookTrial) ]]; then
-  say "it is here already"
-  ditto $D/next/Spook.app $W/Spook.app
-else
-  gh run download $run -R $R -n $name -D $W/load || fail "the download failed"
-  say "downloaded $(($(stat -f %z $W/load/Spook.app.zip) / 1000000)) MB"
-  grep -q ' Spook.app.zip$' $W/load/sums.txt && (cd $W/load && shasum -a 256 -c --ignore-missing sums.txt > /dev/null) \
-    && [[ $(cat $W/load/commit.txt) == $sha ]] && ditto -x -k $W/load/Spook.app.zip $W || fail "the build of $sha is damaged"
-fi
+from_here() {
+  rustc +$TOOLCHAIN -V > /dev/null 2>&1 || fail "there is no Rust $TOOLCHAIN: rustup toolchain install $TOOLCHAIN --profile minimal, or use --github"
+  # One build at a time. What a stopped one left behind does not count.
+  mkdir -p $B
+  while ! mkdir $B/.busy 2> /dev/null; do
+    kill -0 "$(cat $B/.busy/pid 2> /dev/null)" 2> /dev/null || { sleep 1; kill -0 "$(cat $B/.busy/pid 2> /dev/null)" 2> /dev/null || rm -rf $B/.busy; continue }
+    ((told++)) || say "another build runs here, waiting for it"
+    sleep 1
+  done
+  building=1; print $$ > $B/.busy/pid
+  if [[ ! -d $SOURCE/.git ]]; then
+    # What this Mac has already does not have to be loaded again.
+    git clone -q --no-checkout "$(git -C $HERE rev-parse --path-format=absolute --git-common-dir)" $SOURCE \
+      && git -C $SOURCE remote set-url origin https://github.com/$R.git || fail "could not make $SOURCE"
+  fi
+  cd $SOURCE || exit 1
+  git fetch -q --prune origin '+refs/heads/*:refs/remotes/origin/*' || fail "could not ask GitHub for the newest version"
+  sha=$(git rev-parse -q --verify "origin/${wanted:-main}^{commit}" || git rev-parse -q --verify "$wanted^{commit}") || fail "there is no $wanted on GitHub"
+  [[ -n $(git branch -r --contains $sha) ]] || fail "$sha is not on GitHub"
+  git merge-base --is-ancestor $here $sha 2> /dev/null || fail "${sha[1,9]} does not contain the version that is installed, ${here[1,9]}: nothing changed"
+  if [[ $sha == $here ]]; then
+    say "Spook is up to date: ${here[1,9]}${here_trial:+ (built here)}"; exit 0
+  fi
+  if [[ -d $D/next/Spook.app ]]; then
+    git merge-base --is-ancestor $(plist $D/next/Spook.app SpookCommit) $sha || fail "a version that ${sha[1,9]} does not contain waits for Spook to be closed: quit Spook first"
+  fi
+  say "${here[1,9]} -> ${sha[1,9]}, $(git rev-list --count $here..$sha) commits more"
+  ci=$(gh api "repos/$R/actions/workflows/ci.yml/runs?head_sha=$sha&per_page=1" --jq '.workflow_runs[0] | .conclusion // .status // "not run"' 2> /dev/null)
+  [[ $ci == success ]] || say "note: CI of this commit: ${ci:-unknown}"
+  [[ -n $check ]] && exit 0
+  git show $sha:apps/browser/macos/bundle.sh | grep -q TRIAL || fail "${sha[1,9]} is from before Spook could be built like this: use --github"
+
+  # Too big: first what only saves time, then all of it.
+  too_big() { (($(du -sk $B | cut -f1) > MOST * 1000000)) }
+  if too_big; then
+    rm -rf $B/*/incremental(N); too_big && rm -rf $B/*(N/)
+    say "removed old build files"
+  fi
+  # Only the files that differ are written, so the crates of all others stay built.
+  git checkout -q --force --detach $sha || fail "could not check out $sha"
+  if ! TRIAL=1 PROFILE=$PROFILE CARGO_TARGET_DIR=$B RUSTUP_TOOLCHAIN=$TOOLCHAIN nice -n 10 sh apps/browser/macos/bundle.sh > $B/log 2>&1; then
+    grep -A8 '^error' $B/log | head -40 >&2
+    fail "the build of ${sha[1,9]} failed, see $B/log"
+  fi
+  say "built: $(grep -c Compiling $B/log) crates compiled"
+  cp -Rc $B/Spook.app $W/Spook.app || exit 1
+  rm -r $B/.busy; building=
+  name=spook-trial-$sha
+}
+
+from_github() {
+  # What waits already for Spook to be closed counts as there, or an older one could take its place.
+  base=$here
+  if [[ -d $D/next/Spook.app ]]; then
+    waiting=$(plist $D/next/Spook.app SpookCommit)
+    [[ -n $(ahead $here $waiting) ]] && base=$waiting || waiting=
+  fi
+
+  # Newest first. Artifacts of forks are left out: anyone can make those.
+  ahead $here main > $W/main &
+  lines=(${(f)"$(for page in 1 2; do gh api "repos/$R/actions/artifacts?per_page=100&page=$page" --jq '.artifacts[]
+      | select((.expired | not) and .workflow_run.head_repository_id == .workflow_run.repository_id)
+      | select(.name | test("^spook-(mac|trial)-[0-9a-f]{40}$")) | "\(.workflow_run.id) \(.name)"'; done | head -12)"})
+  for line in $lines; do ahead $base ${line##*-} > $W/${line##*-} & done
+  wait
+  best= most=-1
+  for line in $lines; do
+    run=${line% *} name=${line#* } sha=${line##*-}
+    n=$(cat $W/$sha)
+    [[ -n $n ]] || continue
+    if [[ $name == spook-mac-* ]]; then
+      # A release of the same commit is better than a trial build.
+      must='.path == ".github/workflows/ci.yml" and .head_branch == "main"' rank=$((2 * n + 1))
+    else
+      must='.path == ".github/workflows/mac-app.yml"' rank=$((2 * n))
+    fi
+    ((rank > most)) || continue
+    [[ $sha == "$(cat $D/bad 2> /dev/null)" || "$sha~0" == "$(cat $D/bad 2> /dev/null)" ]] && continue
+    [[ $(gh api repos/$R/actions/runs/$run --jq "select(.conclusion == \"success\" and .event == \"workflow_dispatch\" and $must) | .id") == $run ]] || continue
+    best="$run $name $sha" most=$rank
+  done
+  behind=$(cat $W/main)
+  if [[ -z $best || ( ${${=best}[3]} == $here && ( -z $here_trial || $best == *spook-trial-* ) ) ]]; then
+    say "Spook is up to date with what is ready: ${here[1,9]}${here_trial:+ (trial)}"
+    ((${behind:-0} > 0)) && say "main has $behind commits more, of which no build is ready yet"
+    exit 0
+  fi
+  run=${${=best}[1]} name=${${=best}[2]} sha=${${=best}[3]}
+  say "${here[1,9]} -> ${sha[1,9]}, $(($(ahead $here $sha))) commits more$([[ $name == *trial* ]] && print ' (trial build)')"
+  [[ -n $check ]] && exit 0
+
+  if [[ $sha == $waiting && $name == spook-mac-* && -z $(plist $D/next/Spook.app SpookTrial) ]]; then
+    say "it is here already"
+    ditto $D/next/Spook.app $W/Spook.app
+  else
+    gh run download $run -R $R -n $name -D $W/load || fail "the download failed"
+    say "downloaded $(($(stat -f %z $W/load/Spook.app.zip) / 1000000)) MB"
+    grep -q ' Spook.app.zip$' $W/load/sums.txt && (cd $W/load && shasum -a 256 -c --ignore-missing sums.txt > /dev/null) \
+      && [[ $(cat $W/load/commit.txt) == $sha ]] && ditto -x -k $W/load/Spook.app.zip $W || fail "the build of $sha is damaged"
+  fi
+}
+
+if [[ -n $github ]]; then from_github; else from_here; fi
 new=$W/Spook.app
 codesign --verify --deep --strict $new && [[ $(plist $new CFBundleIdentifier) == sh.overbuilt.spook ]] \
   && [[ $(plist $new SpookCommit) == $sha ]] || fail "the build of $sha is damaged"
