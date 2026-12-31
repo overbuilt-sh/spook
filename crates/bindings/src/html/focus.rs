@@ -12,7 +12,7 @@ use crate::window::Window;
 use crate::world::World;
 use spook_dom::{Document, Element, Interaction, Namespace, NodeData, NodeId};
 use spook_js::{FastMap, FastSet, JsResult, Value};
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 /// `DocumentOrShadowRoot.activeElement`
@@ -146,6 +146,37 @@ pub fn is_focusable(cx: &Cx, node: NodeId) -> bool {
         && (is_visible(cx, node) || is_in_visible_map(cx, node))
 }
 
+/// The images that use each `<map>` of a tree, in a version of the document. The
+/// tab key asks for each `<area>`.
+struct Maps {
+    version: u64,
+    root: NodeId,
+    images: FastMap<NodeId, Vec<NodeId>>,
+}
+
+#[derive(Default)]
+pub struct KnownMaps(RefCell<Option<Maps>>);
+
+impl KnownMaps {
+    fn images(&self, document: &Document, root: NodeId, map: NodeId) -> Vec<NodeId> {
+        let mut known = self.0.borrow_mut();
+        let version = document.version();
+        let maps = match known.take().filter(|maps| maps.version == version && maps.root == root) {
+            Some(maps) => maps,
+            None => {
+                let mut images = FastMap::<NodeId, Vec<NodeId>>::default();
+                for image in document.descendants(root) {
+                    if let Some(map) = document.map_of(image) {
+                        images.entry(map).or_default().push(image);
+                    }
+                }
+                Maps { version, root, images }
+            }
+        };
+        known.insert(maps).images.get(&map).cloned().unwrap_or_default()
+    }
+}
+
 /// Whether an `<area>` is part of an image that the user can see. It has no box
 /// of its own.
 fn is_in_visible_map(cx: &Cx, node: NodeId) -> bool {
@@ -156,8 +187,7 @@ fn is_in_visible_map(cx: &Cx, node: NodeId) -> bool {
         }
         let is_map = |n: &NodeId| document.element(*n).is_some_and(|e| e.is_html("map"));
         let Some(map) = document.ancestors(node).find(is_map) else { return false };
-        let uses = |image: &NodeId| document.map_of(*image) == Some(map);
-        document.descendants(document.root_of(node)).filter(uses).collect()
+        cx.world.input.maps.images(&document, document.root_of(node), map)
     };
     images.into_iter().any(|image| is_visible(cx, image))
 }

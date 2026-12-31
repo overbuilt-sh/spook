@@ -209,6 +209,9 @@ fn areas_have_the_focus_while_their_image_shows() {
     assert_eq!(run(&mut page, active), "a");
     assert_eq!(run(&mut page, "d.focus(); b.focus(); c.focus(); document.activeElement.id"), "d");
     assert_eq!(run(&mut page, "a.focus(); document.activeElement.id"), "a");
+    // Another map from here on, and back.
+    assert_eq!(run(&mut page, "i.useMap = '#other'; c.focus(); document.activeElement.id"), "c");
+    assert_eq!(run(&mut page, "i.useMap = '#m'; a.focus(); document.activeElement.id"), "a");
     run(&mut page, "i.style.display = 'none'; ''");
     page.wait();
     assert_eq!(run(&mut page, active), "");
