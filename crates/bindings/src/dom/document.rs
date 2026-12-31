@@ -467,8 +467,9 @@ pub const DOCUMENT: Interface = interface("Document")
         Get("anchors", |cx| elements(cx, "anchors", |e| e.is_html("a") && e.attr("name").is_some())),
         Get("applets", |cx| elements(cx, "applets", |_| false)),
         Get("currentScript", |cx| {
-            let script = cx.window().scripts.current.get();
-            cx.wrap_opt(script)
+            let document = cx.this_node()?;
+            let window = cx.world.window_for(document);
+            cx.wrap_opt(window.and_then(|window| window.scripts.current.get()))
         }),
         Get("defaultView", |cx| {
             let node = cx.this_node()?;

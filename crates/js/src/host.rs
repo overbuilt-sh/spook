@@ -20,6 +20,8 @@ pub enum ModuleSource {
     Invalid(&'static str, String),
     /// A module in another language, and the address it came from.
     Host(Rc<dyn HostModule>, String),
+    /// The object that it exports, such as a style sheet.
+    Value(Value),
     Failed(String),
     /// The host will call `Vm::provide_module` later.
     Pending,

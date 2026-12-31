@@ -36,7 +36,7 @@ use crate::workers::{Inside, Running};
 use crate::wrappers::Wrappers;
 use spook_dom::{Document, NodeData, NodeId};
 use spook_encoding::Encoding;
-use spook_js::{Error, FastMap, HostClass, JsResult, Limits, ObjectId, Tracer, Value, Vm};
+use spook_js::{Error, FastMap, HostClass, JsResult, Limits, ModuleSource, ObjectId, Tracer, Value, Vm};
 use spook_net::Load;
 use std::borrow::Cow;
 use std::cell::{Cell, OnceCell, RefCell};
@@ -253,11 +253,29 @@ impl spook_js::Hooks for Hooks {
     }
 
     fn resolve_module(&mut self, realm: u32, specifier: &str, referrer: &str) -> Result<String, String> {
-        self.0.window_of(realm).scripts.resolve(specifier, referrer)
+        let window = self.0.window_of(realm);
+        // Handlers and the like are not from an address of their own.
+        if Url::parse(referrer).is_ok_and(|url| url.scheme() != "javascript") {
+            window.scripts.resolve(specifier, referrer)
+        } else {
+            window.scripts.find(specifier, self.0.base_url(window.document.get()).as_str())
+        }
     }
 
-    fn load_module(&mut self, realm: u32, address: &str, kind: Option<&str>) -> spook_js::ModuleSource {
-        self.0.window_of(realm).scripts.load(address, kind)
+    fn load_module(&mut self, realm: u32, address: &str, kind: Option<&str>) -> ModuleSource {
+        if kind == Some("css") && self.0.is_worker() {
+            return ModuleSource::Invalid("TypeError", "Workers have no style sheets".to_owned());
+        }
+        let window = self.0.window_of(realm);
+        let source = window.scripts.load(address, kind);
+        if matches!(source, ModuleSource::Pending)
+            && let Ok(url) = Url::parse(address)
+            && url.scheme() == "blob"
+        {
+            let blob = self.0.open_blob(Some(&window), Request::get(url, None));
+            window.scripts.hold_blob(address, blob);
+        }
+        source
     }
 
     fn trace_roots(&self, tracer: &mut Tracer) {

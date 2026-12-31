@@ -706,7 +706,7 @@ impl Vm {
     pub fn set_handled(&mut self, promise: ObjectId) {
         if let Some(state) = self.promise(promise) {
             state.is_handled = true;
-            self.rejections.retain(|rejected| *rejected != promise);
+            self.rejections.retain(|(rejected, _)| *rejected != promise);
         }
     }
 
@@ -727,7 +727,13 @@ impl Vm {
     /// The rejected promises that nothing has handled since the last call, and
     /// their reasons. Hosts report these after running jobs.
     pub fn take_unhandled_rejections(&mut self) -> Vec<(ObjectId, Value)> {
+        self.take_rejections_of_realms().into_iter().map(|(id, reason, _)| (id, reason)).collect()
+    }
+
+    /// The same with the realm that each promise was rejected in.
+    pub fn take_rejections_of_realms(&mut self) -> Vec<(ObjectId, Value, u32)> {
         let rejections = std::mem::take(&mut self.rejections);
-        rejections.into_iter().filter_map(|id| self.promise(id).map(|p| p.result).map(|r| (id, r))).collect()
+        let result = |(id, realm)| Some((id, self.promise(id)?.result, realm));
+        rejections.into_iter().filter_map(result).collect()
     }
 }

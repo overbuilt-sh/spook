@@ -71,6 +71,122 @@ fn modules_resolve_and_preload() {
 }
 
 #[test]
+fn modules_run_when_it_is_their_turn() {
+    let markup = "<script>addEventListener('error', e => { console.log('threw', e.error === self.last); self.last = e.error; e.preventDefault() })</script>
+        <script type=module src=throw.js onload=\"console.log('load 1')\"></script>
+        <script type=module src=throw.js onload=\"console.log('load 2')\"></script>
+        <script type=module async src=throw.js onload=\"console.log('load 3')\"></script>
+        <script type=module src=lost.js onload=\"console.log('never')\" onerror=\"console.log('error')\"></script>
+        <script type=' module '>console.log('never')</script>";
+    let resources = [("throw.js", "console.log('ran'); throw {}"), ("lost.js", "import './missing.js'")];
+    let log = output(markup, &resources);
+    let lines: Vec<&str> = log.lines().collect();
+    assert_eq!(lines.iter().filter(|line| **line == "ran").count(), 1, "{log}");
+    assert_eq!(lines[..2], ["ran", "threw false"], "{log}");
+    // The event always comes right after the error.
+    let events: Vec<&str> = lines.iter().filter(|line| !line.starts_with("load")).copied().collect();
+    assert_eq!(events, ["ran", "threw false", "threw true", "threw true", "error"], "{log}");
+    for (at, _) in lines.iter().enumerate().filter(|(_, line)| line.starts_with("threw")) {
+        assert!(lines[at + 1].starts_with("load"), "{log}");
+    }
+}
+
+#[test]
+fn failed_modules_are_loaded_again() {
+    let mut page = Page::new("<p>", &[]);
+    let ask = "import('./later.js').then(m => console.log(m.default), e => console.log(e.name))";
+    assert_eq!(page.run(&format!("{ask}; {ask}")), "TypeError\nTypeError");
+    let asked =
+        |page: &Page| page.host.seen.borrow().iter().filter(|r| r.url.path().ends_with("later.js")).count();
+    assert_eq!(asked(&page), 1);
+    let later = ("text/javascript".to_owned(), "export default 'here'".to_owned());
+    page.host.resources.insert("https://example.org/dir/later.js".to_owned(), later);
+    assert_eq!(page.run(ask), "here");
+    assert_eq!(page.run(ask), "here");
+    assert_eq!(asked(&page), 2);
+}
+
+#[test]
+fn modules_can_be_styles_and_data() {
+    let mut page = Page::new("<p id=p>", &[]);
+    for (name, kind, text) in [
+        ("a.css", "text/css", "@import 'x.css'; p { color: rgb(1, 2, 3); background: url(i.png) }"),
+        ("b.css", "text/plain", "p {}"),
+        ("a.json", "application/json", "\u{feff}{\"a\": 1}"),
+        ("b.json", "application/json+other", "{}"),
+        ("c.json", "application/json", "{"),
+    ] {
+        page.host.resources.insert(format!("https://example.org/dir/sub/{name}"), (kind.into(), text.into()));
+    }
+    let log = page.run(
+        "const get = (name, type) => import('./sub/' + name, { with: { type } }).then(m => m.default, e => e.name);
+         (async () => {
+             const sheet = await get('a.css', 'css');
+             document.adoptedStyleSheets = [sheet];
+             console.log(sheet instanceof CSSStyleSheet, sheet === await get('a.css', 'css'), sheet.cssRules.length);
+             console.log(getComputedStyle(p).color, getComputedStyle(p).backgroundImage);
+             console.log(await get('b.css', 'css'), (await get('a.json', 'json')).a, await get('b.json', 'json'), await get('c.json', 'json'));
+         })()",
+    );
+    assert_eq!(
+        log,
+        "true true 1\nrgb(1, 2, 3) url(\"https://example.org/dir/sub/i.png\")\nTypeError 1 TypeError SyntaxError"
+    );
+}
+
+#[test]
+fn imports_of_blobs_and_handlers() {
+    let mut page = Page::new("<p id=p>", &[("a.js", "export default 'a'")]);
+    let log = page.run(
+        "const url = URL.createObjectURL(new Blob(['export default 1'], { type: 'text/javascript' }));
+         import(url).then(m => console.log(m.default));
+         URL.revokeObjectURL(url);
+         const gone = URL.createObjectURL(new Blob([''], { type: 'text/javascript' }));
+         URL.revokeObjectURL(gone);
+         import(gone).catch(e => console.log(e.name));
+         p.setAttribute('onclick', \"import('./a.js').then(m => console.log(m.default))\");
+         p.click();",
+    );
+    let mut lines: Vec<&str> = log.lines().collect();
+    lines.sort_unstable();
+    assert_eq!(lines, ["1", "TypeError", "a"]);
+}
+
+#[test]
+fn scripts_do_not_run_in_another_document() {
+    let mut page = Page::new("<iframe id=f></iframe>", &[("a.js", "console.log('ran')")]);
+    let log = page.run(
+        "for (const type of ['', 'module']) {
+             const s = document.createElement('script');
+             s.type = type;
+             s.src = 'a.js';
+             s.onload = s.onerror = e => console.log(e.type);
+             document.body.append(s);
+             f.contentDocument.body.append(s);
+         }
+         const other = document.implementation.createHTMLDocument();
+         const inner = document.createElement('script');
+         self.check = () => { other.body.append(inner); console.log(document.currentScript === inner, other.currentScript) };
+         inner.textContent = 'check()';
+         document.body.append(inner);",
+    );
+    assert_eq!(log, "true null");
+}
+
+#[test]
+fn rejections_belong_to_their_window() {
+    let mut page = Page::new("<iframe id=f></iframe>", &[]);
+    let log = page.run(
+        "onunhandledrejection = () => console.log('outside');
+         f.contentWindow.onunhandledrejection = e => { console.log('inside'); e.preventDefault() };
+         f.contentWindow.eval(\"import('bare')\")",
+    );
+    assert_eq!(log, "inside");
+    let log = page.run("const w = f.contentWindow; f.remove(); try { w.eval(\"import('bare')\") } catch {}");
+    assert_eq!(log, "");
+}
+
+#[test]
 fn inserted_scripts_run() {
     let markup = "<body><script>
         const s = document.createElement('script');

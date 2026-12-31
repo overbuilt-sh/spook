@@ -132,6 +132,16 @@ impl Vm {
         self.throw(ErrorKind::Syntax, &format!("Identifier '{name}' has already been declared"))
     }
 
+    /// What the imports of the running code are relative to.
+    pub(crate) fn referrer(&self) -> String {
+        self.frames.last().map_or_else(String::new, |frame| frame.code.source.base().to_owned())
+    }
+
+    /// Code that is made of strings imports like the code that makes it.
+    fn place_of_strings(&self) -> Place {
+        Place { base: Some(self.referrer()), ..Place::default() }
+    }
+
     fn guard_eval(&mut self, source: Value) -> JsResult {
         let Some(guard) = self.code_guard.filter(|_| matches!(source, Value::String(_) | Value::Object(_)))
         else {
@@ -147,7 +157,8 @@ impl Vm {
         let source = self.guard_eval(source)?;
         let Value::String(text) = source else { return Ok(source) };
         let (text, has_surrogates) = encode_source(&self.heap.string(text));
-        let source = Rc::new(Source::new("eval", text.as_str(), None).with_surrogates(has_surrogates));
+        let source = Source::new("eval", text.as_str(), None).at(self.place_of_strings());
+        let source = Rc::new(source.with_surrogates(has_surrogates));
         let options = ParseOptions { has_surrogates, ..ParseOptions::new(Goal::Eval, self.native_stack) };
         let code = parse(&text, options).and_then(|ast| self.build(ast, &source, None));
         let code = match code {
@@ -168,7 +179,8 @@ impl Vm {
         let Some(frame) = self.frames.last() else { return Ok(Value::Undefined) };
         let (environment, this) = (frame.environment, self.stack[frame.base - 1].get());
         let outer = &frame.code.source;
-        let source = Source::new(outer.name.as_str(), text.as_str(), outer.module);
+        let place = Place { base: Some(outer.base().to_owned()), ..Place::default() };
+        let source = Source::new(outer.name.as_str(), text.as_str(), outer.module).at(place);
         let source = Rc::new(source.with_surrogates(has_surrogates));
         let bindings = context.scopes.iter().flat_map(|s| &s.bindings);
         let private_names = bindings.filter(|(_, kind, _)| *kind == BindingKind::PrivateName);
@@ -236,7 +248,7 @@ impl Vm {
         let body = parts.pop().unwrap_or_default();
         let parameters = parts.join(",");
         let text = format!("{prefix} anonymous({parameters}\n) {{\n{body}\n}}");
-        let source = Source::new("anonymous", text.as_str(), None);
+        let source = Source::new("anonymous", text.as_str(), None).at(self.place_of_strings());
         let source = Rc::new(source.with_surrogates(has_surrogates));
         // Each part has to be valid by itself, not just both together.
         let options = ParseOptions { has_surrogates, ..ParseOptions::new(Goal::Script, self.native_stack) };

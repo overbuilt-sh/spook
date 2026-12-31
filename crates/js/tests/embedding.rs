@@ -302,6 +302,54 @@ fn modules_can_arrive_later() {
     assert!(vm.has_module_run("main") && vm.is_script("x + 1") && !vm.is_script("x +"));
 }
 
+/// A host that has everything but the first time that it is asked.
+#[derive(Clone, Default)]
+struct Shaky(Rc<RefCell<Vec<String>>>);
+
+impl Hooks for Shaky {
+    fn resolve_module(&mut self, _: u32, specifier: &str, referrer: &str) -> Result<String, String> {
+        self.0.borrow_mut().push(format!("{specifier} from {referrer}"));
+        Ok(specifier.to_owned())
+    }
+
+    fn load_module(&mut self, _: u32, address: &str, _kind: Option<&str>) -> ModuleSource {
+        self.0.borrow_mut().push(address.to_owned());
+        if address == "a" {
+            return ModuleSource::Ready("import x from 'b'; globalThis.out = x".to_owned());
+        }
+        match self.0.borrow().iter().filter(|asked| *asked == address).count() {
+            1 => ModuleSource::Failed("not now".to_owned()),
+            _ => ModuleSource::Value(Value::Number(7.0)),
+        }
+    }
+}
+
+#[test]
+fn missing_modules_are_asked_for_again() {
+    let host = Shaky::default();
+    let mut vm = Vm::new(Box::new(host.clone()), Limits::default());
+    let first = vm.load_graph("a").unwrap();
+    assert_eq!(first.has_all(), Some(false));
+    let second = vm.load_graph("a").unwrap();
+    assert_eq!((first.has_all(), second.has_all()), (Some(false), Some(true)));
+    // Nothing ran yet, and what is there is not loaded twice.
+    assert_eq!(run_in(&mut vm, "globalThis.out"), "undefined");
+    vm.run_graph(&second).unwrap();
+    vm.run_jobs();
+    assert_eq!(run_in(&mut vm, "globalThis.out"), "7");
+    assert_eq!(host.0.borrow().join(","), "a,b from a,b,b from a,b");
+}
+
+#[test]
+fn strings_import_like_the_code_that_runs_them() {
+    let host = Shaky::default();
+    let mut vm = Vm::new(Box::new(host.clone()), Limits::default());
+    let source = "Function(\"import('b')\")(); (0, eval)(\"import('b')\"); eval(\"Function('import(\\\\'b\\\\')')()\")";
+    vm.run_script(source, "own.js").unwrap();
+    let asked = host.0.borrow().iter().filter(|line| *line == "b from own.js").count();
+    assert_eq!(asked, 3, "{:?}", host.0.borrow());
+}
+
 // Limits.
 
 struct Deadline(Instant);

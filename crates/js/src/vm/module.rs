@@ -2,13 +2,14 @@
 
 use super::*;
 use crate::compiler::{Place, Source, compile};
-use crate::hash::FastMap;
+use crate::hash::{FastMap, FastSet};
 use crate::heap::{Atom, Capability, Completion, Namespace, PromiseState, PropertyKey, Reaction};
 use crate::host::{HostModule, ModuleSource};
 use crate::syntax::ast::{FunctionId, ImportName, Phase};
 use crate::syntax::names::Name;
 use crate::syntax::scope::ScopeId;
 use crate::syntax::{Goal, ParseOptions, parse, resolve};
+use std::cell::Cell;
 
 /// A module known to the runtime.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -78,8 +79,8 @@ pub(crate) struct Module {
     deferred_namespace: Option<ObjectId>,
     meta: Option<ObjectId>,
     error: Option<Value>,
-    /// Whether the host could not load it.
-    is_missing: bool,
+    /// Why the host could not load it. It is asked again for the next import.
+    missing: Option<String>,
     // State of the depth-first walks.
     index: u32,
     ancestor: u32,
@@ -95,10 +96,32 @@ pub(crate) struct Module {
 struct GraphState {
     /// Whether everything has loaded or failed.
     is_complete: bool,
-    /// Whether the host could not load something.
-    is_missing: bool,
-    /// The first in the order of the imports, once all is complete.
+    /// Something that the host could not load.
+    missing: Option<ModuleId>,
+    /// What else is wrong: the first in the order of the imports, once all is
+    /// complete.
     error: Option<Value>,
+}
+
+/// A module that loads with all that it imports, before it runs.
+#[derive(Clone, Debug)]
+pub struct ModuleGraph {
+    module: ModuleId,
+    has_all: Rc<Cell<Option<bool>>>,
+}
+
+impl ModuleGraph {
+    /// Whether the host had everything, or `None` while something loads.
+    pub fn has_all(&self) -> Option<bool> {
+        self.has_all.get()
+    }
+}
+
+/// Who waits for a graph to load.
+#[derive(Debug)]
+enum Waiter {
+    Import(Capability),
+    Host(Rc<Cell<Option<bool>>>),
 }
 
 impl Module {
@@ -123,7 +146,7 @@ impl Module {
             deferred_namespace: None,
             meta: None,
             error: None,
-            is_missing: false,
+            missing: None,
             index: 0,
             ancestor: 0,
             has_await: false,
@@ -142,7 +165,7 @@ pub(crate) struct Modules {
     /// By realm, address and type.
     by_address: FastMap<(u32, ModuleKey), ModuleId>,
     /// Imports whose graph is still loading.
-    waiting: Vec<(ModuleId, Phase, Capability)>,
+    waiting: Vec<(ModuleId, Phase, Waiter)>,
     async_counter: u32,
 }
 
@@ -165,8 +188,13 @@ impl Modules {
         for module in self.list.iter().filter(|module| module.realm == realm) {
             module.trace(m);
         }
-        let waiting = self.waiting.iter().filter(|(id, ..)| self[*id].realm == realm);
-        waiting.for_each(|(.., c)| c.trace(m));
+        for (id, _, waiter) in &self.waiting {
+            if let Waiter::Import(capability) = waiter
+                && self[*id].realm == realm
+            {
+                capability.trace(m);
+            }
+        }
     }
 
     /// Lets go of the modules of a realm that is gone. Their numbers stay.
@@ -234,20 +262,55 @@ impl Vm {
     /// Like `import`, for a module whose source the host has at hand, such as
     /// an inline script. `address` identifies it and is what its own imports are relative to.
     pub fn import_source(&mut self, source: &str, address: &str) -> JsResult<ObjectId> {
-        self.import_source_at(source, address, Place::default())
-    }
-
-    /// The same for one that is a part of a file.
-    pub fn import_source_at(&mut self, source: &str, address: &str, place: Place) -> JsResult<ObjectId> {
         self.enter(|vm| {
             let constructor = vm.intrinsics().promise.into();
             let capability = vm.new_capability(constructor)?;
-            let id = vm.add_module((address.to_owned(), None));
-            vm.modules[id].place = place;
-            vm.fill_module(id, None, ModuleSource::Ready(source.to_owned()));
-            vm.load_requests(vec![id]);
-            vm.modules.waiting.push((id, Phase::Evaluation, capability));
-            vm.settle_waiting();
+            let id = vm.add_source(source, address, Place::default());
+            vm.wait_for(id, Phase::Evaluation, Waiter::Import(capability));
+            vm.to_object(capability.promise)
+        })
+    }
+
+    fn add_source(&mut self, source: &str, address: &str, place: Place) -> ModuleId {
+        let id = self.add_module((address.to_owned(), None));
+        self.modules[id].place = place;
+        self.fill_module(id, None, ModuleSource::Ready(source.to_owned()));
+        id
+    }
+
+    /// Loads a module and what it imports, but does not run it yet.
+    pub fn load_graph(&mut self, address: &str) -> JsResult<ModuleGraph> {
+        self.enter(|vm| {
+            let id = vm.load_module((address.to_owned(), None));
+            Ok(vm.watch_graph(id))
+        })
+    }
+
+    /// The same for a module whose source the host has at hand. See `import_source`.
+    pub fn load_graph_of(&mut self, source: &str, address: &str, place: Place) -> JsResult<ModuleGraph> {
+        self.enter(|vm| {
+            let id = vm.add_source(source, address, place);
+            Ok(vm.watch_graph(id))
+        })
+    }
+
+    fn watch_graph(&mut self, module: ModuleId) -> ModuleGraph {
+        let has_all = Rc::default();
+        self.wait_for(module, Phase::Evaluation, Waiter::Host(Rc::clone(&has_all)));
+        ModuleGraph { module, has_all }
+    }
+
+    /// Links and evaluates a module once the host had everything for it.
+    /// Returns the promise of its namespace.
+    pub fn run_graph(&mut self, graph: &ModuleGraph) -> JsResult<ObjectId> {
+        self.enter(|vm| {
+            let constructor = vm.intrinsics().promise.into();
+            let capability = vm.new_capability(constructor)?;
+            for value in [capability.promise, capability.resolve, capability.reject] {
+                vm.keep(value);
+            }
+            let error = vm.graph_state(graph.module, Phase::Evaluation).error;
+            vm.finish_import(graph.module, Phase::Evaluation, capability, error)?;
             vm.to_object(capability.promise)
         })
     }
@@ -255,21 +318,6 @@ impl Vm {
     /// Whether a module was asked for or loaded already.
     pub fn has_module(&self, address: &str) -> bool {
         self.modules.by_address.contains_key(&(self.realm, (address.to_owned(), None)))
-    }
-
-    /// The module that was last imported from an address.
-    pub fn module_at(&self, address: &str) -> Option<ModuleId> {
-        self.modules.by_address.get(&(self.realm, (address.to_owned(), None))).copied()
-    }
-
-    /// Whether a module, or one that it imports, is still on its way.
-    pub fn is_module_loading(&self, id: ModuleId) -> bool {
-        !self.graph_state(id, Phase::Evaluation).is_complete
-    }
-
-    /// Whether a module, or one that it imports, could not be loaded.
-    pub fn is_module_missing(&self, id: ModuleId) -> bool {
-        self.graph_state(id, Phase::Evaluation).is_missing
     }
 
     /// Whether any module here has an `await` outside of functions.
@@ -299,7 +347,11 @@ impl Vm {
         // Parsing measures native stack use from here.
         let _ = self.enter(|vm| {
             vm.fill_module(id, kind, source);
-            if vm.modules[id].needs_graph {
+            if vm.modules[id].missing.is_some() {
+                vm.modules.by_address.remove(&key);
+            }
+            // Whoever wanted it may have failed for another reason.
+            if vm.modules[id].needs_graph && vm.is_awaited(id) {
                 vm.load_requests(vec![id]);
             }
             vm.settle_waiting();
@@ -319,11 +371,7 @@ impl Vm {
         match self.hooks.resolve_module(self.realm, specifier, referrer) {
             Ok(address) => {
                 let id = self.load_module((address, kind));
-                if phase != Phase::Source {
-                    self.load_requests(vec![id]);
-                }
-                self.modules.waiting.push((id, phase, capability));
-                self.settle_waiting();
+                self.wait_for(id, phase, Waiter::Import(capability));
             }
             Err(message) => {
                 let error = self.new_error(ErrorKind::Type, &message);
@@ -340,6 +388,15 @@ impl Vm {
         id
     }
 
+    /// Loads what a module imports, and tells someone once all of it is there.
+    fn wait_for(&mut self, id: ModuleId, phase: Phase, waiter: Waiter) {
+        if phase != Phase::Source {
+            self.load_requests(vec![id]);
+        }
+        self.modules.waiting.push((id, phase, waiter));
+        self.settle_waiting();
+    }
+
     /// The module at an address, asking the host for it if it is new.
     fn load_module(&mut self, key: ModuleKey) -> ModuleId {
         let key = (self.realm, key);
@@ -348,20 +405,34 @@ impl Vm {
         }
         let key = key.1;
         let source = self.hooks.load_module(self.realm, &key.0, key.1.as_deref());
-        let kind = key.1.clone();
-        let id = self.add_module(key);
-        self.fill_module(id, kind.as_deref(), source);
+        let id = self.add_module(key.clone());
+        self.fill_module(id, key.1.as_deref(), source);
+        if self.modules[id].missing.is_some() {
+            self.modules.by_address.remove(&(self.realm, key));
+        }
         id
     }
 
-    /// Finds everything the given modules import, directly or not.
+    /// Finds everything the given modules import, directly or not. What was
+    /// missing before is loaded again.
     fn load_requests(&mut self, mut pending: Vec<ModuleId>) {
+        let mut seen = FastSet::default();
         while let Some(id) = pending.pop() {
+            if !seen.insert(id) {
+                continue;
+            }
             self.modules[id].needs_graph = true;
+            // All others have what they need, or never will.
+            if self.modules[id].status != Status::Unlinked {
+                continue;
+            }
             for index in 0..self.modules[id].requests.len() {
                 let module = &self.modules[id];
                 let request = &module.requests[index];
-                if request.module.is_some() {
+                if let Some(known) = request.module.filter(|known| self.modules[*known].missing.is_none()) {
+                    if request.phase != Phase::Source {
+                        pending.push(known);
+                    }
                     continue;
                 }
                 let kind = request.kind.clone();
@@ -414,10 +485,12 @@ impl Vm {
             }
             ModuleSource::Pending => return,
             ModuleSource::Failed(message) => {
-                let error = self.new_error(ErrorKind::Type, &message);
-                self.modules[id].is_missing = true;
-                return self.fail_module(id, error.into());
+                // Every import gets an error of its own.
+                self.modules[id].status = Status::Failed;
+                self.modules[id].missing = Some(message);
+                return;
             }
+            ModuleSource::Value(value) => return self.value_module(id, value),
             ModuleSource::Ready(text) => text,
             ModuleSource::Moved(text, address) => {
                 let module = &mut self.modules[id];
@@ -429,7 +502,14 @@ impl Vm {
         let result = match kind {
             None => self.parse_module(id, &text),
             Some("json") => {
-                self.parse_json(&JsString::from(&*text)).map(|value| self.value_module(id, value))
+                let result = self.parse_json(&JsString::from(&*text));
+                if let Err(Error::Exception(Value::Object(error))) = result {
+                    let module = &self.modules[id];
+                    let address = module.place.shown_as.as_ref().unwrap_or(&module.address);
+                    let trace = format!("    at {address}:1:1");
+                    self.heap[error].kind = Kind::Error(trace.into());
+                }
+                result.map(|value| self.value_module(id, value))
             }
             Some("text") => {
                 let text = self.new_string(&text);
@@ -512,30 +592,54 @@ impl Vm {
     /// Queues the evaluation of imports that have everything they need.
     fn settle_waiting(&mut self) {
         let waiting = std::mem::take(&mut self.modules.waiting);
-        for (module, phase, capability) in waiting {
+        for (module, phase, waiter) in waiting {
             let state = self.graph_state(module, phase);
-            if state.is_complete {
-                let job = Job::Import { module, phase, capability, error: state.error };
-                self.jobs.push_back((job, self.job_context()));
-            } else {
-                self.modules.waiting.push((module, phase, capability));
+            if !state.is_complete && state.missing.is_none() {
+                self.modules.waiting.push((module, phase, waiter));
+                continue;
+            }
+            match waiter {
+                Waiter::Host(has_all) => has_all.set(Some(state.missing.is_none())),
+                Waiter::Import(capability) => {
+                    let message = state.missing.and_then(|missing| self.modules[missing].missing.clone());
+                    let error = match message {
+                        Some(message) => Some(self.new_error(ErrorKind::Type, &message).into()),
+                        None => state.error,
+                    };
+                    let job = Job::Import { module, phase, capability, error };
+                    self.jobs.push_back((job, self.job_context()));
+                }
             }
         }
+    }
+
+    /// Whether something that waits needs a module.
+    fn is_awaited(&self, id: ModuleId) -> bool {
+        let mut seen = FastSet::default();
+        let roots = self.modules.waiting.iter().filter(|(_, phase, _)| *phase != Phase::Source);
+        let mut pending: Vec<ModuleId> = roots.map(|(root, ..)| *root).collect();
+        while let Some(next) = pending.pop() {
+            if next == id {
+                return true;
+            }
+            if self.modules[next].status == Status::Unlinked && seen.insert(next) {
+                pending.extend(self.dependencies(next).map(|(id, _)| id));
+            }
+        }
+        false
     }
 
     /// Looks at everything reachable from a module.
     fn graph_state(&self, root: ModuleId, phase: Phase) -> GraphState {
         let mut seen = vec![false; self.modules.list.len()];
         let mut pending = vec![(root, phase)];
-        let mut state = GraphState { is_complete: true, is_missing: false, error: None };
+        let mut state = GraphState { is_complete: true, missing: None, error: None };
         while let Some((id, phase)) = pending.pop() {
             let module = &self.modules[id];
             match module.status {
                 Status::Loading => state.is_complete = false,
-                Status::Failed => {
-                    state.is_missing |= module.is_missing;
-                    state.error.get_or_insert(module.error.unwrap_or_default());
-                }
+                Status::Failed if module.missing.is_some() => _ = state.missing.get_or_insert(id),
+                Status::Failed => _ = state.error.get_or_insert(module.error.unwrap_or_default()),
                 Status::Unlinked if phase != Phase::Source && !seen[id.0 as usize] => {
                     seen[id.0 as usize] = true;
                     let requests = module.requests.iter().rev();
@@ -712,7 +816,7 @@ impl Vm {
     // `import()` and `import.meta`.
 
     pub(crate) fn import_call(&mut self, specifier: Value, options: Value, phase: Phase) -> JsResult {
-        let referrer = self.frames.last().map_or_else(String::new, |f| f.code.source.name.clone());
+        let referrer = self.referrer();
         let result = self.to_js_string(specifier).and_then(|specifier| {
             if !self.limits.can_import {
                 return self.throw_type("import() is not allowed here");
@@ -1147,7 +1251,7 @@ impl Vm {
             return self.evaluate_host_module(id, host);
         }
         let Some(promise) = self.start_module(id)? else { return Ok(()) };
-        self.rejections.retain(|r| *r != promise);
+        self.rejections.retain(|(r, _)| *r != promise);
         match self.promise(promise) {
             Some(p) if p.state == PromiseState::Rejected => Err(Error::Exception(p.result)),
             _ => Ok(()),

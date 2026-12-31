@@ -113,8 +113,10 @@ pub fn report_text(cx: &mut Cx, message: &str) {
 
 /// <https://html.spec.whatwg.org/multipage/webappapis.html#notify-about-rejected-promises>
 pub fn report_rejections(cx: &mut Cx) {
-    for (promise, reason) in cx.vm.take_unhandled_rejections() {
-        cx.queue(vec![promise.into(), reason], |cx, values| {
+    for (promise, reason, realm) in cx.vm.take_rejections_of_realms() {
+        // Nobody hears of what goes wrong in a frame that is gone.
+        let Some(window) = cx.world.window_in(realm) else { continue };
+        cx.world.queue_for(Some(&window), vec![promise.into(), reason], |cx, values| {
             let fields = [("promise", values[0]), ("reason", values[1])];
             let window = cx.window();
             let event = events::create(

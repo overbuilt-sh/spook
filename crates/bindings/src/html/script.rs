@@ -9,6 +9,7 @@ use super::rendering;
 use super::trusted_types;
 use crate::dom::{events, mutation, observer, shadow};
 use crate::embedder::{Credentials, Destination, Mode, ReferrerPolicy, Request, Response, credentials};
+use crate::fetch::blob::BlobResponse;
 use crate::performance;
 use crate::service_workers;
 use crate::wasm;
@@ -18,7 +19,7 @@ use crate::world::World;
 use spook_dom::{Namespace, NodeId};
 use spook_encoding::Encoding;
 use spook_html::{Parser, Step, XmlParser};
-use spook_js::{ModuleId, ModuleSource, Place, Value};
+use spook_js::{JsResult, ModuleGraph, ModuleSource, Place, Value, Vm};
 use spook_net::is_javascript;
 use spook_net::policies::Inline;
 use std::cell::{Cell, RefCell};
@@ -60,14 +61,13 @@ enum Source {
 
 struct Script {
     node: NodeId,
+    /// Where the element was. It does nothing anywhere else.
+    document: NodeId,
     is_module: bool,
     is_external: bool,
     source: RefCell<Source>,
-    /// Whether a module is on its way or has run.
-    imported: Cell<bool>,
-    module: Cell<Option<ModuleId>>,
-    /// Whether it, or something it imports, could not be loaded.
-    has_failed: Cell<bool>,
+    /// A module with all that it imports.
+    graph: RefCell<Option<ModuleGraph>>,
     options: Options,
     place: RefCell<Place>,
     /// Whether this must not replace the document by writing to it.
@@ -114,9 +114,12 @@ pub struct Scripts {
 
     /// Modules that the runtime asked for.
     pub wanted: RefCell<Vec<(String, Option<String>)>>,
-    /// Modules that were loaded before anything imported them. `None` while
-    /// they are on the way.
-    preloaded: RefCell<HashMap<String, Option<Result<Fetched, String>>>>,
+    /// Modules that were loaded before anything imported them, and where they
+    /// came from. `None` while they are on the way.
+    preloaded: RefCell<HashMap<String, Option<(Fetched, String)>>>,
+    /// What wanted `blob:` addresses stood for when a script asked. They can
+    /// be revoked right after.
+    blobs: RefCell<HashMap<String, Result<BlobResponse, String>>>,
     failed: RefCell<HashSet<String>>,
     import_map: RefCell<ImportMap>,
     /// How the modules that a script imports are loaded, by its address.
@@ -200,7 +203,9 @@ impl Scripts {
         Ok(address)
     }
 
-    fn find(&self, specifier: &str, referrer: &str) -> Result<String, String> {
+    /// The same for code that is not from an address of its own, such as event
+    /// handlers. The referrer is the base of the document then.
+    pub fn find(&self, specifier: &str, referrer: &str) -> Result<String, String> {
         let base = Url::parse(referrer).ok();
         let is_relative = ["/", "./", "../"].iter().any(|start| specifier.starts_with(start));
         let url = if is_relative {
@@ -243,16 +248,12 @@ impl Scripts {
     /// What the runtime gets when it asks for a module.
     pub fn load(&self, address: &str, kind: Option<&str>) -> ModuleSource {
         // An error of the script that asks for it, not of loading.
-        if let Some(kind) = kind.filter(|kind| !matches!(*kind, "json" | "text")) {
+        if let Some(kind) = kind.filter(|kind| !matches!(*kind, "json" | "text" | "css")) {
             return ModuleSource::Invalid("TypeError", format!("Modules cannot have the type '{kind}'"));
         }
         let known = if kind.is_none() { self.preloaded.borrow_mut().remove(address) } else { None };
         match known {
-            Some(Some(Ok(source))) => source.for_runtime(address.to_owned()),
-            Some(Some(Err(error))) => {
-                self.failed.borrow_mut().insert(address.to_owned());
-                ModuleSource::Failed(error)
-            }
+            Some(Some((source, place))) => source.for_runtime(place),
             Some(None) => {
                 // It comes once the request that is on its way is done.
                 self.preloaded.borrow_mut().insert(address.to_owned(), None);
@@ -263,6 +264,14 @@ impl Scripts {
                 self.wanted.borrow_mut().push((address.to_owned(), kind.map(str::to_owned)));
                 ModuleSource::Pending
             }
+        }
+    }
+
+    /// Keeps what a `blob:` address stands for until the module is requested.
+    pub fn hold_blob(&self, address: &str, blob: Result<BlobResponse, String>) {
+        // The request of a preload has it already.
+        if !self.preloaded.borrow().contains_key(address) {
+            self.blobs.borrow_mut().insert(address.to_owned(), blob);
         }
     }
 
@@ -314,6 +323,7 @@ impl Scripts {
         self.ordered.take();
         self.unordered.take();
         self.wanted.take();
+        self.blobs.take();
     }
 
     pub fn has_work(&self, world: &World, window: &Window) -> bool {
@@ -413,9 +423,9 @@ fn prepare_here(cx: &mut Cx, node: NodeId) {
         (None, Some(language)) if !language.is_empty() => format!("text/{language}"),
         _ => "text/javascript".to_owned(),
     };
-    let is_module = kind.trim().eq_ignore_ascii_case("module");
-    let is_map = kind.trim().eq_ignore_ascii_case("importmap");
-    let is_speculation = kind.trim().eq_ignore_ascii_case("speculationrules");
+    let is_module = kind.eq_ignore_ascii_case("module");
+    let is_map = kind.eq_ignore_ascii_case("importmap");
+    let is_speculation = kind.eq_ignore_ascii_case("speculationrules");
     if !is_module && !is_map && !is_speculation && !is_javascript(&kind) {
         return;
     }
@@ -461,15 +471,14 @@ fn prepare_here(cx: &mut Cx, node: NodeId) {
     options.blocks_rendering = rendering::script_blocks(cx, node, is_waited_for);
     let script = Rc::new(Script {
         node,
+        document: cx.world.info_document(node),
         is_module,
         is_external: source.is_some(),
         source: RefCell::new(match source {
             Some(_) => Source::Loading,
             None => Source::Ready(text, base.to_string()),
         }),
-        imported: Cell::new(false),
-        module: Cell::default(),
-        has_failed: Cell::default(),
+        graph: RefCell::default(),
         options: options.clone(),
         place: RefCell::new(Place { start, ..Place::default() }),
         is_async: source.is_some() && (is_async || force_async || has_defer),
@@ -484,9 +493,18 @@ fn prepare_here(cx: &mut Cx, node: NodeId) {
         };
         if is_module {
             *script.source.borrow_mut() = Source::Ready(String::new(), url.to_string());
+            scripts.options.borrow_mut().insert(url.to_string(), options.clone());
             preload_module(cx, &url, options);
+            load_graph(cx, &script, |vm| vm.load_graph(url.as_str()));
         } else {
             load(cx, script.clone(), url);
+        }
+    } else if is_module {
+        scripts.options.borrow_mut().insert(base.to_string(), options);
+        let place = script.place.borrow().clone();
+        if let Source::Ready(text, _) = script.source.replace(Source::Ready(String::new(), base.to_string()))
+        {
+            load_graph(cx, &script, |vm| vm.load_graph_of(&text, base.as_str(), place));
         }
     }
     if is_module || source.is_some() {
@@ -509,6 +527,15 @@ fn prepare_here(cx: &mut Cx, node: NodeId) {
     } else {
         run(cx, &script);
     }
+}
+
+/// <https://html.spec.whatwg.org/multipage/webappapis.html#fetch-the-descendants-of-and-link-a-module-script>
+fn load_graph(cx: &mut Cx, script: &Script, load: impl FnOnce(&mut Vm) -> JsResult<ModuleGraph>) {
+    match load(cx.vm) {
+        Ok(graph) => _ = script.graph.replace(Some(graph)),
+        Err(error) => _ = cx.check(Err(error)),
+    }
+    fetch_modules(cx);
 }
 
 fn load(cx: &Cx, script: Rc<Script>, url: Url) {
@@ -577,59 +604,46 @@ fn run(cx: &mut Cx, script: &Script) {
 
 /// Lets a script get as far as it can. Returns whether it is finished.
 fn advance(cx: &mut Cx, script: &Rc<Script>) -> bool {
+    let has_moved = cx.world.info_document(script.node) != script.document;
     if !script.is_module {
         if matches!(*script.source.borrow(), Source::Loading) {
             return false;
         }
-        run(cx, script);
+        if !has_moved {
+            run(cx, script);
+        }
         return true;
     }
-    let (text, address) = match &*script.source.borrow() {
-        Source::Ready(text, address) => (text.clone(), address.clone()),
-        _ => return true,
-    };
-    let Some(window) = cx.world.window_for(script.node) else { return true };
-    if !script.imported.replace(true) {
-        window.scripts.options.borrow_mut().insert(address.clone(), script.options.clone());
-        let result = cx.vm.in_realm(window.realm, |vm| {
-            if script.is_external {
-                vm.import(&address, &address)
-            } else {
-                vm.import_source_at(&text, &address, script.place.borrow().clone())
-            }
-        });
-        // Inline ones all have the address of the document.
-        script.module.set(cx.vm.in_realm(window.realm, |vm| vm.module_at(&address)));
-        match result {
-            Ok(promise) => watch(cx, promise, script.clone()),
+    fetch_modules(cx);
+    let Some(graph) = script.graph.borrow().clone() else { return true };
+    // Others that load, such as those of `import()`, do not matter here.
+    let Some(has_all) = graph.has_all() else { return false };
+    if has_moved {
+        return true;
+    }
+    if has_all {
+        let window = cx.window();
+        let could_write = window.scripts.no_writing.replace(true);
+        match cx.vm.run_graph(&graph) {
+            Ok(promise) => watch(cx, promise),
             Err(error) => _ = cx.check(Err(error)),
         }
         cx.checkpoint_if_done();
+        window.scripts.no_writing.set(could_write);
+        fetch_modules(cx);
     }
-    fetch_modules(cx);
-    // Others that load, such as those of `import()`, do not matter here.
-    if script.module.get().is_some_and(|module| cx.vm.is_module_loading(module)) {
-        return false;
-    }
-    let has_failed = script.has_failed.get();
-    if script.is_external || has_failed {
-        events::fire_at(cx, script.node, if has_failed { "error" } else { "load" }, false, false);
+    if script.is_external || !has_all {
+        events::fire_at(cx, script.node, if has_all { "load" } else { "error" }, false, false);
     }
     true
 }
 
 /// Reports what a module throws.
-fn watch(cx: &mut Cx, promise: spook_js::ObjectId, script: Rc<Script>) {
+fn watch(cx: &mut Cx, promise: spook_js::ObjectId) {
     let report = cx.vm.new_function_from("", 1, move |vm, call| {
         let error = call.arg(vm, 0);
         if let Some(world) = crate::webidl::world_of(vm) {
-            let mut cx = Cx::new(vm, &world);
-            // The element tells of what could not be loaded.
-            if script.module.get().is_some_and(|module| cx.vm.is_module_missing(module)) {
-                script.has_failed.set(true);
-            } else {
-                cx.report(error);
-            }
+            Cx::new(vm, &world).report(error);
         }
         Ok(Value::Undefined)
     });
@@ -659,8 +673,8 @@ pub fn module_state(cx: &Cx, url: &Url) -> Option<bool> {
     let window = cx.window();
     let scripts = &window.scripts;
     match scripts.preloaded.borrow().get(url.as_str()) {
-        Some(source) => source.as_ref().map(Result::is_ok),
-        // Something imported it since.
+        Some(source) => source.as_ref().map(|_| true),
+        // Something imported it since, or it is not there.
         None => Some(!scripts.failed.borrow().contains(url.as_str())),
     }
 }
@@ -681,6 +695,7 @@ fn request_module(cx: &mut Cx, address: String, kind: Option<String>, is_preload
     request.destination = match kind.as_deref() {
         Some("json") => Destination::Json,
         Some("text") => Destination::Text,
+        Some("css") => Destination::Style,
         _ => Destination::Script,
     };
     let options = cx.window().scripts.options_for(&address, &mut request);
@@ -710,7 +725,14 @@ fn request_module(cx: &mut Cx, address: String, kind: Option<String>, is_preload
         true
     });
     let url = request.url.clone();
-    let kept = service_workers::kept_module(&cx.world, &url);
+    let mut kept = service_workers::kept_module(&cx.world, &url);
+    if let Some(blob) = cx.window().scripts.blobs.borrow_mut().remove(&address) {
+        if request.policies.is_none() {
+            request.policies = Some(cx.world.info(document).policies());
+        }
+        let is_allowed = spook_net::prepare(&mut request).map_err(|error| error.to_string());
+        kept = Some(is_allowed.and_then(|()| blob).map(BlobResponse::read));
+    }
     if cx.world.inside().is_some_and(|inside| inside.service.is_some()) {
         request.cache = service_workers::cache_mode(&cx.world);
     }
@@ -734,30 +756,43 @@ fn request_module(cx: &mut Cx, address: String, kind: Option<String>, is_preload
         let source = read_module(&address, kind.as_deref(), result);
         let window = cx.window();
         let scripts = &window.scripts;
+        match &source {
+            Ok(_) => _ = scripts.failed.borrow_mut().remove(&address),
+            Err(_) => _ = scripts.failed.borrow_mut().insert(address.clone()),
+        }
+        let place = place.map_or(address.clone(), String::from);
         if is_preload {
             // Someone may be waiting already.
             let mut wanted = scripts.wanted.borrow_mut();
             let waiting = wanted.iter().position(|(a, k)| *a == address && k.as_deref() == Some(PRELOADING));
             let Some(waiting) = waiting else {
-                scripts.preloaded.borrow_mut().insert(address, Some(source));
+                let mut preloaded = scripts.preloaded.borrow_mut();
+                // Whoever needs what is missing asks again.
+                match source {
+                    Ok(source) => _ = preloaded.insert(address, Some((source, place))),
+                    Err(_) => _ = preloaded.remove(&address),
+                }
                 return;
             };
             wanted.remove(waiting);
             scripts.preloaded.borrow_mut().remove(&address);
         }
-        let source = match source {
-            Ok(fetched) => {
-                if let Some(url) = &place
+        let source = match (source, kind.as_deref()) {
+            (Ok(Fetched::Text(text)), Some("css")) => {
+                match crate::cssom::sheets::of_module(cx, &text, &place) {
+                    Ok(sheet) => ModuleSource::Value(sheet),
+                    Err(_) => ModuleSource::Failed(format!("Cannot make a style sheet of {address}")),
+                }
+            }
+            (Ok(fetched), _) => {
+                if let Ok(url) = Url::parse(&place)
                     && is_worker
                 {
-                    *cx.world.info(window.document.get()).url.borrow_mut() = url.clone();
+                    *cx.world.info(window.document.get()).url.borrow_mut() = url;
                 }
-                fetched.for_runtime(place.map_or(address.clone(), String::from))
+                fetched.for_runtime(place)
             }
-            Err(error) => {
-                scripts.failed.borrow_mut().insert(address.clone());
-                ModuleSource::Failed(error)
-            }
+            (Err(error), _) => ModuleSource::Failed(error),
         };
         cx.vm.provide_module(&address, kind.as_deref(), source);
         cx.checkpoint_if_done();
@@ -802,17 +837,33 @@ fn read_module(
     }
     let found = response.mime_type();
     let fits = match kind {
-        Some("json") => found.ends_with("/json") || found.ends_with("+json"),
+        Some("json") => is_json(&found),
+        Some("css") => found.eq_ignore_ascii_case("text/css"),
         Some(_) => true,
         None => is_javascript(&found),
     };
     if kind.is_none() && found.eq_ignore_ascii_case("application/wasm") {
         Ok(Fetched::Wasm(response.body))
     } else if fits {
-        Ok(Fetched::Text(spook_encoding::decode(&response.body, Encoding::Utf8)))
+        // Other marks at the start do not count here, only that of UTF-8.
+        let text = response.body.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(&response.body);
+        Ok(Fetched::Text(String::from_utf8_lossy(text).into_owned()))
     } else {
         Err(format!("The module {address} has the wrong type '{found}'"))
     }
+}
+
+/// <https://mimesniff.spec.whatwg.org/#json-mime-type>
+fn is_json(kind: &str) -> bool {
+    let is_token = |text: &str| {
+        !text.is_empty() && text.bytes().all(|b| b.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&b))
+    };
+    let kind = kind.to_ascii_lowercase();
+    kind.split_once('/').is_some_and(|(group, name)| {
+        is_token(group)
+            && is_token(name)
+            && (name.ends_with("+json") || name == "json" && matches!(group, "application" | "text"))
+    })
 }
 
 /// Sends the requests for modules that the runtime asked for.
