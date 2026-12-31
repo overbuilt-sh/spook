@@ -55,6 +55,8 @@ fn send(stream: &mut TcpStream, text: &str) -> bool {
     stream.write_all(text.as_bytes()).is_ok()
 }
 
+const CHALLENGE: &str = "HTTP/1.1 401 Unauthorized\r\nWWW-Authenticate: Basic realm=\"a\"\r\n\
+    Set-Cookie: asked=1\r\nContent-Length: 2\r\n\r\nno";
 const HELLO: &str = "HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nhello";
 
 fn get(client: &Client, url: &Url) -> Response {
@@ -195,18 +197,30 @@ fn misdirected_requests_get_another_connection_once() {
 }
 
 #[test]
-fn passwords_in_addresses_are_sent_with_credentials_only() {
-    let (mut url, seen) = serve(|_, _, stream| send(stream, HELLO));
+fn passwords_in_addresses_are_sent_with_credentials_only_and_once_the_server_asks() {
+    let (mut url, seen) = serve(|head, _, stream| {
+        let is_known = head.to_ascii_lowercase().contains("authorization: ");
+        send(stream, if is_known || head.starts_with("GET /open ") { HELLO } else { CHALLENGE })
+    });
     url.set_username("us er").unwrap();
     url.set_password(Some("pass")).unwrap();
     let client = Client::default();
     let mut request = Request::get(url, None);
-    client.fetch(&request).unwrap();
+    // Nobody asks here, so nobody is told, and nothing is remembered.
+    request.url.set_path("/open");
+    assert_eq!(client.fetch(&request).unwrap().status, 200);
+    request.url.set_path("/");
+    assert_eq!(client.fetch(&request).unwrap().status, 200);
+    // The server took it, so it is sent at once.
+    assert_eq!(client.fetch(&request).unwrap().status, 200);
     request.credentials = spook_net::Credentials::Omit;
-    client.fetch(&request).unwrap();
+    assert_eq!(client.fetch(&request).unwrap().status, 401);
     let requests = seen.requests.lock().unwrap();
-    assert!(requests[0].to_ascii_lowercase().contains("authorization: basic dxmgzxi6cgfzcw=="));
-    assert!(!requests[1].to_ascii_lowercase().contains("authorization"));
+    let requests: Vec<_> = requests.iter().map(|head| head.to_ascii_lowercase()).collect();
+    let login = "authorization: basic dxmgzxi6cgfzcw==";
+    let told: Vec<_> = requests.iter().map(|head| head.contains(login)).collect();
+    assert_eq!(told, [false, false, true, true, false]);
+    assert!(!requests[4].contains("authorization"));
 }
 
 #[test]
@@ -603,7 +617,11 @@ fn whoever_saves_a_file_can_stop_while_the_server_sends_nothing() {
 
 #[test]
 fn logins_go_to_their_origin_only() {
-    let (url, seen) = serve(|_, _, stream| send(stream, HELLO));
+    let (url, seen) = serve(|head, _, stream| {
+        let asks =
+            head.starts_with("GET /private ") && !head.to_ascii_lowercase().contains("authorization: ");
+        send(stream, if asks { CHALLENGE } else { HELLO })
+    });
     let (other, others) = serve(|_, _, stream| send(stream, HELLO));
     let client = Client::default();
     client.cookies.set_login(&url, "Aladdin", "open sesame");
@@ -619,7 +637,7 @@ fn logins_go_to_their_origin_only() {
     get(&client, &url);
     assert!(!last(&seen).contains("authorization"));
     // Those in addresses are remembered, but not if another site has them there.
-    let mut with_login = url.clone();
+    let mut with_login = url.join("private").unwrap();
     with_login.set_username("Aladdin").unwrap();
     with_login.set_password(Some("open sesame")).unwrap();
     let stranger = Url::parse("https://example.org/").unwrap();

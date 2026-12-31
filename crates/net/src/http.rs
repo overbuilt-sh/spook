@@ -376,15 +376,17 @@ async fn send(
     if let Some(version) = request.version.as_ref().filter(|_| headers.contains_key(header::RANGE)) {
         headers.insert(header::IF_RANGE, value_of(version)?);
     }
+    // What the address says is for servers that ask for it. Pages may only send
+    // those of their own site this way.
+    let mut own = None;
     if with_credentials && !headers.contains_key(header::AUTHORIZATION) {
-        let known = || {
-            let mut login = HeaderValue::try_from(client.cookies.login(url)?).ok()?;
+        own = password(url).filter(|_| !with_cors);
+        let known = client.cookies.login(url).and_then(|login| HeaderValue::try_from(login).ok());
+        if let Some(mut login) = known.filter(|known| own.as_ref().is_none_or(|own| own == known)) {
             login.set_sensitive(true);
-            Some(login)
-        };
-        // Pages may only send those of their own site this way.
-        let own = password(url).filter(|_| !with_cors);
-        headers.extend(own.or_else(known).map(|value| (header::AUTHORIZATION, value)));
+            headers.insert(header::AUTHORIZATION, login);
+            own = None;
+        }
     }
     if let Some(access) = access {
         let cookies = client.cookies.get(url, access);
@@ -466,7 +468,7 @@ async fn send(
         }
     }
 
-    let message = Message {
+    let mut message = Message {
         method: Method::try_from(request.method.as_str()).map_err(|e| Error::Network(e.to_string()))?,
         url: url.clone(),
         headers,
@@ -475,10 +477,24 @@ async fn send(
         urgency: urgency(request),
     };
     let (asked, start) = (SystemTime::now(), Instant::now());
-    let mut answer = client
-        .transport
-        .send(&message, &Group { partition: partition.clone(), with_credentials }, reach)
-        .await?;
+    let group = Group { partition: partition.clone(), with_credentials };
+    let keep_cookies = |headers: &HeaderMap| {
+        for cookie in headers.get_all(header::SET_COOKIE) {
+            if let Some(access) = access {
+                client.cookies.set(url, &String::from_utf8_lossy(cookie.as_bytes()), access);
+            }
+        }
+    };
+    let mut answer = client.transport.send(&message, &group, reach).await?;
+    if let Some(login) = own.filter(|_| wants_login(answer.status.as_u16(), &answer.headers)) {
+        keep_cookies(&answer.headers);
+        answer.body.skip();
+        message.headers.insert(header::AUTHORIZATION, login.clone());
+        answer = client.transport.send(&message, &group, reach).await?;
+        if let (Some(access), Ok(login), 200..400) = (access, login.to_str(), answer.status.as_u16()) {
+            client.cookies.keep_login(url, login, access);
+        }
+    }
     let times = Times {
         asked: Some(start),
         answered: Some(Instant::now()),
@@ -492,10 +508,8 @@ async fn send(
         .iter()
         .map(|(name, value)| (name.to_string(), value.as_bytes().iter().map(|b| char::from(*b)).collect()))
         .collect();
-    if let Some(access) = access {
-        for cookie in answer.headers.get_all(header::SET_COOKIE) {
-            client.cookies.set(url, &String::from_utf8_lossy(cookie.as_bytes()), access);
-        }
+    keep_cookies(&answer.headers);
+    if access.is_some() {
         let values = headers.iter().filter(|(name, _)| name == "clear-site-data");
         let values = values.map(|(_, value)| value.as_str());
         let rest = clear(&client.cookies, url, request.place.as_ref(), values);
@@ -508,11 +522,6 @@ async fn send(
                 client.clear_cache(move |own, other| own == partition && other.origin() == url_origin);
             }
         }
-    }
-    if let (Some(access), Some(login), 200..400) = (access, password(url), answer.status.as_u16())
-        && let Ok(login) = login.to_str()
-    {
-        client.cookies.keep_login(url, login, access);
     }
     if let Some((_, value)) = headers.iter().find(|(name, _)| name == "strict-transport-security") {
         client.cookies.strict.hear(url, value);
@@ -623,6 +632,14 @@ fn urgency(request: &Request) -> u8 {
         Priority::Low => usual.max(3) + 1,
         Priority::Auto => usual,
     }
+}
+
+/// Whether a server wants to know a name and a password.
+fn wants_login(status: u16, headers: &HeaderMap) -> bool {
+    let is_basic = |value: &HeaderValue| {
+        value.as_bytes().windows("basic".len()).any(|part| part.eq_ignore_ascii_case(b"basic"))
+    };
+    status == 401 && headers.get_all(header::WWW_AUTHENTICATE).iter().any(is_basic)
 }
 
 /// What an address says about who asks: <https://www.rfc-editor.org/rfc/rfc7617>
