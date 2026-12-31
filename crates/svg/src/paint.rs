@@ -385,7 +385,7 @@ impl<'a, 's> Painter<'a, 's> {
         let mut groups = Vec::new();
         if filters.iter().any(|filter| matches!(filter, Filter::Reference(_))) {
             // Those made of elements need more than a list.
-            push_filters(self.scene, node, filters, color, rect, &mut groups);
+            push_filters(self.scene, node, filters, color, (rect, false), &mut groups);
             if groups.is_empty() {
                 return;
             }
