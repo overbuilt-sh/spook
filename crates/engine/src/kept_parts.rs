@@ -357,7 +357,7 @@ pub mod tests {
             "ray.style.fill = 'var(--tint, red)'",
             "rows.children[2].style.setProperty('--tint', 'teal')",
             "rows.style.setProperty('--tint', 'purple')",
-            "sprite.remove(); document.body.append(sprite)",
+            "{ const all = sprite; all.remove(); document.body.append(all) }",
             "ray.setAttribute('d', 'M2 1h5v7z')",
             "late.insertAdjacentHTML('afterbegin', '<svg width=0 height=0><symbol id=star><circle r=5 /></symbol></svg>')",
             "late.firstChild.firstChild.id = 'other'",
