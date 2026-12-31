@@ -347,3 +347,37 @@ fn dialogs_can_have_the_focus_as_popovers() {
     is(&mut page, &format!("b.showPopover(); {now}"), "b");
     is(&mut page, "getComputedStyle(s).display", "inline");
 }
+
+#[test]
+fn dialogs_open_and_close_with_what_is_around_and_in_them() {
+    let mut page = Page::new(640.0, 480.0);
+    page.load_html(
+        "<dialog id=first open closedby=any>x</dialog><button id=out>o</button>
+         <dialog id=stuck inert><input autofocus></dialog><dialog id=both popover></dialog>
+         <div id=host><template shadowrootmode=open><dialog><slot></slot></dialog></template>
+         <button id=slotted>s</button></div>",
+        None,
+    );
+    page.wait();
+    let escape = Key { key: "Escape".into(), ..Key::default() };
+    // One from the markup hears of the key as well.
+    page.key_pressed(&escape);
+    is(&mut page, "first.open", "false");
+    page.evaluate("first.showModal()").unwrap();
+    page.key_pressed(&escape);
+    is(&mut page, "first.open", "false");
+    let now = "document.activeElement.id || document.activeElement.localName";
+    is(&mut page, &format!("out.focus(); stuck.show(); {now}"), "out");
+    is(&mut page, &format!("stuck.close(); stuck.showModal(); {now}"), "body");
+    is(&mut page, &format!("stuck.close(); {now}"), "out");
+    // What shows in it is in it.
+    let inner = "inner = host.shadowRoot.querySelector('dialog'); inner.show(); slotted.focus()";
+    is(&mut page, &format!("{inner}; {now}"), "slotted");
+    is(&mut page, &format!("inner.close(); {now}"), "out");
+    // It is not its own popover.
+    is(
+        &mut page,
+        "both.showPopover(); both.show(); [both.open, both.matches(':popover-open')].join()",
+        "true,false",
+    );
+}

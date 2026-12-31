@@ -243,7 +243,10 @@ fn submit_from(
             document.ancestors(form).find(|n| document.element(*n).is_some_and(|e| e.is_html("dialog")))
         };
         if let Some(dialog) = dialog.filter(|n| mutation::attr(cx, *n, "open").is_some()) {
-            let value = button.and_then(|node| {
+            // As in other browsers, the value is empty rather than kept if no
+            // button sent the form.
+            let empty = submitter.is_none().then(String::new);
+            let value = button.map_or(empty, |node| {
                 let image = cx
                     .world
                     .document

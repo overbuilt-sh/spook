@@ -92,8 +92,9 @@ fn topmost(cx: &Cx, document: NodeId) -> Option<NodeId> {
 fn parent_popover(cx: &Cx, node: NodeId, source: Option<NodeId>) -> Option<NodeId> {
     let document = owner(cx, node);
     let all = [list(cx, document, Mode::Auto), list(cx, document, Mode::Hint)].concat();
-    let last_around = |node: NodeId| {
-        let around: Vec<NodeId> = flat_ancestors(cx, node).collect();
+    // A dialog can be a popover itself, which is not around it.
+    let last_around = |start: NodeId| {
+        let around: Vec<NodeId> = flat_ancestors(cx, start).filter(|n| *n != node).collect();
         all.iter().rposition(|popover| around.contains(popover))
     };
     let at = last_around(node).max(source.and_then(last_around))?;
