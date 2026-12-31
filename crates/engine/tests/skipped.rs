@@ -167,6 +167,25 @@ fn far_content_can_be_read_aloud() {
     is_seen(&mut page, "a15");
 }
 
+#[test]
+fn boxes_that_shrink_as_they_come_near_stay() {
+    let mut page = Page::new(300.0, HEIGHT as f32);
+    // Without anything to hold on to, the page ends far above of where it was
+    // scrolled to.
+    page.load_html(
+        "<!doctype html><style>#a { position: sticky; overflow-anchor: none }
+         #a > div { font: 25px/1 monospace; content-visibility: auto; contain-intrinsic-size: 1px 5000px }</style>
+         <div id=a><div>X</div><div id=b>XX</div><div>XXX</div><div>XXXX</div></div>",
+        None,
+    );
+    page.evaluate("b.scrollIntoView()").unwrap();
+    for _ in 0..3 {
+        page.wait();
+        let heights = page.evaluate("Array.from(a.children, e => e.offsetHeight).join()");
+        assert_eq!(heights.as_deref(), Ok("25,25,25,25"));
+    }
+}
+
 /// Scrolls step by step, and checks that all that is seen moves just as far.
 fn walk(page: &mut Page, by: f64, steps: usize) {
     let tops = "Array.from(document.querySelectorAll('section'), s => top_of(s.id)).join()";

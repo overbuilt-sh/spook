@@ -45,8 +45,9 @@ impl View {
     pub(super) fn look_near(&self) {
         // The first of several that come at once can push the others away as it
         // gets its size. These go right back, but do not come a second time, so
-        // that this ends.
-        let (mut came, mut left) = (HashSet::new(), HashSet::new());
+        // that this ends. Those that got smaller stay, as they would only push
+        // the others away again. For each that came, this is how large it was.
+        let (mut came, mut left) = (HashMap::new(), HashSet::new());
         for round in 0..MAX_ROUNDS {
             self.update_styles();
             let autos = self.styles.borrow().autos();
@@ -59,21 +60,21 @@ impl View {
             if self.looked_near.replace(Some(look)) == Some(look) {
                 return;
             }
-            let mut found = self.nearness_of(&laid, &autos, focused);
-            found.retain(|(node, is_near)| match is_near {
-                true => !left.contains(node),
-                false => round == 0 || came.contains(node),
-            });
-            {
-                let styles = self.styles.borrow();
-                let was_far = |node: &NodeId| styles.map().get(node).is_some_and(|style| style.is_far());
-                for (node, is_near) in &found {
-                    match is_near {
-                        true if was_far(node) => _ = came.insert(*node),
-                        false if came.contains(node) => _ = left.insert(*node),
-                        _ => {}
+            let mut found = Vec::new();
+            for (node, is_near, area) in self.nearness_of(&laid, &autos, focused) {
+                let was_far = || self.styles.borrow().map().get(&node).is_some_and(|style| style.is_far());
+                match is_near {
+                    true if left.contains(&node) => continue,
+                    true if was_far() => _ = came.insert(node, area),
+                    false if round > 0 => {
+                        if came.get(&node).is_none_or(|before| area < *before) {
+                            continue;
+                        }
+                        left.insert(node);
                     }
+                    _ => {}
                 }
+                found.push((node, is_near));
             }
             if !self.styles.borrow_mut().set_near(found) {
                 return;
@@ -134,7 +135,13 @@ impl View {
         }
     }
 
-    fn nearness_of(&self, laid: &Laid, autos: &[NodeId], focused: Option<NodeId>) -> Vec<(NodeId, bool)> {
+    /// Which boxes are near, and how large each is.
+    fn nearness_of(
+        &self,
+        laid: &Laid,
+        autos: &[NodeId],
+        focused: Option<NodeId>,
+    ) -> Vec<(NodeId, bool, f64)> {
         let document = &*self.document.borrow();
         let styles = self.styles.borrow();
         let styles = styles.map();
@@ -175,8 +182,8 @@ impl View {
             if document.flat_ancestors(node).skip(1).any(is_hidden) {
                 continue;
             }
+            let rect = laid.on_window(&place, scroll);
             let is_near = held.contains(&node) || is_selected(node) || {
-                let rect = laid.on_window(&place, scroll);
                 let screens = if style.is_far() { COMES } else { LEAVES };
                 is_close(rect, window, screens)
                     && scrollers_around(document, styles, laid, (node, style)).into_iter().all(|around| {
@@ -187,7 +194,7 @@ impl View {
                         port.is_none_or(|port| is_close(rect, port, screens))
                     })
             };
-            found.push((node, is_near));
+            found.push((node, is_near, rect.width * rect.height));
         }
         found
     }
