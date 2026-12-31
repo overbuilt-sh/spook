@@ -290,6 +290,32 @@ fn pages_hear_of_every_element_that_their_policy_gives_no_picture() {
 }
 
 #[test]
+fn pages_hear_what_comes_under_a_mouse_that_rests() {
+    let markup = "<style>div { position: absolute; inset: 0 } #b { display: none } #b:hover { color: rgb(1, 2, 3) }</style>
+        <body><div id=a>a</div><div id=b>b</div><script>
+        const log = [];
+        for (const type of ['pointerover', 'pointerout', 'pointermove', 'mouseover', 'mouseout', 'mousemove'])
+            document.addEventListener(type, e => log.push(type + ' ' + e.target.id))</script>";
+    let mut page = load(serve(Vec::leak(vec![("/", HTML, markup)])));
+    let limit = Duration::from_secs(10);
+    page.mouse_moved(10.0, 10.0, Default::default());
+    page.evaluate("log.length = 0; b.style.display = 'block'; 0").unwrap();
+    let over = "pointerout a,pointerover b,mouseout a,mouseover b";
+    page.run_until(limit, &mut |page| page.evaluate("log.join()").as_deref() == Ok(over));
+    assert_eq!(page.evaluate("log.join()").as_deref(), Ok(over));
+    assert_eq!(page.evaluate("getComputedStyle(b).color").as_deref(), Ok("rgb(1, 2, 3)"));
+    page.evaluate("log.length = 0; b.style.display = 'none'; 0").unwrap();
+    let back = "pointerout b,pointerover a,mouseout b,mouseover a";
+    page.run_until(limit, &mut |page| page.evaluate("log.join()").as_deref() == Ok(back));
+    assert_eq!(page.evaluate("log.join()").as_deref(), Ok(back));
+    // Nothing is under a mouse that is elsewhere.
+    page.mouse_left();
+    page.evaluate("log.length = 0; b.style.display = 'block'; 0").unwrap();
+    page.wait();
+    assert_eq!(page.evaluate("log.join()").as_deref(), Ok(""));
+}
+
+#[test]
 fn pages_hear_of_what_others_store() {
     let url = serve(&[("/", HTML, "page")]);
     let mut first = load(url.clone());
