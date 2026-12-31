@@ -223,6 +223,15 @@ fn text_matches_the_side_of_its_parent_if_there_is_one() {
 }
 
 #[test]
+fn only_shapes_with_an_inside_say_how_to_fill_it() {
+    for path in ["path(nonzero, 'M 0 0 H 9')", "path( evenodd, 'M 0 0 H 9')"] {
+        assert_eq!(value_text("offset-path", path), None, "{path}");
+        assert!(value_text("clip-path", path).is_some(), "{path}");
+    }
+    assert!(value_text("offset-path", "path( 'M 0 0 H 9')").is_some());
+}
+
+#[test]
 fn explicit_and_animated_initial_positions_compare_equal() {
     let style = |css: &str| style_of(&format!("#t {{ {css} }}"), "<div id=t></div>");
     let initial = style("");

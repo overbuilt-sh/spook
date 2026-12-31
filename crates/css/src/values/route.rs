@@ -197,9 +197,20 @@ fn way(cursor: &mut Cursor) -> Option<Way<Length>> {
             cursor.next();
             ray(cursor.block(&Token::CloseParen)).map(Way::Ray)
         }
+        // A way has no inside, so it takes no rule for that:
+        // <https://github.com/w3c/fxtf-drafts/issues/512>
+        Token::Function(name) if name.eq_ignore_ascii_case("path") && has_rule(*cursor) => None,
         Token::Function(_) => basic_shape(cursor).map(|shape| Way::Outline(outline(Some(shape), None))),
         _ => None,
     }
+}
+
+/// Whether a function starts with a word.
+fn has_rule(mut function: Cursor) -> bool {
+    function.next();
+    let mut body = function.block(&Token::CloseParen);
+    body.trim();
+    matches!(body.peek(), Some(Token::Ident(_)))
 }
 
 /// An angle with a unit, which 0 needs here too.
