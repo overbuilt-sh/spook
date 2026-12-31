@@ -234,11 +234,7 @@ pub const HTML_ELEMENT: Interface = interface("HTMLElement")
                 Ok(Value::Undefined)
             },
         ),
-        Reflect(
-            "autocapitalize",
-            "autocapitalize",
-            Enum(&["none", "sentences", "words", "characters"], "", "sentences"),
-        ),
+        Attr("autocapitalize", autocapitalize, |cx| super::reflect::set(cx, "autocapitalize", Str)),
         Attr("innerText", inner_text, |cx| {
             let (node, text) = (cx.this_node()?, cx.string_not_null(0)?);
             let fragment = lines(cx, node, &text);
@@ -307,6 +303,34 @@ pub fn is_editable(document: &Document, node: NodeId) -> bool {
     set.is_some_and(|v| !v.eq_ignore_ascii_case("false"))
 }
 
+/// What the form of a control says for all of them.
+/// <https://html.spec.whatwg.org/multipage/forms.html#category-autocapitalize>
+fn attr_of_form<'a>(document: &'a Document, node: NodeId, name: &str) -> Option<&'a str> {
+    let inherits = matches!(
+        document.element(node)?.name.as_str(),
+        "button" | "fieldset" | "input" | "output" | "select" | "textarea"
+    );
+    if inherits { document.element(forms::owner(document, node)?)?.attr(name) } else { None }
+}
+
+/// <https://html.spec.whatwg.org/multipage/interaction.html#dom-autocapitalize>
+fn autocapitalize(cx: &mut Cx) -> JsResult {
+    let node = cx.this_node()?;
+    let word = {
+        let document = cx.world.document.borrow();
+        let own = document.element(node).and_then(|e| e.attr("autocapitalize")).filter(|v| !v.is_empty());
+        let value = own.or_else(|| attr_of_form(&document, node, "autocapitalize")).unwrap_or("");
+        match value.to_ascii_lowercase().as_str() {
+            "" => "",
+            "off" | "none" => "none",
+            "words" => "words",
+            "characters" => "characters",
+            _ => "sentences",
+        }
+    };
+    cx.new_string(word)
+}
+
 /// <https://html.spec.whatwg.org/multipage/interaction.html#autocorrection>
 fn autocorrect(cx: &mut Cx) -> JsResult {
     let node = cx.this_node()?;
@@ -315,14 +339,7 @@ fn autocorrect(cx: &mut Cx) -> JsResult {
     if element.is_html("input") && matches!(element.input_type(), "password" | "email" | "url") {
         return Ok(Value::FALSE);
     }
-    let value = element.attr("autocorrect").or_else(|| {
-        if matches!(element.name.as_str(), "button" | "fieldset" | "input" | "output" | "select" | "textarea")
-        {
-            document.element(forms::owner(&document, node)?)?.attr("autocorrect")
-        } else {
-            None
-        }
-    });
+    let value = element.attr("autocorrect").or_else(|| attr_of_form(&document, node, "autocorrect"));
     Ok(value.is_none_or(|v| !v.eq_ignore_ascii_case("off")).into())
 }
 

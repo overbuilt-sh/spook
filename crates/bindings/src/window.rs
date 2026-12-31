@@ -1231,7 +1231,7 @@ pub const WINDOW: Interface = interface("Window")
         Get("navigation", navigation::of_window),
         Get("customElements", custom_elements::registry::of_window),
         Get("navigator", |cx| cx.cached("navigator", |cx| cx.create("Navigator", ()))),
-        Get("clientInformation", |cx| cx.cached("navigator", |cx| cx.create("Navigator", ()))),
+        replaceable!("clientInformation", |cx| cx.cached("navigator", |cx| cx.create("Navigator", ()))),
         replaceable!("screen", |cx| cx.cached("screen", |cx| cx.create("Screen", ()))),
         Member::Secure(&crate::html::cookies::STORE),
         Get("localStorage", |cx| storage::area(cx, false)),

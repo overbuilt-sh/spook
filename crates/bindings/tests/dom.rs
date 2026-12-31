@@ -2918,3 +2918,27 @@ fn the_default_tab_index_goes_by_the_kind_of_element() {
         const before = e.tabIndex; e.tabIndex = 0; return [before, e.tabIndex] })()";
     assert_eq!(page.eval(editable), "-1,0");
 }
+
+#[test]
+fn elements_and_windows_have_members_for_names_and_writing() {
+    let mut page = Page::new("<form id=f autocapitalize=words><input id=i><div id=d></div></form>", &[]);
+    let read = "[i.autocapitalize, d.autocapitalize].join('|')";
+    assert_eq!(page.eval(read), "words|");
+    for (value, expected) in
+        [("off", "none"), ("ON", "sentences"), ("no", "sentences"), ("Characters", "characters")]
+    {
+        page.run(&format!("i.autocapitalize = d.autocapitalize = '{value}'"));
+        assert_eq!(page.eval(read), format!("{expected}|{expected}"));
+    }
+    assert_eq!(page.eval("d.getAttribute('autocapitalize')"), "Characters");
+    page.run("i.autocapitalize = d.autocapitalize = ''");
+    assert_eq!(page.eval(read), "words|");
+    let names = "['BrailleLabel', 'BrailleRoleDescription', 'ColIndexText', 'RowIndexText'].map(name => {
+        const before = d['aria' + name];
+        d['aria' + name] = 'x';
+        return before + d.getAttribute('aria-' + name.toLowerCase());
+    })";
+    assert_eq!(page.eval(names), "nullx,nullx,nullx,nullx");
+    let own = "clientInformation === navigator, clientInformation = 1, clientInformation, typeof navigator";
+    assert_eq!(page.run(&format!("console.log({own})")), "true 1 1 object");
+}
