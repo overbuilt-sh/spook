@@ -1325,7 +1325,7 @@ fn only_pointer_events_are_between_pixels() {
 #[test]
 fn the_mouse_is_over_what_was_around_a_removed_element() {
     let mut page = Page::new(
-        "<!doctype html><div id=a><div id=b><p id=c></p></div></div><div id=d></div><script>const log = [];
+        "<!doctype html><div id=a><div id=b><p id=c></p></div></div><div id=d></div><script>const log = [], kept = c;
          for (const kind of ['over', 'out', 'enter', 'leave'])
              for (const e of [a, b, c, d]) e.addEventListener('mouse' + kind, event =>
                  event.target === e && log.push(kind + ':' + e.id + (event.relatedTarget?.id ?? '')))</script>",
@@ -1347,9 +1347,10 @@ fn the_mouse_is_over_what_was_around_a_removed_element() {
     assert_eq!(go(&mut page, d, 2.0), "over:b,out:bd,leave:bd,leave:ad,over:db,enter:db");
     // Nothing is left out or said twice if it stays there.
     assert_eq!(go(&mut page, b, 3.0), "out:db,leave:db,over:bd,enter:ad,enter:bd");
-    page.run("b.append(c)");
-    go(&mut page, c, 4.0);
-    page.run("c.remove()");
+    // Its id does not find it while it is not in the document.
+    page.run("b.append(kept)");
+    assert_eq!(go(&mut page, c, 4.0), "out:bc,over:cb,enter:cb");
+    page.run("kept.remove()");
     assert_eq!(go(&mut page, b, 5.0), "over:b");
 }
 
