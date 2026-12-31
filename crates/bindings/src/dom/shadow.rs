@@ -7,6 +7,7 @@ use crate::webidl::{Cx, Interface, interface};
 use spook_dom::{Document, NodeData, NodeId, ShadowOptions};
 use spook_js::{JsResult, Value};
 use std::cell::RefCell;
+use std::collections::HashSet;
 
 pub const SHADOW_ROOT: Interface = interface("ShadowRoot")
     .extends("DocumentFragment")
@@ -223,11 +224,14 @@ pub fn content_changed(cx: &mut Cx, host: NodeId, slot_name: &str) {
 /// Notes that nodes came to a parent or left it: the slots around them hear
 /// about it.
 pub fn children_moved(cx: &mut Cx, parent: NodeId, nodes: &[NodeId]) {
-    let (names, is_fallback) = {
+    let (names, is_fallback, left) = {
         let document = cx.world.document.borrow();
         if !document.has_shadow_trees() {
             return;
         }
+        // Nodes that come back to such a host are not news to the standard.
+        let left: Vec<NodeId> =
+            nodes.iter().filter_map(|node| document.slot_left_by(*node, parent)).collect();
         let mut names: Vec<String> = Vec::new();
         if document.shadow_root(parent).is_some() {
             for name in nodes.iter().filter_map(|node| wanted_slot(&document, *node)) {
@@ -240,8 +244,11 @@ pub fn children_moved(cx: &mut Cx, parent: NodeId, nodes: &[NodeId]) {
         let is_fallback = document.element(parent).is_some_and(|e| e.is_html("slot"))
             && document.host(document.root_of(parent)).is_some()
             && document.slotted(parent).is_empty();
-        (names, is_fallback)
+        (names, is_fallback, left)
     };
+    for slot in left {
+        signal(cx, slot);
+    }
     for name in names {
         content_changed(cx, parent, &name);
     }
@@ -253,6 +260,10 @@ pub fn children_moved(cx: &mut Cx, parent: NodeId, nodes: &[NodeId]) {
 /// Notes that the slots in `node` came to a shadow tree, or are about to leave
 /// it. What was in others with their names goes to them, or back.
 pub fn slots_moved(cx: &mut Cx, node: NodeId) {
+    let given = cx.world.document.borrow().given_slots_in(node);
+    for slot in given {
+        signal(cx, slot);
+    }
     let told: Vec<NodeId> = {
         let document = cx.world.document.borrow();
         let Some((root, host)) = tree_with_names(&document, node) else { return };
@@ -332,17 +343,32 @@ pub fn assigned(cx: &mut Cx, only_elements: bool) -> JsResult {
 /// `slot.assign(...nodes)`
 pub fn assign(cx: &mut Cx) -> JsResult {
     let slot = cx.this_node()?;
-    let nodes = (0..cx.arg_count()).map(|index| cx.node(index)).collect::<JsResult<Vec<_>>>()?;
+    let (mut nodes, mut known) = (Vec::new(), HashSet::new());
+    for index in 0..cx.arg_count() {
+        let node = cx.node(index)?;
+        if wanted_slot(&cx.world.document.borrow(), node).is_none() {
+            return cx.type_error("Only elements and texts can be in a slot");
+        }
+        if known.insert(node) {
+            nodes.push(node);
+        }
+    }
     let changed: Vec<NodeId> = {
         let mut document = cx.world.document.borrow_mut();
         let root = document.root_of(slot);
-        let slots: Vec<NodeId> = match document.host(root) {
+        let mut slots: Vec<NodeId> = match document.host(root) {
             Some(_) => document
                 .descendants(root)
                 .filter(|n| document.element(*n).is_some_and(|e| e.is_html("slot")))
                 .collect(),
             None => Vec::new(),
         };
+        // These can be in any tree, and lose what this one gets.
+        for slot in nodes.iter().filter_map(|node| document.slot_of(*node)) {
+            if !slots.contains(&slot) {
+                slots.push(slot);
+            }
+        }
         let before: Vec<_> = slots.iter().map(|slot| document.slotted(*slot)).collect();
         document.assign(slot, nodes);
         let pairs = slots.into_iter().zip(before);
