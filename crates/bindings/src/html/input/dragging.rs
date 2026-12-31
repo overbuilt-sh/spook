@@ -2,10 +2,10 @@
 //! <https://html.spec.whatwg.org/multipage/dnd.html#drag-and-drop-processing-model>
 //!
 //! Known gaps: nothing shows what is dragged, pages only hear of it when the
-//! mouse moves, selected text cannot be dragged, files that a page adds get
-//! lost, and text fields take nothing by themselves.
+//! mouse moves, selected text cannot be dragged, and files that a page adds get
+//! lost.
 
-use super::{DRAG, Mouse, button_bit, hover, modifier_fields, place_of, send};
+use super::{DRAG, Mouse, button_bit, dropping, hover, modifier_fields, place_of, send};
 use crate::dom::events;
 use crate::html::capture;
 use crate::html::data_transfer::{self, Access};
@@ -111,6 +111,15 @@ fn allows(allowed: &str, effect: &str) -> bool {
 /// What happens if the page does not say more.
 fn usual_effect(allowed: &str) -> &'static str {
     ["copy", "link", "move"].into_iter().find(|effect| allows(allowed, effect)).unwrap_or("none")
+}
+
+/// What happens to text over a field or an editor if the page leaves that to the
+/// browser.
+fn own_effect(cx: &Cx, drag: &Drag, under: NodeId, mouse: Mouse) -> &'static str {
+    let is_wanted =
+        dropping::text_of(&drag.items).is_some() && dropping::place_at(cx, under, mouse).is_some();
+    let effects = ["copy", "move"].into_iter().find(|effect| allows(&drag.allowed, effect));
+    effects.filter(|_| is_wanted).unwrap_or("none")
 }
 
 /// Sends an event with what is dragged.
@@ -229,10 +238,15 @@ pub fn follow(cx: &mut Cx, mouse: Mouse, is_new: bool) {
                 tell(cx, &drag, old, "dragleave", mouse, "none", under);
             }
         }
-        // Pages have to cancel this to take something.
-        let told = under.and_then(|node| tell(cx, &drag, node, "dragover", mouse, usual, None));
-        let effect = told.filter(|told| !told.goes_on && allows(&drag.allowed, &told.effect));
-        drag.effect = effect.map_or_else(|| "none".to_owned(), |told| told.effect);
+        // Pages have to cancel this to take something. Text goes into fields
+        // without that.
+        let told =
+            under.and_then(|node| Some((node, tell(cx, &drag, node, "dragover", mouse, usual, None)?)));
+        drag.effect = match told {
+            Some((node, told)) if told.goes_on => own_effect(cx, &drag, node, mouse).to_owned(),
+            Some((_, told)) if allows(&drag.allowed, &told.effect) => told.effect,
+            _ => "none".to_owned(),
+        };
     }
     world.input.dragging.replace(Some(drag));
 }
@@ -248,7 +262,12 @@ pub fn end(cx: &mut Cx, mouse: Mouse, drops: bool) {
     let effect = if drops { drag.effect.as_str() } else { "none" };
     if let Some(over) = drag.over {
         let kind = if effect == "none" { "dragleave" } else { "drop" };
-        tell(cx, &drag, over, kind, mouse, effect, None);
+        let told = tell(cx, &drag, over, kind, mouse, effect, None);
+        let is_left_to_us = kind == "drop" && told.is_some_and(|told| told.goes_on);
+        // Listeners may have locked or removed what is there.
+        if let Some(place) = is_left_to_us.then(|| dropping::place_at(cx, over, mouse)).flatten() {
+            dropping::insert(cx, place, &drag.items);
+        }
     }
     tell(cx, &drag, drag.source, "dragend", mouse, effect, None);
     let under = world.embedder.target_at(mouse.x, mouse.y);

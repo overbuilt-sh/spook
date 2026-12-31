@@ -90,8 +90,18 @@ pub fn enter(cx: &mut Cx, host: NodeId) {
             return;
         }
     }
-    let place = initial_caret(cx, host).unwrap_or((host, 0));
+    let place = first_place(cx, host);
     range::with_selection(cx, document, |cx| _ = range::select(cx, place, place));
+}
+
+/// Where the caret is at first in an element that can be edited.
+pub fn first_place(cx: &Cx, host: NodeId) -> Point {
+    initial_caret(cx, host).unwrap_or((host, 0))
+}
+
+/// Keeps up with a place while the document changes.
+pub fn keep_place(cx: &Cx, place: Point) -> Rc<LiveRange> {
+    follow(cx, (place, place))
 }
 
 /// The first editable line may follow empty markup or hidden templates.
@@ -291,7 +301,7 @@ fn edit_range(
         if !insert || !reset_inert || tree.is_inert(host) || view.hidden_ancestor(host).is_some() {
             return None;
         }
-        initial_caret(cx, host).unwrap_or((host, 0))
+        first_place(cx, host)
     } else {
         let first = view.hidden_ancestor(start.0);
         let last = if start.0 == end.0 { first } else { view.hidden_ancestor(end.0) };
@@ -358,8 +368,11 @@ fn edit(
     change: impl FnOnce(&mut Editor),
 ) -> bool {
     let document = cx.world.document.borrow().owner(host);
-    let insert = matches!(kind, "insertText" | "insertParagraph" | "insertLineBreak" | "insertFromPaste");
-    let clipboard = matches!(kind, "insertFromPaste" | "deleteByCut");
+    let clipboard = matches!(kind, "insertFromPaste" | "insertFromDrop" | "deleteByCut");
+    let insert = matches!(
+        kind,
+        "insertText" | "insertParagraph" | "insertLineBreak" | "insertFromPaste" | "insertFromDrop"
+    );
     let Some(ends) = input.range.or_else(|| selected(cx, document)) else { return false };
     let formatting = kind.starts_with("format");
     let boundary = if formatting {
@@ -806,19 +819,42 @@ pub fn paste(cx: &mut Cx, items: &[(String, String)]) {
     {
         return;
     }
-    let find = |kind: &str| items.iter().find(|(known, _)| known == kind).map(|(_, text)| text.as_str());
-    let text = find("text/plain").unwrap_or_default();
+    let plain = items.iter().find(|(kind, _)| kind == "text/plain");
+    let text = plain.map_or("", |(_, text)| text.as_str());
     if let Some(node) = field {
         input::type_in(cx, node, input::Typed::Pasted(text));
         return;
     }
     let Some(host) = current else { return };
-    let markup = find("text/html").filter(|_| allow_html && !is_plain(cx, host));
+    insert_items(cx, host, "insertFromPaste", items, text, allow_html);
+}
+
+/// Puts what was dragged where the caret is.
+pub fn insert_dropped(cx: &mut Cx, host: NodeId, items: &[(String, String)], text: &str) {
+    // Elements that can be edited may be in others.
+    if let Some(host) =
+        host_in_use(cx).filter(|inner| cx.world.document.borrow().is_inclusive_descendant(*inner, host))
+    {
+        insert_items(cx, host, "insertFromDrop", items, text, true);
+    }
+}
+
+/// Inserts texts by their types: markup where that is allowed, or else `text`.
+fn insert_items(
+    cx: &mut Cx,
+    host: NodeId,
+    kind: &'static str,
+    items: &[(String, String)],
+    text: &str,
+    allow_html: bool,
+) {
+    let markup = items.iter().find(|(kind, _)| kind == "text/html").map(|(_, markup)| markup.as_str());
+    let markup = markup.filter(|_| allow_html && !is_plain(cx, host));
     let transfer = data_transfer::new(cx, false, items);
     cx.hold(&[transfer]);
     // Unlike that of clipboard events, this one can still be read later.
     let input = Input { transfer, ..Input::default() };
-    edit(cx, host, "insertFromPaste", input, |editor| match markup {
+    edit(cx, host, kind, input, |editor| match markup {
         Some(markup) if !is_plain(editor.cx, host) => editor.paste_html(markup),
         _ => editor.paste_text(text),
     });

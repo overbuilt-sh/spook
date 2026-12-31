@@ -7989,3 +7989,56 @@ fn list_boxes_have_no_lines_between_options() {
         "a.options[1].setAttribute('selected', ''); a.options[1].removeAttribute('selected'); a.value";
     assert_eq!(run(&mut page, still), "two");
 }
+
+/// Drags from one point to another.
+fn drag(page: &mut Page, from: [f32; 2], to: [f32; 2], modifiers: Modifiers) {
+    page.mouse_moved(from[0], from[1], modifiers);
+    page.mouse_pressed(from[0], from[1], 0, modifiers);
+    page.mouse_moved(from[0] + 6.0, from[1], modifiers);
+    page.mouse_moved(to[0], to[1], modifiers);
+    page.mouse_released(to[0], to[1], 0, modifiers);
+}
+
+const FIELD: &str = "style='display:block;border:0;width:200px;font:inherit'";
+
+#[test]
+fn text_is_dropped_into_fields_and_editors() {
+    let mut page = load(&format!(
+        "<div id=card draggable=true>card</div><input id=field value=abcd {FIELD}>\
+         <div id=editor contenteditable>wxyz</div><input id=fixed readonly value=ab {FIELD}>\
+         <div id=empty contenteditable style='height:30px'></div>{SCRIPT}"
+    ));
+    let none = Modifiers::default();
+    run(
+        &mut page,
+        "allowed='uninitialized'; card.ondragstart=e=>{
+             e.dataTransfer.setData('text','NEW'); e.dataTransfer.effectAllowed=allowed };
+         card.ondragend=e=>effect=e.dataTransfer.dropEffect;",
+    );
+    drag(&mut page, [5.0, 15.0], [24.0, 45.0], none);
+    assert_eq!(run(&mut page, "take()"), "beforeinput insertFromDrop NEW,input insertFromDrop NEW");
+    assert_eq!(run(&mut page, "[field.value,field.selectionStart,effect].join()"), "abNEWcd,5,copy");
+    assert_eq!(run(&mut page, "document.activeElement===field"), "true");
+    press(&mut page, "z", COMMAND);
+    assert_eq!(run(&mut page, "field.value"), "abcd");
+
+    run(&mut page, "take(); editor.onbeforeinput=e=>given=e.dataTransfer.getData('text')");
+    drag(&mut page, [5.0, 15.0], [24.0, 75.0], none);
+    assert_eq!(run(&mut page, "take()"), "beforeinput insertFromDrop,input insertFromDrop");
+    assert_eq!(run(&mut page, "[editor.textContent,given,effect].join()"), "wxNEWyz,NEW,copy");
+    press(&mut page, "z", COMMAND);
+    assert_eq!(run(&mut page, "editor.textContent"), "wxyz");
+    drag(&mut page, [5.0, 15.0], [50.0, 135.0], none);
+    assert_eq!(run(&mut page, "[empty.textContent,editor.textContent].join()"), "NEW,wxyz");
+
+    // Not where nobody can write, and not if the page wants something else.
+    run(&mut page, "take()");
+    drag(&mut page, [5.0, 15.0], [12.0, 105.0], none);
+    assert_eq!(run(&mut page, "[fixed.value,effect,take()].join()"), "ab,none,");
+    run(&mut page, "field.ondrop=e=>e.preventDefault()");
+    drag(&mut page, [5.0, 15.0], [24.0, 45.0], none);
+    assert_eq!(run(&mut page, "[field.value,effect,take()].join()"), "abcd,copy,");
+    run(&mut page, "field.ondrop=null; allowed='link'");
+    drag(&mut page, [5.0, 15.0], [24.0, 45.0], none);
+    assert_eq!(run(&mut page, "[field.value,effect,take()].join()"), "abcd,none,");
+}

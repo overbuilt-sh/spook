@@ -6,6 +6,7 @@
 
 pub(super) mod date;
 mod dragging;
+mod dropping;
 mod slider;
 mod steps;
 pub(crate) mod undo;
@@ -1926,6 +1927,7 @@ fn edit(cx: &mut Cx, node: NodeId, key: &Key) -> bool {
 pub enum Typed<'a> {
     Text(&'a str),
     Pasted(&'a str),
+    Dropped(&'a str),
     Cut,
     Backward,
     Forward,
@@ -1951,6 +1953,7 @@ pub fn type_in(cx: &mut Cx, node: NodeId, typed: Typed) -> bool {
     match typed {
         Typed::Text(text) => change(cx, node, selection, text, "insertText"),
         Typed::Pasted(text) => change(cx, node, selection, text, "insertFromPaste"),
+        Typed::Dropped(text) => change(cx, node, selection, text, "insertFromDrop"),
         Typed::Cut if selection.0 == selection.1 => {}
         Typed::Cut => change(cx, node, selection, "", "deleteByCut"),
         Typed::Backward | Typed::Forward => {
@@ -2242,13 +2245,13 @@ fn change_with_key(
         });
         (element.input_type(), special)
     };
-    let inserting = matches!(kind, "insertText" | "insertFromPaste" | "insertLineBreak");
+    let inserting = matches!(kind, "insertText" | "insertFromPaste" | "insertFromDrop" | "insertLineBreak");
     // Number and email editors already snapshot their raw values above.
     let snapshot = ((inserting || kind == "deleteByCut") && before_edit.is_none()).then(|| {
         let document = cx.world.document.borrow();
         (document.owner(node), forms::editing_value(&document, node))
     });
-    let clipboard = matches!(kind, "deleteByCut" | "insertFromPaste");
+    let clipboard = matches!(kind, "deleteByCut" | "insertFromPaste" | "insertFromDrop");
     let history = (clipboard || allowed.is_some()).then(|| undo::revisions(cx, node));
     let focus = cx.world.input.focus_revision.get();
     // compose dispatches beforeinput before installing the IME selection.
