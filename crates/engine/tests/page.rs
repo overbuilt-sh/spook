@@ -1680,6 +1680,12 @@ fn lines_on_text_start_and_end_elsewhere() {
     let block = "<p class=d>aaaa<br>aaaa</p>";
     assert_eq!(lines("10px -10px", block), [Some((30, 100, 70)), Some((20, 110, 90))]);
     assert_eq!(lines("10px -10px", "<p dir=rtl><u class=d>aaaa</u></p>")[0], Some((10, 90, 80)));
+    // Each block of text in the box has a start and an end.
+    let blocks = "<section class=d><p>aaaa</p><p>aaaa</p></section>";
+    assert_eq!(lines("10px", blocks), [Some((30, 90, 60)); 2]);
+    // What is left of a space is not at the end.
+    let spaced = "<p class=d><span style='padding-right:20px'>aa</span> </p>";
+    assert_eq!(lines("0 5px", spaced)[0], Some((20, 55, 35)));
     // Those of an element further out go on.
     let nested = "<p class=d style='text-decoration-inset:0'><u class=d>aaaa</u></p>";
     assert_eq!(lines("30px", nested)[0], Some((20, 100, 80)));
