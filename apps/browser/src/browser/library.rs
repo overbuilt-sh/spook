@@ -5,7 +5,8 @@ use crate::bookmarks::{BookmarkId, Kind};
 use crate::commands::Command;
 use crate::edit::Edit;
 use crate::history::{self, Seen};
-use crate::pages::Whose;
+use crate::pages::{TabId, Whose};
+use crate::tabs::Tab;
 use crate::ui::menu::{Item, Menu};
 use crate::ui::{Html, Screen, downloads, library, start};
 use spook_engine::{SiteData, Url};
@@ -20,6 +21,7 @@ const HOUR: u64 = 60 * 60;
 pub struct Library {
     pub history_query: String,
     pub bookmarks_query: String,
+    /// Which sites are looked for in the views of the settings.
     pub sites_query: String,
     /// What sites have stored, once that is known.
     pub stored: Option<Vec<SiteData>>,
@@ -76,7 +78,7 @@ impl Browser {
                 };
                 library::history(out, self.theme, &look);
             }
-            Screen::Settings => self.settings_html(out),
+            Screen::Settings | Screen::Sites | Screen::Permissions => self.settings_html(out, screen),
             Screen::Downloads => {
                 downloads::page(out, self.theme, &self.shared.downloads.borrow(), self.whose());
             }
@@ -89,7 +91,14 @@ impl Browser {
     }
 
     pub(super) fn show_screen(&mut self, screen: Screen) {
-        if let Some(id) = self.tabs.iter().find(|tab| tab.screen == Some(screen)).map(|tab| tab.id) {
+        // The settings are in one tab with the views that they lead to.
+        let whole = |screen: Screen| screen.parent().unwrap_or(screen);
+        let shows = |tab: &&Tab| tab.screen.is_some_and(|open| whole(open) == whole(screen));
+        let known = Some(self.tabs.active()).filter(shows).or_else(|| self.tabs.iter().find(shows));
+        if let Some((id, open)) = known.map(|tab| (tab.id, tab.screen)) {
+            if open != Some(screen) {
+                self.change_view(id, screen);
+            }
             return self.select(id);
         }
         // An empty tab is there to be used.
@@ -103,6 +112,16 @@ impl Browser {
             let id = self.add_tab(Some(screen), Some(opener));
             self.select(id);
         }
+    }
+
+    /// Goes to another part of the settings, which starts at its top.
+    fn change_view(&mut self, id: TabId, screen: Screen) {
+        if let Some(tab) = self.tabs.get_mut(id) {
+            tab.screen = Some(screen);
+        }
+        self.library.sites_query.clear();
+        self.screen.scroll_by(f32::MIN);
+        self.forget_stops();
     }
 
     // History.

@@ -30,7 +30,7 @@ impl Appearance {
 
     pub fn label(self) -> &'static str {
         match self {
-            Self::System => "Like the system",
+            Self::System => "System",
             Self::Light => "Light",
             Self::Dark => "Dark",
         }

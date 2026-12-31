@@ -1,16 +1,17 @@
-//! The page for what the user can choose.
+//! The page for what the user can choose, and the views that it leads to: what
+//! sites have stored, and what they may do.
 
-use super::{Html, Theme, icon, icons, library::LIST};
+use super::{Html, Screen, Theme, icon, icons, library::LIST, tile};
 use crate::browser::Field;
 use crate::commands::Command;
+use crate::downloads::size;
 use crate::powers::{Power, Said};
 use crate::settings::{Appearance, Settings};
-use spook_engine::SiteData;
+use spook_engine::{SiteData, Url};
+use std::path::is_separator;
 
 /// More sites than this have to be searched for.
 const MOST: usize = 100;
-/// Fewer than this are easy to look through.
-const MANY: usize = 10;
 
 pub struct Look<'a> {
     pub settings: &'a Settings,
@@ -19,57 +20,115 @@ pub struct Look<'a> {
     pub permissions: &'a Said,
     /// Where downloads go.
     pub directory: &'a str,
+    /// Which sites are looked for in a view.
     pub query: &'a str,
     /// What sites have stored, once that is known.
     pub sites: Option<&'a [SiteData]>,
 }
 
+/// All controls are as high as a button, and end at the same line.
 const STYLE: &str = "\
-    .group{border:1px solid var(--line);border-radius:12px;padding:2px 16px}\
-    .set{min-height:52px;gap:16px}\
-    .set + .set{border-top:1px solid var(--line)}\
-    .name{flex:1;min-width:0;padding:9px 0}\
-    .name div{font-size:12px;line-height:16px;color:var(--dim);white-space:normal}\
-    .choices{background:var(--field);border-radius:9px;padding:2px;flex:none}\
-    .choice{height:24px;line-height:24px;padding:0 12px;border-radius:7px;color:var(--soft)}\
-    .choice:hover{color:var(--text)}\
+    .page{max-width:600px}\
+    h2{font-size:15px;line-height:20px;color:var(--text);margin:30px 0 4px}\
+    .set{height:46px;gap:16px}\
+    .name{flex:1 0 auto}\
+    .rule{height:1px;background:var(--line)}\
+    .value{color:var(--dim);min-width:0}\
+    .up{flex:0 1000 auto}\
+    .last{flex:0 1 auto}\
+    .controls{gap:8px;flex:none}\
+    .choices{height:28px;box-sizing:border-box;background:var(--field);border-radius:8px;padding:2px;flex:none;\
+             box-shadow:inset 0 0 0 1px var(--edge,var(--field))}\
+    .choice{height:24px;line-height:24px;padding:0 14px;border-radius:6px;color:var(--soft);text-align:center}\
+    .choice:hover,.choice.down{color:var(--text)}\
     .choice.on{background:var(--active);color:var(--text);box-shadow:0 0 0 1px var(--active-line)}\
     .switch{width:38px;height:22px;border-radius:11px;background:var(--off);position:relative;flex:none}\
     .switch.on{background:var(--accent)}\
+    .switch.down{opacity:.8}\
     .knob{position:absolute;left:2px;top:2px;width:18px;height:18px;border-radius:9px;background:white}\
     .on .knob{left:18px}\
-    .home{width:250px;flex:0 1 250px;min-width:0}\
-    .button svg{width:14px;height:14px;color:var(--dim)}\
+    .home{flex:0 1 240px;min-width:0}\
     .menu{display:flex;align-items:center;gap:6px;padding-right:8px}\
-    .page .search{margin-left:0;max-width:none}\
-    .tools{margin:8px 0}\
-    .list{margin:8px 16px}\
-    .list .item .icon{visibility:visible;color:var(--dim)}\
-    .about{color:var(--dim);font-size:12px;margin-top:26px;white-space:normal}";
+    .menu svg{width:14px;height:14px;color:var(--dim)}\
+    .goes{margin:0 -12px;padding:0 12px;border-radius:8px}\
+    .goes:hover{background:var(--hover)}\
+    .goes.down{background:var(--down)}\
+    .goes .value{margin-right:-8px}\
+    .goes svg{color:var(--dim);margin-right:-4px;flex:none}\
+    .foot{color:var(--dim);font-size:12px;line-height:17px;margin-top:40px;white-space:normal}\
+    @media (max-width:340px){\
+        .page{padding:24px 16px 40px}\
+        .set{height:auto;min-height:46px;box-sizing:border-box;flex-wrap:wrap;gap:6px 12px;padding:9px 0}\
+        .goes{padding:9px 12px}\
+        .choices{height:auto;flex-wrap:wrap}\
+        .home{flex:1 1 100%}\
+    }";
+
+const VIEW: &str = "\
+    .page{max-width:600px}\
+    .top > .icon{margin-left:-10px}\
+    .search{max-width:220px}\
+    .lead{color:var(--dim);white-space:normal;margin:-6px 0 14px}\
+    .item{height:auto;min-height:40px;margin:0 -12px;padding:0 12px}\
+    .item .icon{visibility:visible;color:var(--dim);margin-right:-6px}\
+    .item .icon:hover{color:var(--text)}\
+    .whose{flex:1;min-width:0;padding:8px 0;white-space:normal;overflow-wrap:anywhere}\
+    .told{color:var(--dim);font-size:12px;line-height:17px}\
+    .much{color:var(--dim);font-size:12px;flex:none}\
+    @media (max-width:340px){\
+        .page{padding:24px 16px 40px}\
+        .top{flex-wrap:wrap}\
+        .top h1{flex:1}\
+        .search{order:1;flex:1 1 100%;max-width:none}\
+    }";
 
 impl Html {
-    /// A row with a name, a line about it, and then its controls.
-    fn setting(&mut self, name: &str, about: &str) -> &mut Self {
-        self.add("<div class='row set'><div class=name>").add(name);
-        if !about.is_empty() {
-            self.add("<div class=cut>").say(about).end();
+    /// Starts a row with a name, for its control.
+    fn setting(&mut self, name: &str) -> &mut Self {
+        self.add("<div class='row set'><div class=name>").add(name).end()
+    }
+
+    fn rule(&mut self) -> &mut Self {
+        self.add("<div class=rule></div>")
+    }
+
+    /// Several of which one is chosen.
+    fn choices<const N: usize>(&mut self, name: &str, all: [(&str, bool, Command); N]) -> &mut Self {
+        self.add(&format!("<div class='row choices' role=radiogroup aria-label='{name}'>"));
+        for (label, is_chosen, command) in all {
+            let class = if is_chosen { "choice on" } else { "choice" };
+            self.start(class, &format!("role=radio aria-checked={is_chosen}"), command).add(label).end();
         }
         self.end()
     }
-}
 
-/// Whether there are enough sites for a search.
-pub fn has_search(sites: &[SiteData]) -> bool {
-    sites.len() > MANY
-}
-
-/// How much something is, for people.
-fn size(bytes: u64) -> String {
-    match bytes {
-        0..1000 => format!("{bytes} bytes"),
-        1000..1_000_000 => format!("{} KB", bytes / 1000),
-        _ => format!("{:.1} MB", bytes as f64 / 1e6),
+    fn switch(&mut self, name: &str, is_on: bool, command: Command) -> &mut Self {
+        let class = if is_on { "switch on" } else { "switch" };
+        let more = format!("role=switch aria-label='{name}' aria-checked={is_on}");
+        self.start(class, &more, command).add("<div class=knob></div>").end()
     }
+
+    /// A row that leads to a view of its own.
+    fn leads(&mut self, name: &str, value: &str, screen: Screen) -> &mut Self {
+        self.start("row set goes", "role=link", Command::Screen(screen));
+        self.add("<div class=name>").add(name).add("</div><div class='value cut'>").say(value).end();
+        self.add(&icon(icons::FORWARD)).end()
+    }
+}
+
+fn count(sites: usize) -> String {
+    match sites {
+        0 => "None".to_owned(),
+        1 => "1 site".to_owned(),
+        _ => format!("{sites} sites"),
+    }
+}
+
+/// What all sites have stored, in a few words.
+fn total(sites: &[SiteData]) -> String {
+    let bytes: u64 = sites.iter().map(|site| site.bytes).sum();
+    let bytes = if bytes > 0 { format!(", {}", size(bytes)) } else { String::new() };
+    count(sites.len()) + &bytes
 }
 
 fn stored(SiteData { cookies, bytes, .. }: &SiteData) -> String {
@@ -83,115 +142,140 @@ fn stored(SiteData { cookies, bytes, .. }: &SiteData) -> String {
     format!("{cookies}{between}{data}")
 }
 
+/// What a site may do, as a sentence.
+fn told<'a>(given: impl IntoIterator<Item = (&'a String, &'a bool)>) -> String {
+    let mut told = String::new();
+    for (name, may) in given {
+        let power = Power::ALL.into_iter().find(|power| power.name() == name);
+        let what = power.map_or(name.as_str(), |power| power.verb());
+        let can = match (told.is_empty(), may) {
+            (true, true) => "Can",
+            (true, false) => "Cannot",
+            (false, true) => ", can",
+            (false, false) => ", cannot",
+        };
+        told += &format!("{can} {what}");
+    }
+    told
+}
+
+/// The directories around one, and its own name. If there is no room for both,
+/// the name is what matters.
+fn parts(directory: &str) -> (&str, &str) {
+    directory.split_at(directory.rfind(is_separator).map_or(0, |at| at + 1))
+}
+
 pub fn html(out: &mut Html, theme: Theme, look: &Look) {
-    let Look { settings, permissions, is_private, directory, query, sites } = look;
-    out.add(&theme.head(&format!("{}{LIST}{STYLE}", super::PAGE)));
-    out.add("<div class=page><h1>Settings</h1><h2>General</h2><div class=group>");
+    let Look { settings, permissions, directory, sites, .. } = look;
+    out.add(&theme.head(&format!("{}{STYLE}", super::PAGE)));
+    out.add("<div class=page><h1>Settings</h1><h2>Appearance</h2>");
+    let appearance =
+        Appearance::ALL.map(|one| (one.label(), one == settings.appearance, Command::Appearance(one)));
+    out.setting("Theme").choices("Theme", appearance).end().rule();
+    let places = [("On top", false), ("At the side", true)]
+        .map(|(label, is_so)| (label, is_so == settings.has_column, Command::Column(Some(is_so))));
+    out.setting("Tabs").choices("Tabs", places).end().rule();
+    out.setting("Bookmarks bar");
+    out.switch("Bookmarks bar", settings.shows_bookmarks, Command::ToggleBookmarks).end();
 
-    out.setting("Appearance", "").add("<div class='row choices' role=radiogroup aria-label=Appearance>");
-    for choice in Appearance::ALL {
-        let is_chosen = choice == settings.appearance;
-        let class = if is_chosen { "choice on" } else { "choice" };
-        out.start(class, &format!("role=radio aria-checked={is_chosen}"), Command::Appearance(choice))
-            .add(choice.label())
-            .end();
-    }
-    out.end().end();
-
-    out.setting("Tabs", "").add("<div class='row choices' role=radiogroup aria-label=Tabs>");
-    for (label, is_column) in [("Along the top", false), ("At the side", true)] {
-        let is_chosen = is_column == settings.has_column;
-        let class = if is_chosen { "choice on" } else { "choice" };
-        let more = format!("role=radio aria-checked={is_chosen}");
-        out.start(class, &more, Command::Column(Some(is_column))).add(label).end();
-    }
-    out.end().end();
-
-    out.setting("Search with", "For words that are typed in the address field.");
+    out.add("<h2>Browsing</h2>").setting("Search engine");
     out.start("button menu", "aria-haspopup=menu", Command::EngineMenu).say(settings.engine.name());
-    out.add(&icon(icons::DOWN)).end().end();
-
-    out.setting("New tabs open", "").add("<div class=home>");
-    out.field(Field::Home, settings.home.as_deref().unwrap_or_default(), "Spook’s start page").end().end();
-
-    let class = if settings.shows_bookmarks { "switch on" } else { "switch" };
-    out.setting("Bookmarks bar", "");
-    let more = format!("role=switch aria-label='Bookmarks bar' aria-checked={}", settings.shows_bookmarks);
-    out.start(class, &more, Command::ToggleBookmarks).add("<div class=knob></div>").end().end();
-
-    out.setting("Downloads go to", directory);
+    out.add(&icon(icons::DOWN)).end().end().rule();
+    out.setting("New tabs").add("<div class=home>");
+    let home = settings.home.as_deref().unwrap_or_default();
+    out.field(Field::Home, home, "Start page, or an address").end().end().rule();
+    let (around, name) = parts(directory);
+    out.setting("Downloads").add("<div class='row value'><div class='up cut'>").say(around);
+    out.add("</div><div class='last cut'>").say(name).add("</div></div><div class='row controls'>");
     if settings.downloads.is_some() {
         out.button("Reset", "", Command::ResetDirectory);
     }
     out.button("Change…", "", Command::ChooseDirectory).end().end();
 
-    out.add("<h2>Privacy</h2><div class=group>");
-    out.setting("History", "The pages that you visited, on this computer only.");
-    out.button("Clear…", "", Command::ClearMenu).end();
-    let about = if *is_private {
-        "What sites stored in private windows. It is gone once those are closed."
-    } else {
-        "Cookies and other data. Without them, sites do not know you anymore."
-    };
-    out.setting("Data of sites", about);
-    let sites = sites.unwrap_or_default();
-    if sites.is_empty() {
-        out.add("<div class=hint>Nothing is stored</div>");
-    } else {
-        out.button("Clear all…", "", Command::ClearSitesMenu);
-    }
-    out.end().end();
-    if !sites.is_empty() {
-        write_sites(out, sites, query);
-    }
-    write_permissions(out, permissions);
-    out.add("<div class=about>Spook ").add(env!("CARGO_PKG_VERSION"));
+    out.add("<h2>Privacy</h2>").setting("History");
+    out.button("Clear…", "", Command::ClearMenu).end().rule();
+    out.leads("Site data", &sites.map(total).unwrap_or_default(), Screen::Sites).rule();
+    out.leads("Permissions", &count(permissions.len()), Screen::Permissions);
+    out.add("<div class=foot>Spook ").add(env!("CARGO_PKG_VERSION"));
     out.add(" is an experiment. Please do not trust it with passwords that matter to you yet.</div></div>");
 }
 
-/// What the user said when sites asked for something.
-fn write_permissions(out: &mut Html, permissions: &Said) {
-    if permissions.is_empty() {
-        return;
+/// Starts a view: the way back, its name and, if there is anything in it, a
+/// search and a button that clears it.
+fn start_view(out: &mut Html, theme: Theme, screen: Screen, clear: Option<Command>, query: &str) {
+    out.add(&theme.head(&format!("{}{LIST}{VIEW}", super::PAGE)))
+        .add("<div class=page><div class='row top'>");
+    out.icon(icons::BACK, "Back to the settings", Command::Screen(Screen::Settings));
+    out.add("<h1>").add(screen.title()).add("</h1>");
+    if clear.is_some() || !query.is_empty() {
+        out.add("<div class=search>").field(Field::Sites, query, "Search in sites").end();
     }
-    out.add("<h2>Permissions</h2><div class=list>");
-    for (site, given) in permissions {
-        let told = |(name, may): (&String, &bool)| {
-            let power = Power::ALL.into_iter().find(|power| power.name() == name);
-            let what = match power {
-                Some(power) => power.verb(),
-                None => name,
-            };
-            format!("{} {what}", if *may { "can" } else { "cannot" })
-        };
-        let told: Vec<String> = given.iter().map(told).collect();
-        out.add("<div class='row item'><div class='title cut'>").say(site);
-        out.add("</div><div class='site cut'>").say(&told.join(", ")).end();
-        out.icon(icons::CROSS, "Forget", Command::ForgetPermissions(site.clone())).end();
+    if let Some(clear) = clear {
+        out.button("Clear all…", "", clear);
     }
     out.end();
 }
 
-fn write_sites(out: &mut Html, sites: &[SiteData], query: &str) {
-    let words = query.trim().to_lowercase();
-    let found: Vec<&SiteData> = sites.iter().filter(|site| site.site.contains(&words)).collect();
-    if has_search(sites) {
-        out.add("<div class='row tools'><div class=search>");
-        out.field(Field::Sites, query, "Search in sites").end().end();
-    }
-    out.add("<div class=list>");
-    for site in found.iter().take(MOST) {
-        out.add("<div class='row item'><div class='title cut'>").say(&site.site);
-        out.add("</div><div class='site cut'>").say(&stored(site)).end();
-        out.icon(icons::CROSS, "Remove", Command::ForgetSite(Some(site.site.clone()))).end();
-    }
-    let rest = found.len().saturating_sub(MOST);
-    if found.is_empty() {
-        out.add("<div class=none>Nothing was found.</div>");
-    } else if rest > 0 {
-        out.add(&format!("<div class=none>There are {rest} more. Search to find them.</div>"));
+/// Ends a view, with what there is to say about its list.
+fn end_view(out: &mut Html, found: usize, query: &str, empty: &str) {
+    if found == 0 {
+        let text = if query.trim().is_empty() { empty } else { "Nothing was found." };
+        out.add("<div class=none>").add(text).end();
+    } else if found > MOST {
+        out.add(&format!("<div class=none>There are {} more. Search to find them.</div>", found - MOST));
     }
     out.end();
+}
+
+fn start_site(out: &mut Html, name: &str, address: &str) {
+    out.add("<div class='row item'>");
+    match Url::parse(address) {
+        Ok(url) => out.add(&tile(None, Some(&url), name)),
+        Err(_) => out.add("<div class='tile plain' aria-hidden=true>").add(&icon(icons::PAGE)).end(),
+    };
+    out.add("<div class=whose><div>").say(name).end();
+}
+
+/// The view of what sites have stored.
+pub fn sites(out: &mut Html, theme: Theme, look: &Look) {
+    let Look { query, is_private, .. } = look;
+    let all = look.sites.unwrap_or_default();
+    let clear = (!all.is_empty()).then_some(Command::ClearSitesMenu);
+    start_view(out, theme, Screen::Sites, clear, query);
+    let about = if *is_private {
+        "What sites stored in private windows. It is gone once all of those are closed."
+    } else {
+        "Cookies and other data. Without them, sites do not know you anymore."
+    };
+    out.add("<div class=lead>").add(about).end();
+    let words = query.trim().to_lowercase();
+    let found: Vec<&SiteData> = all.iter().filter(|site| site.site.contains(&words)).collect();
+    for site in found.iter().take(MOST) {
+        start_site(out, &site.site, &format!("https://{}/", site.site));
+        out.end().add("<div class=much>").say(&stored(site)).end();
+        let remove = Command::ForgetSite(Some(site.site.clone()));
+        out.icon(icons::CROSS, &format!("Remove {}", site.site), remove).end();
+    }
+    // Until it is known, there is nothing to say.
+    let empty = if look.sites.is_some() { "Nothing is stored." } else { "" };
+    end_view(out, found.len(), query, empty);
+}
+
+/// The view of what the user said when sites asked for something.
+pub fn permissions(out: &mut Html, theme: Theme, look: &Look) {
+    let Look { query, permissions, .. } = look;
+    let clear = (!permissions.is_empty()).then_some(Command::ClearPermissionsMenu);
+    start_view(out, theme, Screen::Permissions, clear, query);
+    out.add("<div class=lead>What you allowed sites, or did not. Those that you remove ask again.</div>");
+    let words = query.trim().to_lowercase();
+    let found: Vec<_> = permissions.iter().filter(|(site, _)| site.contains(&words)).collect();
+    for (site, given) in found.iter().take(MOST) {
+        // Only those that are not secure have to stand out.
+        start_site(out, site.strip_prefix("https://").unwrap_or(site), site);
+        out.add("<div class=told>").say(&told(*given)).end().end();
+        out.icon(icons::CROSS, &format!("Remove {site}"), Command::ForgetPermissions((*site).clone())).end();
+    }
+    end_view(out, found.len(), query, "No site has asked for anything yet.");
 }
 
 #[cfg(test)]
@@ -200,9 +284,28 @@ mod tests {
 
     #[test]
     fn what_is_stored_is_told_in_words() {
-        let told = |cookies, bytes| stored(&SiteData { site: String::new(), cookies, bytes });
+        let site = |cookies, bytes| SiteData { site: String::new(), cookies, bytes };
+        let told = |cookies, bytes| stored(&site(cookies, bytes));
         assert_eq!(told(1, 0), "1 cookie");
         assert_eq!(told(3, 999), "3 cookies, 999 bytes");
         assert_eq!(told(0, 2_340_000), "2.3 MB");
+        assert_eq!(total(&[]), "None");
+        assert_eq!(total(&[site(2, 0)]), "1 site");
+        assert_eq!(total(&[site(2, 1_200_000), site(0, 1_200_000)]), "2 sites, 2.4 MB");
+    }
+
+    #[test]
+    fn what_sites_may_do_is_a_sentence() {
+        let given = [("geolocation", false), ("later", true), ("notifications", true)];
+        let given: std::collections::BTreeMap<String, bool> =
+            given.map(|(name, may)| (name.to_owned(), may)).into();
+        assert_eq!(told(&given), "Cannot see where you are, can later, can show notifications");
+    }
+
+    #[test]
+    fn the_name_of_a_directory_is_apart() {
+        assert_eq!(parts("~/Some/Files"), ("~/Some/", "Files"));
+        assert_eq!(parts("Files"), ("", "Files"));
+        assert_eq!(parts(""), ("", ""));
     }
 }
