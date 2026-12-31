@@ -1434,7 +1434,7 @@ fn the_mouse_is_in_what_was_around_a_removed_element() {
             for (const node of [a, b, c]) node.addEventListener(type, e => {
                 if (e.target === node) log.push(type + ':' + node.id)
             });
-        const log = [], told = () => log.splice(0).join(' ')",
+        const log = [], told = () => log.splice(0).join(' '), kept = [b, c]",
     );
     let world = page.world.clone();
     let point = |page: &Page, id: &str| {
@@ -1457,7 +1457,8 @@ fn the_mouse_is_in_what_was_around_a_removed_element() {
     point(&page, "a");
     input::mouse_moved(&mut page.vm, &world, at(1.0));
     assert_eq!(page.eval("told()"), "pointerover:a mouseover:a");
-    page.run("a.append(b, c)");
+    // Their names went from the window along with them.
+    page.run("a.append(...kept)");
     point(&page, "c");
     input::mouse_moved(&mut page.vm, &world, at(2.0));
     assert_eq!(
