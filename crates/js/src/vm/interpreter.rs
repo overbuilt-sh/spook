@@ -343,6 +343,10 @@ impl Vm {
                 pc += 1;
                 match op {
                     Op::Move { to, from } => set!(to, get!(from)),
+                    Op::MoveTwo { to, first, second } => {
+                        set!(to, get!(first));
+                        set!(to + 1, get!(second));
+                    }
                     Op::Exchange { a, b } => {
                         self.stack.swap(registers + usize::from(a), registers + usize::from(b));
                     }
@@ -529,6 +533,10 @@ impl Vm {
 
                     // Calls.
                     Op::CallAt { callee, count } => call_register!(callee, count),
+                    Op::CallFunctionAt { callee, count } => {
+                        set!(callee + 1, Packed::UNDEFINED);
+                        call_register!(callee, count);
+                    }
                     Op::NewAt { callee, count } => {
                         let function = get!(callee);
                         let count = usize::from(count);

@@ -397,6 +397,12 @@ pub enum Op {
         to: u16,
         from: u16,
     },
+    /// Copies one register to `to`, and then another one to that after it.
+    MoveTwo {
+        to: u16,
+        first: u16,
+        second: u16,
+    },
     Exchange {
         a: u16,
         b: u16,
@@ -526,6 +532,11 @@ pub enum Op {
     /// Calls the function in a register with `this` and the arguments in those
     /// after it. The result takes its place.
     CallAt {
+        callee: u16,
+        count: u16,
+    },
+    /// The same with undefined for `this`, which nobody has put there yet.
+    CallFunctionAt {
         callee: u16,
         count: u16,
     },
