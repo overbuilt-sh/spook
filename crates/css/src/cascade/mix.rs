@@ -148,8 +148,20 @@ impl ComputedStyle {
         };
         let color = |a: &_, b: &_| Some(how.color(*a, *b));
         let currents = [a.color, b.color];
+        // These mix in another space than others.
+        let modern = |property| {
+            let [first, second] = [a, b].map(|style| style.exact_color(property));
+            (first.is_modern() || second.is_modern()).then(|| match how {
+                How::Between(_) if first == second => (first, Mixed::Same),
+                _ => (how.any_color(first, second), Mixed::Smooth),
+            })
+        };
         match property {
             L::Color => {
+                if let Some((color, mixed)) = modern(property) {
+                    self.set_exact_color(property, color);
+                    return mixed;
+                }
                 let same = a.written_color == b.written_color;
                 self.written_color = a.written_color.clone().filter(|_| same && a.color == b.color);
                 put(&mut self.color, &a.color, &b.color, how, color)
@@ -173,11 +185,19 @@ impl ComputedStyle {
                 Mixed::Same
             }
             L::BackgroundColor => {
+                if let Some((color, mixed)) = modern(property) {
+                    self.set_exact_color(property, color);
+                    return mixed;
+                }
                 self.background_follows = false;
                 self.set_made(property, None);
                 put(&mut self.background_color, &a.background_color, &b.background_color, how, color)
             }
             L::BorderColor(side) => {
+                if let Some((color, mixed)) = modern(property) {
+                    self.set_exact_color(property, color);
+                    return mixed;
+                }
                 *self.borders_follow.side(side) = false;
                 self.set_made(property, None);
                 let ends = [a.border_color.get(side), b.border_color.get(side)];
@@ -747,9 +767,14 @@ impl ComputedStyle {
                     let mixed = how.repeated(a, b, |a, b| Some(positive(how.length(a, b))))?;
                     SvgValue::Lengths(mixed.into())
                 }
-                (SvgValue::Color(first), SvgValue::Color(second)) => SvgValue::Color(SvgColor::Color(
-                    how.color(first.resolve(a.color)?, second.resolve(b.color)?),
-                )),
+                (SvgValue::Color(first), SvgValue::Color(second)) => {
+                    let first = first.exact(a.exact_color(Longhand::Color))?;
+                    let color = how.any_color(first, second.exact(b.exact_color(Longhand::Color))?);
+                    SvgValue::Color(match color.is_modern() {
+                        true => SvgColor::Exact(color),
+                        false => SvgColor::Color(color.to_srgb()),
+                    })
+                }
                 (SvgValue::Path { even_odd, data }, SvgValue::Path { even_odd: other, data: others })
                     if even_odd == other =>
                 {

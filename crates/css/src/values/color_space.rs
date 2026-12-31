@@ -39,7 +39,7 @@ pub enum HueMethod {
 }
 
 /// A color in any space, without alpha multiplied in.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug)]
 pub struct AnyColor {
     pub space: Space,
     /// Missing values, written as `none`, are NaN.
@@ -47,6 +47,16 @@ pub struct AnyColor {
     pub alpha: f64,
     /// Whether this was written in a way that mixes in sRGB by default.
     pub legacy: bool,
+}
+
+/// Values that are missing on both sides are the same.
+impl PartialEq for AnyColor {
+    fn eq(&self, other: &Self) -> bool {
+        let same = |a: f64, b: f64| a == b || a.is_nan() && b.is_nan();
+        (self.space, self.legacy) == (other.space, other.legacy)
+            && same(self.alpha, other.alpha)
+            && self.values.iter().zip(other.values).all(|(a, b)| same(*a, b))
+    }
 }
 
 type Vector = [f64; 3];
@@ -317,8 +327,7 @@ impl AnyColor {
     /// How this is written, unless it is one of the old ways to write a color
     /// of sRGB: <https://drafts.csswg.org/css-color-4/#serializing-color-values>
     pub(crate) fn text(self) -> Option<String> {
-        let is_missing = self.alpha.is_nan() || self.values.iter().any(|n| n.is_nan());
-        if self.legacy && !is_missing {
+        if !self.is_modern() {
             return None;
         }
         let write = |n: f64| if n.is_nan() { "none".to_owned() } else { number(n as f32) };
@@ -341,6 +350,11 @@ impl AnyColor {
             text += &write(color.alpha);
         }
         Some(text + ")")
+    }
+
+    /// Whether this mixes in Oklab, and scripts see the space that it is in.
+    pub(crate) fn is_modern(self) -> bool {
+        !self.legacy || self.alpha.is_nan() || self.values.iter().any(|n| n.is_nan())
     }
 
     /// The same color in another space. Nothing is missing afterwards.

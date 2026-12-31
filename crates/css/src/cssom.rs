@@ -953,7 +953,7 @@ fn shadows(shadows: Option<&[Shadow]>, own: Color, is_text: bool) -> String {
     list(shadows.unwrap_or_default(), |s| {
         let mut out = format!(
             "{} {} {} {}",
-            color_text(s.color.unwrap_or(own)),
+            s.exact.and_then(|color| color.text()).unwrap_or_else(|| color_text(s.color.unwrap_or(own))),
             px(s.offset[0]),
             px(s.offset[1]),
             px(s.blur)
@@ -1817,7 +1817,7 @@ impl ComputedStyle {
 
     fn svg_text(&self, property: SvgProperty) -> String {
         let writer = svg::Writer {
-            current: self.color,
+            current: self.exact_color(Longhand::Color),
             color: &color_text,
             number: &number,
             length: &length,

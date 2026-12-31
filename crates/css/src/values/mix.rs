@@ -3,6 +3,7 @@
 
 use super::background::{BackgroundSize, Shadow};
 use super::calc::Calc;
+use super::color_space::{AnyColor, HueMethod, Space};
 use super::filter::{ColorMatrix, Effect, Filter};
 use super::path;
 use super::shape::{Argument, BasicShape, ClipPath, Command, Radius};
@@ -80,6 +81,29 @@ impl How {
             b: channel(a.b, b.b),
             a: (alpha * 255.0).round() as u8,
         }
+    }
+
+    /// Mixes colors, in Oklab unless both are written in one of the old ways:
+    /// <https://drafts.csswg.org/css-color-4/#interpolation-space>
+    pub(crate) fn any_color(self, a: AnyColor, b: AnyColor) -> AnyColor {
+        if !a.is_modern() && !b.is_modern() {
+            return self.color(a.to_srgb(), b.to_srgb()).into();
+        }
+        let mut mixed = match self {
+            Self::Between(at) => a.mix(b, f64::from(at), Space::Oklab, HueMethod::Shorter),
+            Self::Add | Self::Accumulate => {
+                let alphas = [a, b].map(|color| if color.alpha.is_nan() { 0.0 } else { color.alpha });
+                let alpha = (alphas[0] + alphas[1]).min(1.0);
+                let ends = [a, b].map(|color| color.convert(Space::Oklab).values);
+                let sum = |index: usize| ends[0][index] * alphas[0] + ends[1][index] * alphas[1];
+                let values = [0, 1, 2].map(|index| if alpha > 0.0 { sum(index) / alpha } else { 0.0 });
+                AnyColor { space: Space::Oklab, values, alpha, legacy: false }
+            }
+        };
+        // Beyond the ends, these can get too large or small.
+        mixed.alpha = mixed.alpha.clamp(0.0, 1.0);
+        mixed.values[0] = mixed.values[0].clamp(0.0, 1.0);
+        mixed
     }
 
     pub fn length(self, a: &LengthPercentage, b: &LengthPercentage) -> LengthPercentage {
@@ -168,18 +192,21 @@ impl How {
         };
         let nothing = |other: &Shadow| Shadow {
             color: Some(Color::TRANSPARENT),
+            exact: None,
             offset: [0.0; 2],
             blur: 0.0,
             spread: 0.0,
             inset: other.inset,
         };
         self.padded(&a, &b, nothing, |a, b| {
-            let color = match (a.color, b.color) {
-                (None, None) => None,
-                (a, b) => Some(self.color(a.unwrap_or(currents[0]), b.unwrap_or(currents[1]))),
+            let end = |shadow: &Shadow, current: Color| {
+                shadow.exact.unwrap_or_else(|| shadow.color.unwrap_or(current).into())
             };
+            let color = (a.color.is_some() || b.color.is_some())
+                .then(|| self.any_color(end(a, currents[0]), end(b, currents[1])));
             (a.inset == b.inset).then(|| Shadow {
-                color,
+                color: color.map(AnyColor::to_srgb),
+                exact: color.filter(|color| color.is_modern()),
                 offset: self.pair(a.offset, b.offset),
                 blur: self.number(a.blur, b.blur).max(0.0),
                 spread: self.number(a.spread, b.spread),
