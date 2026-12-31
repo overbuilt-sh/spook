@@ -122,3 +122,25 @@ fn hiding_a_stack_restores_focus_from_a_shadow_button_only_to_a_live_invoker() {
         assert_eq!(page.evaluate(&check).as_deref(), Ok("true"), "{remove}");
     }
 }
+
+#[test]
+fn boxes_on_top_of_the_page_start_in_its_corner() {
+    for (root, corner) in [
+        ("", "0,0"),
+        ("direction:rtl", "540,0"),
+        ("writing-mode:vertical-rl", "540,0"),
+        ("writing-mode:vertical-rl;direction:rtl", "540,430"),
+        ("writing-mode:vertical-lr", "0,0"),
+    ] {
+        let mut page = Page::new(640.0, 480.0);
+        page.load_html(
+            &format!(
+                "<style>html{{{root}}} body{{margin:20px}} #a{{all:unset;display:block;position:fixed;width:100px;
+                 height:50px}}</style><p>Text</p><div id=a popover></div>"
+            ),
+            None,
+        );
+        let place = "a.showPopover(); (r => r.x + ',' + r.y)(a.getBoundingClientRect())";
+        assert_eq!(page.evaluate(place).as_deref(), Ok(corner), "{root}");
+    }
+}
