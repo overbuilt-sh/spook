@@ -4940,6 +4940,12 @@ impl Embedder for View {
 
     fn style_with(&self, target: Target, more: &[spook_css::Declaration]) -> Option<Rc<ComputedStyle>> {
         self.update_styles();
+        if let (node, Some(part)) = target
+            && more.is_empty()
+            && let Some(style) = self.still_style(node, part)
+        {
+            return Some(style.without_zoom());
+        }
         let units = |font: &_, unit| self.fonts.unit(font, unit);
         self.styles
             .borrow()

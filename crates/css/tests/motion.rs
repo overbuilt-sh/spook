@@ -87,8 +87,9 @@ fn view_transition_group_styles() {
     let group = page.styles.view_group(&page.document, &target, &|_, _| 8.0, false).unwrap();
     assert_eq!(group[4].1.value_text("animation-duration").unwrap(), "0.25s");
     assert_eq!(group[1].1.width.resolve(100.0), Some(10.0));
-    let frames = target.keyframes("-ua-view-transition-group").unwrap();
+    let frames = target.keyframes("-ua-view-transition-group-anim-root").unwrap();
     assert_eq!(frames.len(), 2);
+    assert!(target.keyframes("-ua-view-transition-group-anim-hero").is_none());
     target.place(None, Some([10.0; 4]));
     let group = page.styles.view_group(&page.document, &target, &|_, _| 8.0, false).unwrap();
     assert_eq!(group.len(), 4);

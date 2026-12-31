@@ -80,7 +80,11 @@ pub fn computed_style(cx: &mut Cx) -> JsResult {
         {
             return format!("::highlight({name})");
         }
-        p.trim_start_matches(':').to_ascii_lowercase()
+        let name = p.trim_start_matches(':');
+        match name.split_once('(').map(|(kind, argument)| (kind.to_ascii_lowercase(), argument)) {
+            Some((kind, argument)) if kind.starts_with("view-transition-") => format!("{kind}({argument}"),
+            _ => name.to_ascii_lowercase(),
+        }
     });
     cx.create("CSSStyleDeclaration", Declaration::new(element, Some(pseudo)))
 }
