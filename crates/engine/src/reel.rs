@@ -118,6 +118,11 @@ impl Reel {
         self.onlookers.is_seen() && matches!(*self.state.borrow(), State::Decoding(..))
     }
 
+    /// Whether somebody would see it move if there was room for its frames.
+    pub fn is_waiting(&self) -> bool {
+        self.is_waiting.get() && self.onlookers.is_seen()
+    }
+
     /// How much memory it takes, with the frame that is being made.
     pub fn bytes(&self) -> usize {
         let [file, frame] = self.sizes;
@@ -209,6 +214,13 @@ impl Reel {
             self.now.replace(self.still.clone());
         }
         had_any
+    }
+
+    /// The same if nobody sees it now, for others that somebody does see. One that
+    /// ended keeps its last frame, as it would only make that again.
+    pub fn give_way(&self) -> bool {
+        let is_ready = matches!(*self.state.borrow(), State::Ready(_));
+        is_ready && !self.onlookers.is_seen() && self.rest()
     }
 
     fn start(
@@ -368,6 +380,27 @@ pub mod tests {
         drop(all);
         show(&mut page, LONG, || MADE.get() >= made + 3);
         assert!(MADE.get() >= made + 3);
+    }
+
+    #[test]
+    fn pictures_in_view_get_the_room_of_those_near_it() {
+        let _alone = lock(&ROOMY);
+        let mut page = Page::new(400.0, 600.0);
+        // There is only enough for one of them.
+        let _most = ROOM.take(&page.view().signal, (128 << 20) - PARTS * 4).unwrap();
+        let gif = gif(true);
+        // What comes after the end makes it another file.
+        page.load_html(
+            &format!("<!doctype html><script></script><img id=a src='{gif}'><img id=b src='{gif}%00'>"),
+            None,
+        );
+        for (seen, other) in [("a", "b"), ("b", "a"), ("a", "b")] {
+            page.evaluate(&format!("{other}.style.opacity = 0; {seen}.style.opacity = 1")).unwrap();
+            show(&mut page, Duration::from_millis(100), || false);
+            let made = MADE.get();
+            show(&mut page, LONG, || MADE.get() >= made + 3);
+            assert!(MADE.get() >= made + 3, "{seen}");
+        }
     }
 
     #[test]
