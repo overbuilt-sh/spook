@@ -425,6 +425,13 @@ fn colors_in_newer_spaces_mix_in_oklab() {
     );
     assert_eq!(style.value_text("box-shadow").as_deref(), Some("color(srgb 0.5 0.5 0) 0px 0px 0px 0px"));
     assert_eq!(style.value_text("fill").as_deref(), Some("lab(50 20 30)"));
+    // So can gradients.
+    let gradient = "linear-gradient(rgb(from currentcolor g r b) 0 10px, contrast-color(currentcolor))";
+    let style = style_of(&format!("#t {{ color: red; background: {gradient} }}"), "<p id=t>");
+    assert_eq!(
+        style.value_text("background-image").as_deref(),
+        Some("linear-gradient(rgb(0, 255, 0) 0px, rgb(0, 255, 0) 10px, rgb(0, 0, 0))")
+    );
 }
 
 #[test]
