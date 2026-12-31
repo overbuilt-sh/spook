@@ -182,8 +182,6 @@ fn create(cx: &mut Cx, window: &Rc<Window>, root: NodeId, names: Vec<String>, is
 /// A document is about to be left for another of its origin. Returns the
 /// transition between them if style sheets ask for one:
 /// <https://drafts.csswg.org/css-view-transitions-2/#setup-cross-document-view-transition>
-///
-/// Known gap: this does not know if the user typed the address.
 pub fn depart(cx: &mut Cx, window: &Rc<Window>) -> Option<Value> {
     if !window.rendering.is_revealed() || window.view.is_hidden() {
         return None;

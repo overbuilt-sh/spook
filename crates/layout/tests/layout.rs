@@ -3471,6 +3471,28 @@ fn ruby_align_distributes_the_space_that_is_left() {
 }
 
 #[test]
+fn notes_hang_over_the_letters_next_to_them() {
+    // The note is 30 pixels wide and its base 10, and half of its letters are 5.
+    let html = "<p id=t>x<ruby>a<rt id=n>cdefgh</rt></ruby>y";
+    let last = |css: &str, html: &str| *texts(css, html).last().unwrap();
+    assert_eq!(boxes("", html, "n"), [[5.0, 0.0, 30.0, 10.0]]);
+    assert_eq!(last("", html), [30.0, 10.0, 10.0, 20.0]);
+    assert_eq!(boxes("p{float:left}", html, "t")[0][2], 40.0);
+    // Not if they may not, if there is no space around the base, or if
+    // something is in between.
+    for css in ["p{ruby-overhang:none}", "ruby{ruby-align:start}", "ruby{margin:0 .001px}"] {
+        assert_eq!(boxes(css, html, "n")[0][0].round(), 10.0, "{css}");
+        assert_eq!(last(css, html)[0].round(), 40.0, "{css}");
+    }
+    // There is nothing to hang over where a line starts or ends.
+    let html = "<p>\u{3042}<ruby>\u{3042}<rt id=n>cdefgh</rt></ruby>\u{3042}";
+    assert_eq!(last("p{width:40px}", html)[..2], [30.0, 10.0]);
+    assert_eq!(last("p{width:36px}", html)[0], 0.0);
+    assert_eq!(boxes("p{width:36px;text-align:right}", html, "n")[0][0], 6.0);
+    assert_eq!(boxes("p{width:30px}", html, "n")[0][0], 0.0);
+}
+
+#[test]
 fn lines_break_around_ruby_like_around_its_text() {
     let html = "<p>ab <ruby>cd<rt>x</rt></ruby>ef";
     assert_eq!(texts("p{width:50px}", html).last(), Some(&[20.0, 30.0, 20.0, 20.0]));

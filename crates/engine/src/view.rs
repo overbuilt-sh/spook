@@ -1510,6 +1510,8 @@ impl View {
             .filter(|(of, _)| *of == number)
             .map(|(_, laid)| laid.clone());
         let laid = known.unwrap_or_else(|| {
+            #[cfg(test)]
+            tests::LAID.set(tests::LAID.get() + 1);
             let document = &*self.document.borrow();
             let everything = Pending { all: true, moves: true, ..Pending::default() };
             let tree = self.with_input(document, viewport, &RefCell::default(), |input| {
@@ -1647,17 +1649,23 @@ impl View {
             laid = self.settled();
         }
         self.turning.borrow_mut().tidy();
-        let turning = self.turning.borrow();
-        self.images.borrow_mut().forget_shown();
-        let loaded = (self.images.borrow().generation, self.scale.get());
-        let document = &*self.document.borrow();
         self.web_fonts.borrow().activate();
-        let viewport = self.current_viewport();
-        let (search, finds) = self.finds(&laid.tree, &laid.movers);
+        let asks = self.styles.borrow().container_asks();
         let mut selected = (shown != Shown::default()).then(|| self.selected(&laid, shown));
         if let Some(article) = self.article.borrow().as_ref() {
             let _ = article.paint(self, &laid, selected.get_or_insert_with(Default::default));
         }
+        if self.styles.borrow().container_asks() != asks {
+            // Highlights only get their styles here, and nothing knew the size
+            // of their containers yet. Each one is new only once.
+            return self.frame();
+        }
+        let turning = self.turning.borrow();
+        self.images.borrow_mut().forget_shown();
+        let loaded = (self.images.borrow().generation, self.scale.get());
+        let document = &*self.document.borrow();
+        let viewport = self.current_viewport();
+        let (search, finds) = self.finds(&laid.tree, &laid.movers);
         let highlights = selected.as_mut().map(|selected| std::mem::take(&mut selected.highlights));
         self.highlights.replace(highlights.filter(|all| !all.is_empty()).map(Rc::new));
         let decks = self.decks.borrow();
@@ -4694,10 +4702,17 @@ impl Embedder for View {
                     return Some(if owner.marker_is_inert(marker) { "inert" } else { "auto" }.to_owned());
                 }
             }
-            if matches!(property, "color" | "background-color")
-                && let Some(name) = pseudo.strip_prefix("::highlight(").and_then(|s| s.strip_suffix(')'))
+            if matches!(
+                property,
+                "color" | "background-color" | "text-underline-offset" | "text-decoration-thickness"
+            ) && let Some(name) = pseudo.strip_prefix("::highlight(").and_then(|s| s.strip_suffix(')'))
             {
                 let units = |font: &_, unit| self.fonts.unit(font, unit);
+                if property.starts_with("text-") {
+                    let (styles, document) = (self.styles.borrow(), self.document.borrow());
+                    let paint = styles.highlight_paint(&document, node, Some(name), &units);
+                    return paint.map_or_else(|| Some("auto".to_owned()), |paint| paint.line_text(property));
+                }
                 let colors = self.styles.borrow().highlight(&self.document.borrow(), node, name, &units);
                 let [background, ink] = colors.unwrap_or_default();
                 let color = match property {
@@ -5218,7 +5233,8 @@ mod tests {
     thread_local! {
         /// How often a document was asked for its viewport.
         pub static ASKED: Cell<u64> = const { Cell::new(0) };
-        /// How often a document was laid out for the screen.
+        /// How often a document was laid out for the screen, or for scripts
+        /// that measure what is not on it.
         pub static LAID: Cell<u64> = const { Cell::new(0) };
         /// How often a document was woken.
         pub static WOKEN: Cell<u64> = const { Cell::new(0) };
@@ -5263,6 +5279,29 @@ mod tests {
         page.poll();
         page.scene(1.0);
         assert_eq!(LAID.get(), before);
+    }
+
+    #[test]
+    fn measuring_what_is_hidden_lays_out_once_until_something_changes() {
+        let mut page = Page::new(400.0, 200.0);
+        let html = "<!doctype html><div id=hidden style='content-visibility:hidden'></div>";
+        page.load_html(html, None);
+        page.evaluate("hidden.innerHTML = '<p style=\"width:90px\">text</p>'.repeat(20); 0").unwrap();
+        page.wait();
+        page.scene(1.0);
+        let measure = "[...hidden.children].reduce((sum, p) => {
+            p.getBoundingClientRect(); getComputedStyle(p).width; return sum + p.offsetWidth }, 0)";
+        let mut layouts_for = |script: &str, width: &str| {
+            let before = LAID.get();
+            assert_eq!(page.evaluate(&format!("{script}; {measure}")).as_deref(), Ok(width), "{script}");
+            LAID.get() - before
+        };
+        assert_eq!(layouts_for("0", "1800"), 1);
+        // The next task knows it as well.
+        assert_eq!(layouts_for("0", "1800"), 0);
+        // Once for what shows, and once for what does not.
+        assert_eq!(layouts_for("hidden.firstChild.style.width = '80px'", "1790"), 2);
+        assert_eq!(layouts_for("0", "1790"), 0);
     }
 
     #[test]

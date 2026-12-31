@@ -11,11 +11,12 @@ pub mod transform;
 
 use crate::align::{clamp_baseline, static_part};
 use crate::block::{Contents, Intrinsic, LaidOut, Layout, Sizing, inset};
-use crate::boxes::{BoxNode, FirstLine, InlineItem};
+use crate::boxes::{BoxContent, BoxNode, FirstLine, InlineItem};
 use crate::breaks::{Breaking, LineSpan};
 use crate::clamp::{Clamp, Escaped, Held};
 use crate::floats::Flow;
 use crate::position::{placeholder, relative_offset};
+use crate::ruby::Reach;
 use crate::{Emphasis, Fragment, FragmentContent, Fragments, Origin, Rect, TextLines};
 use order::Order;
 use spook_css::inline::{Baseline, BaselineSource, Shift, TextEdge};
@@ -130,6 +131,10 @@ enum Piece {
 
 #[derive(Clone)]
 struct Atomic {
+    /// How far the notes of ruby hang over the text next to it.
+    reach: Reach,
+    /// Extra space after it, unless the line ends there.
+    space: f32,
     /// Size of the margin box, and where its baseline is from the top.
     width: f32,
     height: f32,
@@ -174,6 +179,36 @@ impl Chunk {
             self.width += by;
             self.trailing += by;
         }
+    }
+
+    /// Has ruby and the text next to it overlap, if there is nothing between
+    /// that and the last text or box in here. `by` tells how far for that and
+    /// whether an element ends in between. Nothing of it is left where the line
+    /// ends. Returns whether there was any.
+    fn overlap(&mut self, basis: f32, by: impl Fn(&Piece, bool) -> f32) -> bool {
+        let mut is_closed = false;
+        for piece in self.pieces.iter_mut().rev() {
+            let is_flat = advance(piece, basis) == 0.0;
+            match piece {
+                Piece::OutOfFlow { .. } => continue,
+                Piece::Open { .. } if is_flat => continue,
+                Piece::Close { .. } if is_flat => {
+                    is_closed = true;
+                    continue;
+                }
+                _ => {}
+            }
+            let by = by(piece, is_closed);
+            if let Piece::Text { space, .. } = piece {
+                *space -= by;
+            } else if let Piece::Atomic(atomic) = piece {
+                atomic.space -= by;
+            }
+            self.width -= by;
+            self.trailing -= by;
+            return true;
+        }
+        false
     }
 }
 
@@ -227,7 +262,7 @@ fn end_edge(style: &ComputedStyle, basis: f32, end: bool) -> InlineEdge {
 fn advance(piece: &Piece, basis: f32) -> f32 {
     let edge = match piece {
         Piece::Text { shaped, space, .. } => return shaped.width + space,
-        Piece::Atomic(atomic) => return atomic.width,
+        Piece::Atomic(atomic) => return atomic.width + atomic.space,
         Piece::OutOfFlow { .. } => return 0.0,
         Piece::Open { style, start, .. } => start_edge(style, basis, *start),
         Piece::Close { style, end, .. } => end_edge(style, basis, *end),
@@ -275,6 +310,8 @@ fn as_atomic(
         }
     };
     Atomic {
+        reach: Reach::default(),
+        space: 0.0,
         width: margin.left + laid.fragment.rect.width + margin.right,
         height: outer,
         baseline: match baseline {
@@ -309,7 +346,11 @@ impl Layout<'_> {
         let mut atomics = Vec::new();
         for event in &events {
             if let Event::Atomic { node, .. } = event {
-                atomics.push(atomic(node));
+                let mut own = atomic(node);
+                if let BoxContent::Ruby(column) = &node.content {
+                    own.reach = self.ruby_reach(column);
+                }
+                atomics.push(own);
             }
         }
         let on_line = first.map(|first| {
@@ -332,6 +373,7 @@ impl Layout<'_> {
         basis: f32,
         wrapping: Wrapping,
     ) -> Vec<Chunk> {
+        let has_ruby = atomics.iter().any(|atomic| atomic.reach.by > 0.0);
         let mut atomics = atomics.into_iter();
         let order = Order::new(&text, &events, block);
         let mut edge_levels = (0..).map(|index| order.as_ref()?.edge(index));
@@ -373,6 +415,21 @@ impl Layout<'_> {
             }
             match event {
                 Event::Text { range, node, style, origin } => {
+                    let is_beside = has_ruby
+                        && !range.is_empty()
+                        && !text[range.clone()].starts_with(text::hangs)
+                        && order.as_ref().is_none_or(|order| order.level(range.start) % 2 == 0);
+                    if is_beside {
+                        let by = |piece: &Piece, _: bool| match piece {
+                            Piece::Atomic(atomic) => atomic.reach.next_to(style.font_size),
+                            _ => 0.0,
+                        };
+                        if !chunk.overlap(basis, by)
+                            && let Some(before) = chunks.last_mut().filter(|before| !before.forced)
+                        {
+                            before.overlap(basis, by);
+                        }
+                    }
                     let from = |at: usize| origin.map(|node| Origin { node, at: steps.source(at) });
                     let mut start = range.start;
                     // A space only depends on the element that it is in.
@@ -432,6 +489,26 @@ impl Layout<'_> {
                     let Some(mut atomic) = atomics.next() else { continue };
                     if let Some(order) = &order {
                         (atomic.level, chunk.base) = (order.level(end - 1), order.base(end - 1));
+                        if atomic.level % 2 == 1 {
+                            atomic.reach = Reach::default();
+                        }
+                    }
+                    if atomic.reach.by > 0.0 {
+                        let reach = atomic.reach;
+                        // What is left if the notes before it hang over it too. In
+                        // another element it would lose a part of its background.
+                        let by = |piece: &Piece, is_closed: bool| match piece {
+                            Piece::Text { shaped, style, level, .. } if !is_closed && *level % 2 == 0 => {
+                                let size = style.font_size;
+                                reach.next_to(size).min((shaped.width - size / 4.0).max(0.0))
+                            }
+                            _ => 0.0,
+                        };
+                        if !chunk.overlap(basis, by)
+                            && let Some(before) = chunks.last_mut().filter(|before| !before.forced)
+                        {
+                            before.overlap(basis, by);
+                        }
                     }
                     chunk.width += atomic.width;
                     chunk.trailing = 0.0;
@@ -941,6 +1018,8 @@ impl Layout<'_> {
     ) -> f32 {
         let [first, forced, soft] = block.text_indent.starts(0.0);
         let measure = |node: &BoxNode| Atomic {
+            reach: Reach::default(),
+            space: 0.0,
             width: self.outer_intrinsic(node, intrinsic),
             height: 0.0,
             baseline: 0.0,
@@ -1931,7 +2010,7 @@ impl<'a> Lines<'a> {
                         fragment.shift([x, baseline - atomic.baseline]);
                         siblings.push(fragment);
                     }
-                    x += atomic.width;
+                    x += atomic.width + atomic.space;
                 }
                 Piece::OutOfFlow { node, after } => {
                     // A block would have started a line of its own.
@@ -2169,7 +2248,10 @@ impl<'a> Lines<'a> {
                         return;
                     }
                 }
-                Piece::Atomic(_) => return,
+                Piece::Atomic(atomic) => {
+                    atomic.space = 0.0;
+                    return;
+                }
                 Piece::Open { .. } | Piece::Close { .. } | Piece::OutOfFlow { .. } => {}
             }
         }
@@ -2201,7 +2283,10 @@ impl<'a> Lines<'a> {
                     }
                     return;
                 }
-                Piece::Atomic(_) => return,
+                Piece::Atomic(atomic) => {
+                    atomic.space = 0.0;
+                    return;
+                }
                 Piece::Open { .. } | Piece::Close { .. } | Piece::OutOfFlow { .. } => {}
             }
         }

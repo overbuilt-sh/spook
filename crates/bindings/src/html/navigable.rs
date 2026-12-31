@@ -908,7 +908,7 @@ fn show(cx: &mut Cx, navigable: &Rc<Navigable>, source: Source, creator: Option<
         };
         let is_direct = origin.load.as_ref().is_none_or(|load| load.is_direct);
         let to = (is_own && is_direct).then(|| (origin.url.clone(), origin.coming.kind.clone()));
-        navigation::swap(cx, old, to);
+        navigation::swap(cx, old, to, false);
         captured = old.view.take_captured().map(|captured| (captured, old.origin.clone()));
         if navigable.is_closed.get() {
             cx.world.clone().close_realm(cx.vm, old);

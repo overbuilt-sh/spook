@@ -5,13 +5,13 @@
 
 use super::{Group, Level, OpenBox};
 use crate::{Emphasis, TextLine, TextLines};
-use spook_css::ComputedStyle;
 use spook_css::decoration::{
     AppliedDecoration, Inset, LineStyle, TextDecoration, Thickness, UnderlinePosition,
 };
 use spook_css::emphasis::Position;
 use spook_css::font::{self, FeatureGroup};
 use spook_css::writing::Orientation;
+use spook_css::{ComputedStyle, LengthPercentage};
 use spook_text::{FontMetrics, TextShaper, takes_emphasis};
 use unicode_segmentation::UnicodeSegmentation;
 
@@ -56,10 +56,11 @@ pub(super) fn emphasis(
 }
 
 /// A highlight decorates the covered text at its own baseline without
-/// introducing a layout box or changing the line height.
+/// introducing a layout box or changing the line height. Its underlines are as
+/// far away as those of the text unless it says how far.
 pub fn highlight_lines(
     style: &ComputedStyle,
-    decoration: &TextDecoration,
+    (decoration, offset): (&TextDecoration, Option<&Option<LengthPercentage>>),
     ink: Option<spook_css::Color>,
     shaper: &dyn TextShaper,
 ) -> TextLines {
@@ -70,7 +71,7 @@ pub fn highlight_lines(
         style: decoration.style,
         color: decoration.color.or(ink).unwrap_or_else(|| style.text_paint()),
         thickness: decoration.thickness.clone(),
-        offset: style.text.underline_offset.clone(),
+        offset: offset.unwrap_or(&style.text.underline_offset).clone(),
         position: style.text.underline_position,
         skips_ink: style.text.skips_ink,
         inset: Inset::default(),

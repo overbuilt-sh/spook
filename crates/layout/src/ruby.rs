@@ -4,14 +4,14 @@
 //! line like one letter.
 //!
 //! Known gaps: lines never end inside of a base, notes with the text of their
-//! base are not hidden and never hang over the text next to it, the marks of
-//! `text-emphasis` are below notes instead of above them, and `inter-character`
-//! is the same as `over`.
+//! base are not hidden, notes hang over nothing with `ruby-overhang: spaces` or
+//! in text from right to left, the marks of `text-emphasis` are below notes
+//! instead of above them, and `inter-character` is the same as `over`.
 
 use crate::block::{Contents, Intrinsic, LaidOut, Layout, Sizing, Space};
 use crate::boxes::{BoxContent, BoxNode, InlineItem, Item, contents};
 use crate::turn::change;
-use spook_css::ruby::{Align, Merge, Role};
+use spook_css::ruby::{Align, Merge, Overhang, Role};
 use spook_css::text::{Justify, TextIndent};
 use spook_css::{
     ComputedStyle, Display, LengthPercentage, Overflow, Size, TextAlign, UnicodeBidi, VerticalAlign,
@@ -344,6 +344,23 @@ fn ends(items: &[Item]) -> Option<[char; 2]> {
     Some([first, last])
 }
 
+/// How far the notes of a column may hang over the text on each side of it, and
+/// the size of its letters.
+#[derive(Clone, Copy, Default)]
+pub struct Reach {
+    pub by: f32,
+    pub size: f32,
+}
+
+impl Reach {
+    /// The same next to letters of some size. Two columns with a letter between
+    /// them each get a quarter of its size, which their notes cannot share.
+    /// Letters that are larger than those of the column would be in the way.
+    pub fn next_to(self, size: f32) -> f32 {
+        if size > self.size + 0.01 { 0.0 } else { self.by.min(size / 4.0) }
+    }
+}
+
 /// Where the space goes that a box has more than its text needs.
 enum Room {
     /// Between so many words.
@@ -355,6 +372,15 @@ enum Room {
 }
 
 impl Room {
+    /// How many gaps are in the text.
+    fn gaps(&self) -> usize {
+        match self {
+            Self::Words(count) => *count,
+            Self::Letters(count) => count - 1,
+            Self::Sides => 0,
+        }
+    }
+
     fn of(items: &[InlineItem]) -> Self {
         let mut text = String::new();
         let mut is_mixed = false;
@@ -393,6 +419,29 @@ impl Layout<'_> {
     pub fn ruby_width(&self, column: &Column) -> f32 {
         let notes = column.notes.iter().map(|note| self.outer_intrinsic(&note.node, Intrinsic::Max));
         notes.fold(self.outer_intrinsic(&column.base, Intrinsic::Max), f32::max)
+    }
+
+    /// How far notes that are wider than their base hang over what is next to it:
+    /// not beyond the space around the base, nor by more than half a letter.
+    /// <https://drafts.csswg.org/css-ruby/#ruby-overhang>
+    pub fn ruby_reach(&self, column: &Column) -> Reach {
+        let base = &column.base;
+        let ruby = &base.style.text.ruby;
+        let room = self.ruby_width(column) - self.outer_intrinsic(base, Intrinsic::Max);
+        if ruby.overhang != Overhang::Auto || ruby.align == Align::Start || room < 0.01 {
+            return Reach::default();
+        }
+        let kind = match &base.content {
+            BoxContent::Inlines(items) if ruby.align != Align::Center => Room::of(items),
+            _ => Room::Sides,
+        };
+        let side = match kind {
+            Room::Sides => room / 2.0,
+            _ if ruby.align == Align::SpaceAround => room / (kind.gaps() + 1) as f32 / 2.0,
+            _ => 0.0,
+        };
+        let sizes = column.notes.iter().map(|note| note.node.style.font_size);
+        Reach { by: sizes.fold(side, |by, size| by.min(size / 2.0)), size: base.style.font_size }
     }
 
     /// Lays out a column. Each note is next to the letters of what is under or
@@ -486,9 +535,8 @@ impl Layout<'_> {
         // How much goes to each gap, and to both ends.
         let (gap, side) = match kind {
             Room::Sides => (0.0, 0.0),
-            Room::Words(count) | Room::Letters(count) => {
-                let gaps = if matches!(kind, Room::Words(_)) { count } else { count - 1 };
-                let gap = room / (gaps + usize::from(is_around)) as f32;
+            Room::Words(_) | Room::Letters(_) => {
+                let gap = room / (kind.gaps() + usize::from(is_around)) as f32;
                 (gap, if is_around { gap / 2.0 } else { 0.0 })
             }
         };

@@ -662,12 +662,15 @@ pub const ACTIVATION: Interface = interface("NavigationActivation").members(&[
 
 /// Tells a document that another one takes its place, and which, if it may know:
 /// <https://html.spec.whatwg.org/multipage/browsing-the-web.html#fire-the-pageswap-event>
-pub fn swap(cx: &mut Cx, window: &Rc<Window>, to: Option<(Url, Kind)>) {
+///
+/// The two can have a view transition, but not if the user typed the address:
+/// <https://drafts.csswg.org/css-view-transitions-2/#navigation-can-trigger-a-cross-document-view-transition>
+pub fn swap(cx: &mut Cx, window: &Rc<Window>, to: Option<(Url, Kind)>, is_typed: bool) {
     window.is_leaving.set(true);
     // What came here from another document was for this one alone.
     window.view.take_captured();
     let transition = match &to {
-        Some((_, kind)) if *kind != Kind::Reload => {
+        Some((_, kind)) if *kind != Kind::Reload && !is_typed => {
             cx.in_realm(window.realm, |cx| view_transition::depart(cx, window))
         }
         _ => None,
