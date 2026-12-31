@@ -81,6 +81,12 @@ fn whole(how: How, a: u32, b: u32, least: f32) -> u32 {
     how.number(a as f32, b as f32).round().max(least) as u32
 }
 
+/// Halves go up, also below zero:
+/// <https://drafts.csswg.org/css-values-4/#combine-integers>
+fn integer(how: How, a: i32, b: i32) -> i32 {
+    (how.number(a as f32, b as f32) + 0.5).floor() as i32
+}
+
 const MIDDLE: [LengthPercentage; 2] = [const { LengthPercentage::Percent(50.0) }; 2];
 
 impl Longhand {
@@ -377,17 +383,17 @@ impl ComputedStyle {
                 Some(if zoom > 1e-4 { zoom } else { 1.0 })
             }),
             L::ZIndex => put(&mut self.z_index, &a.z_index, &b.z_index, how, |a, b| {
-                both(*a, *b, |a, b| how.number(a as f32, b as f32).round() as i32)
+                both(*a, *b, |a, b| integer(how, a, b))
             }),
             L::ReadingOrder => put(
                 &mut self.flex.reading_order,
                 &a.flex.reading_order,
                 &b.flex.reading_order,
                 how,
-                |a, b| Some((how.number(*a as f32, *b as f32) + 0.5).floor() as i32),
+                |a, b| Some(integer(how, *a, *b)),
             ),
             L::Order => put(&mut self.flex.order, &a.flex.order, &b.flex.order, how, |a, b| {
-                Some(how.number(*a as f32, *b as f32).round() as i32)
+                Some(integer(how, *a, *b))
             }),
             L::FlexLineCount => {
                 put(&mut self.flex.line_count, &a.flex.line_count, &b.flex.line_count, how, |a, b| {

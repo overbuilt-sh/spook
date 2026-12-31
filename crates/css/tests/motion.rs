@@ -932,6 +932,21 @@ fn cue_font_size_cascades_only_on_video() {
 }
 
 #[test]
+fn halves_between_values_go_up() {
+    let css = "@keyframes a { from { z-index: -2; order: -2; color: black } to { z-index: 1; order: 1; color: orange } }";
+    let mut page = Page::new(css, "<p>");
+    page.animate("p", 0.5);
+    assert_eq!(page.text("p", "z-index"), "0");
+    page.animate("p", 1.0 / 6.0);
+    assert_eq!([page.text("p", "z-index"), page.text("p", "order")], ["-1", "-1"]);
+    // Scripts set curves with six digits, which must not decide it.
+    let easing = Easing::from_css("cubic-bezier(0, 0.233333, 1, 0.233333)").unwrap();
+    assert_eq!(easing.ease(0.5, false), 0.3);
+    page.animate("p", 0.3);
+    assert_eq!(page.text("p", "color"), "rgb(77, 50, 0)");
+}
+
+#[test]
 fn transitions_are_stronger_than_important_declarations() {
     let mut page = Page::new("p { opacity: 1 !important } p::before { content: 'a'; left: 10px }", "<p>");
     let node = page.node("p");
