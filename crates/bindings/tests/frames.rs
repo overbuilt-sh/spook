@@ -179,6 +179,39 @@ fn frames_hear_that_they_may_be_left() {
 }
 
 #[test]
+fn what_handlers_say_before_a_page_is_left_is_text() {
+    let mut page = Page::new("<iframe id=f src=a.html></iframe>", &[("a.html", ""), ("b.html", "")]);
+    page.run(
+        "const ask = event => {
+             onbeforeunload = () => false;
+             dispatchEvent(event); onbeforeunload = null;
+             return event.defaultPrevented;
+         };
+         console.log(ask(new CustomEvent('beforeunload', { cancelable: true })))",
+    );
+    assert_eq!(page.log(), "false");
+    // The handler runs first, as it was there before the listener.
+    for (handler, expected) in [
+        ("null", "false,"),
+        ("undefined", "false,"),
+        ("''", "true,"),
+        ("false", "true,false"),
+        ("0", "true,0"),
+        ("(e.returnValue = 'own', 'other')", "true,own"),
+        ("(e.returnValue = '', 'other')", "true,other"),
+        ("({ toString() { throw 1 } })", "false,"),
+    ] {
+        let log = page.run(&format!(
+            "{{ const w = f.contentWindow;
+               w.onbeforeunload = e => {handler};
+               w.addEventListener('beforeunload', e => console.log([e.defaultPrevented, e.returnValue].join()));
+               w.location = 'b.html' }}"
+        ));
+        assert_eq!(log.lines().last(), Some(expected), "{handler}");
+    }
+}
+
+#[test]
 fn documents_hear_what_takes_their_place_and_when_they_are_seen() {
     let mut page = Page::new(
         "<iframe id=a src=a.html></iframe>",
