@@ -173,10 +173,16 @@ pub fn begin(cx: &Cx, event: &Event) -> Option<Begun> {
     if !event.trusted.get() {
         return None;
     }
+    if *event.kind.borrow() == "wheel" {
+        cx.window().timeline.largest.stop();
+    }
     let kind = TIMED.iter().position(|kind| *kind == *event.kind.borrow())?;
     let window = cx.window();
     let key = event.field("keyCode").as_number().unwrap_or(0.0) as u32;
     let interaction = window.timeline.interactions.number(TIMED[kind], key);
+    if interaction != 0 {
+        window.timeline.largest.stop();
+    }
     Some(Begun { kind, start: event.time, begun: window.now().max(event.time), interaction })
 }
 

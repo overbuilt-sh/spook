@@ -5,6 +5,7 @@
 
 pub mod entries;
 pub mod events;
+pub mod largest;
 pub mod observer;
 
 use crate::webidl::Member::{Const, Get, Handler, InWindows, Method};
@@ -21,7 +22,7 @@ use std::time::Instant;
 /// How many loads are kept at first, and how much of anything at most.
 const LOADS: usize = 250;
 const MOST: usize = 100_000;
-/// How many slow events are kept for observers that come later.
+/// How many slow events, or texts and pictures, are kept for observers that come later.
 const EVENTS: usize = 150;
 
 /// When something was that happened right after the start. It is not 0, as that
@@ -64,6 +65,9 @@ pub struct Timeline {
     /// Slow events, which only observers get to see.
     events: RefCell<Vec<Value>>,
     pub interactions: events::Interactions,
+    /// The largest texts and pictures at their time, likewise.
+    largest_entries: RefCell<Vec<Value>>,
+    pub largest: largest::Largest,
     /// How many of the first paints there are entries for.
     paints: Cell<usize>,
     /// What the first frame had to wait for, by address. Something else may have
@@ -87,6 +91,8 @@ impl Default for Timeline {
             is_full: Cell::default(),
             events: RefCell::default(),
             interactions: events::Interactions::default(),
+            largest_entries: RefCell::default(),
+            largest: largest::Largest::default(),
             paints: Cell::default(),
             blocking: RefCell::default(),
         }
@@ -95,7 +101,7 @@ impl Default for Timeline {
 
 impl Timeline {
     pub fn trace(&self, tracer: &mut Tracer) {
-        for list in [&self.entries, &self.observers, &self.second, &self.events] {
+        for list in [&self.entries, &self.observers, &self.second, &self.events, &self.largest_entries] {
             list.borrow().iter().for_each(|value| tracer.value(*value));
         }
     }
@@ -297,6 +303,16 @@ fn add_event(cx: &mut Cx, object: Value, is_slow: bool) {
         events.push(object);
     }
     drop(events);
+    tell(cx, object);
+}
+
+fn add_largest(cx: &mut Cx, object: Value) {
+    let window = cx.window();
+    let mut entries = window.timeline.largest_entries.borrow_mut();
+    if entries.len() < EVENTS {
+        entries.push(object);
+    }
+    drop(entries);
     tell(cx, object);
 }
 

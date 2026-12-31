@@ -1,6 +1,7 @@
 //! The entries of a timeline, and marks that others are measured from.
 
 use super::events::Processed;
+use super::largest::Content;
 use super::{SOON, Step, Timeline, all};
 use crate::html::reflect::parse_float;
 use crate::html::structured_clone;
@@ -11,13 +12,22 @@ use spook_net::{Load, Metric, ResponseKind, Revisit, Routed};
 use std::sync::atomic::Ordering;
 
 /// What there are entries of, in the order of the alphabet.
-pub const SUPPORTED: &[&str] =
-    &["event", "first-input", "mark", "measure", "navigation", "paint", "resource"];
+pub const SUPPORTED: &[&str] = &[
+    "event",
+    "first-input",
+    "largest-contentful-paint",
+    "mark",
+    "measure",
+    "navigation",
+    "paint",
+    "resource",
+];
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
     Event,
     FirstInput,
+    Largest,
     Mark,
     Measure,
     Navigation,
@@ -41,6 +51,8 @@ pub struct Entry {
     load: Option<Box<Loaded>>,
     /// What it knows of an event.
     pub(super) input: Option<Box<Processed>>,
+    /// What it knows of a text or picture.
+    pub(super) content: Option<Box<Content>>,
 }
 
 /// What is known of a load, in the time of the page.
@@ -206,7 +218,7 @@ fn step(cx: &Cx, step: Step) -> f64 {
 
 impl Entry {
     fn new(kind: Kind, name: String, start: f64, duration: f64, detail: Value) -> Self {
-        Self { kind, name, start, duration, detail, load: None, input: None }
+        Self { kind, name, start, duration, detail, load: None, input: None, content: None }
     }
 
     pub fn name(&self) -> &str {
@@ -226,6 +238,11 @@ impl Entry {
         let kind = if is_first { Kind::FirstInput } else { Kind::Event };
         let entry = Self::new(kind, name.to_owned(), start, duration, Value::Null);
         Self { input: Some(Box::new(input)), ..entry }
+    }
+
+    pub fn of_content(start: f64, content: Content) -> Self {
+        let entry = Self::new(Kind::Largest, String::new(), start, 0.0, Value::Null);
+        Self { content: Some(Box::new(content)), ..entry }
     }
 
     pub fn of_document(name: String) -> Self {

@@ -41,6 +41,22 @@ pub struct Rect {
     pub height: f64,
 }
 
+/// A text or picture that shows in a window.
+#[derive(Clone, Debug)]
+pub struct ShownContent {
+    /// The element that has it. For text, that is the block that it is in.
+    pub node: NodeId,
+    /// Tells the texts and pictures of an element apart, however they change.
+    pub key: u64,
+    /// Where the picture comes from.
+    pub url: Option<String>,
+    /// Where it is in the window, even if other boxes cut it off.
+    pub rect: Rect,
+    /// How much its area counts. Pictures that are drawn larger than they are
+    /// count for less.
+    pub scale: f64,
+}
+
 /// A place in the text at a point: the nearest one between two letters, and the
 /// start of the letter there.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -748,6 +764,15 @@ pub trait Embedder {
     /// When something was painted at first, and when text or a picture was.
     fn painted(&self) -> [Option<std::time::Instant>; 2] {
         [None; 2]
+    }
+
+    /// The texts and pictures in the last frame that are not known yet, and when
+    /// that was made. There are none if nothing changed since this was asked.
+    fn shown_content(
+        &self,
+        _is_known: &dyn Fn(NodeId, u64) -> bool,
+    ) -> Option<(std::time::Instant, Vec<ShownContent>)> {
+        None
     }
 
     fn has_loads(&self) -> bool {

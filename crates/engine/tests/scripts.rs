@@ -2552,6 +2552,55 @@ fn pages_know_how_long_they_took_to_answer() {
 }
 
 #[test]
+fn pages_know_when_the_largest_content_showed() {
+    let mut page = Page::new(200.0, 200.0);
+    page.load_html(
+        "<!doctype html><style>body, p { margin: 0 } p { font-size: 15px } .big { font-size: 80px; line-height: 1 }
+            .away { position: absolute; width: 1px; height: 1px; overflow: hidden }</style>
+        <p id=a>text</p><p id=b class=big style='opacity: 0'>big</p>
+        <p class=big style='position: absolute; color: transparent'>big</p>
+        <p class=away>only for those who listen to a page instead of looking at it</p>
+        <script>all = []; new PerformanceObserver(list => all.push(...list.getEntries()))
+            .observe({ type: 'largest-contentful-paint', buffered: true });
+        const picture = (id, width) => {
+            const image = new Image(width);
+            image.id = id;
+            image.src = `data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' width='40' height='30'><desc>${'-'.repeat(99)}</desc></svg>`;
+            return image;
+        };</script>",
+        None,
+    );
+    let mut then = |script: &str| {
+        page.evaluate(script).unwrap();
+        for _ in 0..3 {
+            page.wait();
+            page.render(&mut [0; 200 * 200 * 4], 200, 200, 1.0);
+        }
+        page.evaluate("all.map(entry => entry.id).join()").unwrap()
+    };
+    assert_eq!(then(""), "a");
+    // What is drawn larger than it is does not count for more.
+    assert_eq!(then("a.after(picture('c', 80))"), "a,c");
+    assert_eq!(then("c.width = 120; a.textContent = 'much more text than before'"), "a,c");
+    assert_eq!(then("b.style.opacity = 1"), "a,c,b");
+    let known = page.evaluate(
+        "[first, second] = all;
+        [first.size > 200, first.element === a, first.url, first.loadTime, first.renderTime === first.startTime,
+            first.startTime === performance.getEntriesByName('first-contentful-paint')[0].startTime,
+            second.size, second.url.length, second.loadTime > 0, 'element' in second.toJSON(),
+            performance.getEntriesByType('largest-contentful-paint').length].join()",
+    );
+    assert_eq!(known.unwrap(), "true,true,,0,true,true,1200,100,true,false,0");
+    // From here on, it could be because of what the user did.
+    page.key_pressed(&spook_engine::Key { key: "a".into(), ..Default::default() });
+    page.evaluate("b.style.fontSize = '10px'; b.after(Object.assign(document.createElement('p'), { id: 'd', className: 'big', textContent: 'bigger' }))").unwrap();
+    page.wait();
+    page.render(&mut [0; 200 * 200 * 4], 200, 200, 1.0);
+    page.wait();
+    assert_eq!(page.evaluate("all.map(entry => entry.id).join()").unwrap(), "a,c,b");
+}
+
+#[test]
 fn hidden_pages_know_and_have_no_frames() {
     let mut page = Page::new(100.0, 100.0);
     let html = "<!doctype html><p>text<script>var seen = [], frames = 0;
