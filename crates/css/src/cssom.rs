@@ -131,11 +131,25 @@ fn declarations_in(mut cursor: Cursor) -> Vec<DeclarationText> {
         let name = current_name(&name).to_owned();
         if let Some(value) = checked(&name, value) {
             let new = DeclarationText { name, value, important };
-            found.retain(|d| d.name != new.name && !new.is_whole_of(&d.name));
-            found.push(new);
+            // Important ones that came earlier win.
+            let is_kept = |d: &DeclarationText| d.important && !new.important;
+            if found.iter().any(|d| is_kept(d) && (d.name == new.name || d.value_of(&new.name).is_some())) {
+                continue;
+            }
+            found.retain(|d| d.name != new.name && (is_kept(d) || !new.is_whole_of(&d.name)));
+            // What `all` says already needs no other declaration.
+            let is_same = |d: &DeclarationText| d.important == new.important && d.value == new.value;
+            let shares = |d: &DeclarationText| {
+                d.name != "all" && (d.value_of(&new.name).is_some() || new.value_of(&d.name).is_some())
+            };
+            let is_said = found.iter().any(|d| d.is_whole_of(&new.name) && is_same(d));
+            if !is_said || found.iter().any(shares) {
+                found.push(new);
+            }
         }
     }
     grids::merge(&mut found);
+    parts::settle_sides(&mut found);
     parts::merge_pairs(&mut found);
     found
 }

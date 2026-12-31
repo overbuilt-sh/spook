@@ -167,6 +167,10 @@ pub fn remove_declaration(list: &mut Vec<DeclarationText>, name: &str) {
 }
 
 fn remove_parts(list: &mut Vec<DeclarationText>, name: &str, replacing: bool) {
+    if name == "all" {
+        list.retain(|d| d.name != name && !is_part_of_all(&d.name));
+        return;
+    }
     if name == "background" {
         list.retain(|d| d.name != name && !is_background_part(&d.name));
         return;
@@ -297,6 +301,135 @@ fn placements(name: &str, value: &str) -> Option<[String; 2]> {
         _ => first.clone(),
     });
     Some([first, second])
+}
+
+/// Shorthands for sides that are written as one when all sides are there.
+const SIDED: &[(&str, &[&str])] = &[
+    ("margin", &["margin-top", "margin-right", "margin-bottom", "margin-left"]),
+    ("padding", &["padding-top", "padding-right", "padding-bottom", "padding-left"]),
+    ("inset", &["top", "right", "bottom", "left"]),
+    (
+        "scroll-margin",
+        &["scroll-margin-top", "scroll-margin-right", "scroll-margin-bottom", "scroll-margin-left"],
+    ),
+    (
+        "scroll-padding",
+        &["scroll-padding-top", "scroll-padding-right", "scroll-padding-bottom", "scroll-padding-left"],
+    ),
+    ("overflow", &["overflow-x", "overflow-y"]),
+    ("margin-block", &["margin-block-start", "margin-block-end"]),
+    ("margin-inline", &["margin-inline-start", "margin-inline-end"]),
+    ("padding-block", &["padding-block-start", "padding-block-end"]),
+    ("padding-inline", &["padding-inline-start", "padding-inline-end"]),
+    ("inset-block", &["inset-block-start", "inset-block-end"]),
+    ("inset-inline", &["inset-inline-start", "inset-inline-end"]),
+    ("scroll-margin-block", &["scroll-margin-block-start", "scroll-margin-block-end"]),
+    ("scroll-margin-inline", &["scroll-margin-inline-start", "scroll-margin-inline-end"]),
+    ("scroll-padding-block", &["scroll-padding-block-start", "scroll-padding-block-end"]),
+    ("scroll-padding-inline", &["scroll-padding-inline-start", "scroll-padding-inline-end"]),
+];
+
+/// What a property and the one that it is after mapping to the writing mode are
+/// part of, and whether it still has to be mapped:
+/// <https://drafts.csswg.org/css-logical/#logical-property-group>
+fn logical_group(name: &str) -> Option<(&'static str, bool)> {
+    let is_mapped = name.split('-').any(|part| matches!(part, "block" | "inline" | "start" | "end"));
+    let group = match name {
+        "top" | "right" | "bottom" | "left" => "inset",
+        "width" | "height" | "inline-size" | "block-size" => "size",
+        "min-width" | "min-height" | "min-inline-size" | "min-block-size" => "min-size",
+        "max-width" | "max-height" | "max-inline-size" | "max-block-size" => "max-size",
+        _ => {
+            let groups =
+                ["margin", "padding", "inset", "scroll-margin", "scroll-padding", "border", "overflow"];
+            groups.into_iter().find(|group| {
+                name.strip_prefix(group).is_some_and(|rest| rest.is_empty() || rest.starts_with('-'))
+            })?
+        }
+    };
+    Some((group, is_mapped))
+}
+
+/// Whether two properties can set the same thing, but only one depends on the
+/// writing mode. The order of these matters.
+fn is_other_kind(name: &str, other: &str) -> bool {
+    let (Some(one), Some(other)) = (logical_group(name), logical_group(other)) else { return false };
+    one.0 == other.0 && one.1 != other.1
+}
+
+/// Leaves one declaration for each side, and writes all sides as one if they
+/// can be: <https://drafts.csswg.org/cssom/#serialize-a-css-declaration-block>
+pub fn settle_sides(list: &mut Vec<DeclarationText>) {
+    for (name, sides) in SIDED {
+        settle(list, name, sides);
+    }
+}
+
+fn settle(list: &mut Vec<DeclarationText>, name: &str, sides: &[&str]) {
+    let is_own = |d: &DeclarationText| d.name == name || sides.contains(&&*d.name);
+    if list.iter().filter(|d| is_own(d)).count() < 2 {
+        return;
+    }
+    let mut set: Vec<Option<(usize, DeclarationText)>> = vec![None; sides.len()];
+    for (at, d) in list.iter().enumerate().filter(|(_, d)| is_own(d)) {
+        for (side, known) in sides.iter().zip(&mut set) {
+            let value = match d.name == name {
+                true => match d.value_of(side) {
+                    // With variables nobody knows yet.
+                    Some(part) if part.value.is_empty() => return,
+                    None => return,
+                    Some(part) => part.value,
+                },
+                false if d.name == *side => d.value.clone(),
+                false => continue,
+            };
+            if known.as_ref().is_none_or(|(_, known)| d.important || !known.important) {
+                *known =
+                    Some((at, DeclarationText { name: (*side).to_owned(), value, important: d.important }));
+            }
+        }
+    }
+    let joined = join_all(&set, name).filter(|(from, to, _)| {
+        !list[*from..=*to].iter().any(|d| !is_own(d) && is_other_kind(name, &d.name))
+    });
+    let mut settled = Vec::with_capacity(list.len());
+    for (at, d) in std::mem::take(list).into_iter().enumerate() {
+        match &joined {
+            Some((from, _, whole)) if *from == at => settled.push(whole.clone()),
+            _ if !is_own(&d) => settled.push(d),
+            Some(_) => {}
+            None => settled.extend(
+                set.iter()
+                    .flatten()
+                    .filter(|(from, _)| *from == at)
+                    .map(|(_, declaration)| declaration.clone()),
+            ),
+        }
+    }
+    *list = settled;
+}
+
+/// The value for all sides, and between which declarations it was set.
+fn join_all(set: &[Option<(usize, DeclarationText)>], name: &str) -> Option<(usize, usize, DeclarationText)> {
+    let all: Vec<_> = set.iter().map(Option::as_ref).collect::<Option<_>>()?;
+    let (_, first) = all.first()?;
+    if all.iter().any(|(_, d)| d.important != first.important) {
+        return None;
+    }
+    let value = if all.iter().all(|(_, d)| d.value == first.value) {
+        first.value.clone()
+    } else if all.iter().all(|(_, d)| d.is_plain()) {
+        join_sides(all.iter().map(|(_, d)| d.value.clone()).collect())
+    } else {
+        return None;
+    };
+    // This also leaves out values that are not known yet.
+    if value.contains("var(") || value_text(name, &value).is_none() {
+        return None;
+    }
+    let from = all.iter().map(|(at, _)| *at).min()?;
+    let to = all.iter().map(|(at, _)| *at).max()?;
+    Some((from, to, DeclarationText { name: name.to_owned(), value, important: first.important }))
 }
 
 /// Writes both parts of these as one, if there is a value for that:
@@ -475,6 +608,10 @@ pub fn is_line(name: &str) -> bool {
     parts.all(|part| SIDES.contains(&part) || matches!(part, "block" | "inline" | "start" | "end"))
 }
 
+fn is_part_of_all(name: &str) -> bool {
+    !matches!(name, "all" | "direction" | "unicode-bidi") && !name.starts_with("--")
+}
+
 impl DeclarationText {
     fn split_background(&self) -> Option<Vec<Self>> {
         let values = if WIDE_KEYWORDS.contains(&self.value.as_str()) {
@@ -497,6 +634,26 @@ impl DeclarationText {
             // must follow every earlier declaration that sets any of its corners.
             remove_parts(list, &self.name, true);
             list.push(self);
+            return;
+        }
+        // What is set last counts, so it has to come after those that it could
+        // override in some writing mode.
+        if let Some(at) = list.iter().position(|d| d.name == self.name)
+            && list[at..].iter().any(|d| is_other_kind(&self.name, &d.name))
+        {
+            list.remove(at);
+        }
+        let sided = SIDED.iter().find(|(whole, sides)| *whole == self.name || sides.contains(&&*self.name));
+        if let Some((whole, sides)) = sided {
+            if *whole != self.name && list.iter().any(|d| d.name == *whole) {
+                remove_parts(list, &self.name, true);
+            }
+            list.retain(|d| !self.replaces(&d.name));
+            match list.iter_mut().find(|d| d.name == self.name) {
+                Some(known) => *known = self,
+                None => list.push(self),
+            }
+            settle(list, whole, sides);
             return;
         }
         // Replacing one axis also replaces an earlier !important value
@@ -524,7 +681,7 @@ impl DeclarationText {
 
     /// Whether this is `all` and sets a property.
     pub(super) fn is_whole_of(&self, name: &str) -> bool {
-        self.name == "all" && !matches!(name, "all" | "direction" | "unicode-bidi") && !name.starts_with("--")
+        self.name == "all" && is_part_of_all(name)
     }
 
     /// What each part of a value has that cannot be taken apart. With variables
@@ -754,6 +911,12 @@ pub fn find_sided(list: &[DeclarationText], name: &str) -> Option<DeclarationTex
         items.find_map(find)
     };
     let whole = direct(name);
+    if name == "all" {
+        // Nothing stands for all if one of them has a value of its own.
+        return whole.map(|(at, whole)| {
+            if list[at + 1..].iter().any(|d| is_part_of_all(&d.name)) { whole.with("") } else { whole }
+        });
+    }
     let Some(names) = part_names(name) else { return whole.map(|(_, whole)| whole) };
     // Parts that are set later change what the whole is.
     let is_changed = |at: usize| {
@@ -1045,5 +1208,43 @@ mod tests {
         assert_eq!(left("border-top-color: red; border-top-width: 1px", "border"), "");
         assert_eq!(left("mask: none", "mask-clip").matches("mask-").count(), 7);
         assert_eq!(left("color: red", "margin"), "color: red;");
+        assert_eq!(left("color: red; direction: rtl; margin: 0; --a: b", "all"), "direction: rtl; --a: b;");
+    }
+
+    #[test]
+    fn there_is_one_declaration_for_each_side() {
+        let write = |css: &str| crate::write_declarations(&declaration_texts(css));
+        for (css, text) in [
+            ("margin-right: 1px; margin-left: 1px; margin-top: 1px; margin-bottom: 1px", "margin: 1px;"),
+            ("margin: 1px; color: red; margin-left: 2px", "margin: 1px 1px 1px 2px; color: red;"),
+            ("padding: 1px !important; padding-left: 2px", "padding: 1px !important;"),
+            ("color: red !important; color: blue", "color: red !important;"),
+            ("background: red !important; background-color: blue", "background: red !important;"),
+            ("inset: 1px; left: 2px !important", "top: 1px; right: 1px; bottom: 1px; left: 2px !important;"),
+            ("overflow-x: initial; overflow-y: initial", "overflow: initial;"),
+            ("overflow-x: scroll; overflow-y: hidden", "overflow: scroll hidden;"),
+            ("margin: var(--a); margin-left: 1px", "margin: var(--a); margin-left: 1px;"),
+            // The order of these counts.
+            (
+                "overflow-x: clip; margin: 1px; margin-inline-start: 2px; margin-left: 3px",
+                "overflow-x: clip; margin-top: 1px; margin-right: 1px; margin-bottom: 1px; \
+                 margin-inline-start: 2px; margin-left: 3px;",
+            ),
+            ("width: 1px; all: inherit; height: inherit; --a: b", "all: inherit; --a: b;"),
+            ("all: inherit; width: 1px", "all: inherit; width: 1px;"),
+        ] {
+            assert_eq!(write(css), text, "{css}");
+        }
+        let set = |css: &str, name: &str, value: &str| {
+            let mut list = declaration_texts(css);
+            let (name, value) = (name.to_owned(), value.to_owned());
+            DeclarationText { name, value, important: false }.set_in(&mut list);
+            crate::write_declarations(&list)
+        };
+        assert_eq!(set("margin: 1px !important", "margin", "2px"), "margin: 2px;");
+        assert_eq!(set("inset: 1px; color: red", "left", "2px"), "inset: 1px 1px 1px 2px; color: red;");
+        assert_eq!(set("width: 1px; height: 2px", "width", "3px"), "width: 3px; height: 2px;");
+        assert_eq!(set("width: 1px; inline-size: 2px", "width", "1px"), "inline-size: 2px; width: 1px;");
+        assert_eq!(find_sided(&declaration_texts("all: unset; top: 0"), "all").unwrap().value, "");
     }
 }
