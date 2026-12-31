@@ -528,8 +528,7 @@ pub const KEYFRAMES_RULE: Interface =
         Method("appendRule", 1, |cx| {
             let text = cx.string(0)?;
             let state = cx.state::<RuleObject>()?;
-            let found = spook_css::rule_text(&format!("@keyframes a {{ {text} }}"));
-            if let Some(found) = found.and_then(|mut rule| rule.rules.pop()) {
+            if let Some(found) = spook_css::keyframe_text(&text) {
                 let rule = Rule::new(found);
                 rule.set_parent(Some(&state.rule));
                 state.rule.rules.borrow_mut().push(rule);

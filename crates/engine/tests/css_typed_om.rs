@@ -233,6 +233,21 @@ fn computed_maps_keep_numbers_and_values_with_several_parts() {
 }
 
 #[test]
+fn rules_only_take_what_fits_in_them() {
+    let mut page = Page::new(400.0, 200.0);
+    page.load_html("<!doctype html><style>@media all { p {} } @keyframes k {}</style>", None);
+    page.wait();
+    let script = "[group, frames] = document.styleSheets[0].cssRules;
+        fails = (text, index) => { try { group.insertRule(text, index); return '-' } catch (e) { return e.name } };
+        append = text => { frames.appendRule(text); return frames.length };
+        [fails('???', 2), fails('???', 0), fails('@import url(a.css);', 0), fails('@namespace url(a);', 0),
+         fails('b {}', 1), group.cssRules.length, append('from { width: 0 } x'), append('from {} @media all {}'),
+         append('from {} to {}'), append('from { width: 0 '), append(' 50% { width: 1px } ')].join()";
+    let expected = "IndexSizeError,SyntaxError,HierarchyRequestError,HierarchyRequestError,-,2,0,0,0,1,2";
+    assert_eq!(page.evaluate(script).unwrap(), expected);
+}
+
+#[test]
 fn borders_that_do_not_show_keep_their_width() {
     let mut page = Page::new(400.0, 200.0);
     page.load_html(

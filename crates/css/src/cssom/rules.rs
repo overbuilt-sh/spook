@@ -318,6 +318,21 @@ pub fn selector_text(selectors: &str, parent: Option<&str>, namespaces: &str) ->
     Some(write_selectors(cursor, around.parent.is_some(), Types::Outer(&around.namespaces)))
 }
 
+/// Reads one rule of `@keyframes`, and nothing else.
+pub fn keyframe_text(css: &str) -> Option<RuleText> {
+    let tokens = tokenize(css);
+    let mut cursor = Cursor::new(&tokens);
+    cursor.take_until(|t| matches!(t, Token::OpenCurly));
+    cursor.next()?;
+    cursor.block(&Token::CloseCurly);
+    cursor.trim();
+    if !cursor.is_empty() {
+        return None;
+    }
+    let mut rules = rule_text(&format!("@keyframes a {{ {css} }}"))?.rules;
+    rules.pop().filter(|_| rules.is_empty())
+}
+
 /// A selector of a rule in `@keyframes`, such as `from, 50%`.
 pub fn keyframe_selector_text(selector: &str) -> Option<String> {
     write_keyframe_selector(Cursor::new(&tokenize(selector)))
