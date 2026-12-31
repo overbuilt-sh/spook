@@ -543,6 +543,46 @@ fn frames_hear_of_new_markup_and_can_refuse_it() {
 }
 
 #[test]
+fn documents_without_a_server_come_back_with_what_they_were_made_with() {
+    const PICTURE: &str = "data:image/gif;base64,R0lGODlhAQABAAAAACH5BAEKAAEALAAAAAABAAEAAAICTAEAOw==";
+    for go in ["frame.contentWindow.location = 'about:blank'", "frame.srcdoc = ' '"] {
+        let mut page = load("/top");
+        page.evaluate(
+            "const frame = document.createElement('iframe'); frame.src = '/a'; document.body.append(frame); 0",
+        )
+        .unwrap();
+        expect(&mut page, "frame.contentDocument.title", "/a");
+        page.wait();
+        page.evaluate(&format!("const before = document.baseURI; {go}; 0")).unwrap();
+        expect(&mut page, "frame.contentDocument.URL.startsWith('about:')", "true");
+        page.wait();
+        page.evaluate("frame.contentWindow.location = new URL('/b', location.href).href; 0").unwrap();
+        expect(&mut page, "frame.contentDocument.title", "/b");
+        page.wait();
+        // None of this was so when the document was made.
+        page.evaluate(
+            "document.head.insertAdjacentHTML('beforeend', `<base href=/other/>
+                 <meta http-equiv=Content-Security-Policy content=\"img-src 'none'\">`);
+             frame.contentWindow.history.back(); 0",
+        )
+        .unwrap();
+        expect(&mut page, "frame.contentDocument.URL.startsWith('about:')", "true");
+        page.wait();
+        page.evaluate(&format!(
+            "for (const inside of [frame.contentWindow, window]) {{
+                 const picture = new inside.Image();
+                 picture.onload = picture.onerror = e => log.push(e.type);
+                 picture.src = '{PICTURE}';
+             }} 0"
+        ))
+        .unwrap();
+        expect(&mut page, "log.sort().join()", "error,load");
+        assert_eq!(page.evaluate("frame.contentDocument.baseURI === before").unwrap(), "true", "{go}");
+        assert_eq!(page.evaluate("document.baseURI === before").unwrap(), "false");
+    }
+}
+
+#[test]
 fn documents_that_ask_for_no_referrer_later_hide_their_address_from_those_after_them() {
     let hide = "document.head.insertAdjacentHTML('beforeend', '<meta name=referrer content=no-referrer>')";
     let state = "[navigation.entries()[0].url === null, navigation.activation.from.url === null].join()";

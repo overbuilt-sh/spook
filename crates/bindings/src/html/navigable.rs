@@ -731,13 +731,18 @@ fn show_markup(cx: &Cx, navigable: &Rc<Navigable>, text: String, parent: &Rc<Win
     let address = Url::parse("about:srcdoc").expect("this is a valid address");
     let markup = Markup { text, encoding: Encoding::Utf8, ..Markup::default() };
     let (navigable, parent) = (navigable.clone(), parent.clone());
+    let made = navigable.entries.made(&coming.kind);
+    let coming = Coming { made, ..coming };
     let id = cx.world.next_id();
     navigable.navigation.set(Some(id));
     // Whoever asked for this may be gone until then.
     cx.world.queue_for(None, Vec::new(), move |cx, _| {
         if navigable.navigation.get() == Some(id) && !navigable.is_closed.get() {
             navigable.navigation.set(None);
-            let policies = cx.world.info(parent.document.get()).policies().inherit();
+            let policies = match &coming.made {
+                Some(made) => made.policies.inherit(),
+                None => cx.world.info(parent.document.get()).policies().inherit(),
+            };
             show(cx, &navigable, Source::from(address, markup, policies).with(coming), Some(&parent));
         }
     });
@@ -1074,7 +1079,9 @@ fn show(cx: &mut Cx, navigable: &Rc<Navigable>, source: Source, creator: Option<
             saved = navigable.entries.snapshot(cx, old, &origin.coming.kind);
         }
         let is_own = match creator.filter(|_| origin.url.scheme() == "about") {
-            Some(creator) => creator.origin == old.origin,
+            Some(creator) => {
+                origin.coming.made.as_ref().map_or(&creator.origin, |made| &made.origin) == &old.origin
+            }
             None => origin.url.origin() == old.origin,
         };
         let is_direct = origin.load.as_ref().is_none_or(|load| load.is_direct);
@@ -1461,7 +1468,8 @@ pub fn send(cx: &mut Cx, navigable: &Rc<Navigable>, mut request: Request, trip: 
     navigable.text.take();
     text.is_by_user |= source.navigable.carries_text.take();
     navigable.carries_text.set(false);
-    let coming = Coming { kind, own: trip.own, past: None };
+    let made = navigable.entries.made(&kind);
+    let coming = Coming { kind, own: trip.own, past: None, made: made.clone() };
     let is_markup = request.url.as_str() == "about:srcdoc";
     // Only the page around a frame can ask for the text that it has for it.
     let is_foreign = is_markup
@@ -1490,13 +1498,13 @@ pub fn send(cx: &mut Cx, navigable: &Rc<Navigable>, mut request: Request, trip: 
         let run = move |cx: &mut Cx, _: &[Value]| {
             if navigable.navigation.get() == Some(id) && !navigable.is_closed.get() {
                 navigable.navigation.set(None);
-                let policies = own.inherit();
+                let policies = made.as_ref().map_or(&*own, |made| &made.policies).inherit();
                 if is_foreign || !is_wanted(cx, &navigable, &policies, &url) {
                     return fail(cx, &navigable);
                 }
                 if navigable.is_top() {
                     policies.set_openers(opener_policies(cx, &source).unwrap_or_default());
-                    let origin = source.origin.clone();
+                    let origin = made.as_ref().map_or(&source.origin, |made| &made.origin).clone();
                     let new = Arrival { policies: &policies, url: &url, origin, referrer: "", is_own };
                     if is_separated(cx, &navigable, new, &[]) == Some(true) {
                         navigable = separate(cx, &navigable);
@@ -1598,7 +1606,7 @@ pub fn send(cx: &mut Cx, navigable: &Rc<Navigable>, mut request: Request, trip: 
             // What has no server of its own is held to what its creator is.
             let policies = match response.url.scheme() {
                 "blob" => blob_policies.as_deref().map(Policies::inherit).unwrap_or_default(),
-                "data" => own.inherit(),
+                "data" => made.as_ref().map_or(&*own, |made| &made.policies).inherit(),
                 _ => response.policies(),
             };
             let referrer = response.referrer.as_ref().map(Url::to_string).unwrap_or_default();

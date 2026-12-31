@@ -8,7 +8,7 @@ use super::filled::{Filled, filled};
 use super::navigable::{self, Navigable, Trip};
 use super::script::ReadyState;
 use super::{history, navigation};
-use crate::embedder::{Entry, Kind, Navigation, Past, State};
+use crate::embedder::{Entry, Kind, Made, Navigation, Past, State};
 use crate::webidl::Cx;
 use crate::window::{Origin, Window};
 use std::cell::{Cell, RefCell};
@@ -59,11 +59,23 @@ pub struct Coming {
     pub own: Option<State>,
     /// For a page, whose host knows its entries.
     pub past: Option<Past>,
+    pub made: Option<Rc<Made>>,
 }
 
 impl Entries {
     pub fn current(&self) -> Option<Entry> {
         self.all.borrow().get(self.at.get()).cloned()
+    }
+
+    /// What a document that was shown before was made with.
+    pub fn made(&self, kind: &Kind) -> Option<Rc<Made>> {
+        let all = self.all.borrow();
+        let entry = match kind {
+            Kind::Traverse(id) => all.iter().find(|entry| entry.id == *id),
+            Kind::Reload => all.get(self.at.get()),
+            Kind::New | Kind::Replace => None,
+        };
+        entry?.made.clone()
     }
 
     /// Forgets what is over before a step.
@@ -249,7 +261,7 @@ pub(super) fn discard_frame(cx: &Cx, frame: &Rc<Navigable>) {
 /// Gives a new document its entry. Nobody was at the one before if that only
 /// belonged to the empty document that windows start with.
 pub fn enter(cx: &mut Cx, window: &Rc<Window>, coming: Coming, was_blank: bool) {
-    let (navigable, Coming { kind, own, past }) = (&window.navigable, coming);
+    let (navigable, Coming { kind, own, past, made }) = (&window.navigable, coming);
     let from = match past {
         Some(Past { entries, at, step, from }) => {
             cx.world.step.set(step);
@@ -267,6 +279,7 @@ pub fn enter(cx: &mut Cx, window: &Rc<Window>, coming: Coming, was_blank: bool) 
             let entry = Entry {
                 origin: window.origin.clone(),
                 own,
+                made,
                 referrer_policy: info.policies().referrer(),
                 ..Entry::new(info.url.borrow().clone(), window.serial)
             };

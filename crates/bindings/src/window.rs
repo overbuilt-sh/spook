@@ -4,7 +4,7 @@ use crate::animations::{Objects, transition as view_transition};
 use crate::cssom::{css, declaration, media, view};
 use crate::dom::document::body;
 use crate::dom::{events, range};
-use crate::embedder::{Dialog, Embedder, Entry, Kind, Past, Policies, Request, State};
+use crate::embedder::{Dialog, Embedder, Entry, Kind, Made, Past, Policies, Request, State};
 use crate::fetch;
 use crate::fetch::blob::Owner;
 use crate::fetch::streaming;
@@ -487,31 +487,46 @@ pub struct Slot<'a> {
 }
 
 /// Makes the window that shows a document. The first one is that of the page.
-pub fn create(cx: &mut Cx, slot: Slot, origin: Origin) -> Rc<Window> {
+pub fn create(cx: &mut Cx, slot: Slot, mut origin: Origin) -> Rc<Window> {
     let Slot { navigable, document, creator, sandbox, old } = slot;
     let world = cx.world.clone();
     let info = world.info(document);
     let sandbox = sandbox.and(origin.policies.sandbox());
     let is_own = sandbox.allows(Sandbox::SAME_ORIGIN);
-    let who = match creator {
-        Some(creator) if is_own => creator.origin.clone(),
+    let known = origin.coming.made.take();
+    let made = creator.map(|creator| {
+        known.clone().unwrap_or_else(|| {
+            let from = creator.document.get();
+            let (client, base) = (world.info(from).client(), world.base_url(from));
+            let policies = origin.policies.inherit();
+            Rc::new(Made { origin: creator.origin.clone(), client, base, policies })
+        })
+    });
+    let who = match &made {
+        Some(made) if is_own => made.origin.clone(),
         _ if is_own => origin.url.origin(),
         _ => url::Origin::new_opaque(),
     };
-    if let Some(creator) = creator {
-        let from = world.info(creator.document.get());
-        *info.creator.borrow_mut() = Some(from.client());
-        *info.base.borrow_mut() = Some(world.base_url(creator.document.get()));
+    if let Some(made) = &made {
+        *info.creator.borrow_mut() = Some(made.client.clone());
+        *info.base.borrow_mut() = Some(made.base.clone());
     }
+    origin.coming.made = match origin.url.scheme() {
+        "about" => made.clone(),
+        // Only the policies of these are those of another document.
+        "data" => known.or_else(|| {
+            let (client, base, policies) =
+                (origin.url.clone(), origin.url.clone(), origin.policies.inherit());
+            Some(Rc::new(Made { origin: who.clone(), client, base, policies }))
+        }),
+        _ => None,
+    };
     if !is_own {
         *info.creator.borrow_mut() = Url::parse("data:,").ok();
     }
     info.policies.borrow_mut().clone_from(&origin.policies);
     info.policies().set_address(&origin.url);
-    let address = match creator {
-        Some(creator) => world.info(creator.document.get()).client(),
-        None => origin.url.clone(),
-    };
+    let address = made.as_ref().map_or(&origin.url, |made| &made.client).clone();
     let name = origin.url.to_string();
     *info.url.borrow_mut() = origin.url;
     let is_first = world.windows.borrow().is_empty();

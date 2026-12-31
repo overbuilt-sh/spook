@@ -713,7 +713,7 @@ impl Page {
         } else if is_kept {
             // A static page can first acquire a script realm after restoration.
             let kind = Kind::Traverse(place.id.clone());
-            self.shown.coming = Coming { kind, own: None, past: Some(past) };
+            self.shown.coming = Coming { kind, past: Some(past), ..Coming::default() };
         }
         if !is_same {
             self.shown.goal = None;
@@ -1315,7 +1315,7 @@ impl Page {
                 Kind::New
             }
         };
-        let coming = Coming { kind, own: None, past: Some(self.past(from)) };
+        let coming = Coming { kind, past: Some(self.past(from)), ..Coming::default() };
         let TextRequest { directives, is_by_user, asker } = navigation.text;
         let is_typed = is_by_user && asker.is_none();
         let directives = loaded.text.clone().or(directives);

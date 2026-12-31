@@ -149,6 +149,20 @@ pub struct Entry {
     /// When it came, compared to those of other windows in the page.
     pub step: u64,
     pub referrer_policy: ReferrerPolicy,
+    pub made: Option<Rc<Made>>,
+}
+
+/// What a document without a server got from the one that made it. It gets the
+/// same again whenever it is shown, whoever asks for that:
+/// <https://html.spec.whatwg.org/multipage/browsing-the-web.html#document-state-2>
+#[derive(Debug)]
+pub struct Made {
+    pub origin: url::Origin,
+    /// Where its requests come from.
+    pub client: Url,
+    /// What addresses in it are relative to.
+    pub base: Url,
+    pub policies: Policies,
 }
 
 impl Entry {
@@ -165,6 +179,7 @@ impl Entry {
             own: None,
             step: 0,
             referrer_policy: ReferrerPolicy::Unset,
+            made: None,
         }
     }
 }
