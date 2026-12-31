@@ -1555,6 +1555,33 @@ fn counter_styles() {
 }
 
 #[test]
+fn east_asian_counters_go_on_after_9999() {
+    let styles = StyleEngine::new([]).counter_styles(VIEWPORT);
+    let write = |name: &str, value| styles.write(&ListStyle::Named(name.into()), value);
+    for (value, text) in [
+        (0, "零"),
+        (1010, "一千零一十"),
+        (10_000, "一万"),
+        (10_010, "一万零十"),
+        (11_000, "一万一千"),
+        (201_000, "二十万一千"),
+        (100_000_001, "一亿零一"),
+        (100_001_000, "一亿零一千"),
+        (100_100_000, "一亿零十万"),
+        (1_000_000_000, "十亿"),
+        (i32::MIN, "负二十一亿四千七百四十八万三千六百四十八"),
+    ] {
+        assert_eq!(write("simp-chinese-informal", value), text);
+    }
+    assert_eq!(write("trad-chinese-formal", 10_010), "壹萬零壹拾");
+    assert_eq!(write("japanese-informal", 1_001_000), "百万千");
+    assert_eq!(write("japanese-formal", 100_010_001), "壱億壱萬壱");
+    assert_eq!(write("korean-hangul-formal", 12_345), "일만 이천삼백사십오");
+    assert_eq!(write("korean-hanja-formal", 100_000_001), "壹億 壹");
+    assert_eq!(write("korean-hanja-informal", 10_001), "萬 一");
+}
+
+#[test]
 fn counter_styles_that_extend_each_other_extend_decimal() {
     let css = "@counter-style a{system:extends b;prefix:a}@counter-style b{system:extends c;suffix:b}\
                @counter-style c{system:extends b;pad:2 c}@counter-style bad{symbols:'x' inherit}\
