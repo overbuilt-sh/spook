@@ -38,6 +38,22 @@ fn promises_right_after_a_script_belong_to_it() {
 }
 
 #[test]
+fn pages_hear_that_some_scripts_cannot_be_elsewhere() {
+    let markup = "<script>const told = e => console.log(e.type, e.target.type)</script>
+        <script type=importmap src=a.json onload=told(event) onerror=told(event)></script>
+        <script>
+        const rules = document.createElement('script');
+        rules.onload = rules.onerror = told;
+        [rules.type, rules.src] = ['speculationrules', 'a.json'];
+        document.head.append(rules);
+        console.log('later')</script>";
+    let page = output(markup, &[("a.json", "{}")]);
+    let mut lines: Vec<_> = page.lines().collect();
+    lines.sort_unstable();
+    assert_eq!(lines, ["error importmap", "error speculationrules", "later"]);
+}
+
+#[test]
 fn modules_import_each_other() {
     let markup = "<script type=importmap>{\"imports\": {\"b\": \"./b.js\"}}</script>
         <script type=module src=a.js></script>";
