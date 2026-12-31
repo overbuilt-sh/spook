@@ -2977,7 +2977,12 @@ fn absolute_boxes_in_split_inline_boxes_right_in_columns() {
     let place = |css: &str, html: &str| boxes(css, &format!("<div id=m>{html}</div>"), "t");
     let whole = [[30.0, 0.0, 20.0, 60.0], [130.0, 0.0, 20.0, 40.0]];
     assert_eq!(place(&css, "aa <s>bb<br>cccc<br>cccc<br>cccc<br>ddddd<i id=t></i></s>"), whole);
+    // The lines before the paragraph and after it count together as those that
+    // have to stay in a column.
     assert_eq!(place(&css, "aa <s>bb<p>c</p>cccc<br>cccc<br>ddddd<i id=t></i></s>"), whole);
+    // It starts with the first line, even if what is after that moves.
+    let html = "aa <s>bb<br>bb<p style='break-inside:avoid;height:40px'>c</p>ddddd<i id=t></i></s>";
+    assert_eq!(place(&css, html), [[30.0, 0.0, 20.0, 60.0], [130.0, 0.0, 20.0, 60.0]]);
     let rtl = format!("{css}#m{{direction:rtl}}");
     assert_eq!(
         place(&rtl, "aa <s>bb<br>cccc<br>cccc<br>cccc<br>ddddd<i id=t></i></s>"),

@@ -75,6 +75,8 @@ pub struct Containing<'a> {
     writing: WritingMode,
     /// Whether all this is known yet.
     is_known: bool,
+    /// Whether breaks can still move its parts away from each other.
+    is_split: bool,
     /// Set if it is a grid with lines that boxes deeper inside can ask for.
     grid: Option<&'a GridBox<'a>>,
 }
@@ -141,6 +143,7 @@ impl<'a> Surroundings<'a> {
             scrolls: [false; 2],
             writing,
             is_known: true,
+            is_split: false,
             grid: None,
         };
         Self { absolute: block, fixed: block, window: block, writing, page: Some(window) }
@@ -187,8 +190,18 @@ impl<'a> Surroundings<'a> {
         let scrolls = [style.overflow_x.scrolls(), style.overflow_y.scrolls()];
         let flow = Flow { writing: style.writing, rtl: style.rtl };
         let node = fragment.node;
-        self.absolute =
-            Containing { node, area, flow, reach, ends, scrolls, writing, is_known: true, grid: None };
+        self.absolute = Containing {
+            node,
+            area,
+            flow,
+            reach,
+            ends,
+            scrolls,
+            writing,
+            is_known: true,
+            is_split: false,
+            grid: None,
+        };
         if style.contains_fixed() {
             self.fixed = Containing { scrolls: [false; 2], ..self.absolute };
         }
@@ -369,7 +382,8 @@ impl Layout<'_> {
             }
             // Rows of grids move at breaks, and what is aligned to the end of a
             // box moves with that.
-            let can_move = containing.grid.is_some() || area.is_some() || align[1] != 0.0;
+            let can_move =
+                containing.grid.is_some() || containing.is_split || area.is_some() || align[1] != 0.0;
             if can_move && self.settling.get() == Settling::Early {
                 return;
             }
@@ -410,10 +424,12 @@ impl Layout<'_> {
         let rect = fragment.rect.translate(x, y);
         let mut is_part = false;
         let mut whole = None;
+        let mut can_spread = false;
         if fragment.is_box()
             && let Some(own) = split.iter().position(|own| fragment.node == Some(own.node))
         {
             // Those in this one come after it. Its `::before` has the same node.
+            can_spread = !split[own].is_crossed;
             (whole, split) = (Some(split[own].area()), &split[own + 1..]);
             is_part = true;
         }
@@ -422,6 +438,10 @@ impl Layout<'_> {
             let is_asked = self.anchors.is_known() && fragment.scrolling.is_some();
             let reach = if is_asked { reach(fragment, area, [rect.x, rect.y]) } else { area };
             around.contain((area, reach), fragment, fragment.style.writing == around.writing);
+            around.absolute.is_split = can_spread;
+            if fragment.style.contains_fixed() {
+                around.fixed.is_split = can_spread;
+            }
         }
         let mut corner = [rect.x, rect.y];
         if fragment.style.writing != around.writing && !fragment.children.is_empty() {
@@ -775,6 +795,12 @@ fn padding_box(fragment: &Fragment) -> Rect {
     }
 }
 
+/// Whether something in a box goes across all columns.
+fn has_spanner(fragment: &Fragment) -> bool {
+    let Some(breaking) = &fragment.breaking else { return false };
+    breaking.spans.is_some() || breaking.lines.is_empty() && fragment.children.iter().any(has_spanner)
+}
+
 /// An inline box in several pieces that contains absolutely positioned ones.
 struct Split {
     node: NodeId,
@@ -784,6 +810,9 @@ struct Split {
     /// Its parts of the first and the last line that it is on.
     first: Rect,
     last: Rect,
+    /// Whether something in between goes across all columns. Its parts are only
+    /// together until that is taken out.
+    is_crossed: bool,
 }
 
 impl Split {
@@ -815,7 +844,13 @@ impl Layout<'_> {
 
     /// Finds the inline boxes in a block that `Split` is about.
     fn find_split(fragments: &[Fragment], [x, y]: [f32; 2], rtl: bool, found: &mut Vec<Split>) {
-        for fragment in fragments.iter().filter(|fragment| Self::is_split(fragment)) {
+        for fragment in fragments {
+            if !found.is_empty() && has_spanner(fragment) {
+                found.iter_mut().for_each(|split| split.is_crossed = true);
+            }
+            if !Self::is_split(fragment) {
+                continue;
+            }
             let style = &fragment.style;
             if let Some(node) = fragment.node
                 && style.display == Display::Inline
@@ -840,7 +875,7 @@ impl Layout<'_> {
                             split.last = area;
                         }
                     }
-                    None => found.push(Split { node, rtl, first: area, last: area }),
+                    None => found.push(Split { node, rtl, first: area, last: area, is_crossed: false }),
                 }
             }
             Self::find_split(&fragment.children, [x + fragment.rect.x, y + fragment.rect.y], rtl, found);

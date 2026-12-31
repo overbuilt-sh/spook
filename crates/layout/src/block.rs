@@ -1156,6 +1156,9 @@ impl Layout<'_> {
             None => y += pending.resolve(),
         }
         contents.height = y.max(0.0);
+        if self.cutting.get() {
+            crate::breaks::count_beside(&mut contents.fragments);
+        }
         contents
     }
 
