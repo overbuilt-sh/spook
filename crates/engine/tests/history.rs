@@ -1950,6 +1950,33 @@ fn back_and_forward_move_frames() {
 }
 
 #[test]
+fn going_back_inside_a_document_stops_a_frame_from_going_elsewhere() {
+    let url = serve(|path| {
+        if path.contains('?') {
+            std::thread::sleep(Duration::from_millis(200));
+        }
+        html(path, "")
+    });
+    let mut page = at(url.join("/top").unwrap());
+    page.evaluate(
+        "frame = document.createElement('iframe'); frame.src = '/a'; document.body.append(frame); 0",
+    )
+    .unwrap();
+    expect(&mut page, "frame.contentDocument.title", "/a");
+    page.wait();
+    for hash in ["one", "two"] {
+        page.evaluate(&format!("frame.contentWindow.location.hash = '{hash}'; 0")).unwrap();
+        page.wait();
+    }
+    page.evaluate("w = frame.contentWindow; w.location.search = '?1'; w.history.back(); 0").unwrap();
+    expect(&mut page, "w.location.hash", "#one");
+    // The answer would be there by then.
+    page.run_until(Duration::from_millis(600), &mut |_| false);
+    let state = "[w.location.hash, w.location.search, frame.contentDocument.title, history.length].join()";
+    assert_eq!(page.evaluate(state).as_deref(), Ok("#one,,/a,3"));
+}
+
+#[test]
 fn what_is_not_loaded_gets_no_entry() {
     let mut page = load("/top");
     let script = "frame = document.createElement('iframe'); frame.srcdoc = `<body onload=\"

@@ -559,7 +559,7 @@ pub fn stop(cx: &mut Cx, navigable: &Rc<Navigable>) -> bool {
     true
 }
 
-fn cancel(cx: &mut Cx, navigable: &Navigable) {
+pub(super) fn cancel(cx: &mut Cx, navigable: &Navigable) {
     navigable.planned.set(None);
     if let Some(id) = navigable.navigation.take() {
         cx.world.cancel(id);
