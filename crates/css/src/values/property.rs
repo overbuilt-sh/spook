@@ -819,17 +819,23 @@ pub fn parse_property(name: &str, mut cursor: Cursor, important: bool, out: &mut
         _ => scroll::shorthand(name, cursor)
             .unwrap_or_else(|| single(cursor, targets[0]).map(|value| vec![(targets[0], value)])),
     };
-    if parsed.is_none()
-        && cursor.tokens().iter().any(|t| matches!(t, Token::Function(name) if name == "sign"))
-    {
+    if parsed.is_none() {
         let mut all = Vec::new();
-        parse_property(name, Cursor::new(&[Token::Percentage(1.0)]), important, &mut all);
-        let takes_parts = !std::mem::take(&mut all).is_empty();
-        if calc::has_loose_sign(cursor.tokens(), !takes_parts) {
-            return;
+        if cursor.tokens().iter().any(|t| matches!(t, Token::Function(name) if name == "sign")) {
+            parse_property(name, Cursor::new(&[Token::Percentage(1.0)]), important, &mut all);
+            let takes_parts = !std::mem::take(&mut all).is_empty();
+            if calc::has_loose_sign(cursor.tokens(), !takes_parts) {
+                return;
+            }
+            if let Some(tokens) = calc::with_signs(cursor.tokens(), &|_| 1.0)
+                && tokens != cursor.tokens()
+            {
+                parse_property(name, Cursor::new(&tokens), important, &mut all);
+            }
         }
-        if let Some(tokens) = calc::with_signs(cursor.tokens(), &|_| 1.0)
-            && tokens != cursor.tokens()
+        // Known gap: numbers from lengths and percentages, which only layout knows.
+        if all.is_empty()
+            && let Some(tokens) = calc::with_lengths(cursor.tokens(), &|_| 1.0)
         {
             parse_property(name, Cursor::new(&tokens), important, &mut all);
         }

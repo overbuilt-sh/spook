@@ -1,7 +1,7 @@
 //! Computed values of registered custom properties, and what is between them:
 //! <https://drafts.css-houdini.org/css-properties-values-api/#calculation-of-computed-values>
 
-use super::calc::with_signs;
+use super::calc::{with_lengths, with_signs};
 use super::mix::{How, sum};
 use super::registered::{Component, Kind, Separator, Syntax};
 use super::transform::{self, Transform};
@@ -109,6 +109,7 @@ impl Syntax {
         }
         let replaced;
         let mut cursor = Cursor::new(tokens);
+        let length = |length: &Length| (measure.length)(length).resolve(1.0);
         // Typed custom properties cannot query anchors. Check after substitution
         // and before reducing math functions that could hide a nested query.
         let mut has_sign = false;
@@ -121,18 +122,27 @@ impl Syntax {
             }
         }
         if has_sign {
-            replaced = with_signs(tokens, &|length| (measure.length)(length).resolve(1.0))?;
+            replaced = with_signs(tokens, &length)?;
             cursor = Cursor::new(&replaced);
         }
         cursor.trim();
         if cursor.is_empty() || wide_keyword(cursor).is_some() {
             return None;
         }
-        all.iter().find_map(|component| {
-            let items = component.items(cursor)?;
-            let items: Option<Vec<_>> =
-                items.iter().map(|item| Some(component.kind.read(*item, measure)?.write())).collect();
-            Some(component.join(items?))
+        let read = |cursor: Cursor| {
+            all.iter().find_map(|component| {
+                let items = component.items(cursor)?;
+                let items: Option<Vec<_>> =
+                    items.iter().map(|item| Some(component.kind.read(*item, measure)?.write())).collect();
+                Some(component.join(items?))
+            })
+        };
+        read(cursor).or_else(|| {
+            // Lengths can also make numbers.
+            let replaced = with_lengths(tokens, &length)?;
+            let mut cursor = Cursor::new(&replaced);
+            cursor.trim();
+            read(cursor)
         })
     }
 

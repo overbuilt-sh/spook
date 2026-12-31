@@ -13,7 +13,7 @@ use crate::values::align::{Alignment, Place};
 use crate::values::anchor::AnchorStyle;
 use crate::values::background::{BackgroundStyle, BoxArea, Shadow, ShadowValue};
 use crate::values::border_image::{BorderImagePart, BorderImageStyle};
-use crate::values::calc::{Calc, with_signs};
+use crate::values::calc::{Calc, with_lengths, with_signs};
 use crate::values::clamp::{Continue, LineClamp};
 use crate::values::color::parse_any;
 use crate::values::color_space::AnyColor;
@@ -800,13 +800,18 @@ struct Context<'a> {
 impl Context<'_> {
     /// What is left of a declaration that waited for the size of units.
     fn signed(&self, unparsed: &Unparsed, property: Longhand, font_size: f32) -> Value {
-        let result = |length: &Length| self.length(length, font_size).resolve(1.0);
-        let mut longhands = Vec::new();
-        if let Some(tokens) = with_signs(&unparsed.tokens, &result) {
-            parse_property(&unparsed.property, Cursor::new(&tokens), false, &mut longhands);
-        }
+        // Zoom comes to what is left.
+        let result = |length: &Length| self.length(length, font_size).resolve(1.0) / self.zoom;
         let is_known = |d: &Declaration| d.property == property && !matches!(d.value, Value::Unparsed(_));
-        longhands.into_iter().rev().find(is_known).map_or(Value::Unset, |known| known.value)
+        let read = |tokens: Vec<Token>| {
+            let mut longhands = Vec::new();
+            parse_property(&unparsed.property, Cursor::new(&tokens), false, &mut longhands);
+            longhands.into_iter().rev().find(is_known).map(|known| known.value)
+        };
+        with_signs(&unparsed.tokens, &result)
+            .and_then(read)
+            .or_else(|| with_lengths(&unparsed.tokens, &result).and_then(read))
+            .unwrap_or(Value::Unset)
     }
 
     fn font_unit(&self, unit: FontUnit, font: &FontRequest, line: LineHeight) -> f32 {

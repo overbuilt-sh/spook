@@ -199,12 +199,40 @@ pub(crate) fn round(how: Rounding, value: f32, step: f32) -> f32 {
 enum Term {
     Scalar(f32, i32),
     Length(Calc, i32),
+    /// Anything else on the way to one of these, such as a length by a length.
+    Other(f32, Powers),
 }
 
+/// The exponents of angles, pixels and seconds.
+type Powers = [i32; 3];
+
 impl Term {
+    fn new(n: f32, powers: Powers) -> Self {
+        match powers {
+            [power, 0, 0] => Self::Scalar(n, power),
+            [power, 1, 0] => Self::Length(Calc::Length(Length::Px(n)), power),
+            powers => Self::Other(n, powers),
+        }
+    }
+
+    /// How much this is, if that is the same for every element.
+    fn amount(&self) -> Option<(f32, Powers)> {
+        match self {
+            Self::Scalar(n, power) => Some((*n, [*power, 0, 0])),
+            Self::Other(n, powers) => Some((*n, *powers)),
+            Self::Length(calc, power) => {
+                let n = calc.compute(&|length| match length {
+                    Length::Px(n) => *n,
+                    _ => 0.0,
+                });
+                calc.all(&|length| matches!(length, Length::Px(_))).then_some((n, [*power, 1, 0]))
+            }
+        }
+    }
+
     fn angle_power(&self) -> i32 {
         match self {
-            Self::Scalar(_, power) | Self::Length(_, power) => *power,
+            Self::Scalar(_, power) | Self::Length(_, power) | Self::Other(_, [power, ..]) => *power,
         }
     }
 }
@@ -212,6 +240,7 @@ impl Term {
 /// Reads a math function that results in a length or percentage.
 pub fn parse_length(cursor: &mut Cursor) -> Option<Length> {
     parse(cursor, |term| match term {
+        Term::Length(Calc::Length(Length::Px(n)), 0) => Some(Length::Px(finite(n))),
         Term::Length(Calc::Length(length), 0) => Some(length),
         Term::Length(calc, 0) => Some(Length::Calc(calc.into())),
         _ => None,
@@ -298,6 +327,37 @@ pub fn with_signs(tokens: &[Token], result: &dyn Fn(&Length) -> f32) -> Option<V
     replace_signs(tokens, result, 0)
 }
 
+/// The same once every other length in a math function is in pixels, so that
+/// lengths can make numbers: `calc(100vw / 1px)`. `None` if there are none.
+pub fn with_lengths(tokens: &[Token], result: &dyn Fn(&Length) -> f32) -> Option<Vec<Token>> {
+    let mut is_inside = vec![false];
+    let mut has_changed = false;
+    let mut out = Vec::with_capacity(tokens.len());
+    for token in tokens {
+        let inside = is_inside.last().copied().unwrap_or_default();
+        match token {
+            Token::Function(name) => is_inside.push(inside || is_math(name)),
+            Token::OpenParen => is_inside.push(inside),
+            Token::CloseParen => _ = is_inside.pop(),
+            _ => {}
+        }
+        let length = match token {
+            Token::Dimension(n, unit) if inside && angle(*n, unit).is_none() => {
+                super::property::simple_length(&mut Cursor::new(std::slice::from_ref(token)))
+            }
+            _ => None,
+        };
+        out.push(match length.filter(|length| !matches!(length, Length::Px(_))) {
+            Some(length) => {
+                has_changed = true;
+                Token::Dimension(result(&length), "px".to_owned())
+            }
+            None => token.clone(),
+        });
+    }
+    if has_changed { with_signs(&out, result) } else { None }
+}
+
 const MATH: [&str; 23] = [
     "calc",
     "-webkit-calc",
@@ -366,7 +426,7 @@ fn replace_signs(tokens: &[Token], result: &dyn Fn(&Length) -> f32, depth: usize
         }
         let body = replace_signs(cursor.block(&Token::CloseParen).tokens(), result, depth + 1)?;
         let sign = match sum(Cursor::new(&body), 1)? {
-            Term::Scalar(n, 0 | 1) => n,
+            Term::Scalar(n, 0 | 1) | Term::Other(n, _) => n,
             Term::Length(calc, 0) => {
                 let is_part = |length: &Length| matches!(length, Length::Percent(_));
                 // Known gap: what these are parts of is only known in layout.
@@ -439,7 +499,7 @@ fn function(name: &str, mut body: Cursor, depth: usize) -> Option<Term> {
         "atan2" => {
             let known = arguments.iter().map(constant).collect::<Option<Vec<_>>>()?;
             let [(y, kind), (x, other)] = known[..] else { return None };
-            (kind == other && kind.1 != Some("%")).then(|| Term::Scalar(y.atan2(x), 1))
+            (kind == other && !kind.1).then(|| Term::Scalar(y.atan2(x), 1))
         }
         "asin" | "acos" | "atan" => match arguments[..] {
             [Term::Scalar(n, 0)] => {
@@ -454,6 +514,7 @@ fn function(name: &str, mut body: Cursor, depth: usize) -> Option<Term> {
         },
         "abs" => match arguments.pop().filter(|_| count == 1)? {
             Term::Scalar(n, power) => Some(Term::Scalar(n.abs(), power)),
+            Term::Other(n, powers) => Some(Term::Other(n.abs(), powers)),
             Term::Length(calc, power) => Some(Term::Length(Calc::Abs(Box::new(calc)), power)),
         },
         "round" | "mod" | "rem" => {
@@ -467,6 +528,7 @@ fn function(name: &str, mut body: Cursor, depth: usize) -> Option<Term> {
             }
             match <[Term; 2]>::try_from(arguments).ok()? {
                 [Term::Scalar(a, p), Term::Scalar(b, q)] if p == q => Some(Term::Scalar(round(how, a, b), p)),
+                [Term::Other(a, p), Term::Other(b, q)] if p == q => Some(Term::Other(round(how, a, b), p)),
                 [Term::Length(a, p), Term::Length(b, q)] if p == q => {
                     Some(Term::Length(Calc::Round(how, Box::new([a, b])), p))
                 }
@@ -477,6 +539,7 @@ fn function(name: &str, mut body: Cursor, depth: usize) -> Option<Term> {
             let numbers = arguments.iter().map(|term| match term {
                 Term::Scalar(n, 0) => Some(*n),
                 Term::Scalar(n, 1) if matches!(name, "sin" | "cos" | "tan" | "sign") => Some(*n),
+                Term::Other(n, _) if name == "sign" => Some(*n),
                 _ => None,
             });
             number_function(name, &numbers.collect::<Option<Vec<_>>>()?).map(|n| Term::Scalar(n, 0))
@@ -501,19 +564,18 @@ fn clamp(body: Cursor, depth: usize) -> Option<Term> {
     Some(value)
 }
 
-/// An argument that is the same for every element, and what kind it is.
-fn constant(term: &Term) -> Option<(f32, (i32, Option<&'static str>))> {
-    match term {
-        Term::Scalar(n, power) => Some((*n, (*power, None))),
-        Term::Length(calc, power) => {
-            let value = calc.compute(&|length| match length {
-                Length::Px(n) | Length::Percent(n) => *n,
-                _ => 0.0,
-            });
-            let unit = if calc.all(&|length| matches!(length, Length::Px(_))) { "px" } else { "%" };
-            (unit == "px" || calc.is_percentage()).then_some((value, (*power, Some(unit))))
-        }
+/// An argument that is the same for every element, and what kind it is: its
+/// dimensions, and whether it is a percentage.
+fn constant(term: &Term) -> Option<(f32, (Powers, bool))> {
+    if let Some((n, powers)) = term.amount() {
+        return Some((n, (powers, false)));
     }
+    let Term::Length(calc, power) = term else { return None };
+    let percent = |length: &Length| match length {
+        Length::Percent(n) => *n,
+        _ => 0.0,
+    };
+    calc.is_percentage().then(|| (calc.compute(&percent), ([*power, 1, 0], true)))
 }
 
 pub(crate) fn rounding(word: &str) -> Option<Rounding> {
@@ -551,11 +613,18 @@ fn number_function(name: &str, arguments: &[f32]) -> Option<f32> {
 fn combine(name: &str, arguments: Vec<Term>) -> Option<Term> {
     let power = arguments.first()?.angle_power();
     let mut numbers = Vec::new();
+    // How many of those there are that are neither, and what they are.
+    let (mut others, mut other): (usize, Option<Powers>) = (0, None);
     let mut lengths = Vec::new();
     for argument in arguments {
         match argument {
-            Term::Scalar(n, p) if p == power => numbers.push(n),
-            Term::Length(calc, p) if p == power => lengths.push(calc),
+            Term::Scalar(n, p) if p == power && other.is_none() => numbers.push(n),
+            Term::Length(calc, p) if p == power && other.is_none() => lengths.push(calc),
+            Term::Other(n, p) if other.is_none_or(|own| own == p) && numbers.len() == others => {
+                numbers.push(n);
+                others += 1;
+                other = Some(p);
+            }
             _ => return None,
         }
     }
@@ -566,7 +635,7 @@ fn combine(name: &str, arguments: Vec<Term>) -> Option<Term> {
             "max" => extremum(numbers, f32::max),
             _ => numbers.map(|n| n * n).sum::<f32>().sqrt(),
         };
-        return Some(Term::Scalar(result, power));
+        return Some(Term::new(result, other.unwrap_or([power, 0, 0])));
     }
     match name {
         _ if !numbers.is_empty() => None,
@@ -605,6 +674,9 @@ fn sum(mut cursor: Cursor, depth: usize) -> Option<Term> {
             (Term::Scalar(a, p), Term::Scalar(b, q)) if p == q => {
                 Term::Scalar(if negative { a - b } else { a + b }, p)
             }
+            (Term::Other(a, p), Term::Other(b, q)) if p == q => {
+                Term::Other(if negative { a - b } else { a + b }, p)
+            }
             (Term::Length(a, p), Term::Length(b, q)) if p == q => {
                 let b = if negative { Calc::Scale(-1.0, Box::new(b)) } else { b };
                 let sum = match a {
@@ -625,18 +697,25 @@ fn sum(mut cursor: Cursor, depth: usize) -> Option<Term> {
 /// from the one length or percentage that may still depend on layout.
 fn product(cursor: &mut Cursor, depth: usize) -> Option<Term> {
     let mut factor = 1.0;
-    let mut power = 0i32;
+    let mut powers: Powers = [0; 3];
     let mut length = None;
     let mut divide = false;
     loop {
-        let term = value(cursor, depth)?;
-        let p = term.angle_power();
-        power = if divide { power.checked_sub(p)? } else { power.checked_add(p)? };
-        match term {
-            Term::Scalar(n, _) if divide => factor /= n,
-            Term::Scalar(n, _) => factor *= n,
-            Term::Length(calc, _) if !divide && length.is_none() => length = Some(calc),
-            Term::Length(..) => return None,
+        let (n, own) = match value(cursor, depth)? {
+            Term::Length(calc, power) if !divide && length.is_none() => {
+                length = Some(calc);
+                (1.0, [power, 0, 0])
+            }
+            // Of more than one length, all have to be known.
+            term => term.amount()?,
+        };
+        if divide {
+            factor /= n;
+        } else {
+            factor *= n;
+        }
+        for (power, own) in powers.iter_mut().zip(own) {
+            *power = if divide { power.checked_sub(own)? } else { power.checked_add(own)? };
         }
         let mut ahead = *cursor;
         ahead.skip_whitespace();
@@ -649,8 +728,13 @@ fn product(cursor: &mut Cursor, depth: usize) -> Option<Term> {
         *cursor = ahead;
     }
     // At most one scale node even for very long products.
+    let [power, pixels, seconds] = powers;
     Some(match length {
-        None => Term::Scalar(factor, power),
+        None => Term::new(factor, powers),
+        Some(calc) if pixels != 0 || seconds != 0 => {
+            let (n, _) = Term::Length(calc, power).amount()?;
+            Term::new(factor * n, [power, pixels.checked_add(1)?, seconds])
+        }
         Some(calc) if factor == 1.0 => Term::Length(calc, power),
         Some(calc) => Term::Length(Calc::Scale(factor, Box::new(calc)), power),
     })
@@ -686,6 +770,10 @@ fn value(cursor: &mut Cursor, depth: usize) -> Option<Term> {
         Token::Dimension(n, unit) if angle(*n, unit).is_some() => {
             cursor.next();
             angle(*n, unit).map(|angle| Term::Scalar(angle, 1))
+        }
+        Token::Dimension(n, unit) if unit.eq_ignore_ascii_case("s") || unit.eq_ignore_ascii_case("ms") => {
+            cursor.next();
+            Some(Term::Other(if unit.len() == 1 { *n } else { *n / 1000.0 }, [0, 0, 1]))
         }
         _ => super::property::simple_length(cursor).map(|l| Term::Length(Calc::Length(l), 0)),
     }
