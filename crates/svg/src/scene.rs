@@ -73,8 +73,9 @@ pub trait Host {
     }
 
     /// Calls `run` with an element of another document, once that has loaded.
-    /// Without a fragment in the address, it is the root element.
-    fn external(&self, address: &str, run: &mut dyn FnMut(&Scene, NodeId));
+    /// Without a fragment in the address, it is the root element. Addresses in
+    /// attributes and in styles can mean something else.
+    fn external(&self, address: &str, is_attribute: bool, run: &mut dyn FnMut(&Scene, NodeId));
 }
 
 pub struct Scene<'a> {
@@ -187,6 +188,17 @@ impl<'a> Scene<'a> {
         name: Option<&str>,
         run: impl FnOnce(&Scene, NodeId, &Element) -> T,
     ) -> Option<T> {
+        self.with_address(from, (address, false), name, run)
+    }
+
+    /// The same, and says whether the address is from an attribute.
+    pub fn with_address<T>(
+        &self,
+        from: NodeId,
+        (address, is_attribute): (&str, bool),
+        name: Option<&str>,
+        run: impl FnOnce(&Scene, NodeId, &Element) -> T,
+    ) -> Option<T> {
         // Elements have nothing to be passed.
         let (address, ..) = link::split(address);
         let mut run = Some(run);
@@ -200,7 +212,7 @@ impl<'a> Scene<'a> {
         };
         match self.fragment(address).is_some() {
             true => found(self, self.target(from, address)?),
-            false => self.host.external(address, &mut found),
+            false => self.host.external(address, is_attribute, &mut found),
         }
         result
     }

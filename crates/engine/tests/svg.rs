@@ -247,6 +247,30 @@ fn elements_of_other_svg_documents_can_be_used() {
 }
 
 #[test]
+fn addresses_of_used_elements_are_in_the_encoding_of_the_page() {
+    // Nothing is at the address that this would be in UTF-8.
+    let url = serve(&[
+        (
+            "/",
+            "200 OK\r\nContent-Type: text/html; charset=windows-1251",
+            "<!DOCTYPE html><style>body { margin: 0 } svg { display: block }</style>
+             <svg width=40 height=20><use href='/icons.svg?q=&#229;#a'/></svg>",
+        ),
+        (
+            "/icons.svg?q=%26%23229%3B",
+            "200 OK\r\nContent-Type: image/svg+xml",
+            "<svg xmlns='http://www.w3.org/2000/svg'><rect id='a' width='40' height='20' fill='lime'/></svg>",
+        ),
+    ]);
+    let mut page = Page::new(200.0, 100.0);
+    page.navigate(url);
+    page.wait();
+    let mut pixels = vec![0; WIDTH * HEIGHT * 4];
+    assert!(page.render(&mut pixels, WIDTH as u32, HEIGHT as u32, 1.0));
+    assert_eq!(Drawing(pixels).at(20, 10), [0, 255, 0]);
+}
+
+#[test]
 fn addresses_say_what_shows_of_a_document() {
     let url = serve(&[(
         "/a.svg",

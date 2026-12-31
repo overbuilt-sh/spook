@@ -188,12 +188,13 @@ impl Host for Surroundings<'_> {
         is_whole.then(|| Fragment::parse(fragment, self.document, root))
     }
 
-    fn external(&self, address: &str, run: &mut dyn FnMut(&Scene, NodeId)) {
+    fn external(&self, address: &str, is_attribute: bool, run: &mut dyn FnMut(&Scene, NodeId)) {
         let (address, fragment) = match address.split_once('#') {
             Some((address, fragment)) => (address, Some(fragment)),
             None => (address, None),
         };
-        if let Some(Image::Vector(vector)) = (self.pictures)(Picture::Document(address.trim())) {
+        if let Some(Image::Vector(vector)) = (self.pictures)(Picture::Document(address.trim(), is_attribute))
+        {
             vector.lend(fragment, self.pictures, run);
         }
     }
@@ -462,7 +463,7 @@ impl Vector {
             Picture::Address(address) => outer?(Picture::Address(resolve(address)?.as_str())),
             Picture::Unturned(address) => outer?(Picture::Unturned(resolve(address)?.as_str())),
             Picture::Shared(address, turns) => outer?(Picture::Shared(resolve(address)?.as_str(), turns)),
-            Picture::Document(address) => outer?(Picture::Document(resolve(address)?.as_str())),
+            Picture::Document(address, _) => outer?(Picture::Document(resolve(address)?.as_str(), false)),
         };
         let kind = if outer.is_some() { Kind::Lent } else { Kind::Picture };
         let host = Surroundings {

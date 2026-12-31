@@ -76,8 +76,9 @@ pub enum Picture<'a> {
     /// to allow that. Also says whether it turns:
     /// <https://drafts.csswg.org/css-shapes/#valdef-shape-outside-image>
     Shared(&'a str, bool),
-    /// A document with elements that others refer to.
-    Document(&'a str),
+    /// A document with elements that others refer to, and whether an attribute
+    /// says so, where queries are in the encoding of the document.
+    Document(&'a str, bool),
 }
 
 impl<'a> Picture<'a> {
