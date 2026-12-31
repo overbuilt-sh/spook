@@ -37,6 +37,9 @@ enum Taker {
     Writer(Writer, Box<dyn FnOnce(&mut Cx)>),
 }
 
+/// What hears that there is more.
+type More = Rc<dyn Fn(&mut Cx, Rc<Arriving>)>;
+
 /// The body of an answer that began to arrive.
 #[derive(Default)]
 pub struct Arriving {
@@ -53,7 +56,7 @@ pub struct Arriving {
     /// Dropping this stops it.
     loading: RefCell<Option<Box<dyn Any>>>,
     /// Has the next part come, once somebody waits for it.
-    more: Option<Rc<dyn Fn(&mut Cx, Rc<Arriving>)>>,
+    more: Option<More>,
     /// Dropped at the end.
     until_end: RefCell<Option<Box<dyn Any>>>,
 }
