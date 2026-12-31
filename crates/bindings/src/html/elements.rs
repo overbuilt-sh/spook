@@ -370,7 +370,6 @@ fn lines(cx: &mut Cx, like: NodeId, text: &str) -> NodeId {
     fragment
 }
 
-/// <https://html.spec.whatwg.org/multipage/dom.html#the-innertext-idl-attribute>
 /// Changes the case of text as `text-transform` says. `before` is the text in
 /// front of it.
 fn transformed(text: String, transform: &str, before: &str) -> String {
@@ -397,6 +396,72 @@ fn transformed(text: String, transform: &str, before: &str) -> String {
     out
 }
 
+/// Text as it is read, without the white space that does not show.
+#[derive(Default)]
+struct Reading {
+    text: String,
+    /// Line breaks that are only needed if text follows.
+    breaks: usize,
+    /// Whether something is on this line already that spaces can follow.
+    has_begun: bool,
+    /// Whether the text ends with a space that goes away at the end of a line.
+    is_loose: bool,
+}
+
+impl Reading {
+    fn end_line(&mut self) {
+        if std::mem::take(&mut self.is_loose) {
+            self.text.pop();
+        }
+        self.has_begun = false;
+    }
+
+    /// Something other than text, before or after which spaces stay.
+    fn pass_box(&mut self, has_begun: bool) {
+        (self.has_begun, self.is_loose) = (has_begun, false);
+    }
+
+    /// `collapse` is the value of `white-space-collapse`.
+    fn add(&mut self, text: &str, collapse: &str, transform: &str) {
+        let mut words = String::with_capacity(text.len());
+        let (keeps_spaces, keeps_breaks) = match collapse {
+            "preserve" | "break-spaces" => (true, true),
+            "preserve-breaks" => (false, true),
+            "preserve-spaces" => (true, false),
+            _ => (false, false),
+        };
+        for c in text.chars() {
+            let is_kept = if c == '\n' { keeps_breaks } else { keeps_spaces };
+            if !c.is_ascii_whitespace() {
+                words.push(c);
+                self.pass_box(true);
+            } else if is_kept {
+                if c == '\n' && std::mem::take(&mut self.is_loose) && words.pop().is_none() {
+                    self.text.pop();
+                }
+                words.push(c);
+                self.pass_box(c != '\n');
+            } else if keeps_spaces {
+                words.push(' ');
+                self.pass_box(true);
+            } else if self.has_begun && !self.is_loose {
+                words.push(' ');
+                self.is_loose = true;
+            }
+        }
+        if words.is_empty() {
+            return;
+        }
+        let breaks = std::mem::take(&mut self.breaks);
+        if !self.text.is_empty() {
+            self.text.extend(std::iter::repeat_n('\n', breaks));
+        }
+        let words = transformed(words, transform, &self.text);
+        self.text.push_str(&words);
+    }
+}
+
+/// <https://html.spec.whatwg.org/multipage/dom.html#the-innertext-idl-attribute>
 fn inner_text(cx: &mut Cx) -> JsResult {
     let root = cx.this_node()?;
     let style = |cx: &Cx, node, property: &str| cx.view_of(node).computed_value(node, None, property);
@@ -407,10 +472,10 @@ fn inner_text(cx: &mut Cx) -> JsResult {
     enum Work {
         Enter(NodeId),
         Break(usize),
+        /// The end of a box that is in a line.
+        Leave,
     }
-    let mut out = String::new();
-    // Line breaks that are only needed if text follows.
-    let mut breaks = 0;
+    let mut out = Reading::default();
     let children = |cx: &Cx, node| -> Vec<Work> {
         let own = cx.view_of(node).layout_style(node);
         let document = cx.world.document.borrow();
@@ -423,7 +488,13 @@ fn inner_text(cx: &mut Cx) -> JsResult {
         let node = match next {
             Work::Enter(node) => node,
             Work::Break(count) => {
-                breaks = breaks.max(count);
+                out.end_line();
+                out.breaks = out.breaks.max(count);
+                continue;
+            }
+            Work::Leave => {
+                out.end_line();
+                out.pass_box(true);
                 continue;
             }
         };
@@ -433,42 +504,30 @@ fn inner_text(cx: &mut Cx) -> JsResult {
             if style(cx, parent, "visibility").is_some_and(|v| v != "visible") {
                 continue;
             }
-            let keeps = style(cx, parent, "white-space").is_some_and(|v| v.starts_with("pre"));
-            let text = if keeps {
-                text
-            } else {
-                let mut words = String::new();
-                for c in text.chars() {
-                    let c = if c.is_ascii_whitespace() { ' ' } else { c };
-                    let at_start =
-                        words.is_empty() && (breaks > 0 || out.is_empty() || out.ends_with([' ', '\n']));
-                    if c != ' ' || !(at_start || words.ends_with(' ')) {
-                        words.push(c);
-                    }
-                }
-                words
-            };
-            if !text.is_empty() {
-                if breaks > 0 {
-                    out.truncate(out.trim_end_matches(' ').len());
-                    if !out.is_empty() {
-                        out.extend(std::iter::repeat_n('\n', breaks));
-                    }
-                    breaks = 0;
-                }
-                let transform = style(cx, parent, "text-transform").unwrap_or_default();
-                out.push_str(&transformed(text, &transform, &out));
+            // Between cells and items, white space alone never shows.
+            if text.bytes().all(|b| b.is_ascii_whitespace())
+                && style(cx, parent, "display").is_some_and(|display| {
+                    display != "table-cell"
+                        && display != "table-caption"
+                        && ["table", "inline-table", "flex", "inline-flex", "grid", "inline-grid"]
+                            .iter()
+                            .any(|kind| display.starts_with(kind))
+                })
+            {
+                continue;
             }
+            let collapse = style(cx, parent, "white-space-collapse").unwrap_or_default();
+            let transform = style(cx, parent, "text-transform").unwrap_or_default();
+            out.add(&text, &collapse, &transform);
             continue;
         }
         let name = super::html_name(cx, node);
         let Some(display) = style(cx, node, "display").filter(|d| d != "none") else { continue };
         if name == "br" {
-            if breaks > 0 && !out.is_empty() {
-                out.extend(std::iter::repeat_n('\n', breaks));
-            }
-            breaks = 0;
-            out.push('\n');
+            out.end_line();
+            let breaks = std::mem::take(&mut out.breaks);
+            let breaks = if out.text.is_empty() { 0 } else { breaks };
+            out.text.extend(std::iter::repeat_n('\n', breaks + 1));
             continue;
         }
         let around = match display.as_str() {
@@ -478,15 +537,23 @@ fn inner_text(cx: &mut Cx) -> JsResult {
             _ => 0,
         };
         if around > 0 {
-            breaks = breaks.max(around);
+            out.end_line();
+            out.breaks = out.breaks.max(around);
             work.push(Work::Break(around));
+        } else if display.starts_with("inline-") {
+            out.pass_box(false);
+            work.push(Work::Leave);
         }
-        if display == "table-cell" && !out.is_empty() && !out.ends_with('\n') && breaks == 0 {
-            out.push('\t');
+        if display == "table-cell" {
+            out.end_line();
+            if !out.text.is_empty() && !out.text.ends_with('\n') && out.breaks == 0 {
+                out.text.push('\t');
+            }
         }
         work.extend(children(cx, node));
     }
-    cx.new_string(out.trim_end_matches(' '))
+    out.end_line();
+    cx.new_string(&out.text)
 }
 
 pub const UNKNOWN: Interface = interface("HTMLUnknownElement").extends("HTMLElement");
