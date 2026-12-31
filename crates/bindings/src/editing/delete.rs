@@ -63,7 +63,7 @@ fn canonical_spaces(count: u32, starts_line: bool, ends_line: bool) -> String {
 
 impl Editor<'_, '_> {
     /// The white space at a place in a text, if spaces collapse there.
-    fn space_at(&self, (node, offset): Point) -> Option<char> {
+    pub(super) fn space_at(&self, (node, offset): Point) -> Option<char> {
         if !self.is_text(node) {
             return None;
         }
@@ -77,6 +77,15 @@ impl Editor<'_, '_> {
 
     fn is_before(&self, a: Point, b: Point) -> bool {
         range::compare(&self.tree(), a, b).is_lt()
+    }
+
+    /// Whether the text can be split at a place with all spaces there as they
+    /// are, since those next to it always show.
+    pub(super) fn is_in_kept_spaces(&self, (node, offset): Point) -> bool {
+        self.is_text(node)
+            && offset != 0
+            && offset < self.length(node)
+            && [offset - 1, offset].iter().all(|at| self.space_at((node, *at)) != Some(' '))
     }
 
     /// Makes all spaces around a place show, or removes those that did not:
@@ -262,10 +271,12 @@ impl Editor<'_, '_> {
 
     /// <https://w3c.github.io/editing/docs/execCommand/#delete-the-selection>
     pub fn delete_selection(&mut self, how: Deletion) {
-        let (start, _) = self.ends();
-        self.canonicalize(start, true);
-        let (_, end) = self.ends();
-        self.canonicalize(end, true);
+        let (start, end) = self.ends();
+        if start != end || !self.is_in_kept_spaces(start) {
+            self.canonicalize(start, true);
+            let (_, end) = self.ends();
+            self.canonicalize(end, true);
+        }
         let (mut start, mut end) = self.ends();
         while let Some(next) = self.next_equivalent(start) {
             start = next;
