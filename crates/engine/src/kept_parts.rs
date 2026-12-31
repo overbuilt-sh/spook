@@ -35,6 +35,8 @@ struct Part {
     areas: Range<u32>,
     /// The `<svg>` elements that were drawn for it.
     drawings: Range<u32>,
+    /// The controls that a `<fieldset>` around them can disable.
+    fields: Range<u32>,
     /// Whether a picture is missing in it, or may become another one.
     waits: bool,
     /// The first of the parts in this one. They are all right before it.
@@ -47,6 +49,7 @@ pub struct Open {
     pub items: usize,
     pub areas: usize,
     drawings: usize,
+    fields: usize,
     first: usize,
     pub odd: u32,
     pub waiting: u32,
@@ -130,10 +133,10 @@ impl Parts {
         self.all.iter().enumerate().filter_map(place).collect()
     }
 
-    /// `counts` are those of the items, areas and drawings so far.
-    pub fn open(&self, at: [f32; 2], counts: [usize; 3], [odd, waiting]: [u32; 2]) -> Open {
-        let [items, areas, drawings] = counts;
-        Open { at, items, areas, drawings, first: self.all.len(), odd, waiting }
+    /// `counts` are those of the items, areas, drawings and fields so far.
+    pub fn open(&self, at: [f32; 2], counts: [usize; 4], [odd, waiting]: [u32; 2]) -> Open {
+        let [items, areas, drawings, fields] = counts;
+        Open { at, items, areas, drawings, fields, first: self.all.len(), odd, waiting }
     }
 
     pub fn close(
@@ -141,7 +144,7 @@ impl Parts {
         open: &Open,
         (children, pass): (&Fragments, Pass),
         items: Range<usize>,
-        [areas, drawings]: [usize; 2],
+        [areas, drawings, fields]: [usize; 3],
         waiting: u32,
     ) {
         if items.len() + areas - open.areas < Self::LEAST {
@@ -154,31 +157,40 @@ impl Parts {
             items: items.start as u32..items.end as u32,
             areas: open.areas as u32..areas as u32,
             drawings: open.drawings as u32..drawings as u32,
+            fields: open.fields as u32..fields as u32,
             waits: waiting != open.waiting,
             first: open.first as u32,
         });
     }
 
-    /// The items, areas and drawings of a part, if it was in the same place and
+    /// The items, areas, drawings and fields of a part, if it was in the same place and
     /// `now` nothing else is different about it.
-    /// `stale` are the drawings that do, from the first to the last.
-    pub fn find(&self, index: u32, at: [f32; 2], now: &Self, stale: &[usize]) -> Option<[Range<usize>; 3]> {
-        let is_stale = |drawings: &Range<u32>| {
-            let next = stale.partition_point(|index| *index < drawings.start as usize);
-            stale.get(next).is_some_and(|index| *index < drawings.end as usize)
+    /// `stale` are the drawings and the fields that do, from the first to the last.
+    pub fn find(
+        &self,
+        index: u32,
+        at: [f32; 2],
+        now: &Self,
+        stale: &[Vec<usize>; 2],
+    ) -> Option<[Range<usize>; 4]> {
+        let is_stale = |stale: &[usize], range: &Range<u32>| {
+            let next = stale.partition_point(|index| *index < range.start as usize);
+            stale.get(next).is_some_and(|index| *index < range.end as usize)
         };
         let is_there = |part: &&Part| {
             part.at == at
-                && !is_stale(&part.drawings)
+                && !is_stale(&stale[0], &part.drawings)
+                && !is_stale(&stale[1], &part.fields)
                 && (!part.waits || self.loaded == now.loaded)
                 && (part.drawings.is_empty() || self.animated == now.animated)
         };
         let part = self.all.get(index as usize).filter(is_there)?;
-        Some([&part.items, &part.areas, &part.drawings].map(|range| range.start as usize..range.end as usize))
+        let all = [&part.items, &part.areas, &part.drawings, &part.fields];
+        Some(all.map(|range| range.start as usize..range.end as usize))
     }
 
     /// Takes over a part and those in it, which now start somewhere else.
-    pub fn copy(&mut self, other: &Self, index: u32, [items, areas, drawings]: [usize; 3]) {
+    pub fn copy(&mut self, other: &Self, index: u32, [items, areas, drawings, fields]: [usize; 4]) {
         let index = index as usize;
         let part = &other.all[index];
         let moved = |range: &Range<u32>, from: u32, to: usize| {
@@ -190,6 +202,7 @@ impl Parts {
             items: moved(&inner.items, part.items.start, items),
             areas: moved(&inner.areas, part.areas.start, areas),
             drawings: moved(&inner.drawings, part.drawings.start, drawings),
+            fields: moved(&inner.fields, part.fields.start, fields),
             first: inner.first - part.first + first,
             ..inner.clone()
         }));
@@ -303,6 +316,16 @@ pub mod tests {
             "late.innerHTML = '<fieldset id=set><input type=checkbox><input type=range></fieldset>'",
             "field.textContent = 'twelfth'",
             "set.disabled = true",
+            "field.textContent = 'still off'",
+            // What is in its legend is not disabled.
+            "set.insertAdjacentHTML('afterbegin', '<legend><input type=checkbox id=inlegend></legend>')",
+            "set.append(inlegend)",
+            "set.firstChild.append(inlegend)",
+            "set.disabled = false",
+            "set.outerHTML = set.innerHTML",
+            "late.innerHTML = '<fieldset id=set><input type=checkbox><input type=range></fieldset>'",
+            "late.innerHTML = '<fieldset disabled>' + late.innerHTML + '</fieldset>'",
+            "set.before(...set.childNodes)",
             "line.outerHTML = '<g id=inner><circle r=4 cx=5 cy=5 /></g>'",
             "inner.style.transform = 'translate(3px)'",
             "inner.innerHTML += '<image width=5 height=5 />'",
@@ -463,6 +486,34 @@ pub mod tests {
             // Each row has about as many items as any other.
             let row = all / 41;
             let new = all - kept;
+            assert!(new >= least * row / 2 && new <= (most + 1) * row * 3 / 2, "{new} of {all} after {step}");
+        }
+    }
+
+    #[test]
+    fn controls_in_a_fieldset_stay_until_that_is_disabled() {
+        let row = "<p><input type=checkbox> some <b>text</b> <i>and</i> <u>more</u> <b>of</b> it</p>";
+        let mut page = Page::new(200.0, 400.0);
+        let html = format!(
+            "<!doctype html><p id=field>first</p><fieldset id=one><div>{0}</div></fieldset>\
+            <fieldset id=two><div>{0}</div></fieldset>",
+            row.repeat(15)
+        );
+        page.load_html(&html, None);
+        page.wait();
+        draw(&mut page);
+        for (step, least, most) in [
+            ("field.textContent = 'other'", 0, 1),
+            ("document.querySelector('input').checked = true", 1, 2),
+            ("two.disabled = true", 15, 16),
+            ("field.textContent = 'another'", 0, 1),
+            ("two.disabled = false", 15, 16),
+        ] {
+            page.evaluate(step).unwrap();
+            draw(&mut page);
+            let frame = page.frame();
+            let (kept, all) = (frame.painting.kept_items(), frame.painting.list.items.len());
+            let (row, new) = (all / 31, all - kept);
             assert!(new >= least * row / 2 && new <= (most + 1) * row * 3 / 2, "{new} of {all} after {step}");
         }
     }

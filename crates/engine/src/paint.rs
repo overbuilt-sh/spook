@@ -62,6 +62,8 @@ pub struct Painting {
     /// What can look different without another list.
     pub groups: Groups,
     drawings: Vec<Drawing>,
+    /// The controls in a `<fieldset>`, and whether each was disabled.
+    fields: Vec<(NodeId, bool)>,
     named: Vec<Named>,
     parts: Parts,
 }
@@ -166,14 +168,15 @@ impl Painting {
             && Rasterizer::default().is_same(&scene(self), &scene(other), [4096, 1 << 15], 1.0)
     }
 
-    /// Which drawings show something of others that is not like that anymore.
+    /// Which drawings show something of others that is not like that anymore, and
+    /// which fields were disabled since or are not anymore.
     fn stale(
         &self,
         document: &Document,
         scene: &Scene,
         touched: Option<&Touched>,
         now: &Parts,
-    ) -> Vec<usize> {
+    ) -> [Vec<usize>; 2] {
         let is_other = |source: &Origin| match source {
             Origin::Id(from, id, found) => {
                 scene.look_up(*from, id) != *found
@@ -183,7 +186,10 @@ impl Painting {
             Origin::Text => scene.has_highlights() || touched.is_none_or(|touched| touched.all),
         };
         let all = self.drawings.iter().enumerate();
-        all.filter(|(_, drawing)| drawing.sources.iter().any(is_other)).map(|(index, _)| index).collect()
+        let drawings = all.filter(|(_, drawing)| drawing.sources.iter().any(is_other));
+        let fields = self.fields.iter().enumerate();
+        let fields = fields.filter(|(_, (node, was_off))| document.is_disabled(*node) != *was_off);
+        [drawings.map(|(index, _)| index).collect(), fields.map(|(index, _)| index).collect()]
     }
 
     /// Draws some `<svg>` elements again, or all, and the controls of films. Returns whether that could be
@@ -297,6 +303,7 @@ pub fn paint(
             hits: Arc::default(),
             groups: Groups::default(),
             drawings: Vec::new(),
+            fields: Vec::new(),
             named: Vec::new(),
             parts: Parts::default(),
         };
@@ -321,7 +328,7 @@ pub fn paint(
     let setting = Setting { viewport, scale: loaded.1, canvas: source.and_then(|source| source.node) };
     let parts = Parts::new(keeps.then_some(setting), [loaded.0, document.animation_version()]);
     let old = old.filter(|old| keeps && old.parts.setting == parts.setting);
-    let stale = old.map_or_else(Vec::new, |old| old.stale(document, scene, touched, &parts));
+    let stale = old.map_or_else(Default::default, |old| old.stale(document, scene, touched, &parts));
     let (odd, waiting) = (Cell::new(0), Cell::new(0));
     let pictures = |picture: Picture| {
         let image = pictures(picture);
@@ -381,6 +388,7 @@ pub fn paint(
         outlines: Vec::new(),
         piece: None,
         drawings: Vec::new(),
+        fields: Vec::new(),
         named: Vec::new(),
         decks,
         fonts,
@@ -398,7 +406,9 @@ pub fn paint(
     for top in tops {
         painter.stacking_context(top, &[]);
     }
-    let Painter { mut list, mut hits, mut parts, groups, page_color, drawings, named, filled, .. } = painter;
+    let Painter {
+        mut list, mut hits, mut parts, groups, page_color, drawings, fields, named, filled, ..
+    } = painter;
     list.finish();
     hits.finish();
     parts.finish();
@@ -411,6 +421,7 @@ pub fn paint(
         hits: hits.into(),
         groups,
         drawings,
+        fields,
         named,
         parts,
     }
@@ -573,8 +584,9 @@ struct Painter<'a, 's> {
     parts: Parts,
     /// What was there before, and where its parts are.
     old: Option<(&'a Painting, Places)>,
-    /// Which of its drawings are out of date although their own boxes are not.
-    stale: Vec<usize>,
+    /// Which of its drawings and fields are out of date although their own boxes are
+    /// not.
+    stale: [Vec<usize>; 2],
     /// The addresses of fragments with parts of the selection or the caret.
     marked: HashSet<usize>,
     /// Counts what cannot be copied from one painting to the next.
@@ -607,6 +619,7 @@ struct Painter<'a, 's> {
     /// The box that was cut last, and the piece of it that is painted.
     piece: Option<(*const Fragment, Placed<'a>)>,
     drawings: Vec<Drawing>,
+    fields: Vec<(NodeId, bool)>,
     /// Elements that view transitions can take a picture of.
     named: Vec<Named>,
     decks: &'a Decks,
@@ -743,7 +756,8 @@ impl<'a> Painter<'a, '_> {
         let (at, Around { flow: link, .. }) = self.inside(parent);
         if let Some((old, places)) = &self.old
             && let Some(index) = places.get(&(address, pass)).copied()
-            && let Some([items, areas, drawings]) = old.parts.find(index, at, &self.parts, &self.stale)
+            && let Some([items, areas, drawings, fields]) =
+                old.parts.find(index, at, &self.parts, &self.stale)
             && !self.marked.contains(&address)
         {
             let old = *old;
@@ -751,7 +765,9 @@ impl<'a> Painter<'a, '_> {
                 self.use_link(link);
             }
             let start = self.list.items.len();
-            self.parts.copy(&old.parts, index, [start, self.hits.count(), self.drawings.len()]);
+            let counts = [start, self.hits.count(), self.drawings.len(), self.fields.len()];
+            self.parts.copy(&old.parts, index, counts);
+            self.fields.extend_from_slice(&old.fields[fields]);
             self.drawings.extend(old.drawings[drawings].iter().map(|old| {
                 let moved = |at: usize| at - items.start + start;
                 let own = moved(old.items.start)..moved(old.items.end);
@@ -770,7 +786,7 @@ impl<'a> Painter<'a, '_> {
         }
         let open = self.parts.open(
             at,
-            [self.list.items.len(), self.hits.count(), self.drawings.len()],
+            [self.list.items.len(), self.hits.count(), self.drawings.len(), self.fields.len()],
             [self.odd.get(), self.waiting.get()],
         );
         let is_linked = self.used == link;
@@ -779,7 +795,7 @@ impl<'a> Painter<'a, '_> {
             let end = self.list.items.len();
             // The links that the first item needed are not part of this.
             let start = if is_linked || end == open.items { open.items } else { self.linked };
-            let counts = [self.hits.count(), self.drawings.len()];
+            let counts = [self.hits.count(), self.drawings.len(), self.fields.len()];
             self.parts.close(&open, (children, pass), start..end, counts, self.waiting.get());
         }
     }
@@ -1660,7 +1676,7 @@ impl<'a> Painter<'a, '_> {
             // Whatever else changes how it looks gives it another box.
             let is_set = |node| self.document.element(node).is_some_and(|e| e.is_html("fieldset"));
             if self.document.ancestors(node).any(is_set) {
-                self.note_odd();
+                self.fields.push((node, self.document.is_disabled(node)));
             }
             self.use_link(around.flow);
             controls::draw(self.document, node, rect, fragment, &mut self.list.items);
