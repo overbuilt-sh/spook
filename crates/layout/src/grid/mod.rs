@@ -459,9 +459,14 @@ impl<'a> Grid<'a> {
                 safe: [align, justify].map(|how| how.safe == Some(true)),
                 rtl: style.rtl,
             };
-            if !lanes {
-                item.find_baselines([align, justify], style);
-            }
+            // In lanes items only share the tracks, as they stack in the other
+            // direction: <https://drafts.csswg.org/css-grid-3/#masonry-baseline-alignment>
+            let axes: &[usize] = match (lanes, across) {
+                (false, _) => &[0, 1],
+                (true, true) => &[0],
+                (true, false) => &[1],
+            };
+            item.find_baselines([align, justify], axes, style);
             item
         });
         Self { items: items.collect(), rows, columns, placement, row_lanes: across, is_open }

@@ -1,6 +1,7 @@
 //! Grid lanes: <https://drafts.csswg.org/css-grid-3/>.
 
 use super::areas::{GridLines, placeholders};
+use super::baselines::{reach_down, shims};
 use super::{Grid, Item, Lanes};
 use crate::Rect;
 use crate::block::{Contents, Intrinsic, Layout, Sizing, Space};
@@ -395,6 +396,11 @@ impl Layout<'_> {
         let mut first = None;
         let mut last = None;
         let mut spans = Vec::new();
+        // Which lane an item is in decides what it shares a baseline with, so
+        // that waits until all of them have one.
+        let axis = usize::from(!across);
+        let shares = grid.items.iter().any(|item| item.baselines[axis].is_some());
+        let mut aligned = Vec::new();
         for mut item in grid.items {
             let initial = packing.next(&item, usize::from(!across));
             let range = packing.physical(&initial.0);
@@ -414,8 +420,9 @@ impl Layout<'_> {
                 [None, Some((lanes, &grid.columns, before[1]))]
             };
             let inherited = super::subgrid::inherit(&item, area.width, axes);
-            let bound = inherited.as_ref().map(|node| Item { node, ..item.clone() });
-            let item = bound.as_ref().unwrap_or(&item);
+            let own = item;
+            let bound = inherited.as_ref().map(|node| Item { node, ..own.clone() });
+            let item = bound.as_ref().unwrap_or(&own);
             let space = self.item_space(item, area.width);
             let mut area = area;
             if !across && height.is_none() && item.node.across().is_some() {
@@ -477,9 +484,45 @@ impl Layout<'_> {
             }
             first.get_or_insert(rect.y + laid.first_baseline.unwrap_or(rect.height));
             last = Some(rect.y + laid.last_baseline.unwrap_or(rect.height));
+            let size = [rect.width, rect.height];
             let block = if across { Some(area.height) } else { height };
             fragment.relate(relative_offset(&item.node.style, area.width, block, style.rtl));
             fragments.push((item.index, fragment));
+            if shares {
+                let mut own = own.clone();
+                own.place[axis] = tracks;
+                let baselines = [laid.first_baseline, laid.last_baseline];
+                aligned.push((own, inherited, area.width, size, baselines));
+            }
+        }
+        if shares {
+            let bound = aligned.iter().map(|(own, inherited, ..)| Item {
+                node: inherited.as_ref().unwrap_or(own.node),
+                ..own.clone()
+            });
+            let items: Vec<Item> = bound.collect();
+            let shims = shims(&items, axis, |index, baseline| {
+                let (_, _, width, size, at) = &aligned[index];
+                if across {
+                    let at = at[usize::from(baseline.last)];
+                    reach_down((baseline, at), &items[index], style, *width, size[1])
+                } else {
+                    self.reach_across(baseline, &items[index], style, *width, *size)
+                }
+            });
+            let shifts: Vec<f32> =
+                items.iter().zip(shims).map(|(item, shim)| item.shift(axis, shim)).collect();
+            for ((_, fragment), shift) in fragments.iter_mut().zip(&shifts) {
+                if across {
+                    fragment.rect.y += shift;
+                } else {
+                    fragment.rect.x += shift;
+                }
+            }
+            if across {
+                first = first.zip(shifts.first()).map(|(at, shift)| at + shift);
+                last = last.zip(shifts.last()).map(|(at, shift)| at + shift);
+            }
         }
         let bottom = packing.bottom;
         let height = height.unwrap_or_else(|| bottom.min(limits.1).max(limits.0));

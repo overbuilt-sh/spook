@@ -1232,6 +1232,29 @@ fn shared_baselines_widen_grid_columns() {
 }
 
 #[test]
+fn items_share_baselines_in_lanes_as_in_grids() {
+    let html = "<div id=g><i id=a>a</i><i id=b>b</i><i id=c>c</i></div>";
+    let places = |css: &str| ["g", "a", "b", "c"].map(|id| boxes(css, html, id)[0]);
+    let columns = "#g{width:max-content;grid-template-columns:auto 60px;justify-items:baseline}\
+                   i{writing-mode:vertical-lr;grid-column:1} #a{margin-left:10px;padding-left:20px}\
+                   #b{padding-right:15px} #c{grid-column:2}";
+    for more in ["", "#g{direction:rtl}", "#g{justify-items:last baseline}", "i{writing-mode:vertical-rl}"] {
+        let [lanes, grid] = ["grid-lanes", "grid"].map(|display| {
+            // Only lanes put the third one next to the first by themselves.
+            places(&format!("{columns} #g{{display:{display}}} #c{{grid-row:1}} {more}"))
+        });
+        let across = |places: [[f32; 4]; 4]| places.map(|[x, _, width, _]| [x, width]);
+        assert_eq!(across(lanes), across(grid), "{more}");
+        assert_eq!([lanes[1][1], lanes[2][1], lanes[3][1]], [0.0, 10.0, 0.0], "{more}");
+    }
+    // Rows are as high as that takes.
+    let rows = "#g{display:grid-lanes;width:200px;grid-template-rows:repeat(2,minmax(0,auto));align-items:baseline}\
+                #a{padding-top:40px;grid-row:1/3} #b{grid-row:1} #c{grid-row:2}";
+    let [whole, a, b, c] = places(rows);
+    assert_eq!([whole[3], a[1], b[1], c[1]], [80.0, 0.0, 40.0, 60.0]);
+}
+
+#[test]
 fn grid_baselines_follow_the_writing_mode_of_the_grid() {
     let css = "writing-mode:vertical-lr;grid-template-columns:120px;justify-items:baseline}\
                i{writing-mode:horizontal-tb} #t1{font-size:40px}";

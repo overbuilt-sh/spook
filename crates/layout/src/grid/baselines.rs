@@ -10,12 +10,13 @@ use spook_css::{Align, ComputedStyle, LengthPercentage, Size, WritingMode};
 use std::collections::BTreeMap;
 
 impl Item<'_> {
-    /// `how` is its alignment down and across.
-    pub(super) fn find_baselines(&mut self, how: [Alignment; 2], around: &ComputedStyle) {
+    /// `how` is its alignment down and across, and `axes` those of the two that
+    /// can have baselines.
+    pub(super) fn find_baselines(&mut self, how: [Alignment; 2], axes: &[usize], around: &ComputedStyle) {
         let style = &self.node.style;
         let margin = &style.margin;
         let sides = [[&margin.top, &margin.bottom], [&margin.left, &margin.right]];
-        for axis in [0, 1] {
+        for axis in axes.iter().copied() {
             if !how[axis].is_baseline() {
                 continue;
             }
