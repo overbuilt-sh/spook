@@ -324,6 +324,9 @@ pub struct View {
     pub read_from: RefCell<Option<crate::page::ReadFrom>>,
     /// Counts how often any element got another style.
     pub restyled: Cell<u64>,
+    /// Counts these too, and when an element only got other rules, as those for
+    /// highlights are in no style.
+    rematched: Cell<u64>,
     instances: Instances,
     pub pending: RefCell<Pending>,
     boxes: RefCell<Boxes>,
@@ -555,6 +558,7 @@ impl View {
             accessible: RefCell::default(),
             read_from: RefCell::default(),
             restyled: Cell::new(0),
+            rematched: Cell::new(0),
             instances: Instances::default(),
             pending: RefCell::default(),
             boxes: RefCell::default(),
@@ -1101,6 +1105,9 @@ impl View {
         let mut changes = measure(Stage::Style, || self.motion.update(&mut styles, &input, is_first));
         if changes.all || !changes.styles.is_empty() {
             self.restyled.set(self.restyled.get() + 1);
+        }
+        if changes.all || !changes.styles.is_empty() || !changes.elements.is_empty() {
+            self.rematched.set(self.rematched.get() + 1);
         }
         self.basis.set(Some(Basis { motion: self.motion.version(), ..basis }));
         if is_checking()
@@ -1848,22 +1855,10 @@ impl View {
         let stamp = self.highlight_stamp();
         let custom = (stamp.is_some() || self.article.borrow().is_some()).then(|| {
             // Static ranges can become invalid even if the layout survives.
-            // A change of selector can also affect only highlight rules.
-            let document = self.document.borrow();
+            // A change of selector can also affect only highlight rules. Where
+            // the mouse is does not matter by itself.
             let mut hash = DefaultHasher::new();
-            let Interaction { hovered, active, keyboard_active, focused, focus_visible, target_changes } =
-                document.interaction();
-            (
-                stamp,
-                document.version(),
-                hovered,
-                active,
-                keyboard_active,
-                focused,
-                focus_visible,
-                target_changes,
-            )
-                .hash(&mut hash);
+            (stamp, self.document.borrow().version(), self.rematched.get()).hash(&mut hash);
             (self.sheets.borrow().generation, self.container_changes.get()).hash(&mut hash);
             hash.finish()
         });
@@ -5522,6 +5517,39 @@ mod tests {
         assert_eq!((LAID.get(), view.restyled.get(), view.images.borrow().generation), before);
         page.wait();
         page.scene(1.0);
+    }
+
+    #[test]
+    fn highlights_do_not_have_the_page_painted_wherever_the_mouse_is() {
+        let mut page = Page::new(200.0, 200.0);
+        page.load_html(
+            "<!doctype html><style>
+            * { margin: 0 } p { height: 20px } ::highlight(note) { background: lime }
+            </style><script>
+                document.write('<p>text</p>'.repeat(9) + '<p class=other>text</p>');
+                const range = new Range();
+                range.selectNodeContents(document.body);
+                CSS.highlights.set('note', new Highlight(range));
+            </script>",
+            None,
+        );
+        let mut paintings = |rule: &str| {
+            page.evaluate(&format!("document.querySelector('style').append('{rule}'); 0")).unwrap();
+            let mut look = |y: f32| {
+                page.mouse_moved(9.0, y, Default::default());
+                page.wait();
+                page.scene(1.0);
+            };
+            look(10.0);
+            look(30.0);
+            let before = PAINTED.get();
+            (0..20).for_each(|step| look([170.0, 190.0][step % 2]));
+            PAINTED.get() - before
+        };
+        assert_eq!(paintings(""), 0);
+        // A rule that only highlights go by still counts.
+        let count = paintings(".other:hover::highlight(note) { background: red }");
+        assert!(count >= 19, "{count} paintings");
     }
 
     #[test]
