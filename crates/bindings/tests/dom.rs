@@ -395,6 +395,32 @@ fn move_before_updates_ranges_and_both_observed_parents() {
 }
 
 #[test]
+fn observers_hear_each_step_of_joined_texts_and_of_children_that_replace_others() {
+    let mut page = page("");
+    let log = page.run(
+        "const show = node => node.data || node.localName || '-';
+         const watch = (nodes, change) => {
+             const div = document.createElement('div'), observer = new MutationObserver(() => {});
+             div.append(...nodes);
+             observer.observe(div, {subtree:true, childList:true, characterData:true, characterDataOldValue:true});
+             change(div);
+             return observer.takeRecords().map(r => r.type === 'characterData' ? '=' + r.oldValue :
+                 [...r.removedNodes].map(n => '-' + show(n)).join('') + [...r.addedNodes].map(n => '+' + show(n)).join('')
+                 + (r.previousSibling ? ' after ' + show(r.previousSibling) : '')).join();
+         };
+         const e = name => document.createElement(name), join = div => div.normalize();
+         console.log(watch(['a', ''], join));
+         console.log(watch(['a', 'b', '', 'c'], join));
+         console.log(watch([e('i'), e('b')], div => div.replaceChild(div.lastChild, div.firstChild)));
+         console.log(watch([e('i'), e('b')], div => div.replaceChild(div.lastChild, div.lastChild)));
+         console.log(watch([e('i'), e('b')], div => div.replaceChild(e('u'), div.lastChild)))",
+    );
+    // The texts are shown as they are at the end.
+    assert_eq!(log, "--- after a\n=a,-b after abc,-- after abc,=ab,-c after abc\n-b after i,-i+b\n-b after i,+b after i\n-b+u after i"
+        .replacen("---", "--", 1));
+}
+
+#[test]
 fn move_before_preserves_focus_and_dispatches_move_reactions() {
     let mut page = page("<div><input></div><section></section>");
     let log = page.run(

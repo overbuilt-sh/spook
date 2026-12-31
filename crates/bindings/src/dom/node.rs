@@ -301,21 +301,14 @@ fn normalize(cx: &mut Cx) -> JsResult {
             continue;
         }
         let mut length = super::text::length(&own);
-        let mut following = Vec::new();
-        let mut next = cx.world.document.borrow().next_sibling(node);
-        while let Some(sibling) = next.filter(|n| is_text(cx, *n)) {
-            following.push(sibling);
-            next = cx.world.document.borrow().next_sibling(sibling);
-        }
-        let texts: Vec<String> =
-            following.iter().map(|n| mutation::character_data(cx, *n).unwrap_or_default()).collect();
-        if !following.is_empty() {
-            mutation::replace_data(cx, node, length, 0, &texts.concat())?;
-        }
-        for (sibling, text) in following.into_iter().zip(texts) {
+        loop {
+            let next = cx.world.document.borrow().next_sibling(node);
+            let Some(sibling) = next.filter(|n| is_text(cx, *n)) else { break };
+            let text = mutation::character_data(cx, sibling).unwrap_or_default();
             // Removing an empty node leaves its boundary in the parent.
             // A later nonempty sibling can still move it into the merged text.
             if !text.is_empty() {
+                mutation::replace_data(cx, node, length, 0, &text)?;
                 super::range::merged(&cx.world, sibling, node, length);
                 length += super::text::length(&text);
             }

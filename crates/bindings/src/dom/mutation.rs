@@ -390,6 +390,12 @@ pub fn replace(cx: &mut Cx, parent: NodeId, node: NodeId, child: NodeId) -> JsRe
     if next == Some(node) {
         next = cx.world.document.borrow().next_sibling(node);
     }
+    // It leaves its old place first. The sources of a picture only change places.
+    if cx.world.document.borrow().parent(node) == Some(parent)
+        && crate::html::html_name(cx, parent) != "picture"
+    {
+        adopt(cx, node, parent);
+    }
     let mut removed = Vec::new();
     if cx.world.document.borrow().parent(child).is_some() {
         remove(cx, child, false);
