@@ -328,9 +328,6 @@ impl<'a> Values<'a> {
             return None;
         }
         let track = Track::new(&path);
-        // How far along each of the points is.
-        let stops =
-            || -> Vec<f32> { (1..=path.len()).map(|end| Track::new(&path[..end]).length()).collect() };
         let corners = || corners(&path);
         let (mut at, angle) = if keys.points.is_empty() {
             let is_even = is_path && keys.times.is_empty() && self.mode != Mode::Discrete;
@@ -342,7 +339,8 @@ impl<'a> Values<'a> {
                 track.at(track.length() * share)?
             } else {
                 let (index, share) = keys.place(progress.part, path.len(), self.mode, None)?;
-                let stops = stops();
+                // How far along each of the points is.
+                let stops = track.stops(&path);
                 let next = stops.get(index + 1).copied().unwrap_or(stops[index]);
                 let (at, angle) = track.at(stops[index] + (next - stops[index]) * share as f32)?;
                 // A jump has two places at the same distance.

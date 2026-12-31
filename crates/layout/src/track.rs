@@ -36,9 +36,11 @@ pub struct Track {
     angles: Vec<[f32; 2]>,
 }
 
+/// How many pieces a curve has.
+const STEPS: u8 = 64;
+
 impl Track {
     pub fn new(path: &[OutlineCommand]) -> Self {
-        const STEPS: u8 = 64;
         let mut points: Vec<(Point, f64)> = Vec::new();
         let mut angles: Vec<[f32; 2]> = Vec::new();
         let (mut at, mut start, mut length) = ([0.0; 2], [0.0; 2], 0.0);
@@ -76,6 +78,17 @@ impl Track {
 
     pub fn length(&self) -> f32 {
         self.points.last().map_or(0.0, |(_, length)| *length as f32)
+    }
+
+    /// How far along each command of the path that this was made of ends.
+    pub fn stops(&self, path: &[OutlineCommand]) -> Vec<f32> {
+        let mut end = 0;
+        let stop = |command: &OutlineCommand| {
+            let is_curve = matches!(command, OutlineCommand::Quad(..) | OutlineCommand::Cubic(..));
+            end += if is_curve { usize::from(STEPS) } else { 1 };
+            self.points.get(end - 1).map_or(0.0, |(_, length)| *length as f32)
+        };
+        path.iter().map(stop).collect()
     }
 
     /// Whether any of it is in an area.
@@ -136,6 +149,14 @@ mod tests {
         assert_eq!(track.at(5.0), Some(([5.0, 0.0], 0.0)));
         assert_eq!(track.at(15.0), Some(([20.0, 5.0], std::f32::consts::FRAC_PI_2)));
         assert_eq!(track.at(99.0).unwrap().0, [20.0, 10.0]);
+    }
+
+    #[test]
+    fn stops_are_where_shorter_paths_end() {
+        let path = parse_path("M5 5 H10 Q20 5 20 20 C20 30 0 30 0 0 Z M90 90 L90 100 Z");
+        let one_by_one: Vec<f32> = (1..=path.len()).map(|end| Track::new(&path[..end]).length()).collect();
+        assert_eq!(Track::new(&path).stops(&path), one_by_one);
+        assert!(Track::new(&[]).stops(&[]).is_empty());
     }
 
     #[test]
