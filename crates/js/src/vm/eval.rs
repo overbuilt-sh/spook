@@ -7,7 +7,7 @@ use crate::host::CodeFrom;
 use crate::string::encode_source;
 use crate::syntax::ast::Ast;
 use crate::syntax::scope::{BindingKind, Scope, ScopeId};
-use crate::syntax::{Goal, OUTSIDE, ParseOptions, SyntaxError, parse, parse_function, resolve};
+use crate::syntax::{Goal, OUTSIDE, ParseOptions, SyntaxError, parse, parse_function, parse_maker, resolve};
 
 /// Which function constructor was called.
 #[derive(Clone, Copy, Debug)]
@@ -52,6 +52,22 @@ impl Vm {
 
     /// The same for one that is a part of a file, or came from somewhere else.
     pub fn run_script_at(&mut self, text: &str, name: &str, place: Place) -> JsResult {
+        self.run_parsed(text, name, place, parse)
+    }
+
+    /// The same for a function around a named one, like the makers of event
+    /// handlers. Inside of that, its name means what it does elsewhere.
+    pub fn run_maker_at(&mut self, text: &str, name: &str, place: Place) -> JsResult {
+        self.run_parsed(text, name, place, parse_maker)
+    }
+
+    fn run_parsed(
+        &mut self,
+        text: &str,
+        name: &str,
+        place: Place,
+        parse: fn(&str, ParseOptions) -> Result<Ast, SyntaxError>,
+    ) -> JsResult {
         self.enter(|vm| {
             let source = Rc::new(Source::new(name, text, None).at(place));
             vm.was_muted = source.is_muted();

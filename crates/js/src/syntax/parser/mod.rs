@@ -139,6 +139,14 @@ pub fn parse(source: &str, options: ParseOptions) -> Result<Ast> {
     Ok(parser.finish())
 }
 
+/// Parses a script that is a function around a named one, which is function 2 of
+/// the result. The name of that is not visible inside.
+pub fn parse_maker(source: &str, options: ParseOptions) -> Result<Ast> {
+    let mut ast = parse(source, options)?;
+    ast[FunctionId(2)].binds_own_name = false;
+    Ok(ast)
+}
+
 /// Parses the source `new Function` builds: exactly one function expression.
 /// It is function 1 of the result; function 0 is the program around it.
 pub fn parse_function(source: &str, options: ParseOptions) -> Result<Ast> {

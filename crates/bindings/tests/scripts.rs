@@ -282,6 +282,15 @@ fn body_handlers_run_on_load() {
 }
 
 #[test]
+fn handlers_do_not_see_themselves_by_their_name() {
+    let markup = "<script>function onload(x) { console.log('own', x) }</script><body onload='onload(1)'>";
+    assert_eq!(output(markup, &[]), "own 1");
+    let markup = "<b id=b onclick='console.log(typeof onclick, this.onclick === onclick, shown())'></b>
+        <script>function shown() { return String(b.onclick).split('(')[0] + b.onclick.name } b.click()</script>";
+    assert_eq!(output(markup, &[]), "function true function onclickonclick");
+}
+
+#[test]
 fn written_markup_comes_next() {
     let markup = "<p>a<script>document.write('<b>b</b><script>document.write(\"<i>c</i>\")<\\/script>')</script>d
         <script>console.log(document.querySelector('p').textContent.replace(/document.write[^)]*\\)+|\\s/g, ''))</script>";
