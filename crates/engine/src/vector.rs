@@ -627,7 +627,7 @@ impl Vector {
         let filters = style.and_then(|style| Some((style.filters.as_ref()?, style.color)));
         let pushed = self.with_scene(&all[index], None, |scene| {
             let pushed = filters.map_or(0, |(filters, color)| {
-                spook_svg::push_filters(scene, self.root, filters, color, rect, out)
+                spook_svg::push_filters(scene, self.root, filters, color, (rect, false), out)
             });
             spook_svg::draw(scene, self.root, [0.0, 0.0, across, down], [outer, inner], out);
             pushed

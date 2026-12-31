@@ -2709,3 +2709,35 @@ fn directions_and_languages_cross_shadow_trees() {
     );
     assert_eq!(result, "1000,0000,0111,011,true,true,true");
 }
+
+#[test]
+fn rows_of_tables_are_counted_over_all_sections() {
+    let mut page = Page::new(
+        "<table id=t><tfoot><tr id=foot></tfoot><tbody><tr id=a><tr id=b><td><td id=cell></tbody>
+         <tbody id=second><tr id=c></tbody><thead><tr id=head></thead></table>
+         <template id=loose><tr></tr></template>",
+        &[],
+    );
+    assert_eq!(page.eval("Array.from(t.rows, r => r.id)"), "head,a,b,c,foot");
+    assert_eq!(page.eval("Object.getOwnPropertyNames(t.rows)"), "0,1,2,3,4,head,a,b,c,foot");
+    assert_eq!(
+        page.eval("[head, a, b, c, foot].map(r => r.rowIndex + ':' + r.sectionRowIndex)"),
+        "0:0,1:0,2:1,3:0,4:0"
+    );
+    assert_eq!(
+        page.eval("[t.insertRow().parentNode === t.tFoot, t.insertRow(4).nextSibling === foot]"),
+        "true,true"
+    );
+    assert_eq!(page.eval("[cell.cellIndex, c.rowIndex]"), "1,3");
+    // Rows and cells elsewhere have no place.
+    let source = "const make = (...names) => names.map(n => document.createElement(n)).reduce((a, b) => a.appendChild(b));
+        const foreign = document.createElementNS('', 'table');
+        var places = [make('div', 'tr').rowIndex, make('div', 'tr').sectionRowIndex, make('table', 'div', 'tr').rowIndex,
+         foreign.appendChild(make('tr')).rowIndex, loose.content.firstChild.sectionRowIndex, make('table', 'td').cellIndex,
+         make('table', 'tr').rowIndex]";
+    page.run(source);
+    assert_eq!(page.eval("places"), "-1,-1,-1,-1,-1,-1,0");
+    let throws = "[['tHead', 'div'], ['tFoot', 'thead'], ['caption', 'div'], ['caption', 'thead']].map(([part, name]) => {
+        try { t[part] = document.createElement(name); return 'fine' } catch (e) { return e.name } })";
+    assert_eq!(page.eval(throws), "TypeError,HierarchyRequestError,TypeError,TypeError");
+}

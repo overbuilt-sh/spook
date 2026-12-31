@@ -7967,3 +7967,25 @@ fn colors_and_plain_sliders_are_drawn() {
     assert_eq!(pixel(&drawn(&mut page), 25, 13), [255, 0, 0]);
     assert_eq!(run(&mut page, "getComputedStyle(c).borderTopLeftRadius"), "0px");
 }
+
+#[test]
+fn list_boxes_have_no_lines_between_options() {
+    let options = "\n  <option>one</option>\n  <option>two</option>\n  <option>three</option>\n";
+    let mut page = load(&format!(
+        "<select id=a size=3>{options}</select>
+         <select id=b size=5>\n<optgroup label=x>{options}</optgroup>\n</select>"
+    ));
+    let steps = "[a, b].map(s => {
+        const [x, y, z] = Array.from(s.options, o => o.getBoundingClientRect());
+        return [y.top - x.bottom, z.top - y.bottom].every(gap => Math.abs(gap) < 0.5) && x.height > 5
+    }).join()";
+    assert_eq!(run(&mut page, steps), "true,true");
+    let middle = "r = a.getBoundingClientRect(); [r.x + r.width / 2, r.y + r.height / 2].join()";
+    let middle = run(&mut page, middle);
+    let (x, y) = middle.split_once(',').unwrap();
+    page.click(x.parse().unwrap(), y.parse().unwrap());
+    // What the user chose does not follow the attribute anymore.
+    let still =
+        "a.options[1].setAttribute('selected', ''); a.options[1].removeAttribute('selected'); a.value";
+    assert_eq!(run(&mut page, still), "two");
+}

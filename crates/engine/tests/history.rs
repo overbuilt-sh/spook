@@ -3787,3 +3787,29 @@ fn a_history_has_at_most_fifty_steps() {
     page.evaluate("history.go(48)").unwrap();
     expect(&mut page, "[history.state, frame.contentWindow.location.hash].join()", "49,#b");
 }
+
+#[test]
+fn windows_that_are_left_open_no_others_and_cannot_go_back() {
+    let mut page = open_child(with_form(""));
+    page.evaluate(
+        "const frame = child.document.body.appendChild(child.document.createElement('iframe'));
+         const w = frame.contentWindow, opened = [];
+         const tries = e => opened.push(e.type, w.open('', '', 'width=1'), child.open(), open(), open('', '_self'));
+         w.onpagehide = w.onunload = w.document.onvisibilitychange = tries;
+         w.location.href = 'about:blank?1'; 0",
+    )
+    .unwrap();
+    page.wait();
+    page.wait();
+    expect(&mut page, "opened.length", "15");
+    let kinds = "opened.filter(Boolean).join() + opened.filter(x => x === null).length";
+    expect(&mut page, kinds, "pagehide,visibilitychange,unload12");
+    // They can be opened again after that.
+    page.evaluate("const other = open(); 0").unwrap();
+    expect(&mut page, "other !== null && (other.close(), true)", "true");
+    visit(&mut page, "child.location = '/one'", "/one");
+    page.evaluate("child.onbeforeunload = () => { log.push(open()); child.history.back() }; 0").unwrap();
+    visit(&mut page, "child.location = '/away'", "/away");
+    page.wait();
+    expect(&mut page, "[child.document.title, log.length, log[0]].join()", "/away,1,");
+}

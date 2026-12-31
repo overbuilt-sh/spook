@@ -3837,6 +3837,37 @@ fn a_foreign_pattern_taints_the_canvas_as_soon_as_it_is_its_style() {
     assert_eq!(page.evaluate(script).unwrap(), "SecurityError,SecurityError,readable");
 }
 
+#[test]
+fn filters_do_not_show_where_pixels_of_a_foreign_picture_are() {
+    let mut page = replacement_images();
+    let picture =
+        "<svg xmlns='http://www.w3.org/2000/svg' width='50' height='50'><rect width='50' height='50'/></svg>";
+    let foreign = serve(&[("/", SVG, picture)]);
+    page.evaluate(&format!("first.src = '{foreign}'")).unwrap();
+    page.wait();
+    // Scripts cannot read these canvases, so they are looked at.
+    let script = "var picture = first; document.body.innerHTML = `<style>body { margin: 0 } canvas { display: block }</style>
+        <svg width=0 height=0 style='position:absolute'>
+        <filter id=own><feDisplacementMap in=SourceGraphic in2=SourceAlpha scale=100 /></filter>
+        <filter id=paint><feDisplacementMap in=SourceGraphic in2=FillPaint scale=100 /></filter></svg>`;
+        for (const [filter, taint] of [['own', 'draw'], ['paint', 'style'], ['own', 'none']]) {
+            const canvas = document.body.appendChild(document.createElement('canvas'));
+            canvas.width = canvas.height = 50;
+            const ctx = canvas.getContext('2d');
+            if (taint == 'draw') ctx.drawImage(picture, 0, 0);
+            ctx.fillStyle = taint == 'style' ? ctx.createPattern(picture, 'repeat') : 'lime';
+            ctx.clearRect(0, 0, 50, 50);
+            ctx.strokeStyle = 'lime'; ctx.lineWidth = 50; ctx.filter = `url(#${filter})`;
+            ctx.strokeRect(0, 0, 50, 50);
+        } 0";
+    page.evaluate(script).unwrap();
+    page.wait();
+    let mut pixels = vec![0; 240 * 160 * 4];
+    assert!(page.render(&mut pixels, 240, 160, 1.0));
+    let colors = [25, 75, 125].map(|y: usize| pixels[(y * 240 + 40) * 4..][..3].to_vec());
+    assert_eq!(colors, [[0, 255, 0], [0, 255, 0], [255; 3]]);
+}
+
 fn replacement_images() -> Page {
     let url = serve(&[
         (

@@ -1466,3 +1466,26 @@ fn opening_a_document_ends_its_requests_only_if_it_was_going_elsewhere() {
         assert_eq!(page.eval("frames[0].document.body.textContent"), "new", "{leaves}");
     }
 }
+
+#[test]
+fn frames_of_a_page_that_was_left_keep_their_address() {
+    let mut page = Page::new(
+        "<iframe id=a src=outer.html></iframe>",
+        &[
+            ("outer.html", "<title>outer</title><iframe src=inner.html></iframe>"),
+            ("inner.html", "<title>inner</title>"),
+            ("next.html", "<title>next</title>"),
+        ],
+    );
+    page.settle();
+    page.run(
+        "const node = a.contentDocument.querySelector('iframe'), w = node.contentWindow, d = w.document;
+         a.src = 'next.html'",
+    );
+    page.settle();
+    let state = "[a.contentDocument.title, d.open() === d, d.URL, w.location.href].join()";
+    let inner = "https://example.org/dir/inner.html";
+    assert_eq!(page.eval(state), format!("next,true,{inner},{inner}"));
+    page.run("node.remove()");
+    assert_eq!(page.eval("d.URL + ' ' + w.location.href"), format!("{inner} about:blank"));
+}

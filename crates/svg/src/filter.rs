@@ -23,13 +23,14 @@ const MAX_STEPS: usize = 200;
 
 /// Starts groups for filters of something in `area`, which is not from
 /// SVG, and around whose box coordinates start. Returns how many there are: none if a filter is missing,
-/// as that turns off all of them.
+/// as that turns off all of them. If what is drawn is private, no pixels move by
+/// it, as how long that takes says something.
 pub fn push_filters(
     scene: &Scene,
     from: NodeId,
     filters: &Arc<[Filter<f32>]>,
     color: Color,
-    area: Area,
+    (area, private): (Area, bool),
     out: &mut Vec<DisplayItem>,
 ) -> usize {
     let zoom = scene.zoom(from);
@@ -44,7 +45,7 @@ pub fn push_filters(
         filters = &smaller;
     }
     let mut painter = Painter::new(scene);
-    let pushed = painter.filters(from, filters, color, Some(own), view).unwrap_or(0);
+    let pushed = painter.filters(from, filters, color, (Some(own), private), view).unwrap_or(0);
     out.append(&mut painter.out);
     pushed
 }
@@ -55,12 +56,13 @@ impl Painter<'_, '_> {
         from: NodeId,
         filters: &Arc<[Filter<f32>]>,
         color: Color,
-        area: Option<Area>,
+        (area, private): (Option<Area>, bool),
         view: View,
     ) -> Option<usize> {
         let mut groups = Vec::new();
-        // Whether what a filter gets shows the color of a link.
-        let mut from_link = false;
+        // Whether what a filter gets shows the color of a link, or a picture
+        // of another site.
+        let mut from_link = private;
         let is_open = |filter: &Filter<f32>| matches!(filter, Filter::Shadow { color: None, .. });
         let tinted = colored(filters, color);
         let mut rest = filters.iter().map(is_open);

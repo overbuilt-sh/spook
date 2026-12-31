@@ -59,6 +59,27 @@ impl Nearness {
         self.sizes.remove(&id);
     }
 
+    /// What is known of these.
+    pub fn part(&self, ids: &[NodeId]) -> Self {
+        fn of<T: Copy>(map: &FastMap<NodeId, T>, ids: &[NodeId]) -> FastMap<NodeId, T> {
+            ids.iter().filter_map(|id| Some((*id, *map.get(id)?))).collect()
+        }
+        Self {
+            autos: of(&self.autos, ids),
+            news: of(&self.news, ids),
+            remembering: ids.iter().copied().filter(|id| self.remembering.contains(id)).collect(),
+            sizes: of(&self.sizes, ids),
+        }
+    }
+
+    /// Knows again what was forgotten.
+    pub fn join(&mut self, part: Self) {
+        self.autos.extend(part.autos);
+        self.news.extend(part.news);
+        self.remembering.extend(part.remembering);
+        self.sizes.extend(part.sizes);
+    }
+
     pub fn autos(&self) -> Vec<NodeId> {
         self.autos.keys().copied().collect()
     }

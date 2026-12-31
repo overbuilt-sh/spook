@@ -1213,6 +1213,13 @@ impl Styles {
         let mut events = Events::default();
         // First what is gone, as the same nodes may be somewhere else now.
         let (mut gone, mut losers) = (FastSet::default(), Vec::new());
+        let mut moved = Vec::new();
+        for change in &changes {
+            if let Change::Moved(id) = change {
+                moved.extend(document.shadow_including_descendants(*id));
+            }
+        }
+        let kept = (!moved.is_empty()).then(|| self.nearness.part(&moved));
         for change in &changes {
             if let Change::Gone(id) = change {
                 self.forget(*id, &mut gone);
@@ -1249,6 +1256,11 @@ impl Styles {
                 events.places.push((*parent, Rc::new(names.copied().collect())));
                 events.tasks.push((*child, Task::Rules));
             }
+        }
+        if let Some(kept) = kept {
+            // Unless they left after all.
+            moved.retain(|id| self.facts_of(*id).is_some());
+            self.nearness.join(kept.part(&moved));
         }
         for change in changes {
             match change {
@@ -1293,7 +1305,7 @@ impl Styles {
                 }
                 Change::Whole(document) => events.whole.push(document),
                 Change::Slots { host } => events.hosts.push(host),
-                Change::Gone(_) => {}
+                Change::Moved(_) | Change::Gone(_) => {}
             }
         }
         for around in std::mem::take(&mut events.controls) {

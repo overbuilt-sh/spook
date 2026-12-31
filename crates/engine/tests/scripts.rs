@@ -1262,6 +1262,14 @@ fn windows_look_like_scripts_ask_for() {
         run("[inside.opener, open('', 'inside') === inside, inside.opener === window].join()"),
         ",true,true"
     );
+    // The page keeps the one it had, whatever its frames do with it.
+    run(
+        "var other = open('', 'other'), f = other.document.body.appendChild(other.document.createElement('iframe')); 0",
+    );
+    let around =
+        "[f.contentWindow.open('', '_parent') === other, f.contentWindow.open('', 'other') === other,
+        other.opener === window].join()";
+    assert_eq!(run(around), "true,true,true");
     // Nobody finds a window by its name that was opened alone.
     assert_eq!(run("open('', 'alone', 'noopener'); String(open('', 'alone').opener === window)"), "true");
 }

@@ -22,6 +22,7 @@ use crate::service_workers;
 use crate::webidl::Cx;
 use crate::window::{self, Origin, Window};
 use crate::world::World;
+use spook_css::Display;
 use spook_dom::{Document, DocumentKind, Element, NodeData, NodeId};
 use spook_encoding::Encoding;
 use spook_js::{JsResult, ObjectId, Value, Vm};
@@ -303,6 +304,13 @@ pub fn connected(cx: &mut Cx, node: NodeId) {
     if is_object && !may_hold_document(cx, node) {
         return;
     }
+    if is_object && !has_box(cx, node) {
+        let mut hidden = cx.world.hidden_objects.borrow_mut();
+        if !hidden.contains(&node) {
+            hidden.push(node);
+        }
+        return;
+    }
     let name = mutation::attr(cx, node, "name").unwrap_or_default();
     let navigable = Navigable::new(cx.vm, Some(node), Some(parent.navigable.clone()), None, name);
     cx.world.navigables.borrow_mut().push(navigable.clone());
@@ -329,6 +337,25 @@ fn may_hold_document(cx: &Cx, node: NodeId) -> bool {
     let mut around = std::iter::successors(tree.parent(node), |around| tree.parent(*around));
     tree.element(node).is_some_and(|element| element.object_document().is_some())
         && !around.any(|around| tree.element(around).is_some_and(is_used))
+}
+
+/// Whether an `<object>` is in nothing that is not displayed. Until then, it
+/// asks for nothing:
+/// <https://html.spec.whatwg.org/multipage/iframe-embed-object.html#the-object-element>
+fn has_box(cx: &Cx, node: NodeId) -> bool {
+    let around: Vec<NodeId> = cx.world.document.borrow().flat_ancestors(node).collect();
+    let view = cx.view_of(node);
+    let is_gone = |node: NodeId| view.layout_style(node).is_some_and(|s| s.display == Display::None);
+    !std::iter::once(node).chain(around).any(is_gone)
+}
+
+/// Looks at the objects that had no box so far.
+pub fn look_at_objects(cx: &mut Cx) {
+    for node in cx.world.hidden_objects.take() {
+        if cx.world.document.borrow().is_connected(node) {
+            connected(cx, node);
+        }
+    }
 }
 
 fn objects_inside(cx: &Cx, node: NodeId) -> Vec<NodeId> {
@@ -737,7 +764,7 @@ fn leave(cx: &mut Cx, window: &Rc<Window>) -> (Instant, Instant) {
     let is_unknown = window.navigable.is_initial.get() && cx.listeners(window.this.into()).is_empty();
     let mut before = Instant::now();
     window.is_leaving.set(true);
-    cx.in_realm(window.realm, |cx| {
+    window::telling(cx, window, |cx| {
         if is_unknown {
             return;
         }
@@ -1659,6 +1686,9 @@ pub fn open(cx: &mut Cx) -> JsResult {
         "_blank".clone_into(&mut name);
     }
     let features = window_features(&cx.string_not_null(2)?.to_ascii_lowercase());
+    if cx.world.leaving.get() > 0 {
+        return Ok(Value::Null);
+    }
     let url = if address.is_empty() {
         None
     } else {
@@ -1708,7 +1738,10 @@ pub fn open(cx: &mut Cx) -> JsResult {
     let embedder = &cx.world.embedder;
     let is_own = !is_new && !embedder.opens_windows() && embedder.own_tab().is_none() && target.is_top();
     let own = cx.window().navigable.clone();
-    if !is_new && !is_own && has_opener && target.tab.is_none() && !Rc::ptr_eq(&target, &own) {
+    // One around this window would lose its own opener to one that goes away
+    // with the page that is there.
+    let is_inside = Rc::ptr_eq(&target, &own) || own.around().any(|around| Rc::ptr_eq(&around, &target));
+    if !is_new && !is_own && has_opener && target.tab.is_none() && !is_inside {
         *target.opener.borrow_mut() = Some(own);
     }
     Ok(if is_around || is_known && !is_own { target.value(cx) } else { Value::Null })

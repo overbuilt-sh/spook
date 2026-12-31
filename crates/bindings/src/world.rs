@@ -135,6 +135,8 @@ pub struct World {
     /// Selects with a microtask that updates their `<selectedcontent>`, unless
     /// something else does so before.
     pub(crate) stale_selects: RefCell<HashSet<NodeId>>,
+    /// Objects that ask for their documents once they have a box.
+    pub(crate) hidden_objects: RefCell<Vec<NodeId>>,
     pub(crate) form_past_names: RefCell<FastMap<NodeId, indexmap::IndexMap<String, NodeId>>>,
     /// Weak references: a live list holds its form, never the reverse.
     pub(crate) form_lists: RefCell<HashMap<(NodeId, bool, String), ObjectId>>,
@@ -151,6 +153,9 @@ pub struct World {
     pub timers: RefCell<Timers>,
     pub next_timer: Cell<u32>,
     pub timer_nesting: Cell<u32>,
+    /// How many windows are being told that they go away, or may do so:
+    /// <https://html.spec.whatwg.org/multipage/document-lifecycle.html#termination-nesting-level>
+    pub leaving: Cell<u32>,
     /// The timer whose callback runs, or 0.
     pub running_timer: Cell<u32>,
     pub idle: Idle,
@@ -359,6 +364,7 @@ impl World {
             windows: RefCell::default(),
             documents: RefCell::default(),
             stale_selects: RefCell::default(),
+            hidden_objects: RefCell::default(),
             form_past_names: RefCell::default(),
             form_lists: RefCell::default(),
             wrappers: RefCell::default(),
@@ -376,6 +382,7 @@ impl World {
             clips: Cell::new(0),
             next_timer: Cell::new(1),
             timer_nesting: Cell::new(0),
+            leaving: Cell::new(0),
             running_timer: Cell::new(0),
             frames: RefCell::default(),
             running_frames: RefCell::default(),
@@ -948,6 +955,7 @@ impl World {
         self.form_past_names.borrow_mut().retain(|form, _| document.contains(*form));
         self.stale_selects.borrow_mut().retain(|select| document.contains(*select));
         document.retain_registries(|number| self.reactions.has_registry(number));
+        self.hidden_objects.borrow_mut().retain(|object| document.contains(*object));
         self.reactions.forget(&document);
         self.overlays.sweep(&document);
         self.linked.sweep(&document);
@@ -1338,6 +1346,9 @@ impl World {
         }
         if self.players.has_lazy() {
             self.task(vm, crate::html::media::look);
+        }
+        if !self.hidden_objects.borrow().is_empty() {
+            self.task(vm, crate::html::navigable::look_at_objects);
         }
         if self.players.may_have_to_pause(self) {
             self.task(vm, crate::html::media::pause_hidden);

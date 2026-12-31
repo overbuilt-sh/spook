@@ -370,6 +370,24 @@ fn objects_show_documents_or_what_is_inside() {
 }
 
 #[test]
+fn objects_without_a_box_ask_for_nothing_until_they_have_one() {
+    let mut page = Page::new(400.0, 300.0);
+    page.load_html(
+        "<!doctype html><script>const log = []</script><div id=around style='display:none'>
+         <object id=a data='data:text/html,<title>one</title>' onload=\"log.push('object')\"></object></div>
+         <script>onload = () => log.push('window')</script>",
+        None,
+    );
+    page.wait();
+    let state = "[log, a.contentWindow !== null, frames.length].join()";
+    assert_eq!(page.evaluate(state).as_deref(), Ok("window,false,0"));
+    page.evaluate("around.style.display = 'block'; 0").unwrap();
+    page.wait();
+    page.wait();
+    assert_eq!(page.evaluate(state).as_deref(), Ok("window,object,true,1"));
+}
+
+#[test]
 fn clicks_are_real_if_the_user_made_them() {
     let html = "<body style=margin:0><label id=label style='position:absolute;width:90px;height:20px'>Box
         <input id=box type=checkbox></label><script>

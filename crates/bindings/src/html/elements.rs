@@ -1359,9 +1359,7 @@ pub const TABLE: Interface = html(
         Get("rows", |cx| {
             cx.cached("rows", |cx| {
                 let table = cx.this_node()?;
-                collection::live(cx, "HTMLCollection", table, false, move |document, n| {
-                    is_row_of(document, table, n)
-                })
+                collection::live_rows(cx, table)
             })
         }),
         Method("insertRow", 0, |cx| {
@@ -1410,28 +1408,31 @@ fn named_children(document: &Document, node: NodeId, name: &str) -> Vec<NodeId> 
     document.children(node).filter(|n| document.element(*n).is_some_and(|e| e.is_html(name))).collect()
 }
 
-fn is_row_of(document: &Document, table: NodeId, node: NodeId) -> bool {
-    let is = |n: NodeId, name: &str| document.element(n).is_some_and(|e| e.is_html(name));
-    let Some(parent) = document.parent(node).filter(|_| is(node, "tr")) else { return false };
-    parent == table
-        || (document.parent(parent) == Some(table)
-            && ["thead", "tbody", "tfoot"].iter().any(|name| is(parent, name)))
+const SECTIONS: [&str; 3] = ["thead", "tbody", "tfoot"];
+
+/// A table's rows, with those in the head first and those in the foot last:
+/// <https://html.spec.whatwg.org/multipage/tables.html#dom-table-rows>
+pub fn rows_of(document: &Document, table: NodeId) -> Vec<NodeId> {
+    let mut parts = [const { Vec::new() }; 3];
+    for child in document.children(table) {
+        let Some(element) = document.element(child) else { continue };
+        if element.is_html("tr") {
+            parts[1].push(child);
+        } else if let Some(at) = SECTIONS.iter().position(|name| element.is_html(name)) {
+            parts[at].extend(named_children(document, child, "tr"));
+        }
+    }
+    parts.concat()
 }
 
-/// A table's rows, with those in the head first and those in the foot last.
 fn rows(cx: &Cx, table: NodeId) -> Vec<NodeId> {
-    let document = cx.world.document.borrow();
-    let mut rows: Vec<NodeId> =
-        document.descendants(table).filter(|n| is_row_of(&document, table, *n)).collect();
-    rows.sort_by_key(|n| {
-        let section = document.parent(*n).and_then(|p| document.element(p)).map_or("", |e| e.name.as_str());
-        match section {
-            "thead" => 0,
-            "tfoot" => 2,
-            _ => 1,
-        }
-    });
-    rows
+    rows_of(&cx.world.document.borrow(), table)
+}
+
+/// The place of something in a list, as scripts see it.
+fn place_in(list: Option<Vec<NodeId>>, node: NodeId) -> JsResult {
+    let index = list.and_then(|list| list.iter().position(|n| *n == node));
+    Ok(index.map_or(-1.0, |index| index as f64).into())
 }
 
 fn new_element(cx: &mut Cx, like: NodeId, name: &str) -> NodeId {
@@ -1479,6 +1480,10 @@ fn insert_part(cx: &mut Cx, table: NodeId, new: NodeId, name: &str) {
 }
 
 fn set_part(cx: &mut Cx, name: &str) -> JsResult {
+    let kind = if name == "caption" { "HTMLTableCaptionElement" } else { "HTMLTableSectionElement" };
+    if !cx.arg(0).is_nullish() && !cx.is(cx.arg(0), kind) {
+        return cx.type_error(&format!("This is no {kind}"));
+    }
     let (table, new) = (cx.this_node()?, cx.nullable_node(0)?);
     if new.is_some_and(|n| super::html_name(cx, n) != name) {
         return cx.throw("HierarchyRequestError", "This element is not such a part");
@@ -1545,20 +1550,26 @@ pub const TABLE_ROW: Interface = html(
     &[
         Get("rowIndex", |cx| {
             let node = cx.this_node()?;
-            let table = {
-                let document = cx.world.document.borrow();
-                document.ancestors(node).take(2).find(|t| is_row_of(&document, *t, node))
+            let document = cx.world.document.borrow();
+            let is = |n: NodeId, names: &[&str]| {
+                document.element(n).is_some_and(|e| names.iter().any(|name| e.is_html(name)))
             };
-            let index = table.and_then(|table| rows(cx, table).iter().position(|n| *n == node));
-            Ok(index.map_or(-1.0, |index| index as f64).into())
+            let parent = document.parent(node);
+            let around = parent.filter(|n| is(*n, &SECTIONS)).map_or(parent, |n| document.parent(n));
+            place_in(around.filter(|n| is(*n, &["table"])).map(|table| rows_of(&document, table)), node)
         }),
         Get("sectionRowIndex", |cx| {
             let node = cx.this_node()?;
             let document = cx.world.document.borrow();
-            let index = document
-                .parent(node)
-                .and_then(|parent| named_children(&document, parent, "tr").iter().position(|n| *n == node));
-            Ok(index.map_or(-1.0, |index| index as f64).into())
+            let list = document.parent(node).and_then(|parent| {
+                let element = document.element(parent)?;
+                if element.is_html("table") {
+                    return Some(rows_of(&document, parent));
+                }
+                let is_section = SECTIONS.iter().any(|name| element.is_html(name));
+                is_section.then(|| named_children(&document, parent, "tr"))
+            });
+            place_in(list, node)
         }),
         Get("cells", |cx| children_named(cx, "cells", |e| e.is_html("td") || e.is_html("th"))),
         Method("insertCell", 0, |cx| insert_child(cx, &["td", "th"])),
@@ -1579,10 +1590,11 @@ pub const TABLE_CELL: Interface = html(
         Reflect("headers", "headers", Str),
         Get("cellIndex", |cx| {
             let node = cx.this_node()?;
-            let parent = cx.world.document.borrow().parent(node);
-            let index =
-                parent.and_then(|parent| cells(cx, parent, &["td", "th"]).iter().position(|n| *n == node));
-            Ok(index.map_or(-1.0, |index| index as f64).into())
+            let row = {
+                let document = cx.world.document.borrow();
+                document.parent(node).filter(|n| document.element(*n).is_some_and(|e| e.is_html("tr")))
+            };
+            place_in(row.map(|row| cells(cx, row, &["td", "th"])), node)
         }),
         Reflect("scope", "scope", Enum(&["row", "col", "rowgroup", "colgroup"], "", "")),
         Reflect("abbr", "abbr", Str),

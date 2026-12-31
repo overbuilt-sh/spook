@@ -393,6 +393,10 @@ fn lets_out(cx: &Cx, source: &Rc<Window>, top: &Rc<Navigable>, step: u64) -> boo
 /// <https://html.spec.whatwg.org/multipage/browsing-the-web.html#traverse-the-history-by-a-delta>
 pub fn traverse_by(cx: &mut Cx, navigable: &Rc<Navigable>, by: i32) {
     let (top, source) = (navigable.top(), cx.window());
+    // What is about to be left can no longer choose where to go.
+    if source.is_unloading() {
+        return;
+    }
     if is_page(cx, &top) {
         if !source.sandbox.is_open() {
             let target = known_step(cx, &top, by);
