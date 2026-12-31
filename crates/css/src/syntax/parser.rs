@@ -12,12 +12,12 @@ use crate::selectors::{
 };
 use crate::values::counter_style::{CounterStyle, counter_style};
 use crate::values::font::{self, FontFace, FontFeatureValues, FontPalette};
-use crate::values::motion::{MotionPart, MotionValues};
+use crate::values::motion::{MotionPart, MotionValues, needs_quotes};
 use crate::values::page::{MarginBox, PageSelector, PageSize, page_orientation, page_selectors, page_size};
 use crate::values::position_try;
 use crate::values::registered::{self, Registration};
 use crate::values::timeline::{RangePoint, keyframe_point};
-use crate::values::{Declaration, Longhand, Value, parse_property, wide_keyword};
+use crate::values::{Declaration, Longhand, Value, parse_property};
 use std::collections::HashMap;
 use std::rc::Rc;
 
@@ -554,14 +554,11 @@ fn page_declarations(mut cursor: Cursor) -> PageDeclarations {
     page
 }
 
-fn keyframes_name(mut prelude: Cursor) -> Option<Rc<str>> {
+pub(crate) fn keyframes_name(mut prelude: Cursor) -> Option<Rc<str>> {
     prelude.trim();
     match prelude.tokens() {
-        [Token::String(name)] => Some(name.as_str().into()),
-        [Token::Ident(name)] => {
-            let is_reserved = ["none", "default"].iter().any(|word| name.eq_ignore_ascii_case(word));
-            (!is_reserved && wide_keyword(prelude).is_none()).then(|| name.as_str().into())
-        }
+        [Token::String(name)] if !name.is_empty() => Some(name.as_str().into()),
+        [Token::Ident(name)] if !needs_quotes(name) => Some(name.as_str().into()),
         _ => None,
     }
 }
