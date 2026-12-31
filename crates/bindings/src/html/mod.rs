@@ -117,43 +117,45 @@ pub fn is_shown(cx: &Cx, node: NodeId) -> bool {
 fn is_plain(element: &Element) -> bool {
     let name = element.name.as_str();
     match element.namespace {
-        Namespace::Html => matches!(
-            name,
-            "a" | "article"
-                | "b"
-                | "button"
-                | "code"
-                | "div"
-                | "em"
-                | "footer"
-                | "h1"
-                | "h2"
-                | "h3"
-                | "h4"
-                | "h5"
-                | "h6"
-                | "header"
-                | "i"
-                | "label"
-                | "li"
-                | "main"
-                | "nav"
-                | "ol"
-                | "option"
-                | "p"
-                | "pre"
-                | "section"
-                | "small"
-                | "span"
-                | "strong"
-                | "table"
-                | "tbody"
-                | "td"
-                | "th"
-                | "thead"
-                | "tr"
-                | "ul"
-        ),
+        Namespace::Html => {
+            matches!(
+                name,
+                "a" | "article"
+                    | "b"
+                    | "button"
+                    | "code"
+                    | "div"
+                    | "em"
+                    | "footer"
+                    | "h1"
+                    | "h2"
+                    | "h3"
+                    | "h4"
+                    | "h5"
+                    | "h6"
+                    | "header"
+                    | "i"
+                    | "label"
+                    | "li"
+                    | "main"
+                    | "nav"
+                    | "ol"
+                    | "option"
+                    | "p"
+                    | "pre"
+                    | "section"
+                    | "small"
+                    | "span"
+                    | "strong"
+                    | "table"
+                    | "tbody"
+                    | "td"
+                    | "th"
+                    | "thead"
+                    | "tr"
+                    | "ul"
+            ) || name == "input" && element.input_type() != "image"
+        }
         Namespace::Svg => matches!(name, "circle" | "g" | "line" | "path" | "rect" | "text" | "tspan"),
         _ => false,
     }
@@ -472,5 +474,19 @@ fn special_changed(cx: &mut Cx, node: NodeId, name: &str, old: Option<&str>, new
         ("select", "size" | "multiple") => choices::attribute_changed(cx, node),
         ("dialog", "open") => overlays::dialog::open_changed(cx, node, old.is_some(), new.is_some()),
         _ => {}
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use spook_dom::Attribute;
+
+    #[test]
+    fn fields_are_plain_unless_they_load_something() {
+        let input = |kind| is_plain(&Element::new("input", vec![Attribute::new("type", kind)]));
+        assert!(input("checkbox") && input("text") && input("submit"));
+        assert!(!input("image") && !input("IMAGE"));
+        assert!(!is_plain(&Element::new("img", vec![])));
     }
 }
