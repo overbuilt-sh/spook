@@ -3471,6 +3471,38 @@ fn ruby_align_distributes_the_space_that_is_left() {
 }
 
 #[test]
+fn marks_of_emphasis_go_beyond_notes() {
+    let show = |css: &str, note: &str| {
+        let css = format!("p{{text-emphasis:dot;{css}}}");
+        let html = format!("<p id=t lang=ja><ruby>字{note}</ruby>");
+        let (_, tree) = run(&css, &html);
+        let mark = std::cell::Cell::new(None);
+        let look = |f: &Fragment| {
+            if let FragmentContent::Text { lines: Some(lines), .. } = &f.content
+                && let Some(own) = &lines.emphasis
+            {
+                assert!(mark.replace(Some(own.y)).is_none());
+            }
+            false
+        };
+        collect(tree.root.as_ref().unwrap(), 0.0, 0.0, &look, &mut Vec::new());
+        let top = |id| boxes(&css, &html, id).first().map(|area| area[1]);
+        (boxes(&css, &html, "t")[0][3], top("n"), texts(&css, &html)[0][1], mark.get().unwrap())
+    };
+    let note = "<rt id=n>x</rt>";
+    // Mark, note and letter, from the top.
+    let (.., above) = show("", "");
+    assert_eq!(show("", note), (40.0, Some(10.0), 20.0, above - 10.0));
+    let (.., below) = show("text-emphasis-position:under", "");
+    let both = "text-emphasis-position:under;ruby-position:under";
+    assert_eq!(show(both, note), (40.0, Some(20.0), 0.0, below + 10.0));
+    // On the other side nothing is in between.
+    assert_eq!(show("text-emphasis-position:under", note), (40.0, Some(0.0), 10.0, below));
+    // The space between lines is enough for some of it.
+    assert_eq!(show("line-height:3", note).0, 60.0);
+}
+
+#[test]
 fn notes_hang_over_the_letters_next_to_them() {
     // The note is 30 pixels wide and its base 10, and half of its letters are 5.
     let html = "<p id=t>x<ruby>a<rt id=n>cdefgh</rt></ruby>y";
@@ -3480,7 +3512,12 @@ fn notes_hang_over_the_letters_next_to_them() {
     assert_eq!(boxes("p{float:left}", html, "t")[0][2], 40.0);
     // Not if they may not, if there is no space around the base, or if
     // something is in between.
-    for css in ["p{ruby-overhang:none}", "ruby{ruby-align:start}", "ruby{margin:0 .001px}"] {
+    for css in [
+        "p{ruby-overhang:none}",
+        "p{text-emphasis:dot}rt{text-emphasis:none}",
+        "ruby{ruby-align:start}",
+        "ruby{margin:0 .001px}",
+    ] {
         assert_eq!(boxes(css, html, "n")[0][0].round(), 10.0, "{css}");
         assert_eq!(last(css, html)[0].round(), 40.0, "{css}");
     }

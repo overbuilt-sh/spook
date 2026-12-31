@@ -17,6 +17,7 @@ use unicode_segmentation::UnicodeSegmentation;
 
 /// Reserve only the space the mark needs beyond the existing line leading.
 /// In line coordinates the right side of upright vertical text is above it.
+/// Columns of ruby have the marks of their base further away, and reserve it.
 pub(super) fn emphasis(
     style: &ComputedStyle,
     text: &str,
@@ -43,16 +44,22 @@ pub(super) fn emphasis(
         options.features[FeatureGroup::EastAsian as usize].push((*b"ruby", 1));
     });
     let metrics = shaper.metrics(&font);
+    let reserves = !style.text.ruby.lifts_marks;
     let y = if below {
         let y = level.metrics.descent + metrics.ascent;
-        group.below = group.below.max(level.shift + y + metrics.descent);
+        if reserves {
+            group.below = group.below.max(level.shift + y + metrics.descent);
+        }
         y
     } else {
         let y = -level.metrics.ascent - metrics.descent;
-        group.above = group.above.max(metrics.ascent - y - level.shift);
+        if reserves {
+            group.above = group.above.max(metrics.ascent - y - level.shift);
+        }
         y
     };
-    Some(Emphasis { shaped: shaper.shape(&font, mark), size: font.size, y })
+    let extent = [metrics.ascent, metrics.descent];
+    Some(Emphasis { shaped: shaper.shape(&font, mark), size: font.size, y, extent })
 }
 
 /// A highlight decorates the covered text at its own baseline without

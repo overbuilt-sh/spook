@@ -119,6 +119,9 @@ pub struct RubyStyle {
     /// Whether lines are as high as their letters, whatever `line-height` is.
     /// No page asks for that, but the boxes in a ruby column are that way.
     pub is_tight: bool,
+    /// Whether the marks of `text-emphasis` go beyond the notes of the column
+    /// that the text is in, which places them. No page asks for that either.
+    pub lifts_marks: bool,
 }
 
 impl Default for RubyStyle {
@@ -129,6 +132,7 @@ impl Default for RubyStyle {
             merge: Merge::Separate,
             overhang: Overhang::Auto,
             is_tight: false,
+            lifts_marks: false,
         }
     }
 }
