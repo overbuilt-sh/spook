@@ -1813,6 +1813,10 @@ impl Layout<'_> {
                 }
             }
         };
+        let width = match node.style.display {
+            Display::Cell if !emptied => width.max(self.least_for_ratios(&node.content)),
+            _ => width,
+        };
         // Columns and what is between them are there without any content too.
         let stands_in = emptied && node.style.emptied_size(0).is_some();
         let width = match columns_of(node).filter(|_| !stands_in) {
@@ -1826,6 +1830,37 @@ impl Layout<'_> {
         cached.set(Some(Known { width, height: self.relied.get().then_some(height) }));
         self.relied.set(relied || self.relied.get());
         width
+    }
+
+    /// What a cell asks for because of pictures right in it that only have a
+    /// ratio. Those would leave the column without any width otherwise.
+    #[inline(never)]
+    fn least_for_ratios(&self, content: &BoxContent) -> f32 {
+        let least = |node: &BoxNode| {
+            let Some(natural) = &node.replaced else {
+                // Lines beside blocks are in boxes of their own.
+                return if node.is_anonymous() { self.least_for_ratios(&node.content) } else { 0.0 };
+            };
+            let is_bare = natural.width.is_none() && natural.height.is_none();
+            if !is_bare || node.style.width != Size::Auto || node.style.position.leaves_flow() {
+                return 0.0;
+            }
+            let mut style = ComputedStyle::clone(&node.style);
+            style.is_item = true;
+            let edges = inset(&style, 0.0);
+            let margin =
+                [&style.margin.left, &style.margin.right].map(|side| side.resolve(0.0).unwrap_or(0.0));
+            let around = edges.left + edges.right + margin[0] + margin[1];
+            natural.used_width(&style, (None, self.basis.get()), &edges, None) + around
+        };
+        match content {
+            BoxContent::Inlines(items) => items.iter().fold(0.0, |most, item| match item {
+                InlineItem::Atomic(node) | InlineItem::Float(node) => most.max(least(node)),
+                _ => most,
+            }),
+            BoxContent::Blocks(blocks) => blocks.iter().fold(0.0, |most, block| most.max(least(block))),
+            _ => 0.0,
+        }
     }
 
     /// Measures something while percentages refer to `height`. `depends` is
