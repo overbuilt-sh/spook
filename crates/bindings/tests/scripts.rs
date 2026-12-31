@@ -670,3 +670,15 @@ fn listeners_hear_of_errors_before_promises_go_on() {
     let expected = "body\nfirst\nsecond\njob\nthen\nfirst\nsecond\nlater job\nthen";
     assert_eq!(output(markup, &[]), expected);
 }
+
+#[test]
+fn scripts_that_did_not_run_do_with_another_address() {
+    let resources = [("a.js", "console.log('a')"), ("b.js", "console.log('b')")];
+    let mut page = Page::new("<body>", &resources);
+    let start = "const s = document.createElement('script'); s.type = 'other'; s.src = 'a.js';
+                 document.body.append(s); s.type = ''";
+    assert_eq!(page.run(start), "");
+    assert_eq!(page.run("s.removeAttribute('src')"), "");
+    assert_eq!(page.run("s.type = 'other'; s.src = 'a.js'; s.type = ''; s.src = 'b.js'"), "b");
+    assert_eq!(page.run("s.src = 'a.js'"), "");
+}
