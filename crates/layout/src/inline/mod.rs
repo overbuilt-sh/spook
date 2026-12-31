@@ -1106,9 +1106,21 @@ impl Layout<'_> {
     /// Font metrics, and how far a line holding this text extends above and
     /// below the baseline once `line-height` is applied.
     pub fn extent(&self, style: &ComputedStyle) -> Extent {
+        self.extent_of(style, style.text.ruby.is_tight)
+    }
+
+    /// How far a line reaches above and below its baseline, for one in ruby
+    /// that is as high as its letters otherwise.
+    pub fn loose_extent(&self, style: &ComputedStyle) -> [f32; 2] {
+        let extent = self.extent_of(style, false);
+        [extent.above, extent.below]
+    }
+
+    fn extent_of(&self, style: &ComputedStyle, is_tight: bool) -> Extent {
         let metrics = self.shaper.metrics(&style.font());
         let content = metrics.ascent + metrics.descent;
         let height = match style.line_height {
+            _ if is_tight => content,
             LineHeight::Normal => content + metrics.line_gap,
             LineHeight::Number(n) => n * style.font_size,
             LineHeight::Px(px) => px,

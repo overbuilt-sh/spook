@@ -3,6 +3,7 @@
 use super::decoration::{UnderlinePosition, UnderlineSide};
 use super::emphasis;
 use super::inline::TextEdge;
+use super::ruby::RubyStyle;
 use super::writing::{Combine, Orientation};
 use super::{Color, Language, LengthPercentage, TextAlign};
 use std::rc::Rc;
@@ -43,6 +44,7 @@ pub struct TextStyle {
     /// `None` is `currentcolor`, which follows the text even after inheritance.
     pub emphasis_color: Option<Color>,
     pub emphasis_position: emphasis::Position,
+    pub ruby: RubyStyle,
     pub orientation: Orientation,
     pub combines: Combine,
     /// Where the text of a line starts and ends for `text-box-trim`. `None` is
@@ -74,6 +76,7 @@ impl Default for TextStyle {
             emphasis_style: emphasis::Style::None,
             emphasis_color: None,
             emphasis_position: emphasis::Position::Auto,
+            ruby: RubyStyle::default(),
             orientation: Orientation::Mixed,
             combines: Combine::None,
             box_edges: None,

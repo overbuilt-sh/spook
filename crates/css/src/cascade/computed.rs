@@ -31,6 +31,7 @@ use crate::values::math::{self, MathStyle};
 use crate::values::mix::positive;
 use crate::values::motion::MotionStyle;
 use crate::values::route::Route;
+use crate::values::ruby::Role;
 use crate::values::scheme::{ColorScheme, Sides, canvas};
 use crate::values::scroll::{ScrollPart, ScrollStyle, ScrollValue};
 use crate::values::shape::{ClipPath, FlowShape};
@@ -190,6 +191,10 @@ pub struct ComputedStyle {
     pub field_sizing_content: bool,
     pub interpolate_size: bool,
     pub display: Display,
+    /// What this is in the layout of ruby.
+    pub role: Role,
+    /// Whether children become parts of a line, as they do in ruby.
+    pub inlinifies: bool,
     /// Whether children become blocks, as they do in a flex or grid container.
     pub blockifies: bool,
     /// Whether this is itself a child of a flex or grid container.
@@ -586,6 +591,8 @@ impl Default for ComputedStyle {
             svg: SvgStyle::default(),
             zoom: 1.0,
             display: Display::Inline,
+            role: Role::None,
+            inlinifies: false,
             blockifies: false,
             is_item: false,
             was_inline: false,
@@ -883,6 +890,7 @@ impl Longhand {
                 | Self::UnderlineOffset
                 | Self::UnderlinePosition
                 | Self::SkipInk
+                | Self::Ruby(_)
                 | Self::EmphasisStyle
                 | Self::EmphasisColor
                 | Self::EmphasisPosition
@@ -1517,7 +1525,16 @@ impl ComputedStyle {
             let display = style.display.blockify();
             style.was_inline = display != style.display;
             style.display = display;
+            // The parts of ruby are plain blocks then.
+            if style.role != Role::Ruby {
+                style.role = Role::None;
+            }
+        } else if parent.inlinifies {
+            style.display = style.display.inlinify();
         }
+        // https://drafts.csswg.org/css-ruby/#anon-gen-inlinize
+        style.inlinifies = style.role != Role::None
+            || parent.inlinifies && matches!(style.display, Display::Inline | Display::Contents);
         if style.display == Display::Inline && style.writing != parent.writing {
             style.display = Display::InlineBlock;
         }
@@ -2303,6 +2320,7 @@ impl ComputedStyle {
                 self.text.underline_side = *side;
             }
             (Longhand::SkipInk, Value::Flag(skips)) => self.text.skips_ink = *skips,
+            (Longhand::Ruby(_), Value::Ruby(setting)) => self.text.ruby.set(*setting),
             (Longhand::EmphasisStyle, Value::EmphasisStyle(mark)) => {
                 self.text.emphasis_style = mark.computed(context.font.vertical.is_some());
             }
@@ -2314,10 +2332,15 @@ impl ComputedStyle {
             }
             (Longhand::Display, Value::Display(display)) => {
                 (self.display, self.legacy_box) = (*display, false);
+                self.role = Role::None;
+            }
+            (Longhand::Display, Value::Role(role, is_block)) => {
+                self.display = if *is_block { Display::Block } else { Display::Inline };
+                (self.role, self.legacy_box) = (*role, false);
             }
             (Longhand::Display, Value::LegacyBox { inline }) => {
                 self.display = if *inline { Display::InlineFlex } else { Display::Flex };
-                self.legacy_box = true;
+                (self.role, self.legacy_box) = (Role::None, true);
             }
             (Longhand::Filter | Longhand::BackdropFilter, Value::Filters(list)) => {
                 let pixels = |length: &Length| context.length(length, font_size).resolve(0.0);
@@ -2784,7 +2807,7 @@ impl ComputedStyle {
             | Display::InlineGridLanes
             | Display::InlineGridLanesPair
             | Display::InlineTable => true,
-            _ => self.float != Float::None || self.position.leaves_flow(),
+            _ => self.float != Float::None || self.position.leaves_flow() || self.role.is_text(),
         };
         if is_apart {
             self.decorations = None;
@@ -3029,7 +3052,10 @@ impl ComputedStyle {
     /// Takes the value of a property from another style.
     pub fn copy(&mut self, property: Longhand, from: &Self) {
         match property {
-            Longhand::Display => (self.display, self.legacy_box) = (from.display, from.legacy_box),
+            Longhand::Display => {
+                (self.display, self.role) = (from.display, from.role);
+                self.legacy_box = from.legacy_box;
+            }
             Longhand::Filter => self.filters = from.filters.clone(),
             Longhand::BackdropFilter => self.backdrop_filters = from.backdrop_filters.clone(),
             Longhand::MixBlendMode => self.blend_mode = from.blend_mode,
@@ -3120,6 +3146,7 @@ impl ComputedStyle {
                 self.text.underline_side = from.text.underline_side;
             }
             Longhand::SkipInk => self.text.skips_ink = from.text.skips_ink,
+            Longhand::Ruby(part) => self.text.ruby.set(from.text.ruby.get(part)),
             Longhand::EmphasisStyle => self.text.emphasis_style = from.text.emphasis_style.clone(),
             Longhand::EmphasisColor => self.text.emphasis_color = from.text.emphasis_color,
             Longhand::EmphasisPosition => self.text.emphasis_position = from.text.emphasis_position,

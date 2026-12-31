@@ -32,6 +32,7 @@ mod quotes;
 mod replaced;
 mod reuse;
 pub mod route;
+mod ruby;
 mod shapes;
 mod space;
 mod table;

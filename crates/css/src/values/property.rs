@@ -26,6 +26,7 @@ use super::math::{self, MathDepth};
 use super::motion::{self, MotionPart, MotionValues};
 use super::position_try;
 use super::route::{self, Facing, Route};
+use super::ruby::{self, Role};
 use super::scheme::{self, ColorScheme};
 use super::scroll::{self, ScrollPart, ScrollValue};
 use super::shape::{self, ClipPath};
@@ -92,6 +93,7 @@ pub enum Longhand {
     UnderlineOffset,
     UnderlinePosition,
     SkipInk,
+    Ruby(ruby::Part),
     EmphasisStyle,
     EmphasisColor,
     EmphasisPosition,
@@ -359,6 +361,9 @@ pub enum Value {
     UnderlinePosition(UnderlinePosition, Option<UnderlineSide>),
     Hyphens(Hyphens),
     Justify(Justify),
+    Ruby(ruby::Setting),
+    /// `display`, and whether it is that of a block.
+    Role(ruby::Role, bool),
     EmphasisStyle(emphasis::Style),
     EmphasisPosition(emphasis::Position),
     FromFont,
@@ -1025,6 +1030,10 @@ pub fn longhands(name: &str) -> Option<Vec<Longhand>> {
         "text-underline-offset" => vec![Longhand::UnderlineOffset],
         "text-underline-position" => vec![Longhand::UnderlinePosition],
         "text-decoration-skip-ink" => vec![Longhand::SkipInk],
+        "ruby-position" => vec![Longhand::Ruby(ruby::Part::Position)],
+        "ruby-align" => vec![Longhand::Ruby(ruby::Part::Align)],
+        "ruby-merge" => vec![Longhand::Ruby(ruby::Part::Merge)],
+        "ruby-overhang" => vec![Longhand::Ruby(ruby::Part::Overhang)],
         "text-emphasis" => vec![Longhand::EmphasisStyle, Longhand::EmphasisColor],
         "text-emphasis-style" => vec![Longhand::EmphasisStyle],
         "text-emphasis-color" => vec![Longhand::EmphasisColor],
@@ -1358,6 +1367,7 @@ pub(super) fn single(mut cursor: Cursor, property: Longhand) -> Option<Value> {
         Longhand::DecorationLine => decoration::lines(&mut cursor)?,
         Longhand::DecorationStyle => decoration::style(&mut cursor)?,
         Longhand::DecorationColor | Longhand::EmphasisColor => color(&mut cursor)?,
+        Longhand::Ruby(part) => Value::Ruby(ruby::setting(&mut cursor, part)?),
         Longhand::EmphasisStyle => Value::EmphasisStyle(emphasis::style(&mut cursor)?),
         Longhand::EmphasisPosition => Value::EmphasisPosition(emphasis::position(&mut cursor)?),
         Longhand::DecorationThickness | Longhand::UnderlineOffset => decoration::thickness(&mut cursor)?,
@@ -2722,6 +2732,12 @@ fn display(mut cursor: Cursor) -> Option<Value> {
     Some(Value::Display(match words.join(" ").as_str() {
         "-webkit-box" => return Some(Value::LegacyBox { inline: false }),
         "-webkit-inline-box" => return Some(Value::LegacyBox { inline: true }),
+        "ruby" | "inline ruby" => return Some(Value::Role(Role::Ruby, false)),
+        "block ruby" => return Some(Value::Role(Role::Ruby, true)),
+        "ruby-base" => return Some(Value::Role(Role::Base, false)),
+        "ruby-text" => return Some(Value::Role(Role::Text, false)),
+        "ruby-base-container" => return Some(Value::Role(Role::Bases, false)),
+        "ruby-text-container" => return Some(Value::Role(Role::Texts, false)),
         "none" => Display::None,
         "contents" => Display::Contents,
         "inline" | "inline flow" => Display::Inline,

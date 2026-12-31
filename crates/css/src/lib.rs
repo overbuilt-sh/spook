@@ -51,6 +51,6 @@ pub use values::{
     ScrollMarkerGroup, Size, TextAlign, TextStyle, UnicodeBidi, UserSelect, VerticalAlign, WhiteSpace,
     WritingMode, align, anchor, background, border_image, clamp, color_space, columns, container, content,
     decoration, easing, emphasis, filter, font, grid, image, inline, link, longhands, math, mix, motion,
-    names, page, path, position_try, registered, route, scheme, scroll, shape, svg, text, timeline,
+    names, page, path, position_try, registered, route, ruby, scheme, scroll, shape, svg, text, timeline,
     transform, writing,
 };

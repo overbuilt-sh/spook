@@ -613,6 +613,44 @@ fn text_autospace_grammar_and_cssom() {
 }
 
 #[test]
+fn ruby_grammar_and_cssom() {
+    for (name, input, output) in [
+        ("display", "ruby", "ruby"),
+        ("display", "Ruby Block", "block ruby"),
+        ("display", "inline ruby", "ruby"),
+        ("display", "ruby-text-container", "ruby-text-container"),
+        ("ruby-position", "under alternate", "alternate under"),
+        ("ruby-position", "alternate over", "alternate"),
+        ("ruby-position", "inter-character", "inter-character"),
+        ("ruby-align", "space-between", "space-between"),
+        ("ruby-merge", "auto", "auto"),
+        ("ruby-overhang", "none", "spaces"),
+    ] {
+        assert_eq!(value_text(name, input).as_deref(), Some(output), "{name}: {input}");
+    }
+    for (name, bad) in [
+        ("display", "block ruby-text"),
+        ("ruby-position", "over under"),
+        ("ruby-position", "alternate inter-character"),
+        ("ruby-align", "auto"),
+        ("ruby-merge", "auto separate"),
+        ("ruby-overhang", "auto none"),
+    ] {
+        assert_eq!(value_text(name, bad), None, "{name}: {bad}");
+    }
+    let display = |css: &str, html: &str| style_of(css, html).value_text("display").unwrap();
+    assert_eq!(display("", "<ruby id=t>"), "ruby");
+    assert_eq!(display("", "<ruby>a<rt id=t>b"), "ruby-text");
+    assert_eq!(display("#t{float:left}", "<ruby id=t>"), "block ruby");
+    assert_eq!(display("#t{float:left}", "<ruby>a<rt id=t>b"), "block");
+    // Blocks in there become parts of the line.
+    assert_eq!(display("span{display:block}", "<ruby>a<rt><b><span id=t>b"), "inline-block");
+    let style = style_of("div{ruby-align:center}", "<div><p id=t></div>");
+    assert_eq!(style.value_text("ruby-align").as_deref(), Some("center"));
+    assert_eq!(style.value_text("ruby-position").as_deref(), Some("alternate"));
+}
+
+#[test]
 fn text_emphasis_grammar_and_cssom() {
     let value = |name, input| value_text(name, input).unwrap();
     assert_eq!(value("text-emphasis-position", "right under"), "under");

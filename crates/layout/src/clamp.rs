@@ -277,6 +277,10 @@ impl Escaped {
                 all(&captioned.bottom);
                 self.inside(&captioned.table, held.by(&captioned.table.style));
             }
+            BoxContent::Ruby(column) => {
+                self.look(&column.base, held);
+                column.notes.iter().for_each(|note| self.look(&note.node, held));
+            }
             BoxContent::Math(_) => {}
         }
     }
