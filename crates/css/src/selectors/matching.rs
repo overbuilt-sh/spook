@@ -899,6 +899,15 @@ mod tests {
     }
 
     #[test]
+    fn properties_only_look_for_cycles_if_there_are_any() {
+        let html = "<div><p>a</div>";
+        assert_eq!(extras("p{--a:1px;--b:var(--a);--c:var(--b);top:var(--c)}", html), 0);
+        // The last one is on its own, and gets its fallback.
+        let css = "p{--a:var(--b);--b:var(--a);--c:var(--a,1px)}";
+        assert!(extras(css, html) > 0);
+    }
+
+    #[test]
     fn pictures_are_only_copied_to_pass_something_on() {
         let html = "<div><p>a</div>";
         assert_eq!(extras("p{background:url(a.png)}", html), 0);

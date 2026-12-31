@@ -4,6 +4,7 @@
 use super::custom_map::Tokens;
 use super::functions::{Facts, MAX_DEPTH, Properties, has_references, substitute};
 use crate::hash::FastMap;
+use crate::selectors::work;
 use crate::syntax::container::Numeric;
 use crate::syntax::function::{Function, Parameter, RESULT};
 use crate::syntax::{ContainerQueries, Cursor, Token};
@@ -84,7 +85,11 @@ impl Path {
     pub fn leave(&mut self) -> bool {
         let Some((name, first)) = self.open.pop() else { return false };
         let Some(first) = first else {
-            self.cycles.remove(&name);
+            // Hardly any page has one.
+            if !self.cycles.is_empty() {
+                work::extra();
+                self.cycles.remove(&name);
+            }
             return false;
         };
         let start = self.open.get(first).map_or_else(|| name.clone(), |(start, _)| start.clone());
