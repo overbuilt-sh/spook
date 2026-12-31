@@ -1309,6 +1309,24 @@ fn sites_read_pictures_only_if_the_user_agrees_and_copy_them_with_their_text() {
 }
 
 #[test]
+fn pages_in_windows_that_open_behind_others_do_not_have_the_focus() {
+    let shared = shared();
+    let mut browser = browser_of(&shared, false);
+    // Windows tell this before there is any page in them.
+    browser.set_focused(false);
+    browser.new_tab();
+    browser.resize(900.0, 600.0, 1.0, BAR);
+    let html = "<script>
+        const tell = () => document.title = 'has it: ' + document.hasFocus();
+        onfocus = tell;
+        setTimeout(tell);
+    </script>";
+    go(&mut browser, &page("behind.html", html), "has it: false");
+    browser.set_focused(true);
+    until(&mut browser, |browser| browser.tabs.active().title() == "has it: true");
+}
+
+#[test]
 fn pages_know_whether_their_window_has_the_focus() {
     let mut browser = browser();
     let html = "<script>

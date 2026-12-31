@@ -235,6 +235,9 @@ impl App {
         title_bar::install(&window);
         window.set_ime_allowed(true);
         let mut browser = Browser::new(self.shared.clone(), space, is_private);
+        // The system only tells when this changes, which it never does for
+        // windows that open behind others.
+        browser.set_focused(window.has_focus());
         window.set_theme(chosen_theme(&self.shared));
         browser.set_system_theme(theme(window.theme()));
         browser.set_needs(platform::needs());
