@@ -5875,6 +5875,42 @@ mod tests {
     }
 
     #[test]
+    fn lists_that_are_filled_many_times_wait_for_one_update() {
+        let mut page = Page::new(300.0, 200.0);
+        let html = "<!doctype html><style>li:first-child { color: red } li:last-child { color: blue }
+            li + li { margin: 0 } ul:empty { height: 9px }</style>
+            <section id=part><ul id=list><li>a<li>b</ul></section><p id=end>c</p>";
+        page.load_html(html, None);
+        page.wait();
+        page.scene(1.0);
+        page.evaluate("part.offsetHeight").unwrap();
+        let view = page.view().clone();
+        let before = view.restyled.get();
+        let script = "let shown = 0;
+            for (let count = 0; count < 200; count++) {
+                list.innerHTML = '<li><b>a</b> b</li> '.repeat(100);
+                shown += getComputedStyle(end).display === 'block';
+            }
+            shown";
+        assert_eq!(page.evaluate(script).unwrap(), "200");
+        if !is_checking() {
+            assert_eq!(view.restyled.get(), before);
+        }
+        let colors = "[...list.children].map(li => getComputedStyle(li).color.match(/[0-9]+/g).join(' '))";
+        let ends = format!("{colors}.filter(color => color != '0 0 0').join()");
+        assert_eq!(page.evaluate(&ends).unwrap(), "255 0 0,0 0 255");
+        // What was new for a while matters if something old left before it.
+        let script = "list.innerHTML = '<li>a</li><li>b</li><li>c</li>'; list.offsetHeight;
+            const [a, b] = list.children, li = document.createElement('li');
+            b.before(li); a.remove(); li.remove();";
+        assert_eq!(page.evaluate(&format!("{script} {colors}.join()")).unwrap(), "255 0 0,0 0 255");
+        let script = "list.append(document.createElement('li')); list.lastChild.remove();";
+        assert_eq!(page.evaluate(&format!("{script} {colors}.join()")).unwrap(), "255 0 0,0 0 255");
+        let script = "list.innerHTML = ''; list.append('a'); list.lastChild.remove(); list.offsetHeight";
+        assert_eq!(page.evaluate(script).unwrap(), "9");
+    }
+
+    #[test]
     fn asking_about_an_element_shows_what_others_did_to_it() {
         let ask = |css: &str, script: &str| {
             let mut page = Page::new(300.0, 200.0);

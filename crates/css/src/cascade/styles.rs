@@ -445,6 +445,8 @@ const MAX_WAITING: usize = 4_000;
 struct Waiting {
     /// How many of them this is about.
     count: usize,
+    /// Which places in the journal that and the fields are.
+    renewed: usize,
     anywhere: bool,
     /// All that is in these.
     places: FastSet<NodeId>,
@@ -636,8 +638,12 @@ impl Styles {
         {
             return false;
         }
-        let look = |changes: &[Change]| {
+        let look = |changes: &[Change], renewed| {
             let waiting = &mut *self.waiting.borrow_mut();
+            if waiting.renewed != renewed {
+                (waiting.count, waiting.renewed) = (0, renewed);
+                waiting.fields.clear();
+            }
             if waiting.anywhere || changes.len() > MAX_WAITING || changes.len() < waiting.count {
                 return false;
             }
@@ -655,7 +661,7 @@ impl Styles {
                     }
                     Change::Data(..) => waiting.fields.push(index),
                     Change::Whole(_) | Change::Slots { .. } => waiting.anywhere = true,
-                    Change::Gone(_) => {}
+                    Change::Gone(_) | Change::Undone => {}
                 }
             }
             waiting.count = changes.len();
@@ -1576,7 +1582,7 @@ impl Styles {
                 }
                 Change::Whole(document) => events.whole.push(document),
                 Change::Slots { host } => events.hosts.push(host),
-                Change::Moved(_) | Change::Gone(_) => {}
+                Change::Moved(_) | Change::Gone(_) | Change::Undone => {}
             }
         }
         for around in std::mem::take(&mut events.controls) {
