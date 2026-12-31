@@ -1631,7 +1631,7 @@ impl View {
             // A change of selector can also affect only highlight rules.
             let document = self.document.borrow();
             let mut hash = DefaultHasher::new();
-            let Interaction { hovered, active, keyboard_active, focused, focus_visible, target } =
+            let Interaction { hovered, active, keyboard_active, focused, focus_visible, target, .. } =
                 document.interaction();
             (stamp, document.version(), hovered, active, keyboard_active, focused, focus_visible, target)
                 .hash(&mut hash);
@@ -2165,7 +2165,7 @@ impl View {
     }
 
     fn snap_rank(document: &Document) -> impl Fn(NodeId) -> u8 + '_ {
-        let Interaction { focused, target, .. } = document.interaction();
+        let (focused, target) = (document.interaction().focused, document.target());
         let holds = move |node: NodeId, inner: Option<NodeId>| {
             inner.is_some_and(|inner| document.is_inclusive_descendant(inner, node))
         };
@@ -2937,7 +2937,11 @@ impl View {
                     let mut document = self.document.borrow_mut();
                     let interaction = document.interaction();
                     if interaction.target != Some(node) {
-                        document.set_interaction(Interaction { target: Some(node), ..interaction });
+                        document.set_interaction(Interaction {
+                            target: Some(node),
+                            target_in: Some(self.root),
+                            ..interaction
+                        });
                     }
                 }
                 self.scroll_into_view(node, [Alignment::Nearest, Alignment::Start], behavior);

@@ -75,6 +75,30 @@ fn initial_fragment_reveals_target_before_measuring_and_survives_push_state() {
 }
 
 #[test]
+fn targets_stay_when_they_are_removed_or_in_another_document() {
+    let page = "<style>p:target { color: rgb(1, 2, 3) }</style><p id=a>a</p><p id=b>b</p>";
+    let mut page = at(serve(|path| html(path, page)));
+    page.evaluate(
+        "var state = (tree = document) => [tree.querySelector(':target')?.id, first.matches(':target'),
+             getComputedStyle(first).color === 'rgb(1, 2, 3)'].join();
+         var other = document.implementation.createHTMLDocument(), first = document.querySelector('p'); location.hash = 'a'; 0",
+    )
+    .unwrap();
+    page.wait();
+    for (change, expected) in [
+        ("state()", "a,true,true"),
+        ("first.remove(); state()", ",true,false"),
+        ("document.body.append(first); state()", "a,true,true"),
+        ("other.body.append(first); state(other)", ",false,false"),
+        ("document.body.append(first); state()", "a,true,true"),
+        ("first.remove(); location.hash = 'b'; document.body.append(first); state()", "b,false,false"),
+        ("location.hash = 'none'; state()", ",false,false"),
+    ] {
+        assert_eq!(page.evaluate(change).unwrap(), expected, "{change}");
+    }
+}
+
+#[test]
 fn intercepted_scroll_resolves_live_target_and_falls_back_to_top() {
     let url = serve(|path| {
         html(
