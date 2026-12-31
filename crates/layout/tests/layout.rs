@@ -1225,6 +1225,33 @@ fn clearance_and_new_contexts() {
 }
 
 #[test]
+fn margins_of_blocks_without_room_beside_floats_stay_below_those() {
+    let css = "section{overflow:hidden;width:200px} b{display:block;overflow:hidden;height:10px;width:200px}
+               i{display:block;float:left;width:200px;height:50px}";
+    let at = |body: &str| {
+        let body = format!("<section>{body}</section>");
+        [boxes(css, &body, "f")[0], boxes(css, &body, "t")[0]]
+    };
+    let below = [[0.0, 0.0, 200.0, 50.0], [0.0, 50.0, 200.0, 10.0]];
+    let float = "<div><i id=f></i></div>";
+    assert_eq!(at(&format!("<div>{float}<b id=t style=margin-top:80px></b></div>")), below);
+    assert_eq!(at(&format!("<div>{float}<span></span><b id=t style=margin-top:80px></b></div>")), below);
+    assert_eq!(at(&format!("<div>{float}<div><b id=t style=margin-top:80px></b></div></div>")), below);
+    // The margins around both still move them.
+    let moved = at(&format!("<div style=margin-top:-20px>{float}<b id=t style=margin-top:80px></b></div>"));
+    assert_eq!(moved, [[0.0, -20.0, 200.0, 50.0], [0.0, 30.0, 200.0, 10.0]]);
+    // Floats next to each other take room together.
+    let two = "<div><i id=f style=width:100px></i><i style=width:60px;height:20px></i>\
+               <b id=t style=margin-top:80px;width:50px></b></div>";
+    assert_eq!(at(two), [[0.0, 0.0, 100.0, 50.0], [100.0, 20.0, 50.0, 10.0]]);
+    // With enough room, or beside nothing, the margin moves the float too.
+    let fits = "<div><i id=f style=width:60px></i><b id=t style=margin-top:30px;width:100px></b></div>";
+    assert_eq!(at(fits), [[0.0, 30.0, 60.0, 50.0], [60.0, 30.0, 100.0, 10.0]]);
+    let flat = "<div><i id=f style=height:0></i><b id=t style=margin-top:30px></b></div>";
+    assert_eq!(at(flat), [[0.0, 30.0, 200.0, 0.0], [0.0, 30.0, 200.0, 10.0]]);
+}
+
+#[test]
 fn blocks_that_floats_may_not_overlap_need_room_for_their_own_width() {
     let css = "#l,#r{width:120px;height:30px} #l{float:left} #r{float:right} #t{overflow:hidden}";
     let place = |float: &str, css2: &str| {

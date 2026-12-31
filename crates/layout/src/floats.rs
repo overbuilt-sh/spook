@@ -111,6 +111,15 @@ impl Default for Flow {
     }
 }
 
+/// The edges of what floats leave free in a content area of `width`, as an error
+/// if that is less than needed.
+pub fn room_beside([left, right]: [f32; 2], needed: f32, width: f32) -> Result<[f32; 2], [f32; 2]> {
+    // A box may stick out of the content area if no float is there.
+    let open = left <= 0.0 && right >= needed;
+    let (left, right) = (left.max(0.0), right.min(width));
+    if open || right - left >= needed - 0.01 { Ok([left, right]) } else { Err([left, right]) }
+}
+
 impl Flow {
     /// Moves to a content area at this offset. The result undoes that.
     pub fn enter(&mut self, x: f32, y: f32) -> [f64; 2] {
@@ -345,12 +354,10 @@ impl Flow {
     fn find(&self, mut y: f32, [needed, height]: [f32; 2], width: f32, seeker: Seeker) -> (f32, f32, f32) {
         loop {
             let (left, right) = self.edges(y, height, seeker);
-            // A box may stick out of the content area if no float is there.
-            let open = left <= 0.0 && right >= needed;
-            let (left, right) = (left.max(0.0), right.min(width));
-            if open || right - left >= needed - 0.01 {
-                return (y, left, right);
-            }
+            let (left, right) = match room_beside([left, right], needed, width) {
+                Ok([left, right]) => return (y, left, right),
+                Err([left, right]) => (left, right),
+            };
             let next = if seeker == Seeker::Line { self.next_line(y) } else { self.next(y) };
             match next {
                 Some(next) if next > y => y = next,
