@@ -1,7 +1,7 @@
 //! The page for what the user can choose, and the views that it leads to: what
 //! sites have stored, and what they may do.
 
-use super::{Html, Screen, Theme, icon, icons, library::LIST, tile};
+use super::{Html, Screen, Theme, escape, icon, icons, library::LIST, tile};
 use crate::browser::Field;
 use crate::commands::Command;
 use crate::downloads::size;
@@ -29,13 +29,11 @@ pub struct Look<'a> {
 /// All controls are as high as a button, and end at the same line.
 const STYLE: &str = "\
     .page{max-width:600px}\
-    h2{font-size:15px;line-height:20px;color:var(--text);margin:30px 0 4px}\
+    h2{font-size:13px;line-height:18px;color:var(--text);margin:28px 0 2px}\
     .set{height:46px;gap:16px}\
     .name{flex:1 0 auto}\
     .rule{height:1px;background:var(--line)}\
     .value{color:var(--dim);min-width:0}\
-    .up{flex:0 1000 auto}\
-    .last{flex:0 1 auto}\
     .controls{gap:8px;flex:none}\
     .choices{height:28px;box-sizing:border-box;background:var(--field);border-radius:8px;padding:2px;flex:none;\
              box-shadow:inset 0 0 0 1px var(--edge,var(--field))}\
@@ -55,7 +53,11 @@ const STYLE: &str = "\
     .goes.down{background:var(--down)}\
     .goes .value{margin-right:-8px}\
     .goes svg{color:var(--dim);margin-right:-4px;flex:none}\
-    .foot{color:var(--dim);font-size:12px;line-height:17px;margin-top:40px;white-space:normal}\
+    .foot{color:var(--dim);font-size:12px;line-height:17px;margin-top:28px;white-space:normal}\
+    @media (max-width:480px){\
+        .chosen{height:auto;flex-wrap:wrap;gap:2px 16px;padding:9px 0}\
+        .chosen .value{order:1;flex:1 1 100%}\
+    }\
     @media (max-width:340px){\
         .page{padding:24px 16px 40px}\
         .set{height:auto;min-height:46px;box-sizing:border-box;flex-wrap:wrap;gap:6px 12px;padding:9px 0}\
@@ -68,18 +70,22 @@ const VIEW: &str = "\
     .page{max-width:600px}\
     .top > .icon{margin-left:-10px}\
     .search{max-width:220px}\
-    .lead{color:var(--dim);white-space:normal;margin:-6px 0 14px}\
-    .item{height:auto;min-height:40px;margin:0 -12px;padding:0 12px}\
-    .item .icon{visibility:visible;color:var(--dim);margin-right:-6px}\
+    .lead{color:var(--dim);white-space:normal;margin:-10px 0 14px 28px}\
+    .item{height:auto;align-items:flex-start;margin:0 -12px;padding:0 12px}\
+    .item .tile{margin-top:12px}\
+    .item .icon{visibility:visible;color:var(--dim);margin:8px -6px 0 0}\
     .item .icon:hover{color:var(--text)}\
-    .whose{flex:1;min-width:0;padding:8px 0;white-space:normal;overflow-wrap:anywhere}\
+    .whose{flex:1;min-width:0;padding:11px 0;white-space:normal;overflow-wrap:anywhere}\
     .told{color:var(--dim);font-size:12px;line-height:17px}\
-    .much{color:var(--dim);font-size:12px;flex:none}\
-    @media (max-width:340px){\
-        .page{padding:24px 16px 40px}\
+    .much{color:var(--dim);font-size:12px;flex:none;margin-top:11px}\
+    @media (max-width:480px){\
         .top{flex-wrap:wrap}\
         .top h1{flex:1}\
         .search{order:1;flex:1 1 100%;max-width:none}\
+        .lead{margin:-6px 0 10px}\
+    }\
+    @media (max-width:340px){\
+        .page{padding:24px 16px 40px}\
     }";
 
 impl Html {
@@ -159,10 +165,10 @@ fn told<'a>(given: impl IntoIterator<Item = (&'a String, &'a bool)>) -> String {
     told
 }
 
-/// The directories around one, and its own name. If there is no room for both,
-/// the name is what matters.
-fn parts(directory: &str) -> (&str, &str) {
-    directory.split_at(directory.rfind(is_separator).map_or(0, |at| at + 1))
+/// The name of a directory, or all of its path if it has none of its own.
+fn name_of(directory: &str) -> &str {
+    let name = directory.trim_end_matches(is_separator).rsplit(is_separator).next().unwrap_or_default();
+    if name.is_empty() || name == "~" { directory } else { name }
 }
 
 pub fn html(out: &mut Html, theme: Theme, look: &Look) {
@@ -184,9 +190,12 @@ pub fn html(out: &mut Html, theme: Theme, look: &Look) {
     out.setting("New tabs").add("<div class=home>");
     let home = settings.home.as_deref().unwrap_or_default();
     out.field(Field::Home, home, "Start page, or an address").end().end().rule();
-    let (around, name) = parts(directory);
-    out.setting("Downloads").add("<div class='row value'><div class='up cut'>").say(around);
-    out.add("</div><div class='last cut'>").say(name).add("</div></div><div class='row controls'>");
+    // One that was chosen has a button more, and so less room.
+    let class = if settings.downloads.is_some() { "row set chosen" } else { "row set" };
+    out.add(&format!("<div class='{class}'><div class=name>Downloads</div>"));
+    // Its name is enough to see, but not for those who only hear it.
+    out.add(&format!("<div class='value cut' role=group aria-label='{}'>", escape(directory)));
+    out.say(name_of(directory)).add("</div><div class='row controls'>");
     if settings.downloads.is_some() {
         out.button("Reset", "", Command::ResetDirectory);
     }
@@ -303,9 +312,27 @@ mod tests {
     }
 
     #[test]
-    fn the_name_of_a_directory_is_apart() {
-        assert_eq!(parts("~/Some/Files"), ("~/Some/", "Files"));
-        assert_eq!(parts("Files"), ("", "Files"));
-        assert_eq!(parts(""), ("", ""));
+    fn directories_have_short_names() {
+        assert_eq!(name_of("~/Some/Long files"), "Long files");
+        assert_eq!(name_of("/tmp/files/"), "files");
+        for whole in ["Files", "~/", "/", ""] {
+            assert_eq!(name_of(whole), whole);
+        }
+    }
+
+    #[test]
+    fn the_whole_path_of_downloads_is_only_told() {
+        let mut out = Html::default();
+        let settings = Settings { downloads: Some("/a/b".into()), ..Settings::default() };
+        let look = Look {
+            settings: &settings,
+            is_private: false,
+            permissions: &Said::default(),
+            directory: "/some/where's/Files",
+            query: "",
+            sites: None,
+        };
+        html(&mut out, Theme::Light, &look);
+        assert!(out.text.contains("aria-label='/some/where&#39;s/Files'>Files</div>"), "{}", out.text);
     }
 }
