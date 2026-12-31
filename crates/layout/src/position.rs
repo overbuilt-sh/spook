@@ -620,9 +620,13 @@ impl Layout<'_> {
             Place::Auto | Place::Normal => node.replaced.is_none() && !style.display.is_table(),
             _ => is_told,
         };
+        let has_stretched_limit =
+            !style.display.is_table() && [&style.min_height, &style.max_height].contains(&&Size::Stretch);
         let mut filled = match (top, bottom, &style.height) {
             (.., Size::Stretch) => size(&Size::Stretch).map(clamp),
             (Some(_), Some(_), Size::Auto) if stretches => size(&Size::Stretch).map(clamp),
+            // Only here is it known what is left between the insets.
+            (.., own) if has_stretched_limit => size(own).map(clamp),
             _ => None,
         };
         // Lines that go down have as much room as there is between the insets.
@@ -654,6 +658,10 @@ impl Layout<'_> {
         }
         let mut space = Space::new(width, Some(room), Sizing::ShrinkToFit, true);
         space.exact_width = Some(content + horizontal);
+        if has_stretched_limit && filled.is_none() && proportion.is_none() && node.replaced.is_none() {
+            let free = Space { ignore_height: true, ignore_limits: true, ..space };
+            filled = Some(clamp(self.measure(node, free).height - vertical));
+        }
         if let Some(filled) = &mut filled
             && [&style.min_height, &style.max_height].into_iter().any(is_by_content)
         {

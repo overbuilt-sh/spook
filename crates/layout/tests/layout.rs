@@ -5546,6 +5546,27 @@ fn columns_of_grids_follow_what_got_wider_inside_boxes_with_their_rows() {
 }
 
 #[test]
+fn limits_of_absolute_boxes_stretch_between_their_insets() {
+    // <https://wpt.live/css/css-sizing/stretch/stretch-max-block-size-001.html>
+    let height = |css: &str| {
+        let css = format!(
+            "div{{position:relative;height:50px;padding:5px 0}} \
+             #t{{position:absolute;margin:2px 0 3px;border:3px solid;width:30px;{css}}}"
+        );
+        boxes(&css, "<div><p id=t>a</p></div>", "t")[0][3]
+    };
+    for (insets, room) in [("top:0;bottom:0", 55.0), ("", 50.0), ("top:10px", 45.0), ("bottom:10px", 45.0)] {
+        assert_eq!(height(&format!("height:90px;max-height:stretch;{insets}")), room, "{insets}");
+        assert_eq!(height(&format!("height:1px;min-height:stretch;{insets}")), room, "{insets}");
+    }
+    assert_eq!(height("height:90px;max-height:stretch;bottom:57px"), 6.0);
+    // What is up to the content only gets as high as that.
+    assert_eq!(height("max-height:stretch;top:10px"), 26.0);
+    assert_eq!(height("max-height:stretch;top:40px"), 15.0);
+    assert_eq!(height("min-height:stretch;top:10px"), 45.0);
+}
+
+#[test]
 fn turned_grid_items_have_lines_as_long_as_their_rows() {
     // <https://wpt.live/css/css-grid/alignment/grid-content-alignment-second-pass-001.html>
     let place = |css: &str| {
