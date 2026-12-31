@@ -257,6 +257,22 @@ impl Vm {
                     }
                 }};
             }
+            // Calls the function in a register. Most are closures, which only need a frame.
+            macro_rules! call_register {
+                ($callee:expr, $count:expr) => {{
+                    let first = base + usize::from($callee);
+                    let count = usize::from($count);
+                    self.stack.truncate(first + count);
+                    safe_point!();
+                    if let Some(function) = self.stack[first - 2].as_object() {
+                        frame!().pc = pc;
+                        if self.enter_directly(function, first) {
+                            continue 'frame;
+                        }
+                    }
+                    call_at!(count, Packed::UNDEFINED);
+                }};
+            }
             macro_rules! numbers {
                 ($to:expr, $left:expr, $right:expr, $op:tt, $slow:expr) => {{
                     let (left, right): (Packed, Packed) = ($left, $right);
@@ -507,12 +523,7 @@ impl Vm {
                     }
 
                     // Calls.
-                    Op::CallAt { callee, count } => {
-                        let count = usize::from(count);
-                        self.stack.truncate(base + usize::from(callee) + count);
-                        safe_point!();
-                        call_at!(count, Packed::UNDEFINED);
-                    }
+                    Op::CallAt { callee, count } => call_register!(callee, count),
                     Op::NewAt { callee, count } => {
                         let function = get!(callee);
                         let count = usize::from(count);

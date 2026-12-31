@@ -774,6 +774,29 @@ fn large_switches_find_the_first_equal_case() {
 }
 
 #[test]
+fn calls_give_functions_what_they_expect() {
+    check(&[
+        // Too few arguments, too many, and what earlier calls left behind.
+        (
+            "function f(a, b) { var c, d; const seen = [a, b, c, d].join(); [a, b, c, d] = [1, 2, 3, 4]; return seen }
+             [f(5, 6, 7, 8), f(9), f(), [f(5, 6, 7, 8), f(9), f()]].join(' ')",
+            "5,6,, 9,,, ,,, 5,6,,,9,,,,,,",
+        ),
+        ("function f() { return typeof this } function g() { 'use strict'; return typeof this } [f(), g()]", "object,undefined"),
+        ("function f() { 'use strict'; return this } [f.call(1), f(), { f }.f() === f()]", "1,,false"),
+        ("function f(...rest) { return rest.length } [f(), f(1, 2), Math.max(1, f(1, 2, 3))]", "0,2,3"),
+        ("let n = 0; const g = () => ++n, f = (a, b, c) => [c, b, a].join(); f(g(), g(), g())", "3,2,1"),
+        ("let a = 1, b = 2; const f = (...all) => all.join(); f(b, a, a, b, 5, 'x', b)", "2,1,1,2,5,x,2"),
+        ("const f = (a, b) => a + b, g = x => f(x, f(x, x)); let y = 4; g(y) + f(y, y = 1)", "17"),
+        ("const f = n => { if (n) return f(n - 1) + 1; return 0 }; f(500)", "500"),
+        ("const f = () => { return }, g = () => {}, h = () => false, i = () => -0; [f(), g(), h(), 1 / i()]", ",,false,-Infinity"),
+        ("function F() { this.x = 1; return null } function G() { return 5 } [new F().x, typeof new G()]", "1,object"),
+        ("let x; x()", "throws TypeError: undefined is not a function"),
+        ("(function () { 'use strict'; const o = {}; o.f(1) })()", "throws TypeError: undefined is not a function"),
+    ]);
+}
+
+#[test]
 fn errors_in_functions_end_the_loops_around() {
     for source in ["for (;;) (function () { ) })", "while (1) x => { ) }", "do ({ m() { ) } }); while (1)"] {
         assert!(common::run(source).starts_with("throws SyntaxError"), "{source}");

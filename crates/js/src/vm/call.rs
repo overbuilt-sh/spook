@@ -189,7 +189,7 @@ impl Vm {
     /// nothing else to make or to refuse first. The interpreter gives the frame
     /// its size. Says whether it did, otherwise [`Self::push_frame`] sees to it.
     #[inline(always)]
-    fn enter_directly(&mut self, function: ObjectId, base: usize) -> bool {
+    pub(super) fn enter_directly(&mut self, function: ObjectId, base: usize) -> bool {
         let (code, environment, realm) = match &self.heap[function].kind {
             Kind::Closure { realm, code, environment } => (code, *environment, *realm),
             Kind::Method { realm, code, rest } => (code, rest.0, *realm),
