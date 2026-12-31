@@ -359,14 +359,27 @@ impl Layout<'_> {
     /// Lays out the root box, returning it and the bottom of its margin box.
     pub fn root(&self, node: &BoxNode, [width, height]: [f32; 2]) -> (Fragment, f32) {
         if node.style.position.leaves_flow() {
-            // What is in the flow of the page ends at its top then.
+            // Pages do this to keep what is behind a dialog from scrolling. So that
+            // nothing moves then, it stays as wide as the window if no width is
+            // set, and the page as high as it is.
+            let is_plain = node.replaced.is_none() && !node.style.display.is_table();
+            let filling = (is_plain && node.style.width == Size::Auto).then(|| {
+                let mut style = ComputedStyle::clone(&node.style);
+                style.width = Size::Stretch;
+                node.with_style(style.into())
+            });
             let page = Rect { x: 0.0, y: 0.0, width, height };
             let flow = spook_css::anchor::Flow { writing: node.style.writing, rtl: node.style.rtl };
             let around = Surroundings::new(page, flow);
             let align = [f32::from(u8::from(node.style.rtl)), 0.0];
             let containing = (around.window(), flow.writing);
             let place = Rect { height: 0.0, ..page };
-            return (self.absolute(node, containing, place, align, &Hold::default()), 0.0);
+            let own = filling.as_ref().unwrap_or(node);
+            let mut fragment = self.absolute(own, containing, place, align, &Hold::default());
+            fragment.style = node.style.clone();
+            let below = node.style.margin.bottom.resolve(width).unwrap_or(0.0);
+            let bottom = fragment.rect.y + fragment.rect.height + below;
+            return (fragment, bottom);
         }
         let float = node.style.float;
         let sizing = if float == Float::None { Sizing::Stretch } else { Sizing::ShrinkToFit };

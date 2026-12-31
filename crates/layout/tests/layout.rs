@@ -1445,17 +1445,36 @@ fn the_root_can_be_positioned() {
     for position in ["absolute", "fixed"] {
         let own = |css: &str| root(&format!("position:{position};{css}"));
         assert_eq!(own(&format!("{edge};width:50px;height:40px")), ([30.0, 20.0, 70.0, 60.0], 100.0));
-        // Percentages are of the window, and without a width it fits its content.
+        // Percentages are of the window.
         assert_eq!(own(&format!("{edge};width:50%;height:50%")), ([30.0, 20.0, 120.0, 70.0], 100.0));
-        assert_eq!(own(""), ([0.0, 0.0, 40.0, 20.0], 100.0));
-        assert_eq!(own("direction:rtl"), ([160.0, 0.0, 40.0, 20.0], 100.0));
         assert_eq!(own("inset:0;margin:5px"), ([5.0, 5.0, 190.0, 90.0], 100.0));
     }
     assert_eq!(root(&format!("position:relative;{edge}")), ([30.0, 20.0, 200.0, 40.0], 100.0));
-    // Only a fixed one does not scroll.
-    assert_eq!(root("position:absolute;height:300px").1, 300.0);
-    assert_eq!(root("position:fixed;height:300px").1, 100.0);
     assert_eq!(root("position:relative;top:20px;height:300px").1, 320.0);
+}
+
+#[test]
+fn pages_that_lock_scrolling_stay_as_wide_and_high_as_they_are() {
+    let look = |css: &str| {
+        let css = format!("p{{width:40px;height:300px}} {css}");
+        let (_, tree) = run(&css, "<p></p>");
+        let root = tree.root.unwrap();
+        let body = root.children.iter().find(|child| child.is_box()).unwrap().rect;
+        ([root.rect.x, root.rect.y, root.rect.width, body.width], tree.height)
+    };
+    for lock in ["position:fixed", "position:absolute"] {
+        for width in ["", ";width:100%", ";left:0;right:0", ";left:0", ";direction:rtl"] {
+            let css = format!("html{{{lock};overflow:hidden{width}}}");
+            assert_eq!(look(&css), ([0.0, 0.0, 200.0, 200.0], 300.0), "{css}");
+        }
+        // Scripts keep what is seen in place like this.
+        let css = format!("html{{{lock};overflow:hidden;top:-50px;width:100%}}");
+        assert_eq!(look(&css).0, [0.0, -50.0, 200.0, 200.0], "{css}");
+        // The body is as wide as its content without a width, as any other box.
+        let css = format!("html{{overflow:hidden}} body{{{lock};overflow:hidden");
+        assert_eq!(look(&format!("{css};width:100%}}")).0, [0.0, 0.0, 200.0, 200.0], "{css}");
+        assert_eq!(look(&format!("{css}}}")).0, [0.0, 0.0, 200.0, 40.0], "{css}");
+    }
 }
 
 #[test]
