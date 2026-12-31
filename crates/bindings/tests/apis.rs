@@ -1288,6 +1288,14 @@ fn pointer_lock_ends_pointer_capture() {
 }
 
 #[test]
+fn the_prototype_of_the_console_is_empty() {
+    let mut page = Page::new("", &[]);
+    let all = "(p => [Object.getOwnPropertyNames(p).length, Object.getPrototypeOf(p) === Object.prototype,
+        String(console), console.hasOwnProperty('log')].join())(Object.getPrototypeOf(console))";
+    assert_eq!(page.eval(all), "0,true,[object console],true");
+}
+
+#[test]
 fn an_element_that_locks_the_pointer_gets_clicks_and_the_wheel() {
     let mut page = Page::new(
         "<!doctype html><div id=a></div><div id=b></div><script>const log = [];

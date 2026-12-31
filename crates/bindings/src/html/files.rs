@@ -209,7 +209,7 @@ pub fn fake_path(cx: &Cx, node: NodeId) -> String {
     first.map(|name| format!("C:\\fakepath\\{name}")).unwrap_or_default()
 }
 
-pub const FILE_LIST: Interface = interface("FileList").class(|| Rc::new(Indexed)).members(&[
+pub const FILE_LIST: Interface = interface("FileList").everywhere().class(|| Rc::new(Indexed)).members(&[
     Get("length", |cx| Ok(cx.state::<FileList>()?.files.borrow().len().into())),
     Method("item", 1, |cx| {
         let index = cx.ulong(0)?;
