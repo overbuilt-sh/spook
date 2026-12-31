@@ -3936,6 +3936,26 @@ fn cancelling_composition_start_preserves_selection_and_redo() {
 }
 
 #[test]
+fn cancelling_composition_start_changes_nothing_in_editors() {
+    let mut page = load("<div id=q contenteditable>abc</div>");
+    run(
+        &mut page,
+        "q.focus(); getSelection().setBaseAndExtent(q.firstChild, 1, q.firstChild, 2);
+         let events = [];
+         for (const kind of ['compositionstart','compositionupdate','compositionend','beforeinput','input'])
+             q.addEventListener(kind, e => events.push(e.type + ':' + e.data));
+         const cancel = e => e.preventDefault();
+         q.addEventListener('compositionstart', cancel)",
+    );
+    page.compose("仮", None, false);
+    let state = "s = getSelection(); [q.innerHTML,s.anchorOffset,s.focusOffset,events.splice(0)].join()";
+    assert_eq!(run(&mut page, state), "abc,1,2,compositionstart:b");
+    run(&mut page, "q.removeEventListener('compositionstart', cancel)");
+    page.compose("仮", None, false);
+    assert_eq!(run(&mut page, "q.textContent"), "a仮c");
+}
+
+#[test]
 fn composition_does_not_reinstall_marked_text_after_script_replacement() {
     let mut page = load("<input id=q value=draft>");
     run(&mut page, "q.focus(); q.select(); q.onbeforeinput = () => q.type = 'password'");

@@ -989,7 +989,10 @@ pub fn compose(cx: &mut Cx, host: NodeId, new: &str, selection: Option<(u32, u32
                 return;
             }
             let old = range::to_text(&cx.world.document.borrow(), &LiveRange::new(before.0, before.1));
-            input::composition_event(cx, host, "compositionstart", &old);
+            // As in text fields, nothing else happens if the page cancels it.
+            if !input::composition_event(cx, host, "compositionstart", &old) {
+                return;
+            }
             let Some(now) = selected(cx, document).filter(|now| can_compose(cx, host, *now)) else {
                 return interrupt_composing(cx, host);
             };
