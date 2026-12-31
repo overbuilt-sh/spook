@@ -288,7 +288,7 @@ impl Layout<'_> {
         for child in &grid.items {
             let width = columns.length(&child.place[1]);
             let axes = [None, Some((&columns, &grid.columns, grid.placement.before[1]))];
-            let bound = inherit(child, width, axes, &Reaches::new());
+            let bound = inherit(child, width, axes, Some(&Reaches::new()));
             let bound = bound.as_ref().map(|node| Item { node, ..child.clone() });
             let child = bound.as_ref().unwrap_or(child);
             let space = self.item_space(child, width);

@@ -31,15 +31,15 @@ struct Room {
 
 impl Room {
     /// Two places on the page, in the order in which they are scrolled to.
-    fn from_start(&self, ends: [f32; 2]) -> [f64; 2] {
+    fn ends_from_start(&self, ends: [f32; 2]) -> [f64; 2] {
         let [from, to] = ends.map(|at| f64::from(at) - self.start);
         if self.is_turned { [self.size - to, self.size - from] } else { [from, to] }
     }
 
     fn stuck(&self, hold: &Hold) -> Stuck {
-        let [start, end] = self.from_start(hold.edges);
-        let [first, last] = self.from_start(hold.inside);
-        let line = |line: Option<f32>| line.map(|at| self.from_start([at, at])[0]);
+        let [start, end] = self.ends_from_start(hold.edges);
+        let [first, last] = self.ends_from_start(hold.inside);
+        let line = |line: Option<f32>| line.map(|at| self.ends_from_start([at, at])[0]);
         let mut lines = hold.lines.map(line);
         if self.is_turned {
             lines.reverse();
@@ -243,7 +243,7 @@ impl View {
         };
         let room = self.room(laid, source, axis)?;
         let Seen { bounds, mover } = self.seen(laid, target)?;
-        let edges = room.from_start([bounds[room.along], bounds[room.along + 2]]);
+        let edges = room.ends_from_start([bounds[room.along], bounds[room.along + 2]]);
         let mut stuck = [None; 2];
         // What sticks in a box that scrolls the other way does not move with this one.
         if self.nearest_of_all(laid, mover) == source {
