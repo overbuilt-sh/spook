@@ -276,7 +276,7 @@ fn keyframes_follow_what_they_inherit() {
     assert_eq!(page.text("p", "column-count"), "6");
     // Neither of these goes to children by itself.
     let main = page.node("main");
-    page.document.set_attribute(main, Attribute::new("class", "other"));
+    page.document.element_mut(main).unwrap().attributes.push(Attribute::new("class", "other"));
     page.update();
     assert_eq!(page.text("p", "opacity"), "0.8");
     assert_eq!(page.text("p", "column-count"), "8");

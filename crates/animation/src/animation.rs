@@ -388,7 +388,9 @@ impl Animation {
     pub(crate) fn has_moved(&mut self, now: f64) -> bool {
         let moment = self.moment(now);
         let shown = (moment.progress, moment.iteration, self.ranged());
-        std::mem::replace(&mut self.shown, shown) != shown
+        let changes = self.shown != shown;
+        self.shown = shown;
+        changes
     }
 
     /// Whether events tell of something that is no longer so.
