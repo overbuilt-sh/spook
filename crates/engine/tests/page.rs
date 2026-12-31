@@ -1829,6 +1829,53 @@ fn loads_web_fonts() {
 }
 
 #[test]
+fn text_shows_though_its_font_never_answers() {
+    let look = |display: &'static str| {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = format!("http://{}/", listener.local_addr().unwrap());
+        std::thread::spawn(move || {
+            let mut silent = Vec::new();
+            for mut stream in listener.incoming().flatten() {
+                let mut lines = BufReader::new(&stream).lines().map_while(Result::ok);
+                let is_font = lines.next().is_some_and(|line| line.contains("/font"));
+                lines.take_while(|line| !line.is_empty()).for_each(drop);
+                if is_font {
+                    silent.push(stream);
+                    continue;
+                }
+                let body = format!(
+                    "<style>@font-face{{font-family:a;src:url(/font);font-display:{display}}}\
+                     body{{margin:0;background:#f0f;font:40px a}}</style>word"
+                );
+                let head = "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nConnection: close";
+                let _ = write!(stream, "{head}\r\nContent-Length: {}\r\n\r\n{body}", body.len());
+            }
+        });
+        let mut page = Page::new(200.0, 100.0);
+        page.navigate(Url::parse(&address).unwrap());
+        // Whether there are letters, once anything is painted.
+        let shows = |page: &mut Page| {
+            let mut pixels = vec![0; 200 * 100 * 4];
+            page.render(&mut pixels, 200, 100, 1.0);
+            let is_there = pixels.chunks(4).any(|pixel| pixel[1] == 0);
+            is_there.then(|| pixels.chunks(4).any(|pixel| pixel[0] < 50))
+        };
+        let mut first = None;
+        page.run_until(Duration::from_secs(20), &mut |page| {
+            first = shows(page);
+            first.is_some()
+        });
+        // Nothing but its own clock wakes the page.
+        page.run_until(Duration::from_secs(20), &mut |page| shows(page) == Some(true));
+        (first, shows(&mut page))
+    };
+    assert_eq!(look("block"), (Some(false), Some(true)));
+    assert_eq!(look("auto"), (Some(false), Some(true)));
+    assert_eq!(look("swap"), (Some(true), Some(true)));
+    assert_eq!(look("optional").1, Some(true));
+}
+
+#[test]
 fn font_size_adjust_makes_letters_as_large_in_all_fonts() {
     let mut page = Page::new(200.0, 100.0);
     // Small letters are half an em high, as the font does not say, and large

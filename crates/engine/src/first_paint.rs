@@ -47,6 +47,7 @@ pub fn seen(items: &[DisplayItem], drawings: &[Range<usize>]) -> Seen {
                 let width = shaped.kept.get().copied().unwrap_or(shaped.width);
                 let is_there = color.a > 0
                     && !shaped.text.trim().is_empty()
+                    && !shaped.runs.is_empty()
                     && now.is_on_page([origin[0], origin[1] - size, width, *size]);
                 if is_there { Seen::Content } else { Seen::Nothing }
             }

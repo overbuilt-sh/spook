@@ -1446,6 +1446,8 @@ mod tests {
             ("@font-face{src:url('a' b(c));size-adjust:1%}", "@font-face { size-adjust: 1%; }"),
             ("@font-face{src:local(inherit), url(a) format(), x;size-adjust:-1%}", "@font-face { }"),
             ("@font-face{src:local(a) format(woff);font-feature-settings:liga}", "@font-face { }"),
+            ("@font-face{font-display:SWAP;font-display:none}", "@font-face { font-display: SWAP; }"),
+            ("@font-face{font-display:swap block}", "@font-face { }"),
             (
                 "@font-face{src:local(), url(a) format(x), url(b);src:x y;font-weight:2 1}",
                 "@font-face { src: local(), url(\"a\") format(x), url(\"b\"); font-weight: 2 1; }",

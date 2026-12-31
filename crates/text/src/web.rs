@@ -3,10 +3,16 @@
 use crate::FontData;
 use crate::database::{Look, stretch_distance, weight_distance};
 use crate::fonts::look_of;
-use spook_css::font::FontFace;
+use spook_css::font::{FontDisplay, FontFace};
 use spook_css::{FontFamily, FontRequest};
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
+use std::time::{Duration, Instant};
+
+/// How long text stays hidden for a font that it cannot do without.
+const LONG: Duration = Duration::from_secs(3);
+/// The same for one that it can do without.
+const SHORT: Duration = Duration::from_millis(100);
 
 /// A `@font-face` rule and what it loads.
 pub struct WebFace {
@@ -14,6 +20,20 @@ pub struct WebFace {
     /// Different for all faces that the same [`Fonts`](crate::Fonts) knows.
     pub(crate) id: usize,
     state: RefCell<State>,
+    /// When text first needed it, which is when its periods start.
+    needed: Cell<Option<Instant>>,
+    period: Cell<Period>,
+}
+
+/// <https://drafts.csswg.org/css-fonts/#font-display-timeline>
+#[derive(Clone, Copy, PartialEq)]
+enum Period {
+    /// Text is hidden.
+    Block,
+    /// Text has another font.
+    Swap,
+    /// Text keeps the other font, even if this one still comes.
+    Failure,
 }
 
 enum State {
@@ -27,7 +47,54 @@ enum State {
 
 impl WebFace {
     pub(crate) fn new(rule: Rc<FontFace>, id: usize) -> Self {
-        Self { rule, id, state: RefCell::new(State::Unused) }
+        let period = if rule.display == FontDisplay::Swap { Period::Swap } else { Period::Block };
+        let state = RefCell::new(State::Unused);
+        Self { rule, id, state, needed: Cell::new(None), period: Cell::new(period) }
+    }
+
+    /// Asks for the font because there is text for it.
+    pub(crate) fn need(&self) {
+        if self.needed.get().is_none() {
+            self.needed.set(Some(Instant::now()));
+            self.want();
+        }
+    }
+
+    /// When the period ends that the font is in, unless it comes before that.
+    pub fn due(&self) -> Option<Instant> {
+        if self.is_done() {
+            return None;
+        }
+        let after = match (self.period.get(), self.rule.display) {
+            (Period::Block, FontDisplay::Fallback | FontDisplay::Optional) => SHORT,
+            (Period::Block, _) => LONG,
+            (Period::Swap, FontDisplay::Fallback) => SHORT + LONG,
+            _ => return None,
+        };
+        Some(self.needed.get()? + after)
+    }
+
+    /// Goes on to the period that it is in by now. Tells whether text shows that
+    /// was hidden before.
+    pub fn turn(&self, now: Instant) -> bool {
+        let was_hiding = self.is_hiding();
+        while self.due().is_some_and(|due| due <= now) {
+            self.period.set(match self.period.get() {
+                Period::Block if self.rule.display != FontDisplay::Optional => Period::Swap,
+                _ => Period::Failure,
+            });
+        }
+        was_hiding && !self.is_hiding()
+    }
+
+    /// Whether text waits for it unseen.
+    pub fn is_hiding(&self) -> bool {
+        self.period.get() == Period::Block && !self.is_done()
+    }
+
+    /// Whether it is too late for text to use it.
+    pub fn is_late(&self) -> bool {
+        self.period.get() == Period::Failure
     }
 
     /// Whether some text needs the font, which is only true once.
@@ -139,6 +206,84 @@ mod tests {
         faces[0].finish(None);
         fonts.use_web_faces(&faces, &[]);
         assert!(Arc::ptr_eq(&before, &fonts.shape(&request, "word")));
+    }
+
+    #[test]
+    fn text_shows_once_the_time_of_its_font_is_over() {
+        use super::{LONG, SHORT};
+        use std::time::{Duration, Instant};
+        let moment = Duration::from_millis(1);
+        // How long text is hidden, and how long the font can still come.
+        for (display, hidden, open) in [
+            ("auto", Some(LONG), None),
+            ("block", Some(LONG), None),
+            ("swap", None, None),
+            ("fallback", Some(SHORT), Some(SHORT + LONG)),
+            ("optional", Some(SHORT), Some(SHORT)),
+        ] {
+            let fonts = Fonts::new();
+            let css =
+                format!("@font-face {{ font-family: other; src: url(data:,); font-display: {display} }}");
+            let engine = StyleEngine::new([parse_stylesheet(&css).into()]);
+            let viewport = Viewport::screen(100.0, 100.0);
+            let faces: Vec<_> =
+                engine.font_faces(viewport).map(|rule| fonts.web_face(rule.clone())).collect();
+            let face = &faces[0];
+            let request = FontRequest {
+                families: [FontFamily::Named("other".into())].into(),
+                ..ComputedStyle::default().font()
+            };
+            let hides = || {
+                fonts.use_web_faces(&faces, &[]);
+                let shaped = fonts.shape(&request, "word");
+                assert_eq!(shaped.shown().runs.is_empty(), shaped.runs[0].hidden);
+                shaped.runs[0].hidden
+            };
+            // No time runs before there is text.
+            assert!(!face.turn(Instant::now() + 100 * LONG));
+            assert!(face.due().is_none());
+            assert_eq!(hides(), hidden.is_some(), "{display}");
+            let needed = face.needed.get().unwrap();
+            if let Some(hidden) = hidden {
+                assert_eq!(face.due(), Some(needed + hidden));
+                assert!(!face.turn(needed + hidden - moment) && hides(), "{display}");
+                assert!(face.turn(needed + hidden) && !hides(), "{display}");
+            }
+            if let Some(open) = open {
+                face.turn(needed + open - moment);
+                assert_eq!(face.is_late(), display == "optional");
+                face.turn(needed + open);
+                assert!(face.is_late(), "{display}");
+            }
+            // The rest of the time it can take as long as it wants.
+            face.turn(needed + 100 * LONG);
+            assert!(face.due().is_none() && !hides(), "{display}");
+            let before = fonts.shape(&request, "word").runs[0].face;
+            face.finish(usual(&fonts));
+            assert!(!hides());
+            let is_used = fonts.shape(&request, "word").runs[0].face != before;
+            assert_eq!(is_used, open.is_none(), "{display}");
+            assert!(face.is_usable());
+        }
+    }
+
+    #[test]
+    fn a_font_that_fails_shows_text_at_once() {
+        let fonts = Fonts::new();
+        let css = "@font-face { font-family: other; src: url(data:,); unicode-range: u+61 }";
+        let engine = StyleEngine::new([parse_stylesheet(css).into()]);
+        let viewport = Viewport::screen(100.0, 100.0);
+        let faces: Vec<_> = engine.font_faces(viewport).map(|rule| fonts.web_face(rule.clone())).collect();
+        let families = [FontFamily::Named("other".into()), FontFamily::SansSerif].into();
+        let request = FontRequest { families, ..ComputedStyle::default().font() };
+        let hides = |text: &str| {
+            fonts.use_web_faces(&faces, &[]);
+            fonts.shape(&request, text).runs.iter().any(|run| run.hidden)
+        };
+        // Letters that it is not for never wait.
+        assert_eq!(["b", "a", "b a"].map(hides), [false, true, true]);
+        faces[0].finish(None);
+        assert_eq!(["b", "a", "b a"].map(hides), [false; 3]);
     }
 
     #[test]

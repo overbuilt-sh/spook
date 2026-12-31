@@ -911,6 +911,8 @@ impl View {
     pub fn receive(&self) {
         self.images.borrow_mut().poll();
         self.web_fonts.borrow_mut().poll();
+        // Something else may have woken this before the time of a font is over.
+        self.start_fonts();
         self.sheets.borrow_mut().poll();
         self.children.borrow_mut().retain(|(_, view)| view.strong_count() > 0);
         self.children().iter().for_each(|child| child.receive());
@@ -971,6 +973,19 @@ impl View {
             }
         }
         self.follow_bars();
+    }
+
+    /// Loads what text needed so far, and makes sure that none stays hidden for
+    /// a font that does not come.
+    fn start_fonts(&self) {
+        let due = {
+            let mut fonts = self.web_fonts.borrow_mut();
+            fonts.start();
+            fonts.due()
+        };
+        if let Some(due) = due {
+            self.wake_at(due);
+        }
     }
 
     // Style and layout.
@@ -1211,6 +1226,9 @@ impl View {
             pending.moves |= pending.all || before.is_none_or(|before| before.viewport != viewport);
         }
         web_fonts.start();
+        if let Some(due) = web_fonts.due() {
+            self.wake_at(due);
+        }
     }
 
     /// Calls `run` with the styles as they were last worked out.
@@ -1515,7 +1533,7 @@ impl View {
             }
             Ok(tree)
         });
-        self.web_fonts.borrow_mut().start();
+        self.start_fonts();
         let tree = match tree {
             Ok(tree) => tree,
             Err(same) => {
@@ -1869,7 +1887,7 @@ impl View {
         if document.has_animations() && !last.as_ref().is_some_and(is_like) {
             self.wake_for_frame();
         }
-        self.web_fonts.borrow_mut().start();
+        self.start_fonts();
         let frame = Rc::new(Frame {
             laid,
             animated,

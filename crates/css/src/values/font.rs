@@ -584,6 +584,18 @@ fn face_style(cursor: &mut Cursor) -> Option<Option<FaceStyle>> {
     }))
 }
 
+/// How text looks until its font is there:
+/// <https://drafts.csswg.org/css-fonts/#font-display-desc>
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum FontDisplay {
+    #[default]
+    Auto,
+    Block,
+    Swap,
+    Fallback,
+    Optional,
+}
+
 /// A `@font-face` rule.
 #[derive(Clone, Debug, PartialEq)]
 pub struct FontFace {
@@ -606,6 +618,7 @@ pub struct FontFace {
     pub ascent: Option<f32>,
     pub descent: Option<f32>,
     pub line_gap: Option<f32>,
+    pub display: FontDisplay,
     pub features: Vec<Setting<u32>>,
     pub variations: Vec<Setting<u32>>,
     /// The descriptors that are valid, as text.
@@ -626,6 +639,7 @@ impl FontFace {
             ascent: None,
             descent: None,
             line_gap: None,
+            display: FontDisplay::Auto,
             features: Vec::new(),
             variations: Vec::new(),
             written: Vec::new(),
@@ -694,6 +708,18 @@ impl FontFace {
             "ascent-override" => self.ascent = metric(&mut value)?,
             "descent-override" => self.descent = metric(&mut value)?,
             "line-gap-override" => self.line_gap = metric(&mut value)?,
+            "font-display" => {
+                let known = [
+                    ("auto", FontDisplay::Auto),
+                    ("block", FontDisplay::Block),
+                    ("swap", FontDisplay::Swap),
+                    ("fallback", FontDisplay::Fallback),
+                    ("optional", FontDisplay::Optional),
+                ];
+                let display = keyword(&mut value, &known)?;
+                whole(value)?;
+                self.display = display;
+            }
             "font-feature-settings" => self.features = features(&mut value, FeatureGroup::Settings)?,
             "font-variation-settings" => self.variations = variations(&mut value)?,
             _ => {}

@@ -784,7 +784,7 @@ impl View {
             };
             paint::paint(document, source, viewport, &find, &self.fonts, scene)
         });
-        self.web_fonts.borrow_mut().start();
+        self.start_fonts();
         painting
     }
 }

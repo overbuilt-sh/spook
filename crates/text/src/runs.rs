@@ -280,7 +280,7 @@ impl Cache {
                 if !web.rule.is_for(c) {
                     return None;
                 }
-                web.want();
+                web.need();
                 let face = (*face)?;
                 // A font of the page also counts if its pictures are plain.
                 let is_plain = want == Want::Picture && is_picture(c) && self.covers(face, c);

@@ -279,7 +279,7 @@ impl View {
             Ok(sheets)
         });
         // Text says which fonts it needs.
-        self.web_fonts.borrow_mut().start();
+        self.start_fonts();
         let sheets = sheets?;
         // Documents inside of this one need the pictures as well.
         let whole = sheets.into_iter().map(|(size, mut items, mut open, content, above)| {

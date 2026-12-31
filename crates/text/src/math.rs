@@ -242,6 +242,7 @@ impl Sign<'_> {
             scale: self.adjust,
             upright: false,
             reversed: false,
+            hidden: false,
             glyphs,
         }];
         let text = (*self.letter.encode_utf8(&mut [0; 4])).into();
