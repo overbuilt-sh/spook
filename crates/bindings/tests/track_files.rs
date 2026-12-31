@@ -154,6 +154,24 @@ fn track_load_listeners_only_receive_subsequent_membership_events() {
 }
 
 #[test]
+fn defaults_are_chosen_after_events_that_were_on_their_way() {
+    let mut page = Page::new("<video></video>", &[("one.vtt", ONE)]);
+    let script = "const video = document.querySelector('video'), track = document.createElement('track');
+        const say = name => console.log(name, track.track.mode, track.readyState);
+        track.default = true;
+        track.onerror = () => { say('error'); track.src = 'one.vtt' };
+        track.onload = () => say('load');
+        video.addTextTrack('metadata');
+        video.textTracks.onaddtrack = () => say('added');
+        video.append(track);
+        queueMicrotask(() => say('microtask'))";
+    assert_eq!(
+        page.run(script),
+        "microtask disabled 0\nadded disabled 0\nadded disabled 0\nerror showing 3\nload showing 2"
+    );
+}
+
+#[test]
 fn automatic_selection_does_not_override_an_explicit_disable() {
     let mut page = Page::new("<video></video>", &[("one.vtt", ONE), ("two.vtt", TWO)]);
     let setup = "const media = document.querySelector('video'), list = media.textTracks;
@@ -348,7 +366,7 @@ fn changing_source_after_response_discards_queued_cues() {
     let (id, request) = page.host.requests.borrow_mut().pop().unwrap();
     let old = Response::found(request.url, "text/vtt", ONE.as_bytes().to_vec());
     page.world.respond(&mut page.vm, id, Ok(old));
-    assert_eq!(page.run("node.src = 'two.vtt'"), "load C");
+    assert_eq!(page.run("node.src = 'two.vtt'"), "error\nload C");
 }
 
 #[test]
@@ -374,7 +392,8 @@ fn cancellation_survives_late_answers_and_reinsertion() {
     turn(&mut page, "media.append(node)");
     page.vm.collect_garbage();
     page.settle();
-    assert_eq!(page.log(), "0 null\n0 0\nload C");
+    // Another address ends the first request with an error, unlike the others.
+    assert_eq!(page.log(), "0 null\n0 0\nerror\nload C");
 }
 
 #[test]
@@ -412,7 +431,8 @@ fn only_html_attributes_choose_the_source_and_credentials() {
     assert!(page.host.seen.borrow().is_empty());
     let check = "console.log(a.track.mode, b.track.mode, b.track.kind, b.readyState);
         b.onload = () => console.log(b.track.cues.length); b.src = 'one.vtt'";
-    assert_eq!(page.run(check), "disabled showing subtitles 0\n2");
+    // Without an address, there is nothing to load.
+    assert_eq!(page.run(check), "disabled showing subtitles 3\n2");
     let seen = page.host.seen.borrow();
     assert_eq!(seen.len(), 1);
     assert_eq!(seen[0].mode, Mode::SameOrigin);

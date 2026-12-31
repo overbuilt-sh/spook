@@ -143,6 +143,7 @@ pub(crate) fn media_adopted(cx: &Cx, media: NodeId) {
     let Some(list) = cx.state_of::<Tracks>(object) else { return };
     list.document_generation.set(list.document_generation.get() + 1);
     list.selecting.set(false);
+    list.choosing.set(false);
     if list.change_pending.take() {
         queue_change(cx, media, object, &list);
     }
@@ -184,6 +185,9 @@ pub fn attribute_changed(cx: &mut Cx, node: NodeId, name: &str) {
     if name == "src" {
         let visible = known(cx, node)
             .filter(|track| track.mode.get() == "showing" && track.resource.ready.get() == Ready::Loaded);
+        if known(cx, node).is_some_and(|track| track.resource.ready.get() == Ready::Loading) {
+            tell_aborted(cx, node);
+        }
         reset(cx, node);
         // A load listener can replace the file before the next media task.
         // Publish the remaining script cues at the paused paint checkpoint.
@@ -194,6 +198,19 @@ pub fn attribute_changed(cx: &mut Cx, node: NodeId, name: &str) {
     if let Some(media) = parent(cx, node) {
         children_changed(cx, media);
     }
+}
+
+/// A track has another address before what was at the old one was there. What is
+/// at the new one may already be on its way when the element hears of it.
+fn tell_aborted(cx: &Cx, node: NodeId) {
+    let (Some(track), Some(window)) = (cached(cx, node, "track"), cx.world.window_for(node)) else { return };
+    cx.world.queue_for(Some(&window), vec![track], |cx, values| {
+        if let Some(track) = cx.state_of::<Track>(values[0])
+            && let From::Element(element) = track.from
+        {
+            events::fire(cx, element, "error", false, false);
+        }
+    });
 }
 
 pub fn cors_changed(cx: &mut Cx, media: NodeId, old: Option<&str>, new: Option<&str>) {
@@ -249,6 +266,8 @@ pub fn find_new(cx: &mut Cx, new: &[NodeId]) {
     }
 }
 
+/// Those that are on start at the next stable state, and a task chooses among
+/// the defaults: <https://html.spec.whatwg.org/multipage/media.html#sourcing-out-of-band-text-tracks>
 /// Wait for a stable state. Coalesce changes to sibling defaults, addresses
 /// and credentials before starting any requests.
 pub fn children_changed(cx: &mut Cx, media: NodeId) {
@@ -274,10 +293,22 @@ pub fn children_changed(cx: &mut Cx, media: NodeId) {
             super::super::playing::track_settled(cx, media);
             return;
         }
+        let generation = list.document_generation.get();
+        if !list.did_select.get() && !list.choosing.replace(true) {
+            // This comes after all events that are on their way.
+            let waiting = window.loads.wait_for_track();
+            cx.queue(vec![object], move |cx, values| {
+                drop(waiting);
+                let Some(list) = cx.state_of::<Tracks>(values[0]) else { return };
+                if list.document_generation.get() == generation {
+                    list.choosing.set(false);
+                    run_selection(cx, &list, true);
+                }
+            });
+        }
         if list.selecting.replace(true) {
             return;
         }
-        let generation = list.document_generation.get();
         let waiting = Cell::new(Some(window.loads.wait_for_track()));
         queue_microtask(cx, vec![object], move |cx, values| {
             drop(waiting.take());
@@ -286,13 +317,17 @@ pub fn children_changed(cx: &mut Cx, media: NodeId) {
                 return;
             }
             list.selecting.set(false);
-            let Some(media) = cx.node_of(list.element) else { return };
-            let Some(window) = cx.world.window_for(media) else { return };
-            if !window.is_closed.get() && !window.is_stopped() {
-                cx.in_realm(window.realm, |cx| select(cx, media, &list));
-            }
+            run_selection(cx, &list, false);
         });
     });
+}
+
+fn run_selection(cx: &mut Cx, list: &Tracks, is_automatic: bool) {
+    let Some(media) = cx.node_of(list.element) else { return };
+    let Some(window) = cx.world.window_for(media) else { return };
+    if !window.is_closed.get() && !window.is_stopped() {
+        cx.in_realm(window.realm, |cx| select(cx, media, list, is_automatic));
+    }
 }
 
 fn selection_group(kind: &str) -> Option<usize> {
@@ -306,9 +341,9 @@ fn selection_group(kind: &str) -> Option<usize> {
 /// HTML's did-perform-automatic-track-selection flag belongs to the media
 /// element. Later mutations may require fetching, but must not redo the
 /// initial choice. Without a user language preference, use document order.
-fn select(cx: &mut Cx, media: NodeId, list: &Tracks) {
+fn select(cx: &mut Cx, media: NodeId, list: &Tracks, is_automatic: bool) {
     let elements = track_elements(cx, list);
-    let automatic = !list.did_select.get() && !elements.is_empty();
+    let automatic = is_automatic && !list.did_select.get() && !elements.is_empty();
     let mut showing = [false; 2];
     if automatic {
         for (index, &object) in list.added.borrow().iter().enumerate() {
@@ -380,7 +415,9 @@ fn start(cx: &mut Cx, media: NodeId, node: NodeId, object: Value, resource: &Res
     const MAX_ADDRESS: usize = 4 * webvtt::MAX_FILE_BYTES;
     let url = {
         let document = cx.world.document.borrow();
-        let Some(src) = document.element(node).and_then(|e| attribute(e, "src")) else { return };
+        // Without an address it fails like with an empty one.
+        let Some(element) = document.element(node) else { return };
+        let src = attribute(element, "src").unwrap_or_default();
         if src.len() > MAX_ADDRESS || src.trim_ascii().is_empty() {
             None
         } else {
