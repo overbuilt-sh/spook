@@ -61,7 +61,7 @@ pub use html::geolocation::{NoPlace, Place, Seeker};
 pub use html::hints::{is_for_image, is_picture_type, preload_request};
 pub use html::loads::allows_auto_sizes;
 pub use html::location::{FragmentTarget, fragment_target};
-pub use html::markup::{Markup, encoding_so_far, escape, read as read_markup};
+pub use html::markup::{Decoding, Markup, encoding_so_far, escape, read as read_markup};
 pub use html::media::controls as media_controls;
 pub use html::notifications::{Notice, Noticed, noticed};
 pub use html::permission_status::{Permission, Permit, TellPermit, permits_changed};
@@ -80,7 +80,7 @@ pub use region::Region;
 pub use service_workers::{Home, Reserved, ServiceWorkers};
 pub use webidl::Cx;
 pub use window::{
-    Origin, may_object, may_traverse, objects, open, printing, reactivated, reactivated_with_bounds, shown,
+    Origin, left, may_object, may_traverse, objects, open, printing, reactivated, reactivated_with_bounds,
     traversed,
 };
 pub use world::{World, resolve_in};
@@ -114,6 +114,8 @@ const MAIN: &[&Interface] = &[
     &dom::ui_events::HASH_CHANGE_EVENT,
     &dom::ui_events::POP_STATE_EVENT,
     &dom::ui_events::PAGE_TRANSITION_EVENT,
+    &dom::ui_events::PAGE_SWAP_EVENT,
+    &dom::ui_events::PAGE_REVEAL_EVENT,
     &dom::ui_events::SECURITY_POLICY_VIOLATION_EVENT,
     &html::trusted_types::HTML,
     &html::trusted_types::SCRIPT,
@@ -343,6 +345,7 @@ const MAIN: &[&Interface] = &[
     &html::plugins::PLUGIN_ARRAY,
     &html::plugins::MIME_TYPE_ARRAY,
     &html::navigator::SCREEN,
+    &window::BAR,
     &cssom::visual_viewport::VISUAL_VIEWPORT,
     &caches::CACHE,
     &caches::CACHE_STORAGE,
@@ -482,6 +485,7 @@ const MAIN: &[&Interface] = &[
     &fetch::xhr::XHR_UPLOAD,
     &fetch::xhr::XHR,
     &url_api::URL,
+    &html::origin::ORIGIN,
     &url_api::SEARCH_PARAMS,
     &url_pattern::URL_PATTERN,
     &html::encoding::TEXT_ENCODER,

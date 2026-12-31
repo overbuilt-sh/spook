@@ -69,6 +69,14 @@ pub struct Navigable {
     pub is_closing: Cell<bool>,
     /// Whether it still shows what it was made with.
     pub is_initial: Cell<bool>,
+    /// Whether that is all that a script asked for, so that what comes next is
+    /// another page and gets another window object.
+    is_settled: Cell<bool>,
+    /// How a script wanted it to look.
+    pub shape: Cell<Shape>,
+    /// Which windows know each other by name. Those without an opener start a
+    /// group of their own.
+    group: Cell<u64>,
     /// The sandbox that whoever opened this is in, and did not let it out of.
     sandbox: Cell<Sandbox>,
     /// The window in a sandbox that opened this, which may navigate it.
@@ -78,6 +86,16 @@ pub struct Navigable {
     areas: OnceCell<Rc<SessionAreas>>,
     /// The tab that this stands for, if it is another page. It has no window.
     pub tab: Option<Arc<Tab>>,
+}
+
+/// <https://drafts.csswg.org/cssom-view/#set-up-browsing-context-features>
+#[derive(Clone, Copy, Default)]
+pub struct Shape {
+    /// Whether it has nothing around it but its title.
+    pub is_popup: bool,
+    /// How wide and high it is, if not like any other.
+    pub size: [Option<f64>; 2],
+    pub place: [f64; 2],
 }
 
 /// How and why a window goes somewhere.
@@ -151,6 +169,9 @@ impl Navigable {
             is_closed: Cell::new(false),
             is_closing: Cell::new(false),
             is_initial: Cell::new(false),
+            is_settled: Cell::new(false),
+            shape: Cell::default(),
+            group: Cell::new(0),
             sandbox: Cell::default(),
             maker: RefCell::default(),
             areas: OnceCell::new(),
@@ -351,6 +372,8 @@ fn separate(cx: &mut Cx, old: &Rc<Navigable>) -> Rc<Navigable> {
     if let Some(areas) = old.areas.get() {
         _ = new.areas.set(areas.clone());
     }
+    new.shape.set(old.shape.get());
+    new.group.set(session::next_serial());
     cx.world.navigables.borrow_mut().push(new.clone());
     close(cx, old);
     new
@@ -466,6 +489,8 @@ pub fn kind_for(cx: &Cx, navigable: &Navigable) -> Kind {
         // Empty documents are there at once, without an event for it.
         cx.world.info(window.document.get()).ready.get() == ReadyState::Complete
             && (is_in(Step::LoadEnd) || !is_in(Step::LoadStart))
+            // `pageshow` comes before a document counts as completely loaded.
+            && !window.scripts.is_showing.get()
     };
     let is_there = !navigable.is_initial.get() && navigable.window().is_some_and(is_loaded);
     if is_there { Kind::New } else { Kind::Replace }
@@ -521,6 +546,8 @@ pub fn close(cx: &mut Cx, navigable: &Rc<Navigable>) {
         leave(cx, &window);
         cx.world.clone().close_realm(cx.vm, &window);
     }
+    // Two windows may have opened each other.
+    navigable.opener.take();
     cx.world.embedder.wake_after(std::time::Duration::ZERO);
 }
 
@@ -616,17 +643,18 @@ fn forget_plans(cx: &Cx, form: NodeId) {
 ///
 /// Returns when its scripts were told, and when they were done with that.
 fn leave(cx: &mut Cx, window: &Rc<Window>) -> (Instant, Instant) {
-    // Nobody has seen the first document of a window.
-    let is_initial = window.navigable.is_initial.get();
+    // Most of the time, nobody has seen the first document of a window.
+    let is_unknown = window.navigable.is_initial.get() && cx.listeners(window.this.into()).is_empty();
     let mut before = Instant::now();
     window.is_leaving.set(true);
     cx.in_realm(window.realm, |cx| {
-        if is_initial {
+        if is_unknown {
             return;
         }
         let fields = [("persisted", Value::FALSE)];
-        let hide = events::create(cx, "PageTransitionEvent", "pagehide", [false; 3], &fields);
+        let hide = events::create(cx, "PageTransitionEvent", "pagehide", [true, true, false], &fields);
         events::dispatch_as(cx, window.this.into(), hide, true);
+        window.put_away(cx, true);
         before = Instant::now();
         let unload = events::create(cx, "Event", "unload", [false; 3], &[]);
         events::dispatch_as(cx, window.this.into(), unload, true);
@@ -664,6 +692,7 @@ impl Source {
             encoding: markup.encoding,
             last_modified: None,
             refresh: None,
+            language: None,
             serial: session::next_serial(),
             coming: Coming::default(),
             policies: Arc::new(policies),
@@ -692,6 +721,17 @@ fn show(cx: &mut Cx, navigable: &Rc<Navigable>, source: Source, creator: Option<
         if !navigable.is_initial.get() {
             saved = navigable.entries.snapshot(cx, old, &origin.coming.kind);
         }
+        let is_own = match creator.filter(|_| origin.url.scheme() == "about") {
+            Some(creator) => creator.origin == old.origin,
+            None => origin.url.origin() == old.origin,
+        };
+        let is_direct = origin.load.as_ref().is_none_or(|load| load.is_direct);
+        let to = (is_own && is_direct).then(|| (origin.url.clone(), origin.coming.kind.clone()));
+        navigation::swap(cx, old, to);
+        if navigable.is_closed.get() {
+            cx.world.clone().close_realm(cx.vm, old);
+            return;
+        }
         let (before, after) = leave(cx, old);
         left = (!navigable.is_initial.get()).then(|| (before, after, old.origin.clone()));
         if navigable.is_closed.get() {
@@ -699,7 +739,7 @@ fn show(cx: &mut Cx, navigable: &Rc<Navigable>, source: Source, creator: Option<
             return;
         }
     }
-    let is_initial = navigable.is_initial.replace(false);
+    let is_initial = navigable.is_initial.replace(false) && !navigable.is_settled.replace(false);
     let document = {
         let mut tree = cx.world.document.borrow_mut();
         let document =
@@ -748,6 +788,9 @@ fn show(cx: &mut Cx, navigable: &Rc<Navigable>, source: Source, creator: Option<
         Some(AnyParser::Xml(Box::new(spook_html::XmlParser::new(&markup.text, document))))
     } else {
         let mut parser = spook_html::Parser::new(&markup.text, document, options);
+        if !Markup::needs_doctype(&markup.content_type, &cx.world.info(document).url.borrow()) {
+            parser.needs_no_doctype();
+        }
         if let Some((id, feed)) = feed {
             parser.keep_open();
             window.scripts.frame_load.set(Some(id));
@@ -802,11 +845,21 @@ pub fn loaded(cx: &mut Cx, navigable: &Rc<Navigable>, was_leaving: bool) {
         }
     }
     let Some(container) = navigable.container else { return };
+    let window = navigable.window();
+    if window.as_ref().is_some_and(|window| window.scripts.is_muted.get()) {
+        cx.world.embedder.wake_after(std::time::Duration::ZERO);
+        return;
+    }
     if let Some(around) = cx.world.window_for(container)
         && !navigable.is_closed.get()
         && !was_leaving
     {
+        let announce = |is_announced| {
+            window.iter().for_each(|window| window.scripts.is_announced.set(is_announced));
+        };
+        announce(true);
         cx.in_realm(around.realm, |cx| events::fire_at(cx, container, "load", false, false));
+        announce(false);
         cx.world.embedder.wake_after(std::time::Duration::ZERO);
     }
 }
@@ -947,7 +1000,11 @@ pub fn send(cx: &mut Cx, navigable: &Rc<Navigable>, mut request: Request, trip: 
         return;
     }
     let Some(target) = navigable.window() else { return };
-    if navigable.is_closed.get() || !may_navigate(&source, navigable, Some(&request.url)) {
+    // What is about to be left can no longer choose where to go.
+    if navigable.is_closed.get()
+        || target.is_unloading()
+        || !may_navigate(&source, navigable, Some(&request.url))
+    {
         return;
     }
     let is_own = source.origin == target.origin;
@@ -987,6 +1044,10 @@ pub fn send(cx: &mut Cx, navigable: &Rc<Navigable>, mut request: Request, trip: 
     };
     if navigable.is_top() && Rc::ptr_eq(navigable, &cx.world.main()) {
         target.view.navigate(Navigation::To { request, replace: kind == Kind::Replace, own: trip.own });
+        return;
+    }
+    // Those that traverse were asked before.
+    if !matches!(kind, Kind::Traverse(_)) && !window::may_leave(cx, navigable) || navigable.is_closed.get() {
         return;
     }
     cancel(cx, navigable);
@@ -1065,7 +1126,10 @@ pub fn send(cx: &mut Cx, navigable: &Rc<Navigable>, mut request: Request, trip: 
         move |cx: &mut Cx, result: Result<Response, String>, mut stream: Option<&mut FrameStream>| {
             let mut navigable = answered;
             // Files that cannot be shown are not a part of the page.
-            let is_shown = |response: &Response| !response.is_ok() || files::is_shown(&response.mime_type());
+            let is_shown = |response: &Response| {
+                let kind = response.mime_type();
+                !response.is_ok() || files::is_shown(&kind) || markup::is_film(&kind)
+            };
             let asks = asks.filter(|_| result.as_ref().is_ok_and(is_shown) || result.is_err());
             if let Some((window, load)) = asks {
                 let load = load.end(&result);
@@ -1119,7 +1183,7 @@ pub fn send(cx: &mut Cx, navigable: &Rc<Navigable>, mut request: Request, trip: 
             let markup = match stream {
                 Some(stream) => {
                     let load = Navigated::new(&asked, started, &response);
-                    let (markup, input) = stream.begin(&response, around, load.clone());
+                    let (markup, input) = stream.begin(&mut response, around, load.clone());
                     feed = Some((stream.id, input, load));
                     markup
                 }
@@ -1131,6 +1195,7 @@ pub fn send(cx: &mut Cx, navigable: &Rc<Navigable>, mut request: Request, trip: 
             new.origin.client = reserved;
             new.origin.last_modified = response.header("last-modified").map(str::to_owned);
             new.origin.refresh = response.header("refresh").map(str::to_owned);
+            new.origin.language = response.header("content-language").map(str::to_owned);
             if let Some((id, input, load)) = feed {
                 new.feed = Some((id, input));
                 new.origin.load = Some(load.into());
@@ -1228,6 +1293,7 @@ fn run_address(cx: &mut Cx, navigable: &Rc<Navigable>, url: Url, element: Option
         return;
     }
     let navigable = navigable.clone();
+    let stream = target.scripts.rewrites.get();
     // Something else may be in the target by then, but who asks still has to
     // hear that this is not allowed.
     cx.world.clone().queue_for(Some(&initiator.clone()), Vec::new(), move |cx, _| {
@@ -1244,7 +1310,8 @@ fn run_address(cx: &mut Cx, navigable: &Rc<Navigable>, url: Url, element: Option
         if is_elsewhere && !allows(&cx.world.info(target.document.get()).policies(), &Cause::default()) {
             return;
         }
-        if target.is_closed.get() {
+        // `document.open()` also stops this.
+        if target.is_closed.get() || target.scripts.rewrites.get() != stream {
             return;
         }
         let source = location::percent_decode(url.as_str().strip_prefix("javascript:").unwrap_or(""));
@@ -1313,6 +1380,7 @@ pub fn choose(cx: &mut Cx, name: &str, has_opener: bool, url: Option<&Url>) -> O
     }
     let navigable = Navigable::new(cx.vm, None, None, has_opener.then(|| own.clone()), name);
     _ = navigable.areas.set(own.session_areas(&cx.world).open(has_opener));
+    navigable.group.set(if has_opener { own.top().group.get() } else { session::next_serial() });
     if !creator.sandbox.is_open() {
         *navigable.maker.borrow_mut() = Rc::downgrade(&own);
         if !creator.sandbox.allows(Sandbox::POPUPS_ESCAPE) {
@@ -1321,10 +1389,12 @@ pub fn choose(cx: &mut Cx, name: &str, has_opener: bool, url: Option<&Url>) -> O
     }
     cx.world.navigables.borrow_mut().push(navigable.clone());
     show_blank(cx, &navigable, &creator);
+    user_activation::use_up(&cx.world);
     Some((navigable, true))
 }
 
-/// The nearest window with a name: inside, then around, then any other.
+/// The nearest window with a name: inside, then around, then any other in the
+/// same group: <https://html.spec.whatwg.org/multipage/document-sequences.html#find-a-navigable-by-target-name>
 fn find_named(cx: &mut Cx, own: &Rc<Navigable>, name: &str) -> Option<Rc<Navigable>> {
     let window = cx.window();
     let has_name = |n: &Rc<Navigable>| *n.name.borrow() == name && may_reach(&window, n);
@@ -1339,7 +1409,9 @@ fn find_named(cx: &mut Cx, own: &Rc<Navigable>, name: &str) -> Option<Rc<Navigab
         }
         around = next.parent.clone();
     }
-    if let Some(known) = cx.world.navigables.borrow().iter().find(|n| has_name(n)) {
+    let group = own.top().group.get();
+    let is_near = |n: &Rc<Navigable>| n.top().group.get() == group;
+    if let Some(known) = cx.world.navigables.borrow().iter().find(|n| has_name(n) && is_near(n)) {
         return Some(known.clone());
     }
     let (opener, opened) = cx.world.embedder.known_tabs();
@@ -1376,10 +1448,63 @@ fn window_features(text: &str) -> Vec<(String, String)> {
             rest = rest.trim_start_matches(|c| is_space(c) || c == '=');
             (value, rest) = rest.split_at(rest.find(is_separator).unwrap_or(rest.len()));
         }
+        // Some have older names as well.
+        let name = match name {
+            "screenx" => "left",
+            "screeny" => "top",
+            "innerwidth" => "width",
+            "innerheight" => "height",
+            name => name,
+        };
         features.push((name.to_owned(), value.to_owned()));
         rest = rest.trim_start_matches(is_separator);
     }
     features
+}
+
+/// The last of the features with a name counts.
+fn feature<'a>(features: &'a [(String, String)], name: &str) -> Option<&'a str> {
+    features.iter().rev().find(|(known, _)| known == name).map(|(_, value)| value.as_str())
+}
+
+/// <https://html.spec.whatwg.org/multipage/nav-history-apis.html#concept-window-open-features-parse-boolean>
+fn is_on(value: &str) -> bool {
+    matches!(value, "" | "yes" | "true")
+        || super::reflect::parse_integer(value).is_some_and(|number| number != 0)
+}
+
+/// <https://html.spec.whatwg.org/multipage/nav-history-apis.html#popup-window-is-requested>
+fn wants_popup(features: &[(String, String)]) -> bool {
+    let is_set = |name: &str, otherwise: bool| feature(features, name).map_or(otherwise, is_on);
+    if features.is_empty() {
+        return false;
+    }
+    if let Some(value) = feature(features, "popup") {
+        return is_on(value);
+    }
+    // What asks to be next to this window is no popup.
+    let has_bars = (is_set("location", false) || is_set("toolbar", false))
+        && ["menubar", "scrollbars", "status"].iter().all(|name| is_set(name, false))
+        && is_set("resizable", true);
+    !has_bars && !is_set("split", false)
+}
+
+fn shape_of(features: &[(String, String)]) -> Shape {
+    let number = |name: &str| {
+        feature(features, name).and_then(super::reflect::parse_integer).map_or(0.0, |number| number as f64)
+    };
+    let side =
+        |name: &str| Some(number(name)).filter(|side| *side != 0.0).map(|side| side.clamp(100.0, 10_000.0));
+    let is_split = feature(features, "split").is_some_and(is_on);
+    let is_popup = wants_popup(features);
+    if is_split && !is_popup {
+        return Shape::default();
+    }
+    Shape {
+        is_popup,
+        size: ["width", "height"].map(side),
+        place: ["left", "top"].map(|name| number(name).max(0.0)),
+    }
 }
 
 /// `window.open(url, target, features)`:
@@ -1399,18 +1524,30 @@ pub fn open(cx: &mut Cx) -> JsResult {
             None => return cx.throw("SyntaxError", &format!("'{address}' is not a valid address")),
         }
     };
-    let has = |feature: &str| {
-        let found = features.iter().rev().find(|(name, _)| name == feature);
-        found.is_some_and(|(_, value)| match value.as_str() {
-            "" | "yes" | "true" => true,
-            value => super::reflect::parse_integer(value).is_some_and(|number| number != 0),
-        })
-    };
+    let has = |name: &str| feature(&features, name).is_some_and(is_on);
     let has_opener = !(has("noopener") || has("noreferrer"));
     let is_by_user = cx.window().user.is_active();
     let Some((target, is_new)) = choose(cx, &name, has_opener, url.as_ref()) else { return Ok(Value::Null) };
+    if is_new && has_opener && target.tab.is_none() {
+        // Other browsers show windows that do not know this one like any other.
+        let mut features = features.clone();
+        features.retain(|(name, _)| !matches!(name.as_str(), "noopener" | "noreferrer"));
+        let shape = shape_of(&features);
+        target.shape.set(shape);
+        if let Some(window) = target.window() {
+            window.take_shape(shape);
+        }
+    }
+    let is_blank = |url: &Url| url.as_str() == "about:blank";
+    if is_new && url.as_ref().is_none_or(is_blank) {
+        target.is_settled.set(url.is_some());
+        // It got its size only after it was made.
+        if let Some(window) = target.window() {
+            window.expect_resize();
+        }
+    }
     match url {
-        Some(url) if !(is_new && url.as_str() == "about:blank") => {
+        Some(url) if !(is_new && is_blank(&url)) => {
             let policy = if has("noreferrer") { ReferrerPolicy::NoReferrer } else { ReferrerPolicy::Unset };
             let finds_text = is_new && is_by_user && !has_opener;
             navigate_with(
@@ -1422,10 +1559,16 @@ pub fn open(cx: &mut Cx) -> JsResult {
         }
         _ => {}
     }
-    let has_opener = has_opener && (!is_new || may_be_opener(cx));
+    // These name windows that the page knows anyway.
+    let is_around = ["_self", "_parent", "_top"].iter().any(|word| name.eq_ignore_ascii_case(word));
+    let is_known = has_opener && (!is_new || may_be_opener(cx));
     let embedder = &cx.world.embedder;
     let is_own = !is_new && !embedder.opens_windows() && embedder.own_tab().is_none() && target.is_top();
-    Ok(if has_opener && !is_own { target.value(cx) } else { Value::Null })
+    let own = cx.window().navigable.clone();
+    if !is_new && !is_own && has_opener && target.tab.is_none() && !Rc::ptr_eq(&target, &own) {
+        *target.opener.borrow_mut() = Some(own);
+    }
+    Ok(if is_around || is_known && !is_own { target.value(cx) } else { Value::Null })
 }
 
 // What scripts see.

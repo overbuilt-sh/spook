@@ -68,7 +68,7 @@ pub fn update_current_entry(cx: &mut Cx) -> JsResult {
 fn objection(window: &Rc<Window>) -> Option<&'static str> {
     if !is_active(window) {
         Some("The document is not shown")
-    } else if window.is_leaving.get() {
+    } else if window.is_unloading() {
         Some("The document is about to go away")
     } else {
         None

@@ -7,7 +7,7 @@ use crate::cssom::{fonts, sheets};
 use crate::editing;
 use crate::html::trusted_types::{self, Kind};
 use crate::html::{cookies, focus, handlers, parsing, script};
-use crate::webidl::Member::{Attr, Get, Handler, Method};
+use crate::webidl::Member::{self, Attr, Get, Handler, Method};
 use crate::webidl::{Cx, Interface, interface};
 use crate::window::Window;
 use spook_dom::{Attribute, Document, DocumentKind, Element, Mode, Namespace, NodeData, NodeId};
@@ -353,7 +353,7 @@ pub const DOCUMENT: Interface = interface("Document")
         Method("createNSResolver", 1, xpath::create_resolver),
         Method("evaluate", 2, xpath::evaluate),
         // HTML
-        Attr(
+        Member::Unforgeable(&Attr(
             "location",
             |cx| {
                 let node = cx.this_node()?;
@@ -368,7 +368,7 @@ pub const DOCUMENT: Interface = interface("Document")
                     None => Ok(Value::Undefined),
                 }
             },
-        ),
+        )),
         Attr(
             "domain",
             |cx| {
@@ -467,8 +467,9 @@ pub const DOCUMENT: Interface = interface("Document")
         Get("anchors", |cx| elements(cx, "anchors", |e| e.is_html("a") && e.attr("name").is_some())),
         Get("applets", |cx| elements(cx, "applets", |_| false)),
         Get("currentScript", |cx| {
-            let script = cx.window().scripts.current.get();
-            cx.wrap_opt(script)
+            let document = cx.this_node()?;
+            let window = cx.world.window_for(document);
+            cx.wrap_opt(window.and_then(|window| window.scripts.current.get()))
         }),
         Get("defaultView", |cx| {
             let node = cx.this_node()?;
@@ -490,9 +491,10 @@ pub const DOCUMENT: Interface = interface("Document")
                 Ok(Value::Undefined)
             },
         ),
-        Get("hidden", |cx| Ok(cx.world.embedder.is_hidden().into())),
+        Get("hidden", |cx| Ok(is_hidden(cx)?.into())),
         Get("visibilityState", |cx| {
-            cx.new_string(if cx.world.embedder.is_hidden() { "hidden" } else { "visible" })
+            let is_hidden = is_hidden(cx)?;
+            cx.new_string(if is_hidden { "hidden" } else { "visible" })
         }),
         Method("hasFocus", 0, |cx| {
             let node = cx.this_node()?;
@@ -591,6 +593,12 @@ fn ensure_html(cx: &mut Cx, document: NodeId) -> JsResult<()> {
         return cx.throw("InvalidStateError", "Only HTML documents have commands");
     }
     Ok(())
+}
+
+fn is_hidden(cx: &mut Cx) -> JsResult<bool> {
+    let node = cx.this_node()?;
+    let window = cx.world.window_for(node);
+    Ok(window.map_or_else(|| cx.world.embedder.is_hidden(), |window| window.is_hidden()))
 }
 
 fn address(cx: &mut Cx) -> JsResult {

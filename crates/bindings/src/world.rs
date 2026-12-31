@@ -30,13 +30,13 @@ use crate::html::timers::Timers;
 use crate::post::{self, Commons, Post, Rest};
 use crate::svg::smil::Smil;
 use crate::wasm::{self, Machine};
-use crate::webidl::{Cx, Interface, Listener, Platform, State, WORKLET, install, prepare};
+use crate::webidl::{self, Cx, Interface, Listener, Member, Platform, State, WORKLET, install, prepare};
 use crate::window::{DocumentInfo, Window};
 use crate::workers::{Inside, Running};
 use crate::wrappers::Wrappers;
 use spook_dom::{Document, NodeData, NodeId};
 use spook_encoding::Encoding;
-use spook_js::{Error, FastMap, HostClass, JsResult, Limits, ObjectId, Tracer, Value, Vm};
+use spook_js::{Error, FastMap, HostClass, JsResult, Limits, ModuleSource, ObjectId, Tracer, Value, Vm};
 use spook_net::Load;
 use std::borrow::Cow;
 use std::cell::{Cell, OnceCell, RefCell};
@@ -121,6 +121,8 @@ pub struct World {
     tables: &'static Tables,
     /// How objects of each interface behave, its own way or that of its parent.
     classes: Vec<Option<Rc<dyn HostClass>>>,
+    /// The interface whose unforgeable members its objects have, if any.
+    unforgeable: Vec<Option<u16>>,
     /// The state of objects that have none, which are most nodes.
     nothing: Rc<dyn State>,
     /// By their realms.
@@ -224,6 +226,8 @@ pub struct World {
     pub workers: RefCell<Vec<Running>>,
     pub ports: RefCell<HashMap<u64, Known>>,
     pub channels: RefCell<HashMap<u64, Listening>>,
+    /// Whether the documents of an origin share their agents with no other one.
+    pub keyed: RefCell<HashMap<url::Origin, bool>>,
 
     // Collection.
     visited: RefCell<HashSet<NodeId>>,
@@ -252,11 +256,36 @@ impl spook_js::Hooks for Hooks {
     }
 
     fn resolve_module(&mut self, realm: u32, specifier: &str, referrer: &str) -> Result<String, String> {
-        self.0.window_of(realm).scripts.resolve(specifier, referrer)
+        let window = self.0.window_of(realm);
+        // Handlers and the like are not from an address of their own.
+        if Url::parse(referrer).is_ok_and(|url| url.scheme() != "javascript") {
+            window.scripts.resolve(specifier, referrer)
+        } else {
+            window.scripts.find(specifier, self.0.base_url(window.document.get()).as_str())
+        }
     }
 
-    fn load_module(&mut self, realm: u32, address: &str, kind: Option<&str>) -> spook_js::ModuleSource {
-        self.0.window_of(realm).scripts.load(address, kind)
+    fn load_module(&mut self, realm: u32, address: &str, kind: Option<&str>) -> ModuleSource {
+        if kind == Some("css") && self.0.is_worker() {
+            return ModuleSource::Invalid("TypeError", "Workers have no style sheets".to_owned());
+        }
+        let window = self.0.window_of(realm);
+        let source = window.scripts.load(address, kind);
+        if matches!(source, ModuleSource::Pending)
+            && let Ok(url) = Url::parse(address)
+            && url.scheme() == "blob"
+        {
+            let blob = self.0.open_blob(Some(&window), Request::get(url, None));
+            window.scripts.hold_blob(address, blob);
+        }
+        source
+    }
+
+    fn handled_late(&mut self, promise: ObjectId, reason: Value, realm: u32) {
+        let Some(window) = self.0.window_in(realm) else { return };
+        self.0.queue_for(Some(&window), vec![promise.into(), reason], |cx, values| {
+            crate::html::error::tell_of_rejection(cx, "rejectionhandled", values);
+        });
     }
 
     fn trace_roots(&self, tracer: &mut Tracer) {
@@ -302,7 +331,12 @@ impl World {
     ) -> (Vm, Rc<Self>) {
         let interfaces: &'static [&'static Interface] = &crate::INTERFACES;
         let mut classes: Vec<Option<Rc<dyn HostClass>>> = Vec::with_capacity(interfaces.len());
+        let mut unforgeable: Vec<Option<u16>> = Vec::with_capacity(interfaces.len());
         for (interface, parent) in interfaces.iter().zip(&TABLES.parents) {
+            let has_own = interface.members.iter().any(|member| matches!(member, Member::Unforgeable(_)));
+            let inherited = || unforgeable.get(usize::from((*parent)?)).copied().flatten();
+            let from = if has_own { Some(unforgeable.len() as u16) } else { inherited() };
+            unforgeable.push(from);
             let inherited = || classes.get(usize::from((*parent)?)).cloned().flatten();
             let class = interface.class.map(|class| class()).or_else(inherited);
             classes.push(class);
@@ -316,6 +350,7 @@ impl World {
             interfaces,
             tables: &TABLES,
             classes,
+            unforgeable,
             nothing: Rc::new(()),
             windows: RefCell::default(),
             documents: RefCell::default(),
@@ -385,6 +420,7 @@ impl World {
             workers: RefCell::default(),
             ports: RefCell::default(),
             channels: RefCell::default(),
+            keyed: RefCell::default(),
             visited: RefCell::default(),
             loose_animations: RefCell::default(),
             doomed: RefCell::default(),
@@ -702,7 +738,11 @@ impl World {
             state,
         };
         let class = self.classes[interface as usize].clone();
-        vm.new_host_object(class, 0, Some(Rc::new(platform)), Some(prototype))
+        let object = vm.new_host_object(class, 0, Some(Rc::new(platform)), Some(prototype));
+        if let Some(from) = self.unforgeable[interface as usize] {
+            webidl::add_unforgeable(vm, self, object, from, realm);
+        }
+        object
     }
 
     /// The object for a node. It lives at least as long as the node can be
@@ -1248,6 +1288,11 @@ impl World {
         if windows.is_empty() {
             return;
         }
+        for window in &windows {
+            if window.rendering.reveal() && !self.is_worker() {
+                crate::window::reveal(vm, self, window);
+            }
+        }
         for window in windows.iter().filter(|window| window.autofocus.is_waiting()) {
             self.run_for(vm, Some(&Rc::downgrade(window)), &[], crate::html::autofocus::flush);
         }
@@ -1372,7 +1417,7 @@ impl World {
         let (mut has_new, mut has_any) = (false, false);
         for window in self.open_windows() {
             let has_begun = window.rendering.has_begun();
-            has_new |= !has_begun && !rendering::is_blocked(self, &window);
+            has_new |= !has_begun && !rendering::is_blocked(self, &window) || window.rendering.wants_reveal();
             has_any |= window.rendering.has_frames();
         }
         has_new

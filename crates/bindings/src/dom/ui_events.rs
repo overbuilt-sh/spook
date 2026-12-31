@@ -3,7 +3,7 @@
 //! and the events of HTML.
 
 use super::events::{Event, event};
-use crate::webidl::Field::{Any, Bool, Double, Long, Object, OneOf, Required, Str, Time};
+use crate::webidl::Field::{Any, Bool, Double, Long, Object, OneOf, Required, Str, Time, Undefined};
 use crate::webidl::Member::{self, Const, Field, Get, Method};
 use crate::webidl::{Cx, Interface};
 use spook_js::{JsResult, Value};
@@ -260,6 +260,9 @@ pub const MESSAGE_EVENT: Interface = event(
         Method("initMessageEvent", 1, |cx| {
             let event = cx.state::<Event>()?;
             let kind = cx.string(0)?;
+            let (source, ports) = (cx.arg(6), Some(cx.arg(7)).filter(|ports| !ports.is_undefined()));
+            check_source(cx, source)?;
+            let ports = frozen_ports(cx, ports)?;
             if !event.dispatching.get() {
                 event.initialize(&kind, cx.bool(1), cx.bool(2));
                 event.set_field("data", if cx.has(3) { cx.arg(3) } else { Value::Null });
@@ -268,14 +271,61 @@ pub const MESSAGE_EVENT: Interface = event(
                     event.set_field(name, cx.vm.new_string(&text));
                 }
                 event.set_field("source", if cx.has(6) { cx.arg(6) } else { Value::Null });
-                let ports = cx.vm.new_array(Vec::new());
-                event.set_field("ports", if cx.has(7) { cx.arg(7) } else { ports.into() });
+                event.set_field("ports", ports);
             }
             Ok(Value::Undefined)
         }),
     ],
 )
+.constructor(1, construct_message)
 .everywhere();
+
+/// `new MessageEvent(type, options)`
+fn construct_message(cx: &mut Cx) -> JsResult {
+    let options = cx.dict(1)?;
+    let ports = cx.member(options, "ports")?;
+    let source = cx.member(options, "source")?.unwrap_or(Value::Null);
+    let ports = frozen_ports(cx, ports)?;
+    check_source(cx, source)?;
+    let event = super::events::construct(cx)?;
+    if let Some(state) = cx.state_of::<Event>(event) {
+        state.set_field("ports", ports);
+    }
+    Ok(event)
+}
+
+/// The list of ports of a message, which always is the same object.
+fn frozen_ports(cx: &mut Cx, given: Option<Value>) -> JsResult {
+    let mut ports = Vec::new();
+    if let Some(given) = given {
+        if !given.is_object() {
+            return cx.type_error("The ports are no list");
+        }
+        ports = cx.vm.values_of(given)?;
+        if !ports.iter().all(|port| cx.is(*port, "MessagePort")) {
+            return cx.type_error("The ports are not all a MessagePort");
+        }
+    }
+    let ports = cx.vm.new_array(ports);
+    cx.hold(&[ports.into()]);
+    cx.freeze(ports)?;
+    Ok(ports.into())
+}
+
+/// <https://html.spec.whatwg.org/multipage/comms.html#messageeventsource>
+fn check_source(cx: &mut Cx, source: Value) -> JsResult<()> {
+    let is_window = source.as_object().is_some_and(|object| {
+        crate::html::cross_origin::proxied(cx.vm, object).is_some()
+            || cx.world.window_by(cx.vm, object).is_some()
+    });
+    if source.is_nullish()
+        || is_window
+        || ["MessagePort", "ServiceWorker"].iter().any(|kind| cx.is(source, kind))
+    {
+        return Ok(());
+    }
+    cx.type_error("The source is no window, port or service worker")
+}
 
 pub const ERROR_EVENT: Interface = event(
     "ErrorEvent",
@@ -284,19 +334,28 @@ pub const ERROR_EVENT: Interface = event(
         Field("filename", Str("")),
         Field("lineno", Long(0)),
         Field("colno", Long(0)),
-        Field("error", Any),
+        Field("error", Undefined),
     ],
 )
 .everywhere();
 
 pub const REJECTION_EVENT: Interface =
-    event("PromiseRejectionEvent", &[Field("promise", Required), Field("reason", Any)]).everywhere();
+    event("PromiseRejectionEvent", &[Field("promise", Required), Field("reason", Undefined)]).everywhere();
 
 pub const HASH_CHANGE_EVENT: Interface =
     event("HashChangeEvent", &[Field("oldURL", Str("")), Field("newURL", Str(""))]);
 
 pub const POP_STATE_EVENT: Interface =
     event("PopStateEvent", &[Field("state", Any), Field("hasUAVisualTransition", Bool)]);
+
+/// <https://html.spec.whatwg.org/multipage/browsing-the-web.html#the-pageswapevent-interface>
+///
+/// No view transition goes from one document to another yet.
+pub const PAGE_SWAP_EVENT: Interface =
+    event("PageSwapEvent", &[Field("activation", Object), Field("viewTransition", Object)]);
+
+/// <https://html.spec.whatwg.org/multipage/browsing-the-web.html#the-pagerevealevent-interface>
+pub const PAGE_REVEAL_EVENT: Interface = event("PageRevealEvent", &[Field("viewTransition", Object)]);
 
 pub const PAGE_TRANSITION_EVENT: Interface = event("PageTransitionEvent", &[Field("persisted", Bool)]);
 

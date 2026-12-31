@@ -62,13 +62,13 @@ impl World {
         });
     }
 
-    fn hear(&self, id: u64, stored: Arc<Stored>, origin: String) {
+    fn hear(&self, id: u64, stored: Arc<Stored>, origin: url::Origin) {
         let Some(listening) = self.channels.borrow().get(&id).cloned() else { return };
         let window = self.window_of(listening.realm);
         self.queue_for(Some(&window), vec![listening.object.into()], move |cx, values| {
             if cx.state_of::<Channel>(values[0]).is_some_and(|channel| !channel.is_closed.get()) {
                 let data = structured_clone::load(cx, &stored);
-                deliver(cx, values[0], data, Vec::new(), &origin, Value::Null);
+                deliver(cx, values[0], data, Vec::new(), Some(origin), Value::Null);
             }
         });
     }
@@ -81,7 +81,7 @@ fn post(cx: &mut Cx) -> JsResult {
     }
     let stored = Arc::new(structured_clone::store(cx, cx.arg(0), &[])?);
     let listeners = lock(&cx.world.commons.shared.air.0).get(&channel.name).cloned().unwrap_or_default();
-    let origin = channel.name.0.0.ascii_serialization();
+    let origin = channel.name.0.0.clone();
     for (post, id) in listeners {
         let (stored, origin) = (stored.clone(), origin.clone());
         if !Arc::ptr_eq(&post, &cx.world.post) {

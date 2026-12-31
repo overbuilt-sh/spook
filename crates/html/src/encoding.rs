@@ -12,9 +12,9 @@ const SEARCHED: usize = 1 << 16;
 /// The encoding of a document, unless nothing tells. `declared` is the charset
 /// from the HTTP headers.
 pub fn encoding(bytes: &[u8], declared: Option<&str>) -> Option<Encoding> {
-    let inside = || match prescan(bytes, true) {
-        Search::Found(encoding) => Some(encoding),
-        Search::Nothing | Search::Unfinished => xml_declaration(&bytes[..bytes.len().min(START)]),
+    let inside = || match self::declared(bytes, true) {
+        Declared::Found(encoding) => Some(encoding),
+        Declared::Nothing | Declared::Unfinished => xml_declaration(&bytes[..bytes.len().min(START)]),
     };
     spook_encoding::sniff(bytes)
         .map(|(encoding, _)| encoding)
@@ -53,14 +53,9 @@ fn xml_declaration(bytes: &[u8]) -> Option<Encoding> {
     declared_inside(std::str::from_utf8(label).ok()?)
 }
 
-/// Whether nothing that is still to come can change what the start of a
-/// document says about its encoding.
-pub fn tells_encoding(bytes: &[u8]) -> bool {
-    !matches!(prescan(bytes, false), Search::Unfinished)
-}
-
-/// What a search for a declaration came to.
-enum Search {
+/// What the start of a document says about its encoding.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Declared {
     Found(Encoding),
     Nothing,
     /// That depends on bytes still to come.
@@ -70,7 +65,7 @@ enum Search {
 /// Declarations count anywhere at the start of a document, and further on only
 /// in its head. No other text that looks like one does, as in scripts:
 /// <https://github.com/whatwg/html/issues/6962>
-fn prescan(bytes: &[u8], is_complete: bool) -> Search {
+pub fn declared(bytes: &[u8], is_complete: bool) -> Declared {
     let is_complete = is_complete || bytes.len() >= SEARCHED;
     // Places in this text are those of the bytes.
     let mut text: String = bytes
@@ -95,9 +90,9 @@ fn prescan(bytes: &[u8], is_complete: bool) -> Search {
     let mut aside: Option<String> = None;
     loop {
         let is_start = tokenizer.position() < START;
-        let Some(token) = tokenizer.next_token() else { return Search::Unfinished };
+        let Some(token) = tokenizer.next_token() else { return Declared::Unfinished };
         if !in_head && !is_start {
-            return Search::Nothing;
+            return Declared::Nothing;
         }
         match token {
             Token::StartTag { name, attributes, self_closing } => {
@@ -105,11 +100,11 @@ fn prescan(bytes: &[u8], is_complete: bool) -> Search {
                     && (is_start || aside.is_none())
                     && let Some(encoding) = meta(&attributes)
                 {
-                    return Search::Found(encoding);
+                    return Declared::Found(encoding);
                 }
                 in_head &= aside.is_some() || is_of_head(&name);
                 let model = match name.as_str() {
-                    "plaintext" => return Search::Nothing,
+                    "plaintext" => return Declared::Nothing,
                     "svg" | "math" => {
                         tokenizer.in_foreign_content |= !self_closing;
                         continue;
@@ -139,7 +134,7 @@ fn prescan(bytes: &[u8], is_complete: bool) -> Search {
                 in_head &= aside.is_some() || !matches!(name.as_str(), "head" | "body" | "html" | "br");
             }
             Token::Text(text) => in_head &= is_raw || aside.is_some() || text.trim_ascii().is_empty(),
-            Token::Eof => return Search::Nothing,
+            Token::Eof => return Declared::Nothing,
             Token::Doctype(_) | Token::Comment(_) | Token::ProcessingInstruction(..) => {}
         }
     }
@@ -259,7 +254,8 @@ mod tests {
             (format!("<body>{far}<p>"), true),
             (" ".repeat(SEARCHED), true),
         ] {
-            assert_eq!(tells_encoding(start.as_bytes()), is_enough, "{:?}", start.trim_end());
+            let is_told = declared(start.as_bytes(), false) != Declared::Unfinished;
+            assert_eq!(is_told, is_enough, "{:?}", start.trim_end());
         }
     }
 }

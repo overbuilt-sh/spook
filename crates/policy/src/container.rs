@@ -2,6 +2,7 @@
 
 use crate::base64;
 use crate::csp::{Cause, Policy};
+use crate::fields::Item;
 use crate::integrity::{Algorithm, IntegrityPolicy};
 use crate::isolation::{self, Embedder, Opener, Resource};
 use crate::permissions::{Container, Feature, Permissions};
@@ -34,6 +35,9 @@ pub(crate) struct State {
     /// What it would like to be told about.
     embedder_reported: Asked,
     opener: Opener,
+    /// Whether it asks not to share anything with others of its site.
+    #[serde(skip)]
+    is_apart: bool,
     /// These only count where the document is, and do not go elsewhere.
     #[serde(skip)]
     permissions: Permissions,
@@ -110,6 +114,7 @@ impl State {
         let asked = embedder("cross-origin-embedder-policy");
         let permissions = |name| Permissions::from_header(one(headers, name).as_deref(), url.origin());
         let opener = one(headers, "cross-origin-opener-policy").filter(|_| trusted);
+        let apart = one(headers, "origin-agent-cluster").and_then(|value| crate::fields::item(&value));
         let endpoints =
             one(headers, "reporting-endpoints").and_then(|value| crate::fields::dictionary(&value));
         let endpoints = endpoints.unwrap_or_default().into_iter();
@@ -120,6 +125,7 @@ impl State {
                 .unwrap_or_default(),
             opener: isolation::opener(opener.as_deref(), asked.0),
             embedder: asked,
+            is_apart: apart.is_some_and(|field| matches!(field.item, Item::Boolean(true))),
             embedder_reported: embedder("cross-origin-embedder-policy-report-only"),
             permissions: permissions("permissions-policy"),
             permissions_reported: permissions("permissions-policy-report-only"),
@@ -236,6 +242,11 @@ impl Policies {
 
     pub fn embedder(&self) -> Embedder {
         self.state().embedder.0
+    }
+
+    /// <https://html.spec.whatwg.org/multipage/browsers.html#origin-keyed-agent-clusters>
+    pub fn wants_own_agents(&self) -> bool {
+        self.state().is_apart
     }
 
     pub fn opener(&self) -> Opener {
@@ -674,6 +685,16 @@ mod tests {
         };
         assert!(!policies.allows_load(&load));
         assert!(!policies.would_allow_inline(Inline::Script, "", "a"));
+    }
+
+    #[test]
+    fn documents_can_ask_for_their_own_agents() {
+        for (value, expected) in
+            [("?1", true), ("?1;x=1", true), ("?0", false), ("1", false), ("?1, ?1", false)]
+        {
+            let policies = policies("https://own.example/", &[("Origin-Agent-Cluster", value)]);
+            assert_eq!(policies.wants_own_agents(), expected, "{value}");
+        }
     }
 
     #[test]

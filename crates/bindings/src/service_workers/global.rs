@@ -250,19 +250,22 @@ pub fn fire(world: &Rc<World>, _: &mut Vm, stage: Stage, token: u64) {
 /// A message came from a client or worker.
 pub fn receive(world: &Rc<World>, _: &mut Vm, message: Message, source: Option<Source>, token: u64) {
     let make = move |cx: &mut Cx| {
-        let (origin, source) = match source {
-            Some(Source::Client(info)) => (info.url.origin().ascii_serialization(), client(cx, info)),
-            Some(Source::Worker(info)) => {
-                (info.url.origin().ascii_serialization(), container::worker(cx, Some(info)))
-            }
-            None => (String::new(), Ok(Value::Null)),
+        let (sender, source) = match source {
+            Some(Source::Client(info)) => (Some(info.url.origin()), client(cx, info)),
+            Some(Source::Worker(info)) => (Some(info.url.origin()), container::worker(cx, Some(info))),
+            None => (None, Ok(Value::Null)),
         };
         let source = source.unwrap_or(Value::Null);
         cx.hold(&[source]);
         messaging::open_message(cx, message, |cx, kind, data, ports| {
+            let origin = sender.as_ref().map(url::Origin::ascii_serialization).unwrap_or_default();
             let origin = cx.vm.new_string(&origin);
             let fields = [("data", data), ("ports", ports), ("origin", origin), ("source", source)];
-            events::create(cx, "ExtendableMessageEvent", kind, [false; 3], &fields)
+            let object = events::create(cx, "ExtendableMessageEvent", kind, [false; 3], &fields);
+            if let Some(event) = cx.state_of::<events::Event>(object) {
+                *event.sender.borrow_mut() = sender;
+            }
+            object
         })
     };
     dispatch(world, token, None, make, |_, _, _| {});

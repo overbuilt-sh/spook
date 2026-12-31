@@ -90,7 +90,7 @@ impl Vm {
         let is_unhandled = state == PromiseState::Rejected && !promise.is_handled;
         let is_muted = self.frames.last().map_or(self.was_muted, |frame| frame.code.source.is_muted());
         if is_unhandled && !is_muted {
-            self.rejections.push(id);
+            self.rejections.push((id, self.realm));
         }
         for (reaction, context) in reactions {
             self.jobs.push_back((Job::Reaction { reaction, state, argument: value }, context));
@@ -182,7 +182,11 @@ impl Vm {
             return;
         }
         if !was_handled {
-            self.rejections.retain(|r| *r != id);
+            self.rejections.retain(|(r, _)| *r != id);
+            if let Some(place) = self.reported.iter().position(|(r, _)| *r == id) {
+                let (_, realm) = self.reported.swap_remove(place);
+                self.hooks.handled_late(id, argument, realm);
+            }
         }
         self.jobs.push_back((Job::Reaction { reaction, state, argument }, context));
     }

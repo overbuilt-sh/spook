@@ -361,6 +361,13 @@ impl Sheets {
         }
     }
 
+    /// The document has another encoding than it seemed to.
+    pub fn set_encoding(&mut self, encoding: Encoding) {
+        self.loading.encoding = encoding;
+        self.engine = None;
+        self.is_current = false;
+    }
+
     /// Finds out what the document asks for now, and starts to load what is new.
     pub fn update(
         &mut self,

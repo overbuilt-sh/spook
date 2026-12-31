@@ -116,6 +116,8 @@ pub struct Event {
     path: RefCell<Vec<Step>>,
     pub time: f64,
     pub fields: RefCell<Vec<(&'static str, Value)>>,
+    /// Where a message really came from. Those that scripts make have none.
+    pub sender: RefCell<Option<url::Origin>>,
 }
 
 impl State for Event {
@@ -154,6 +156,7 @@ impl Event {
             path: RefCell::default(),
             time,
             fields: RefCell::default(),
+            sender: RefCell::default(),
         }
     }
 
@@ -248,6 +251,7 @@ fn default_field(cx: &mut Cx, field: Field) -> Value {
         Field::Double(n) => n.into(),
         Field::Str(text) => cx.vm.new_string(text),
         Field::OneOf(words) | Field::RequiredOneOf(words) => cx.vm.new_string(words[0]),
+        Field::Undefined => Value::Undefined,
         Field::Time | Field::Any | Field::Promise | Field::Object | Field::Required => Value::Null,
     }
 }
@@ -328,7 +332,7 @@ pub fn construct(cx: &mut Cx) -> JsResult {
                 }
                 cx.vm.new_string(&word)
             }
-            (Some(value), Field::Any | Field::Promise) => value,
+            (Some(value), Field::Any | Field::Undefined | Field::Promise) => value,
             (Some(value), Field::Time) if value.is_nullish() => Value::Null,
             (Some(value), Field::Time) if crate::cssom::typed::numeric_of(cx, value).is_some() => value,
             (Some(value), Field::Time) => cx.finite(value)?.into(),

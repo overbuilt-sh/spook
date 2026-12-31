@@ -13,7 +13,7 @@ mod tree_builder;
 pub mod webvtt;
 mod xml;
 
-pub use encoding::{decode_xml, encoding, tells_encoding};
+pub use encoding::{Declared, declared, decode_xml, encoding};
 pub use mutations::{Changes, Mutation};
 pub use serialize::{serialize, serialize_children, serialize_xml, serialize_xml_fragment};
 pub use tokenizer::{ContentModel, Token, Tokenizer};

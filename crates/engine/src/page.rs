@@ -34,8 +34,8 @@ use spook_bindings::media_controls::Act;
 use spook_bindings::user_activation;
 use spook_bindings::{
     Behavior, Clip, Coming, Connect, Embedder, Entry as Place, Home, Input, Kind, MAX_STEPS,
-    Navigation as Wanted, Origin, Past, Region, Rest, SessionAreas, Sight, State, World, may_traverse,
-    next_serial, open, reactivated_with_bounds, shown, speculation, traversed,
+    Navigation as Wanted, Origin, Past, Region, Rest, SessionAreas, Sight, State, World, left, may_traverse,
+    next_serial, open, reactivated_with_bounds, speculation, traversed,
 };
 use spook_css::{MouseCursor, Needs, Viewport};
 use spook_dom::{Document, Interaction, NodeId};
@@ -600,7 +600,7 @@ impl Page {
         let past = self.past(from);
         if let Some(shown) = self.kept.take(document) {
             self.tabs.enter(&shown.view.policies(), shown.url.as_ref());
-            self.replace(shown);
+            self.replace(shown, Some((url.clone(), Kind::Traverse(place.id.clone()))));
             self.shown.view.viewport.set(self.viewport);
             self.shown.view.scale.set(self.scale);
             self.previous = None;
@@ -1272,6 +1272,7 @@ impl Page {
             referrer,
             last_modified,
             refresh,
+            language,
             network,
             before,
             failure,
@@ -1292,9 +1293,22 @@ impl Page {
             scale: self.scale,
             encoding,
         };
+        // What another site did on the way there is not for the old page to know.
+        let is_direct = |url: &Url| before.iter().all(|(hop, _)| hop.origin() == url.origin());
+        let to = url.clone().filter(is_direct).map(|url| (url, coming.kind.clone()));
         let goal = url.as_ref().and_then(Url::fragment).map(|name| Goal::Fragment(name.to_owned()));
         let mut shown = match content {
-            Content::Static(document, sheets) => {
+            Content::Static(mut document, sheets) => {
+                let root = document.root();
+                if let Some(language) = language {
+                    document.set_default_language(root, &language);
+                }
+                let metas = document.descendants(root).filter(|id| {
+                    document.element(*id).is_some_and(|e| e.is_html("meta") && e.attr("http-equiv").is_some())
+                });
+                for meta in metas.collect::<Vec<_>>() {
+                    document.read_language(meta);
+                }
                 Shown::new(id, View::new(setup, *document, sheets, url, network), goal, coming)
             }
             content @ (Content::Scripted(_) | Content::Arriving(_)) => {
@@ -1307,6 +1321,7 @@ impl Page {
                     encoding,
                     last_modified,
                     refresh,
+                    language,
                     load: navigated.map(Box::new),
                     ..origin(url.as_ref(), policies)
                 };
@@ -1335,13 +1350,14 @@ impl Page {
         }
         shown.view.shows_bars.set(self.shows_bars);
         shown.view.has_caret.set(self.has_caret);
-        self.replace(shown);
+        self.replace(shown, to);
         self.note_challenge(realm);
         self.signal.wake();
     }
 
     /// Shows a document, keeping the previous one if history may return to it.
-    fn replace(&mut self, new: Shown) {
+    /// The old one hears where this goes, if that is of the same origin.
+    fn replace(&mut self, new: Shown, to: Option<(Url, Kind)>) {
         (self.dragged, self.gesture, self.pressed_at) = (None, None, None);
         self.held = None;
         let mut old = std::mem::replace(&mut self.shown, new);
@@ -1351,7 +1367,7 @@ impl Page {
         }
         self.tabs.set_post(self.shown.scripts.as_ref().map(|scripts| scripts.world.post.clone()));
         if let Some(Scripts { vm, world }) = &mut old.scripts {
-            shown(vm, world, false);
+            left(vm, world, to);
             world.post.set_asleep(true);
             old.view.navigations();
         }
@@ -1486,7 +1502,7 @@ impl Page {
         if let Some(scripts) = &self.shown.scripts {
             return scripts.world.resolve(view.root, &href);
         }
-        loader::resolve_in(view.encoding, view.base().as_ref(), &href)
+        loader::resolve_in(view.encoding.get(), view.base().as_ref(), &href)
     }
 
     /// The first answer for the element at a point or one around it.
@@ -2260,7 +2276,7 @@ impl Shown {
 
     fn scripts(&mut self) -> &mut Scripts {
         if self.scripts.is_none() {
-            let encoding = self.view.encoding;
+            let encoding = self.view.encoding.get();
             let origin = Origin { encoding, ..origin(self.view.url.borrow().as_ref(), self.view.policies()) };
             self.start_scripts(origin, Input::None);
         }
@@ -2334,6 +2350,7 @@ fn origin(url: Option<&Url>, policies: Arc<Policies>) -> Origin {
         encoding: Encoding::Utf8,
         last_modified: None,
         refresh: None,
+        language: None,
         serial: 0,
         coming: Coming::default(),
         policies,

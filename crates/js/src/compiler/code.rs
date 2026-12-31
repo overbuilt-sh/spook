@@ -23,6 +23,8 @@ pub struct Place {
     /// Whether nobody else may learn what goes wrong in it, as another origin
     /// has it.
     pub is_muted: bool,
+    /// What its imports are relative to, if not to where it came from.
+    pub base: Option<String>,
 }
 
 /// The text of a script or module.
@@ -86,6 +88,11 @@ impl Source {
         });
         let own = own_name.clone().map(|range| &self.text[range]);
         own.or(self.place.shown_as.as_deref()).unwrap_or(&self.name)
+    }
+
+    /// What the imports of the code are relative to.
+    pub fn base(&self) -> &str {
+        self.place.base.as_deref().unwrap_or(&self.name)
     }
 
     pub fn is_muted(&self) -> bool {

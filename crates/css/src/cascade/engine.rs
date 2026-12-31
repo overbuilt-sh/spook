@@ -829,7 +829,8 @@ impl StyleEngine {
         };
         let effects =
             context.effects.get(&id).filter(|effects| !effects.is_empty() && context.instead.is_none());
-        let declared = element.declared_language().map(Language::new);
+        let of_document = || document.default_language(document.parent(id)?);
+        let declared = element.declared_language().or_else(of_document).map(Language::new);
         let language = declared.filter(|language| *language != parent.text.language);
         // Usually the parent already knows. At a shadow boundary the source
         // of inherited styles and the source of editability can differ.
