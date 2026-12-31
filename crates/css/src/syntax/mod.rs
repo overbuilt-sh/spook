@@ -11,6 +11,7 @@ pub(crate) use condition::{Condition, eat_word};
 pub use container::{Container, ContainerQueries};
 pub use import::{Import, imports};
 pub use media::MediaQueryList;
+pub(crate) use media::seen as seen_query;
 pub(crate) use navigation::NavigationRule;
 pub(crate) use parser::{
     CounterStyleRule, FontFaceRule, FontFeatureValuesRule, FontPaletteRule, FunctionRule, KeyframesRule,

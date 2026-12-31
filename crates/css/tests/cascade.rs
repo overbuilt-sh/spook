@@ -1036,6 +1036,20 @@ fn media_queries() {
     assert_eq!(color("not ((min-width:1px) and (max-height:10px))"), GREEN);
     assert_eq!(color("(orientation:landscape) and (min-aspect-ratio:4/3)"), GREEN);
     assert_eq!(color("(prefers-color-scheme:dark)"), RED);
+    // What a feature cannot be is unknown, which `not` does not make true.
+    for query in
+        ["scripting: 0", "update: 10px", "hover: maybe", "orientation: up", "inverted-colors: none 1"]
+    {
+        assert_eq!(color(&format!("({query})")), RED, "{query}");
+        assert_eq!(color(&format!("not ({query})")), RED, "{query}");
+    }
+    for query in ["scripting: none", "update: slow", "prefers-contrast: less", "overflow-block: paged"] {
+        assert_eq!(color(&format!("not ({query})")), GREEN, "{query}");
+    }
+    assert_eq!(color("(overflow-block: scroll) and (overflow-inline: scroll)"), GREEN);
+    assert_eq!(color("(0px < width = 800px)"), RED);
+    assert_eq!(color("(1000px > width > 0px)"), GREEN);
+    assert_eq!(color("not (0px < width > 0px)"), RED);
 }
 
 #[test]

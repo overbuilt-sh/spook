@@ -224,7 +224,8 @@ pub const MEDIA_LIST: Interface = interface("MediaList")
         Method("appendMedium", 1, |cx| {
             let (medium, mut all) = (media_text(&cx.string(0)?), queries(cx)?);
             let owner = cx.state::<MediaList>()?.0;
-            if !medium.is_empty() && !all.contains(&medium) {
+            // Only one can come along.
+            if !medium.is_empty() && !medium.contains(',') && !all.contains(&medium) {
                 all.push(medium);
                 write(cx, owner, &all.join(", "));
             }

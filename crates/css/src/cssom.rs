@@ -32,7 +32,7 @@ pub(crate) use transforms::functions as transform_functions;
 
 use crate::cascade::{ComputedStyle, FontUnits, Substitutions, Viewport};
 use crate::corners;
-use crate::syntax::{Cursor, MediaQueryList, Token, parse_declarations, tokenize};
+use crate::syntax::{Cursor, MediaQueryList, Token, parse_declarations, seen_query, tokenize};
 use crate::values::anchor;
 use crate::values::background::{BackgroundStyle, BoxArea, Shadow};
 use crate::values::clamp::{Continue, LineClamp};
@@ -71,10 +71,25 @@ pub fn media_matches(query: &str, viewport: Viewport) -> bool {
 
 /// A media query as scripts see it.
 pub fn media_text(query: &str) -> String {
-    let tokens = tokenize(&query.to_ascii_lowercase());
+    let tokens = tokenize(query);
     let mut cursor = Cursor::new(&tokens);
     cursor.trim();
-    write_tokens(cursor.tokens()).replace(" :", ":").replace(": ", ":").replace(':', ": ")
+    if cursor.is_empty() {
+        return String::new();
+    }
+    let one = |query: Cursor| {
+        let Some(query) = seen_query(query) else { return "not all".to_owned() };
+        let lower = |token: &Token| match token {
+            Token::Ident(word) if !word.starts_with("--") => Token::Ident(word.to_ascii_lowercase()),
+            other => other.clone(),
+        };
+        let mut tokens: Vec<Token> = query.tokens().iter().map(lower).collect();
+        close(&mut tokens);
+        let text = write_tokens(&tokens).replace(" :", ":").replace(": ", ":").replace(':', ": ");
+        // Ratios have spaces around the slash.
+        if text.contains("aspect-ratio") { text.replace(" / ", "/").replace('/', " / ") } else { text }
+    };
+    cursor.split_commas().into_iter().map(one).collect::<Vec<_>>().join(", ")
 }
 
 /// One declaration as text.
@@ -2166,7 +2181,22 @@ mod tests {
 
     #[test]
     fn media_queries_are_normal() {
-        assert_eq!(media_text("(MIN-WIDTH:10px)  and (color)"), "(min-width: 10px) and (color)");
+        for (query, text) in [
+            ("(MIN-WIDTH:10px)  and (color)", "(min-width: 10px) and (color)"),
+            ("ALL and (color), only all and (hover)", "(color), only all and (hover)"),
+            (" ( color ", "(color)"),
+            ("(--Own: a) , foo,", "(--Own: a), foo, not all"),
+            ("(aspect-ratio:1/3)", "(aspect-ratio: 1 / 3)"),
+            ("", ""),
+            ("::", "not all"),
+            ("only (color)", "not all"),
+            ("not and, screen", "not all, screen"),
+            ("all and (color) or (hover)", "not all"),
+            ("all and ((color) or (hover))", "((color) or (hover))"),
+            ("(color) and not (hover)", "not all"),
+        ] {
+            assert_eq!(media_text(query), text, "{query}");
+        }
     }
 
     #[test]
