@@ -543,6 +543,32 @@ fn frames_hear_of_new_markup_and_can_refuse_it() {
 }
 
 #[test]
+fn documents_that_ask_for_no_referrer_later_hide_their_address_from_those_after_them() {
+    let hide = "document.head.insertAdjacentHTML('beforeend', '<meta name=referrer content=no-referrer>')";
+    let state = "[navigation.entries()[0].url === null, navigation.activation.from.url === null].join()";
+    let mut page = load("/first");
+    page.evaluate(&format!("{hide}; navigation.navigate('/second'); 0")).unwrap();
+    expect(&mut page, "document.title", "/second");
+    assert_eq!(page.evaluate(state).unwrap(), "true,true");
+    page.go_back();
+    expect(&mut page, "document.title + (navigation.entries()[0].url === location.href)", "/firsttrue");
+
+    let mut page = load("/top");
+    page.evaluate(
+        "const frame = document.createElement('iframe'); frame.src = '/first'; document.body.append(frame); 0",
+    )
+    .unwrap();
+    expect(&mut page, "frame.contentDocument.title", "/first");
+    page.wait();
+    page.evaluate(&format!(
+        "frame.contentWindow.eval(`{hide}`); frame.contentWindow.navigation.navigate('/second'); 0"
+    ))
+    .unwrap();
+    expect(&mut page, "frame.contentDocument.title", "/second");
+    assert_eq!(page.evaluate(&format!("frame.contentWindow.eval('{state}')")).unwrap(), "true,true");
+}
+
+#[test]
 fn intercepted_fragments_fire_neither_popstate_nor_hashchange() {
     let mut page = load("/start");
     let script = "history.replaceState({n:1}, '');

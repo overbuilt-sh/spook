@@ -1362,7 +1362,13 @@ impl Page {
         }
     }
 
+    /// Notes how the page is left.
     fn save_scroll(&mut self) {
+        // Those after it only hear its address if it says so by now.
+        let (id, policy) = (self.shown.id, self.shown.view.policies().referrer());
+        for entry in self.history.iter_mut().filter(|entry| entry.place.document == id) {
+            entry.place.referrer_policy = policy;
+        }
         if let Some(entry) = self.history.get_mut(self.current) {
             self.shown.view.save_boxes();
             entry.scroll = self.shown.view.page_scroll();

@@ -844,7 +844,13 @@ fn show(cx: &mut Cx, navigable: &Rc<Navigable>, source: Source, creator: Option<
             cx.world.clone().close_realm(cx.vm, old);
             return;
         }
+        let info = cx.world.info(old.document.get());
         let (before, after) = leave(cx, old);
+        // A `<meta>` may have changed it since the document came.
+        let policy = info.policies().referrer();
+        for entry in navigable.entries.all.borrow_mut().iter_mut().filter(|e| e.document == old.serial) {
+            entry.referrer_policy = policy;
+        }
         left = (!navigable.is_initial.get()).then(|| (before, after, old.origin.clone()));
         if navigable.is_closed.get() {
             cx.world.clone().close_realm(cx.vm, old);
