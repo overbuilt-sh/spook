@@ -15,6 +15,8 @@ pub struct Download {
     pub name: String,
     /// In bytes, if that is known.
     pub size: Option<u64>,
+    /// After an error that is a [`crate::StartsAgain`], it goes on with its first
+    /// byte, and what was read before does not count.
     pub body: Box<dyn Read + Send>,
 }
 

@@ -37,7 +37,7 @@ fn row(out: &mut Html, item: &Item) {
     let received = item.received();
     let (class, text) = match &status {
         Status::Running => {
-            let text = match item.size {
+            let text = match item.size() {
                 Some(all) => format!("{} of {}", size(received), size(all)),
                 None => size(received),
             };

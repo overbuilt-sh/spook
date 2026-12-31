@@ -54,6 +54,7 @@ pub use message::{
 pub use mime::MimeType;
 pub use navigated::Navigated;
 pub use policy::may_use;
+pub use resume::StartsAgain;
 pub use server_timing::Metric;
 pub use service::{
     Changed, Done, Ended, Loads, Prefix, ScriptCookie, ScriptCookies, Tell, TellSocket, TellStream,

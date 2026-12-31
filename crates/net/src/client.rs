@@ -3,7 +3,7 @@
 use crate::cache::{Cache, Entry, Key as CacheKey, Turn};
 use crate::control::Pieces;
 use crate::dictionaries::Dictionaries;
-use crate::resume::Resume;
+use crate::resume::{Next, Resume};
 use crate::transport::{Body, Group, Key, Transport, runtime};
 use crate::{
     Cookies, Error, Mode, Place, Request, Response, ResponseKind, Rest, Upload, Url, cors, data, file, http,
@@ -205,10 +205,10 @@ struct Reader {
 }
 
 impl Reader {
-    async fn next(&mut self) -> Result<Option<Bytes>, Error> {
+    async fn next(&mut self) -> Result<Next, Error> {
         match &mut self.resume {
             Some(resume) => resume.next(&mut self.content).await,
-            None => self.content.next().await,
+            None => Ok(self.content.next().await?.map_or(Next::End, Next::Bytes)),
         }
     }
 }
@@ -218,8 +218,9 @@ impl io::Read for Reader {
         while self.piece.is_empty() {
             let next = async { tokio::time::timeout(LOOK, self.next()).await };
             match runtime().block_on(next) {
-                Ok(Ok(Some(piece))) => self.piece = piece,
-                Ok(Ok(None)) => return Ok(0),
+                Ok(Ok(Next::Bytes(piece))) => self.piece = piece,
+                Ok(Ok(Next::End)) => return Ok(0),
+                Ok(Ok(Next::Again(again))) => return Err(io::Error::other(again)),
                 Ok(Err(error)) => return Err(io::Error::other(error.to_string())),
                 Err(_) => return Err(io::ErrorKind::Interrupted.into()),
             }

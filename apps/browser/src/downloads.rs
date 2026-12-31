@@ -4,9 +4,9 @@ use crate::history::now;
 use crate::pages::{Waker, Whose, next_id};
 use crate::platform;
 use serde_json::{Value, json};
-use spook_engine::{Download, Url};
+use spook_engine::{Download, StartsAgain, Url};
 use std::fs::{File, OpenOptions};
-use std::io::{ErrorKind, Read, Write};
+use std::io::{ErrorKind, Read, Seek, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -32,7 +32,6 @@ pub struct Item {
     pub id: DownloadId,
     pub name: String,
     pub url: Url,
-    pub size: Option<u64>,
     /// Those of private windows are forgotten along with them.
     pub whose: Whose,
     /// When it was started, in seconds since 1970.
@@ -49,6 +48,8 @@ pub struct Item {
 #[derive(Default)]
 struct Progress {
     received: AtomicU64,
+    /// Of all of it, if that is known. It can be another one after it started again.
+    size: Mutex<Option<u64>>,
     is_stopped: AtomicBool,
     /// Where it is written to.
     part: Mutex<Option<PathBuf>>,
@@ -64,9 +65,13 @@ impl Item {
         self.shared.received.load(Ordering::Relaxed)
     }
 
+    pub fn size(&self) -> Option<u64> {
+        *lock(&self.shared.size)
+    }
+
     /// From 0 to 1, if that is known.
     pub fn progress(&self) -> Option<f32> {
-        let size = self.size.filter(|size| *size > 0)?;
+        let size = self.size().filter(|size| *size > 0)?;
         Some((self.received() as f64 / size as f64).min(1.0) as f32)
     }
 
@@ -100,7 +105,7 @@ impl Item {
             url = short;
         }
         Some(json!({
-            "name": self.name, "url": url.as_str(), "size": self.size, "received": self.received(),
+            "name": self.name, "url": url.as_str(), "size": self.size(), "received": self.received(),
             "time": self.time, "end": kind, "detail": detail,
         }))
     }
@@ -114,6 +119,7 @@ impl Item {
         };
         let shared = Progress {
             received: value["received"].as_u64().unwrap_or(0).into(),
+            size: value["size"].as_u64().into(),
             is_stopped: (value["end"] == "stopped").into(),
             end: Mutex::new(Some(end)),
             ..Progress::default()
@@ -122,7 +128,6 @@ impl Item {
             id: next_id(),
             name: text("name")?,
             url: Url::parse(value["url"].as_str()?).ok()?,
-            size: value["size"].as_u64(),
             whose,
             time: value["time"].as_u64().unwrap_or(0),
             is_old: true,
@@ -145,14 +150,13 @@ impl Downloads {
     /// Saves a file in a directory, under a name that is still free there.
     /// `wake` is called once that is over.
     pub fn start(&mut self, download: Download, directory: PathBuf, whose: Whose, wake: Waker) {
-        let shared = Arc::<Progress>::default();
-        let progress = shared.clone();
         let Download { url, name, size, body } = download;
+        let shared = Arc::new(Progress { size: size.into(), ..Progress::default() });
+        let progress = shared.clone();
         let item = Item {
             id: next_id(),
             name: name.clone(),
             url,
-            size,
             whose,
             time: now(),
             is_old: false,
@@ -161,7 +165,7 @@ impl Downloads {
             is_told: false,
         };
         let run = move || {
-            let result = save(body, &directory, &name, size, &progress).map_err(|error| error.to_string());
+            let result = save(body, &directory, &name, &progress).map_err(|error| error.to_string());
             if let Some(part) = lock(&progress.part).take() {
                 // It is not there anymore if all went well.
                 let _ = std::fs::remove_file(part);
@@ -267,13 +271,7 @@ impl Downloads {
     }
 }
 
-fn save(
-    mut body: impl Read,
-    directory: &Path,
-    name: &str,
-    size: Option<u64>,
-    progress: &Progress,
-) -> std::io::Result<PathBuf> {
+fn save(mut body: impl Read, directory: &Path, name: &str, progress: &Progress) -> std::io::Result<PathBuf> {
     std::fs::create_dir_all(directory)?;
     let stopped = || std::io::Error::other("it was stopped");
     // Whoever stops it finds the file, or there is none.
@@ -300,13 +298,23 @@ fn save(
             Ok(0) => break,
             Ok(count) => count,
             Err(error) if error.kind() == ErrorKind::Interrupted => continue,
-            Err(error) => return Err(error),
+            Err(error) => {
+                let again = error.get_ref().and_then(|error| error.downcast_ref::<StartsAgain>());
+                let Some(StartsAgain { size }) = again else { return Err(error) };
+                // Nothing of the old one may stay.
+                file.set_len(0)?;
+                file.rewind()?;
+                received = 0;
+                progress.received.store(0, Ordering::Relaxed);
+                *lock(&progress.size) = *size;
+                continue;
+            }
         };
         file.write_all(&buffer[..count])?;
         received += count as u64;
         progress.received.store(received, Ordering::Relaxed);
     }
-    if size.is_some_and(|size| received < size) {
+    if lock(&progress.size).is_some_and(|size| received < size) {
         return Err(std::io::Error::other("the connection was lost"));
     }
     file.sync_all()?;
@@ -431,6 +439,32 @@ mod tests {
         assert!(names(&directory).is_empty());
         downloads.forget(Whose::Private);
         assert_eq!(downloads.list.len(), 1);
+        std::fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn nothing_stays_of_what_starts_again() {
+        struct Parts(Vec<Result<&'static str, Option<u64>>>);
+        impl Read for Parts {
+            fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
+                match self.0.pop() {
+                    Some(Ok(text)) => (&mut *buffer).write(text.as_bytes()),
+                    Some(Err(size)) => Err(std::io::Error::other(StartsAgain { size })),
+                    None => Ok(0),
+                }
+            }
+        }
+        let directory = directory("again");
+        let mut downloads = Downloads::default();
+        // The last part comes first.
+        let parts = Parts(vec![Ok("rt"), Ok("sho"), Err(Some(5)), Ok("er one"), Ok("a much long")]);
+        let body = download("file", Some(20), parts);
+        downloads.start(body, directory.clone(), Whose::Space(0), Arc::new(|| {}));
+        wait(&downloads);
+        let path = directory.join("file");
+        assert_eq!(downloads.list[0].status(), Status::Done(path.clone()));
+        assert_eq!(std::fs::read_to_string(path).unwrap(), "short");
+        assert_eq!((downloads.list[0].received(), downloads.list[0].size()), (5, Some(5)));
         std::fs::remove_dir_all(directory).unwrap();
     }
 

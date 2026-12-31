@@ -101,7 +101,8 @@ pub mod media {
     pub use spook_media::{Mixer, Output, RATE};
 }
 pub use spook_net::{
-    Contents, Cookie, Distrust, FILE_KINDS, SameSite, Url, is_local, kind_of_file, trace, trust_only,
+    Contents, Cookie, Distrust, FILE_KINDS, SameSite, StartsAgain, Url, is_local, kind_of_file, trace,
+    trust_only,
 };
 pub use view::{Message, Sheet};
 

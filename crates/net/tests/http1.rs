@@ -2,7 +2,8 @@
 
 use spook_net::policies::{Destination, Space};
 use spook_net::{
-    Client, Contents, ContentsBuilder, Credentials, Event, Files, Redirect, Request, Response, Url,
+    Client, Contents, ContentsBuilder, Credentials, Event, Files, Redirect, Request, Response, StartsAgain,
+    Url,
 };
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
@@ -463,78 +464,108 @@ fn files_are_sent_from_the_disk() {
 }
 
 #[test]
-fn files_go_on_where_the_connection_was_lost() {
+fn files_go_on_where_the_connection_was_lost_or_start_again() {
+    const NEW: &str = "HTTP/1.1 200 OK\r\nContent-Length: 12\r\n\r\nanother file";
     // Another site, which has the same name for something else.
-    let (other, _) = serve(|_, _, stream| {
+    let (other, _) = serve(|head, _, stream| {
+        if !head.to_ascii_lowercase().contains("range: ") {
+            return send(stream, NEW);
+        }
         let head = "Content-Length: 6\r\nETag: \"a\"\r\nContent-Range: bytes 4-9/10";
         send(stream, &format!("HTTP/1.1 206 Partial Content\r\n{head}\r\n\r\n theft"))
     });
+    let begun = std::sync::Mutex::new(std::collections::HashSet::new());
     let (url, seen) = serve(move |head, _, stream| {
         let head = head.to_ascii_lowercase();
-        let tag = if head.starts_with("get /weak") { "W/\"a\"" } else { "\"a\"" };
+        let path = head.split(' ').nth(1).unwrap().to_owned();
+        let part = |range: &str, rest: &str| {
+            format!("HTTP/1.1 206 Partial Content\r\nContent-Range: bytes {range}/10\r\n{rest}")
+        };
+        let chunked = "ETag: \"a\"\r\nTransfer-Encoding: chunked\r\n\r\n";
+        let is_first = begun.lock().unwrap().insert(path.clone());
         if !head.contains("range: bytes=") {
             // The rest never comes.
-            let start = format!("HTTP/1.1 200 OK\r\nContent-Length: 10\r\nETag: {tag}\r\n\r\nhalf");
-            send(stream, &start);
+            let sign = match &*path {
+                "/weak" => "ETag: W/\"a\"\r\n",
+                "/unnamed" | "/cut" => "",
+                "/dated" | "/undated" => {
+                    "Date: Wed, 02 Jan 2030 00:00:00 GMT\r\nLast-Modified: Tue, 01 Jan 2030 00:00:00 GMT\r\n"
+                }
+                _ => "ETag: \"a\"\r\n",
+            };
+            match is_first || path == "/cut" {
+                true => send(stream, &format!("HTTP/1.1 200 OK\r\nContent-Length: 10\r\n{sign}\r\nhalf")),
+                false if path == "/mirror" => send(
+                    stream,
+                    &format!("HTTP/1.1 302 Found\r\nLocation: {other}\r\nContent-Length: 0\r\n\r\n"),
+                ),
+                false => send(stream, NEW),
+            };
             return false;
         }
-        assert!(head.contains("if-range: \"a\"\r\n"), "{head}");
-        // These do not say how long they are, or which version this is.
-        let bare = match () {
-            () if head.starts_with("get /moved") => {
-                Some(format!("HTTP/1.1 302 Found\r\nLocation: {other}\r\nContent-Length: 0\r\n\r\n"))
+        let version = if path.ends_with("dated") { "tue, 01 jan 2030 00:00:00 gmt" } else { "\"a\"" };
+        assert!(head.contains(&format!("if-range: {version}\r\n")), "{head}");
+        let answer = match (&*path, head.contains("bytes=4-")) {
+            ("/changed", _) => NEW.to_owned(),
+            ("/login", _) => {
+                "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: 5\r\n\r\nlogin".to_owned()
             }
-            () if head.starts_with("get /early") && head.contains("bytes=4-") => {
-                let head = "ETag: \"a\"\r\nContent-Range: bytes 4-9/10\r\nTransfer-Encoding: chunked";
-                Some(format!("HTTP/1.1 206 Partial Content\r\n{head}\r\n\r\n3\r\n a \r\n0\r\n\r\n"))
+            ("/moved" | "/mirror", _) => {
+                format!("HTTP/1.1 302 Found\r\nLocation: {other}\r\nContent-Length: 0\r\n\r\n")
             }
-            () if head.starts_with("get /long") => {
-                let head = "ETag: \"a\"\r\nContent-Range: bytes 4-9/10\r\nTransfer-Encoding: chunked";
-                Some(format!("HTTP/1.1 206 Partial Content\r\n{head}\r\n\r\n8\r\n a file!\r\n0\r\n\r\n"))
+            ("/other", _) => part("3-9", "ETag: \"a\"\r\nContent-Length: 7\r\n\r\n a file"),
+            ("/nameless" | "/undated", _) => part("4-9", "Content-Length: 6\r\n\r\n a fil"),
+            ("/dated", _) => {
+                part("4-9", "Last-Modified: Tue, 01 Jan 2030 00:00:00 GMT\r\nContent-Length: 6\r\n\r\n a fil")
             }
-            () if head.starts_with("get /nameless") => {
-                let head = "Content-Length: 6\r\nContent-Range: bytes 4-9/10";
-                Some(format!("HTTP/1.1 206 Partial Content\r\n{head}\r\n\r\n a fil"))
-            }
-            () => None,
-        };
-        if let Some(answer) = bare {
-            send(stream, &answer);
-            return false;
-        }
-        let (status, range, body) = match () {
-            () if head.starts_with("get /changed") => ("200 OK", "", "0123456789"),
-            () if head.starts_with("get /other") => ("206 Partial Content", "bytes 3-9/10", " a file"),
+            // These do not say how long they are.
+            ("/early", true) => part("4-9", &format!("{chunked}3\r\n a \r\n0\r\n\r\n")),
+            ("/long", _) => part("4-9", &format!("{chunked}8\r\n a file!\r\n0\r\n\r\n")),
             // This gets lost as well.
-            () if head.contains("bytes=4-") => ("206 Partial Content", "bytes 4-9/10", " a "),
-            () => ("206 Partial Content", "bytes 7-9/10", "fil"),
+            (_, true) => part("4-9", "ETag: \"a\"\r\nContent-Length: 6\r\n\r\n a "),
+            (_, false) => part("7-9", "ETag: \"a\"\r\nContent-Length: 3\r\n\r\nfil"),
         };
-        let size = if range.starts_with("bytes 4") { 6 } else { body.len() };
-        let range = if range.is_empty() { String::new() } else { format!("Content-Range: {range}\r\n") };
-        send(
-            stream,
-            &format!("HTTP/1.1 {status}\r\nContent-Length: {size}\r\nETag: \"a\"\r\n{range}\r\n{body}"),
-        );
+        send(stream, &answer);
         false
     });
     let client = Client::default();
+    // Whether that worked, what is there then, and how many requests and starts it took.
     let save = |path: &str| {
         let request = Request { files: Files::Always, ..Request::get(url.join(path).unwrap(), None) };
         let mut body = client.fetch(&request).unwrap().rest.unwrap().take().unwrap();
-        let mut file = String::new();
-        let result = body.read_to_string(&mut file).map_err(|error| error.kind());
-        let count = std::mem::take(&mut *seen.requests.lock().unwrap()).len();
-        (result.is_ok(), file, count)
+        let (mut file, mut starts) = (Vec::new(), 1);
+        let is_whole = loop {
+            match body.read_to_end(&mut file) {
+                Err(error) if error.get_ref().is_some_and(|error| error.is::<StartsAgain>()) => {
+                    file.clear();
+                    starts += 1;
+                }
+                result => break result.is_ok(),
+            }
+        };
+        let requests = std::mem::take(&mut *seen.requests.lock().unwrap()).len();
+        (is_whole, String::from_utf8(file).unwrap(), requests, starts)
     };
-    assert_eq!(save("file"), (true, "half a fil".to_owned(), 3));
-    assert_eq!(save("early"), (true, "half a fil".to_owned(), 3));
-    // Nothing else is mixed into it.
-    for (path, count) in
-        [("changed", 2), ("other", 2), ("weak", 1), ("moved", 2), ("long", 2), ("nameless", 2)]
-    {
-        let (is_whole, _, requests) = save(path);
-        assert_eq!((is_whole, requests), (false, count), "{path}");
+    for (path, requests) in [("file", 3), ("early", 3), ("dated", 2)] {
+        assert_eq!(save(path), (true, "half a fil".to_owned(), requests, 1), "{path}");
     }
+    // Nothing is mixed where nobody knows whether it is the same file.
+    for (path, requests) in [
+        ("changed", 2),
+        ("weak", 2),
+        ("unnamed", 2),
+        ("login", 3),
+        ("moved", 3),
+        ("mirror", 3),
+        ("other", 3),
+        ("nameless", 3),
+        ("undated", 3),
+        ("long", 3),
+    ] {
+        assert_eq!(save(path), (true, "another file".to_owned(), requests, 2), "{path}");
+    }
+    // This never ends any better.
+    assert_eq!(save("cut"), (false, "half".to_owned(), 7, 7));
 }
 
 #[test]

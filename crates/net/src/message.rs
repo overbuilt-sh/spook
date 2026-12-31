@@ -451,7 +451,7 @@ impl Rest {
         Self(Arc::new(Mutex::new(Some(Box::new(body)))))
     }
 
-    /// It can only be read once.
+    /// It can only be read once. Files begin again after a [`crate::StartsAgain`].
     pub fn take(&self) -> Option<Box<dyn Read + Send>> {
         self.0.lock().unwrap_or_else(PoisonError::into_inner).take()
     }
