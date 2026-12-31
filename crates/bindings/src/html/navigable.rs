@@ -1413,6 +1413,7 @@ pub fn send(cx: &mut Cx, navigable: &Rc<Navigable>, mut request: Request, trip: 
         return;
     }
     request.files = Files::Unshown;
+    let destination = request.destination;
     // Those that traverse were asked before.
     if !matches!(kind, Kind::Traverse(_)) && !window::may_leave(cx, navigable) || navigable.is_closed.get() {
         return;
@@ -1507,6 +1508,17 @@ pub fn send(cx: &mut Cx, navigable: &Rc<Navigable>, mut request: Request, trip: 
                 let kind = response.mime_type();
                 !response.is_ok() || files::is_shown(&kind) || markup::is_film(&kind)
             };
+            // Elsewhere those are saved, except where the page has something else to
+            // show, or where others show it in the frame.
+            let is_file = |response: &Response| {
+                files::is_attached(response)
+                    || !is_shown(response)
+                        && match destination {
+                            Destination::Object | Destination::Embed => false,
+                            Destination::Document => true,
+                            _ => response.mime_type() != "application/pdf",
+                        }
+            };
             let asks = asks.filter(|_| result.as_ref().is_ok_and(is_shown) || result.is_err());
             if let Some((window, load)) = asks {
                 let load = load.end(&result);
@@ -1524,7 +1536,7 @@ pub fn send(cx: &mut Cx, navigable: &Rc<Navigable>, mut request: Request, trip: 
             let mut response = match result {
                 // Nothing to show, so what is there stays.
                 Ok(response) if matches!(response.status, 204 | 205) => return stayed(cx, &navigable),
-                Ok(response) if files::is_attached(&response) => {
+                Ok(response) if is_file(&response) => {
                     if may_save {
                         cx.world.embedder.save(response);
                     }

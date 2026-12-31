@@ -358,6 +358,8 @@ fn frames_save_files_and_stay_as_they_are() {
         ("/inside", HTML, LINKS),
         ("/attached", ATTACHED, "<b>saved</b>"),
         ("/own", HTML, "own"),
+        ("/archive.zip", "200 OK\r\nContent-Type: application/zip", "PK"),
+        ("/paper.pdf", "200 OK\r\nContent-Type: application/pdf", "%PDF"),
     ]);
     let (mut page, _) = page(None);
     page.navigate(url);
@@ -378,6 +380,15 @@ fn frames_save_files_and_stay_as_they_are() {
         download.body.read_to_string(&mut got).unwrap();
         assert_eq!((download.name.as_str(), got.as_str()), (name, text));
     }
+    // Nobody shows these, whatever the server says about them.
+    page.evaluate("frames.bound.location = frames.free.location = '/archive.zip'; 0").unwrap();
+    let mut download = wait_for_download(&mut page);
+    let mut got = String::new();
+    download.body.read_to_string(&mut got).unwrap();
+    assert_eq!((download.name.as_str(), got.as_str()), ("archive.zip", "PK"));
+    page.wait();
+    assert!(page.downloads().is_empty());
+    assert_eq!(page.evaluate(places).unwrap(), "/inside,/inside");
     // Links to files lead nowhere either where nobody keeps those.
     page.set_saves_files(false);
     click(&mut page, "free", "attached");
@@ -385,6 +396,12 @@ fn frames_save_files_and_stay_as_they_are() {
     page.wait();
     assert!(page.downloads().is_empty());
     assert_eq!(page.evaluate(places).unwrap(), "/inside,/inside");
+    // Pages that have these in a frame want them to be seen there.
+    page.set_saves_files(true);
+    page.evaluate("frames.free.location = '/paper.pdf'; 0").unwrap();
+    page.wait();
+    assert!(page.downloads().is_empty());
+    assert_eq!(page.evaluate(places).unwrap(), "/paper.pdf,/inside");
 }
 
 #[test]
