@@ -963,8 +963,9 @@ impl Page {
             view.start_motion(world.is_complete());
             let stamp = view.stamp();
             *last_frame = Some((now, (*id, stamp)));
+            // Hosts say themselves that something is dragged still.
             if let Some(resting) = mouse
-                && !world.input.is_pressed()
+                && input::dragged_at(world).is_none()
                 && resting.wants_look(view.places(stamp))
             {
                 measure(Stage::Script, || input::mouse_moved(vm, world, resting.mouse));
