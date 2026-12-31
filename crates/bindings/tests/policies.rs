@@ -108,7 +108,8 @@ fn whoever_navigates_a_window_is_asked() {
                 console.log(frames[0].document.referrer) }, 20) }</script>";
     let start = "<meta http-equiv=Content-Security-Policy content=\"script-src 'nonce-n'\">";
     let found = output(&format!("<head>{start}{source}"), &[("child.html", "<script>1</script>")]);
-    assert_eq!(found, "https://example.org/dir/page.html");
+    // Another origin than that of the page only hears of this one.
+    assert_eq!(found, "https://example.org/");
 }
 
 #[test]
