@@ -607,11 +607,16 @@ impl Layout<'_> {
         if place.rows.is_some() {
             room = f32::INFINITY;
         }
-        // Without any height, all of it goes in the first column.
-        let fills = fills || own.fill == ColumnFill::Auto && is_last && place.outer.is_none();
-        if fills && !is_nested && room.is_infinite() {
-            room = lowest(&strip, 0.0).max(tall);
-        }
+        // Without any height, all of it goes in the first column, up to a forced
+        // break. In other columns, the room there will be a height.
+        let is_open = own.fill == ColumnFill::Auto
+            && is_last
+            && place.outer.is_none()
+            && !is_nested
+            && !self.cutting.get()
+            && own.height.is_none()
+            && height.is_none();
+        let fills = fills || is_open;
         let mut cuts = Cuts::new(own.height.unwrap_or(room).max(least), columns.count);
         // Where each row starts, and the one of the lattice it is in.
         let mut tops = vec![[filled.height, place.start]];
@@ -670,9 +675,9 @@ impl Layout<'_> {
                 outer.tallest = outer.tallest.max(planner.tallest);
             }
         }
-        if !fills {
+        if !fills || is_open {
             let room = cuts.height(row);
-            let height = balanced(&strip, &cuts, tall, room, &plan, depth).max(least);
+            let height = balanced(&strip, &cuts, tall, room, &plan, (depth, is_open)).max(least);
             cuts = cuts.with_last(row, height);
             (planner, first) = plan(&strip, &cuts);
         }
@@ -844,16 +849,17 @@ pub fn reach(fragment: &Fragment, top: f32) -> f32 {
 }
 
 /// The smallest height for the last row of columns that fits the strip, but not
-/// more than there is room for.
+/// more than there is room for. If it `fills` them, only forced breaks start new
+/// ones.
 fn balanced<'a>(
     strip: &Fragment,
     cuts: &Cuts,
     tall: f32,
     room: f32,
     plan: &dyn Fn(&Fragment, &Cuts) -> (Planner<'a>, crate::breaks::Plan),
-    depth: u32,
+    (depth, fills): (u32, bool),
 ) -> f32 {
-    let count = cuts.per_row as f32;
+    let count = if fills { 1.0 } else { cuts.per_row as f32 };
     let before = cuts.last_row();
     let with = |height: f32| cuts.with_last(cuts.len() - 1, height);
     let whole = lowest(strip, 0.0).max(tall).max(1.0);
@@ -885,7 +891,7 @@ fn balanced<'a>(
         }
         is_guess = !planner.shortage.is_finite() || high < whole;
         let mut more = planner.shortage;
-        if is_forced && depth == 0 {
+        if is_forced && depth == 0 && !fills {
             // What goes too far can be spread over all of the columns.
             more = more.min((planner.bottom - before - height * count) / count);
         }

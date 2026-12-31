@@ -3676,6 +3676,21 @@ fn lines_go_around_floats_that_moved_to_another_column() {
 }
 
 #[test]
+fn filled_columns_are_as_high_as_the_part_between_forced_breaks_needs() {
+    let own = |css: &str, body: &str| {
+        let css = format!("#t{{columns:2;column-gap:0;column-fill:auto}} b{{display:block}} {css}");
+        boxes(&css, body, "t")
+    };
+    let parts = "<b style=height:20px></b><b style=break-before:column;height:40px></b>\
+                 <b style=break-before:column;height:100px></b>";
+    assert_eq!(own("", &format!("<div id=t>{parts}</div>")), [[0.0, 0.0, 200.0, 100.0]]);
+    // In other columns, those tell how high these are.
+    let css = "#m{columns:5;column-gap:0;width:100px}";
+    let pieces = own(css, "<div id=m><div id=t><b style=height:1000px></b></div></div>");
+    assert_eq!(pieces, [0.0, 20.0, 40.0, 60.0, 80.0].map(|x| [x, 0.0, 20.0, 100.0]));
+}
+
+#[test]
 fn single_row_lane_stretches_before_column_fragmentation() {
     let body = "<div id=m><section><div id=t><p></p></div></section></div>";
     let css = format!(
