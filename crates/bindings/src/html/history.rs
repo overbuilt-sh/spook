@@ -284,7 +284,7 @@ fn forget_state(cx: &mut Cx) {
     let cache = window.platform.cache.borrow();
     let history = cache.iter().find(|(name, _)| *name == "history").map(|(_, v)| *v);
     if let Some(platform) = history.and_then(|history| cx.world.platform(cx.vm, history)) {
-        platform.cache.borrow_mut().retain(|(name, _)| *name != "state");
+        platform.cache.retain(|(name, _)| *name != "state");
     }
 }
 

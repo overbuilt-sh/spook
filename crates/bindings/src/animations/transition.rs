@@ -62,7 +62,7 @@ impl Transition {
         if let Some(window) = self.window.upgrade()
             && active(&window) == Some(object)
         {
-            window.platform.cache.borrow_mut().retain(|(name, _)| *name != ACTIVE);
+            window.platform.cache.retain(|(name, _)| *name != ACTIVE);
             window.rendering.is_held.set(false);
             types::deactivate(cx, self.types);
             window.view.end_transition();
@@ -178,7 +178,7 @@ fn create(cx: &mut Cx, window: &Rc<Window>, root: NodeId, names: Vec<String>, is
         is_outbound,
     };
     let object = cx.create("ViewTransition", transition)?;
-    window.platform.cache.borrow_mut().push((ACTIVE, object));
+    window.platform.cache.push(&cx.world, ACTIVE, object);
     Ok(object)
 }
 

@@ -18,6 +18,10 @@ impl State for TokenList {
     fn trace(&self, tracer: &mut Tracer) {
         self.owner.trace(tracer);
     }
+
+    fn is_fixed(&self) -> bool {
+        true
+    }
 }
 
 /// The list for an attribute of this element. `name` is that of the member.

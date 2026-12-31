@@ -573,6 +573,94 @@ fn new_host_objects_live_as_long_as_their_old_tree() {
     }
 }
 
+/// Holds a value, and says so when it gets another.
+struct Holder {
+    value: Cell<Value>,
+    reports: bool,
+    traced: Rc<Cell<usize>>,
+}
+
+impl HostData for Holder {
+    fn trace(&self, tracer: &mut Tracer) {
+        self.traced.set(self.traced.get() + 1);
+        tracer.value(self.value.get());
+    }
+
+    fn reports_values(&self) -> bool {
+        self.reports
+    }
+}
+
+struct HolderHooks(Rc<RefCell<Vec<Value>>>);
+
+impl Hooks for HolderHooks {
+    fn trace_roots(&self, tracer: &mut Tracer) {
+        self.0.borrow().iter().for_each(|value| tracer.value(*value));
+    }
+
+    fn collected(&mut self, _: &dyn Fn(ObjectId) -> bool) {
+        self.0.borrow_mut().clear();
+    }
+}
+
+/// A runtime with `hold(object, value)`, `held(object)` and `holder()`.
+fn holders(limits: Limits, reports: bool) -> (Rc<Cell<usize>>, Vm) {
+    let (traced, new) = (Rc::new(Cell::new(0)), Rc::new(RefCell::new(Vec::new())));
+    let mut vm = Vm::new(Box::new(HolderHooks(new.clone())), limits);
+    let global = vm.global();
+    let count = traced.clone();
+    vm.define_function(global, "holder", 0, move |vm, _| {
+        let data = Holder { value: Cell::new(Value::Null), reports, traced: count.clone() };
+        Ok(vm.new_host_object(None, 0, Some(Rc::new(data)), None).into())
+    });
+    vm.define_function(global, "hold", 2, move |vm, call| {
+        let holder = vm.host_object_data::<Holder>(call.arg(vm, 0)).expect("a holder");
+        holder.value.set(call.arg(vm, 1));
+        if reports {
+            new.borrow_mut().push(call.arg(vm, 1));
+        }
+        Ok(Value::Undefined)
+    });
+    vm.define_function(global, "held", 1, |vm, call| {
+        let holder = vm.host_object_data::<Holder>(call.arg(vm, 0)).expect("a holder");
+        Ok(vm.keep(holder.value.get()))
+    });
+    (traced, vm)
+}
+
+#[test]
+fn values_that_the_host_reports_live_in_old_objects() {
+    let source = "const all = Array.from({ length: 9 }, holder); let lost = 0;\
+        for (let i = 0; i < 60; i++) {\
+            hold(all[i % 9], { i, inner: [i] });\
+            for (let j = 0; j < i % 11; j++) ({});\
+            const { i: at, inner } = held(all[i % 9]);\
+            if (at !== i || inner[0] !== i) lost++;\
+            if (i > 8 && held(all[(i + 1) % 9]).inner[0] !== i - 8) lost++;\
+        }\
+        lost";
+    for reports in [true, false] {
+        for stress_gc in 1..12 {
+            let (_, mut vm) = holders(Limits { stress_gc, ..Limits::default() }, reports);
+            assert_eq!(run_in(&mut vm, source), "0", "{stress_gc} {reports}");
+        }
+    }
+}
+
+#[test]
+fn old_objects_that_report_are_left_alone() {
+    let count = |reports| {
+        let (traced, mut vm) = holders(Limits::default(), reports);
+        run_in(&mut vm, "var all = Array.from({ length: 1000 }, holder); 0");
+        vm.collect_garbage();
+        traced.set(0);
+        run_in(&mut vm, "for (let i = 0; i < 300; i++) 'x'.repeat(1e5); 0");
+        traced.get()
+    };
+    assert_eq!(count(true), 0);
+    assert!(count(false) >= 1000);
+}
+
 #[test]
 fn host_objects_live_as_long_as_their_tree() {
     let (forest, mut vm) = plant(Limits::default());

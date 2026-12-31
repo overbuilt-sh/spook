@@ -3,7 +3,7 @@
 use crate::dom::events::Event;
 use crate::svg::smil;
 use crate::webidl::Member::{self, Handler};
-use crate::webidl::{Cx, Listener, Platform};
+use crate::webidl::{Current, Cx, Listener, Platform};
 use crate::world::World;
 use spook_dom::NodeId;
 use spook_js::{JsResult, ObjectId, Value, Vm};
@@ -165,15 +165,15 @@ fn new_listener(kind: &str, callback: Value, source: Option<&str>) -> Rc<Listene
         handler: true,
         source: RefCell::new(source.map(Into::into)),
         signal: Cell::new(None),
-        current: Cell::new(callback),
+        current: Current::new(callback),
     })
 }
 
 /// Sets, changes or removes a handler. One that changes keeps its place among
 /// the listeners.
 fn install(world: &World, platform: &Platform, kind: &str, callback: Value, source: Option<&str>) {
-    let mut listeners = platform.listeners.borrow_mut();
-    let known = listeners.iter().position(|l| l.handler && *l.kind == *kind);
+    let listeners = &platform.listeners;
+    let known = listeners.borrow().iter().position(|l| l.handler && *l.kind == *kind);
     if callback == Value::Null && source.is_none() {
         if let Some(known) = known {
             listeners.remove(known).removed.set(true);
@@ -182,14 +182,14 @@ fn install(world: &World, platform: &Platform, kind: &str, callback: Value, sour
     }
     match known {
         Some(known) => {
-            let listener = &listeners[known];
-            listener.current.set(callback);
+            let listener = listeners.borrow()[known].clone();
+            listener.current.set(world, callback);
             *listener.source.borrow_mut() = source.map(Into::into);
         }
         None => {
             let listener = new_listener(kind, callback, source);
             world.note_listener(&listener, platform.node);
-            listeners.push(listener);
+            listeners.push(world, listener);
         }
     }
 }
@@ -376,7 +376,7 @@ fn compile(cx: &mut Cx, listener: &Listener, element: Value, node: Option<NodeId
         let result = cx.vm.call(make, Value::Undefined, &around);
         cx.check(result)
     });
-    listener.current.set(made.unwrap_or(Value::Null));
+    listener.current.set(&cx.world, made.unwrap_or(Value::Null));
     listener.current.get()
 }
 

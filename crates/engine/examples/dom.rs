@@ -1,0 +1,40 @@
+//! `cargo run --release -p spook-engine --example dom -- [part of a name...]`
+//!
+//! Times what scripts do with elements, each the best and the median of many
+//! runs, in milliseconds. Nothing is laid out or drawn.
+
+use spook_engine::Page;
+
+/// What it is called, the markup, what a script does once, and what is timed.
+const PROGRAMS: &[(&str, &str, &str, &str)] = &[(
+    "wrappers",
+    "<div id=list></div>",
+    // Many elements that scripts know, each with a property, while others come and go.
+    "for (let i = 0; i < 20000; i++) { const e = document.createElement('p'); e.at = i; list.append(e) }
+     globalThis.kept = [...list.children];",
+    "for (let i = 0; i < 200000; i++) { const p = { x: i, y: [i, i + 1] }; sum += p.y[1] - p.x }
+     sum += kept[sum % 20000].at",
+)];
+
+fn main() {
+    let filters: Vec<String> = std::env::args().skip(1).collect();
+    let first = Page::new(1280.0, 800.0);
+    for (name, html, before, program) in PROGRAMS.iter().copied() {
+        if !filters.is_empty() && !filters.iter().any(|filter| name.contains(filter.as_str())) {
+            continue;
+        }
+        let mut page = first.sibling();
+        page.load_html(&format!("<!DOCTYPE html>{html}<script></script>"), None);
+        page.wait();
+        page.evaluate(&format!("{{ {before} }} 0")).expect("a script");
+        let source = format!(
+            "(() => {{ const run = () => {{ let sum = 0; {program}; return sum }}, times = [];
+             const started = performance.now(); let result;
+             while (times.length < 5 || performance.now() - started < 1500) {{
+                 const start = performance.now(); result = run(); times.push(performance.now() - start) }}
+             times.sort((a, b) => a - b);
+             return [times[0].toFixed(2).padStart(9), times[times.length >> 1].toFixed(2).padStart(9), ' ', result].join(' ') }})()"
+        );
+        println!("{name:<12} {}", page.evaluate(&source).expect("the program runs"));
+    }
+}

@@ -60,6 +60,13 @@ pub trait HostData: Any {
     /// the host can still reach the object.
     fn trace(&self, _tracer: &mut Tracer) {}
 
+    /// Whether the host marks every value itself that comes into this after the
+    /// object was made, in [`Hooks::trace_roots`] of the next collection.
+    /// Collections of what is new then need not ask old objects what they hold.
+    fn reports_values(&self) -> bool {
+        false
+    }
+
     /// Set if the object is the source of a module: what kind of source.
     /// <https://tc39.es/proposal-source-phase-imports/#sec-hostgetmodulesourcename>
     fn module_source_name(&self) -> Option<&'static str> {

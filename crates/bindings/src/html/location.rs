@@ -167,7 +167,7 @@ pub fn forget_ancestors(vm: &Vm, world: &World, window: &Window) {
     let cache = window.platform.cache.borrow();
     let location = cache.iter().find(|(name, _)| *name == "location").map(|(_, location)| *location);
     if let Some(platform) = location.and_then(|location| world.platform(vm, location)) {
-        platform.cache.borrow_mut().retain(|(name, _)| *name != ANCESTORS);
+        platform.cache.retain(|(name, _)| *name != ANCESTORS);
     }
 }
 

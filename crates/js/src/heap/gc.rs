@@ -277,7 +277,7 @@ impl<'h> Marker<'h> {
         for atom in heap.atoms.young().chain(heap.atoms.changed()) {
             heap.atoms[atom].string.iter().for_each(|id| self.string(*id));
         }
-        // The host changes its own data without telling.
+        // The host changes the data of these without telling.
         for id in &heap.hosts {
             heap.objects[*id].kind.trace(self);
         }
@@ -329,8 +329,7 @@ impl Heap {
         marker.drain();
         let Marker { objects, strings, environments, bigints, live, .. } = marker;
 
-        let is_host =
-            |id: &ObjectId| objects.contains(*id) && matches!(self.objects[*id].kind, Kind::Host(_));
+        let is_host = |id: &ObjectId| objects.contains(*id) && self.objects[*id].kind.changes_untold();
         let hosts: Vec<ObjectId> = self.objects.young().filter(is_host).collect();
         self.hosts.extend(hosts);
         self.undetectable.retain(|id| objects.contains(*id) || self.objects.is_old(*id));
@@ -401,7 +400,7 @@ impl Heap {
         self.atoms.sweep(&atoms);
         self.environments.sweep(&environments);
         self.bigints.sweep(&bigints);
-        let is_host = |id: &ObjectId| matches!(self.objects[*id].kind, Kind::Host(_));
+        let is_host = |id: &ObjectId| self.objects[*id].kind.changes_untold();
         self.hosts = self.objects.handles().filter(is_host).collect();
         self.live = live;
         self.since_full = 0;
@@ -412,6 +411,14 @@ impl Heap {
     fn registries_to_run(&self) -> Vec<ObjectId> {
         let is_ready = |id: &ObjectId| matches!(&self.objects[*id].kind, Kind::FinalizationRegistry(r) if !r.ready.is_empty());
         self.objects.handles().filter(is_ready).collect()
+    }
+}
+
+impl Kind {
+    /// Whether values can come into this without `Arena::index_mut` or the host
+    /// saying so.
+    fn changes_untold(&self) -> bool {
+        matches!(self, Self::Host(host) if host.data.as_ref().is_some_and(|data| !data.reports_values()))
     }
 }
 

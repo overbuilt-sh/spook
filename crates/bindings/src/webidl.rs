@@ -410,6 +410,11 @@ impl Interface {
 pub trait State: Any {
     fn trace(&self, _tracer: &mut Tracer) {}
 
+    /// Whether the values in here are the same from when the object is made on.
+    fn is_fixed(&self) -> bool {
+        false
+    }
+
     /// Set for sources of modules; see `HostData`.
     fn module_source_name(&self) -> Option<&'static str> {
         None
@@ -427,7 +432,11 @@ pub trait State: Any {
     }
 }
 
-impl State for () {}
+impl State for () {
+    fn is_fixed(&self) -> bool {
+        true
+    }
+}
 
 pub struct Listener {
     pub kind: Rc<str>,
@@ -442,7 +451,68 @@ pub struct Listener {
     pub source: RefCell<Option<Rc<str>>>,
     /// The signal and its abort algorithm, cleared when the algorithm goes away.
     pub signal: Cell<Option<(ObjectId, u64)>>,
-    pub current: Cell<Value>,
+    pub current: Current,
+}
+
+/// What an event handler is set to at the moment.
+pub struct Current(Cell<Value>);
+
+impl Current {
+    pub fn new(value: Value) -> Self {
+        Self(Cell::new(value))
+    }
+
+    pub fn get(&self) -> Value {
+        self.0.get()
+    }
+
+    pub fn set(&self, world: &World, value: Value) {
+        world.hold_new(value);
+        self.0.set(value);
+    }
+}
+
+/// Values that an object of the platform holds. The collector looks only once
+/// for those in old objects, so whatever comes in is reported to the world.
+pub struct Held<T>(RefCell<Vec<T>>);
+
+impl<T> Default for Held<T> {
+    fn default() -> Self {
+        Self(RefCell::default())
+    }
+}
+
+impl<T> Held<T> {
+    pub fn borrow(&self) -> std::cell::Ref<'_, Vec<T>> {
+        self.0.borrow()
+    }
+
+    pub fn retain(&self, keep: impl FnMut(&T) -> bool) {
+        self.0.borrow_mut().retain(keep);
+    }
+
+    pub fn remove(&self, index: usize) -> T {
+        self.0.borrow_mut().remove(index)
+    }
+
+    pub fn take(&self) -> Vec<T> {
+        self.0.take()
+    }
+}
+
+impl Held<Rc<Listener>> {
+    pub fn push(&self, world: &World, listener: Rc<Listener>) {
+        world.hold_new(listener.callback);
+        world.hold_new(listener.current.get());
+        self.0.borrow_mut().push(listener);
+    }
+}
+
+impl Held<(&'static str, Value)> {
+    pub fn push(&self, world: &World, name: &'static str, value: Value) {
+        world.hold_new(value);
+        self.0.borrow_mut().push((name, value));
+    }
 }
 
 /// An object that implements an interface.
@@ -452,9 +522,9 @@ pub struct Platform {
     pub realm: u32,
     pub interface: u16,
     pub node: Option<NodeId>,
-    pub listeners: RefCell<Vec<Rc<Listener>>>,
+    pub listeners: Held<Rc<Listener>>,
     /// Objects that have to be the same whenever they are asked for.
-    pub cache: RefCell<Vec<(&'static str, Value)>>,
+    pub cache: Held<(&'static str, Value)>,
     pub state: Rc<dyn State>,
 }
 
@@ -469,6 +539,10 @@ impl HostData for Platform {
         if let Some(node) = self.node {
             self.world.trace_tree(node, tracer);
         }
+    }
+
+    fn reports_values(&self) -> bool {
+        self.state.is_fixed()
     }
 
     fn module_source_name(&self) -> Option<&'static str> {
@@ -1203,7 +1277,7 @@ impl<'a> Cx<'a> {
             return Ok(*value);
         }
         let value = make(self)?;
-        platform.cache.borrow_mut().push((name, value));
+        platform.cache.push(&self.world, name, value);
         Ok(value)
     }
 
@@ -1213,9 +1287,8 @@ impl<'a> Cx<'a> {
 
     pub fn set_cached_in(&mut self, object: Value, name: &'static str, value: Value) {
         if let Some(platform) = self.world.platform(self.vm, object) {
-            let mut cache = platform.cache.borrow_mut();
-            cache.retain(|(known, _)| *known != name);
-            cache.push((name, value));
+            platform.cache.retain(|(known, _)| *known != name);
+            platform.cache.push(&self.world, name, value);
         }
     }
 
