@@ -985,7 +985,7 @@ pub const WINDOW: Interface = interface("Window")
         ),
         Get("history", crate::html::history::of_window),
         Get("navigation", navigation::of_window),
-        Get("customElements", custom_elements::registry),
+        Get("customElements", custom_elements::registry::of_window),
         Get("navigator", |cx| cx.cached("navigator", |cx| cx.create("Navigator", ()))),
         Get("clientInformation", |cx| cx.cached("navigator", |cx| cx.create("Navigator", ()))),
         replaceable!("screen", |cx| cx.cached("screen", |cx| cx.create("Screen", ()))),

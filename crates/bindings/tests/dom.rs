@@ -1483,6 +1483,81 @@ fn shadow_children_upgrade_after_the_host_and_its_light_tree_when_cloned() {
 }
 
 #[test]
+fn elements_can_have_a_registry_of_their_own() {
+    let mut page = page(
+        "<div id=host></div><div id=wild customelementregistry><x-a></x-a></div><iframe id=f></iframe>\
+         <template id=tpl><x-a></x-a></template>",
+    );
+    let log = page.run(
+        "class Page extends HTMLElement {}
+         class Own extends HTMLElement {}
+         const kind=e=>e instanceof Page?'page':e instanceof Own?'own':'none';
+         const error=f=>{try{f();return 'fine'}catch(e){return e.name}};
+         const customElementRegistry=new CustomElementRegistry(),options={customElementRegistry};
+         customElements.define('x-a',Page);
+         const early=document.createElement('x-a',options);
+         host.append(early);
+         console.log(kind(early),early.matches(':defined'));
+         customElementRegistry.define('x-a',Own);
+         console.log(kind(early),kind(document.createElement('x-a')),kind(document.createElement('x-a',options)));
+         console.log(customElements.get('x-a')===Page,customElementRegistry.get('x-a')===Own,
+           error(()=>customElementRegistry.define('x-b',class extends HTMLElement{},{extends:'p'})),
+           error(()=>document.createElement('p',{customElementRegistry,is:'x-b'})),
+           error(()=>document.createElement('p',{customElementRegistry:{}})),error(()=>new Own));
+         const root=host.attachShadow({mode:'open',customElementRegistry});
+         root.innerHTML='<x-a><x-a></x-a></x-a>';
+         console.log([...root.querySelectorAll('x-a')].map(kind).join(),
+           root.customElementRegistry===customElementRegistry,
+           root.firstChild.customElementRegistry===customElementRegistry);
+         const child=wild.firstChild;
+         console.log(wild.customElementRegistry,child.customElementRegistry,kind(child));
+         customElementRegistry.initialize(wild);
+         console.log(wild.customElementRegistry===customElementRegistry,kind(child));
+         console.log(kind(early.cloneNode()),kind(document.importNode(tpl.content,true).firstChild),
+           kind(document.importNode(tpl.content,options).firstChild),
+           error(()=>document.importNode(tpl,{customElementRegistry:null})));
+         const other=f.contentWindow,plain=document.createElement('p');
+         other.document.body.append(plain,early);
+         console.log(plain.customElementRegistry===other.customElements,
+           early.customElementRegistry===customElementRegistry);
+         const outer=document.createElement('div'),empty=document.createElement('i',{customElementRegistry:null});
+         empty.append(document.createElement('b',{customElementRegistry:null}));
+         outer.append(empty,document.createElement('u',options));
+         console.log(outer.innerHTML);
+         console.log(document.customElementRegistry===customElements,
+           document.implementation.createHTMLDocument().customElementRegistry);",
+    );
+    assert_eq!(
+        log,
+        "none false\nown page own\n\
+         true true NotSupportedError NotSupportedError TypeError TypeError\n\
+         own,own true true\nnull null none\ntrue own\nown page own TypeError\ntrue true\n\
+         <i customelementregistry=\"\"><b></b></i><u customelementregistry=\"\"></u>\ntrue null"
+    );
+}
+
+#[test]
+fn one_constructor_can_be_in_two_registries() {
+    let mut page = page("<div id=host></div><div id=light></div>");
+    let log = page.run(
+        "let again=true;
+         class Both extends HTMLElement {
+           constructor(){
+             if(again){again=false;light.innerHTML='<x-page></x-page>'}
+             super();
+           }
+         }
+         const registry=new CustomElementRegistry();
+         customElements.define('x-page',Both);registry.define('x-own',Both);
+         const root=host.attachShadow({mode:'open',customElementRegistry:registry});
+         root.innerHTML='<x-own></x-own>';
+         const show=e=>console.log(e.localName,e instanceof Both);
+         show(root.firstChild);show(light.firstChild);show(new Both);",
+    );
+    assert_eq!(log, "x-own true\nx-page true\nx-page true");
+}
+
+#[test]
 fn shadow_children_cross_documents_without_moving_their_root_or_host() {
     let mut page = page("<div id=h></div><iframe id=f></iframe>");
     let log = page.run(

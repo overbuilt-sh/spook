@@ -2,9 +2,10 @@
 //! <https://dom.spec.whatwg.org/#mutation-algorithms>
 
 use super::{observer, text};
+use crate::html::custom_elements::registry;
 use crate::html::{loads, selectedcontent};
 use crate::webidl::Cx;
-use spook_dom::{Attribute, Document, Namespace, NodeData, NodeId};
+use spook_dom::{Attribute, Document, Namespace, NodeData, NodeId, Registry};
 use spook_js::JsResult;
 
 fn is_parent(data: Option<&NodeData>) -> bool {
@@ -559,6 +560,11 @@ pub fn clone(cx: &mut Cx, node: NodeId, target: NodeId, deep: bool) -> Option<No
     clone_without(cx, node, target, deep, |_, _| false)
 }
 
+/// The same, but elements without a custom element registry get this one.
+pub fn import(cx: &mut Cx, node: NodeId, target: NodeId, deep: bool, registry: Registry) -> Option<NodeId> {
+    clone_tree(cx, node, target, deep, |_, _| false, Some(registry))
+}
+
 /// The same, but leaves out some descendants with everything in them.
 pub fn clone_without(
     cx: &mut Cx,
@@ -567,41 +573,53 @@ pub fn clone_without(
     deep: bool,
     is_excluded: fn(&Document, NodeId) -> bool,
 ) -> Option<NodeId> {
+    clone_tree(cx, node, target, deep, is_excluded, None)
+}
+
+fn clone_tree(
+    cx: &mut Cx,
+    node: NodeId,
+    target: NodeId,
+    deep: bool,
+    is_excluded: fn(&Document, NodeId) -> bool,
+    registry: Option<Registry>,
+) -> Option<NodeId> {
     // Queue upgrades for each host, its light tree, then its shadow tree.
     // All three share the same stack, even with deeply nested components.
-    let children = |cx: &Cx, work: &mut Vec<_>, node, copy, deep| {
+    let children = |cx: &Cx, work: &mut Vec<_>, node, copy, deep, registry: Option<Registry>| {
         let tree = cx.world.document.borrow();
         let mark = work.len();
         let kept = |n: &NodeId| !is_excluded(&tree, *n);
         if deep {
+            let registry = registry.filter(|_| tree.registry(node) != Registry::None { kept: true });
             let content = |n| tree.element(n).and_then(|e| e.extra.as_ref()?.content);
             // Creation supplies a fresh, correctly owned fragment even for
             // a shallow copy. Only deep copies populate it.
             if let (Some(from), Some(to)) = (content(node), content(copy)) {
-                work.extend(tree.children(from).filter(kept).map(|c| (c, to)));
+                work.extend(tree.children(from).filter(kept).map(|c| (c, to, None)));
             }
-            work.extend(tree.children(node).filter(kept).map(|c| (c, copy)));
+            work.extend(tree.children(node).filter(kept).map(|c| (c, copy, registry)));
         }
         // Clonable roots always include their full subtree, even on a
         // shallow copy of the host.
         if let (Some(to), Some(from)) = (tree.shadow_root(copy), tree.shadow_root(node)) {
-            work.extend(tree.children(from).filter(kept).map(|c| (c, to)));
+            work.extend(tree.children(from).filter(kept).map(|c| (c, to, None)));
         }
         work[mark..].reverse();
     };
-    let copy = clone_one(cx, node, target)?;
+    let copy = clone_one(cx, node, target, registry)?;
     let mut work = Vec::new();
-    children(cx, &mut work, node, copy, deep);
-    while let Some((node, parent)) = work.pop() {
-        let copy = clone_one(cx, node, parent)?;
+    children(cx, &mut work, node, copy, deep, registry);
+    while let Some((node, parent, registry)) = work.pop() {
+        let copy = clone_one(cx, node, parent, registry)?;
         cx.world.document.borrow_mut().append(parent, copy);
-        children(cx, &mut work, node, copy, true);
+        children(cx, &mut work, node, copy, true, registry);
     }
     selectedcontent::discard(cx);
     Some(copy)
 }
 
-fn clone_one(cx: &mut Cx, node: NodeId, target: NodeId) -> Option<NodeId> {
+fn clone_one(cx: &mut Cx, node: NodeId, target: NodeId, registry: Option<Registry>) -> Option<NodeId> {
     let mut data = cx.world.document.borrow().data(node)?.clone();
     let mut shadow = None;
     if let NodeData::Element(element) = &mut data
@@ -654,6 +672,7 @@ fn clone_one(cx: &mut Cx, node: NodeId, target: NodeId) -> Option<NodeId> {
     }
     let is_document = matches!(data, NodeData::Document(_));
     let copy = create_in(cx, target, data);
+    registry::cloned(cx, node, copy, registry);
     if cx.world.document.borrow().owner(node) != cx.world.document.borrow().owner(copy) {
         crate::html::policy::adopted_style(cx, copy);
     }
@@ -669,6 +688,7 @@ fn clone_one(cx: &mut Cx, node: NodeId, target: NodeId) -> Option<NodeId> {
         if let Some(options) = options {
             let new = create_in(cx, copy, NodeData::ShadowRoot { host: copy, options });
             cx.world.document.borrow_mut().element_mut(copy)?.extra_mut().shadow_root = Some(new);
+            registry::cloned(cx, shadow, new, None);
         }
     }
     crate::html::custom_elements::created(cx, copy);

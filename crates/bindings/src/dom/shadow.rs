@@ -2,6 +2,7 @@
 
 use super::mutation;
 use crate::cssom::sheets;
+use crate::html::custom_elements::registry;
 use crate::webidl::Member::{Attr, Get, Handler, Method};
 use crate::webidl::{Cx, Interface, interface};
 use spook_dom::{Document, NodeData, NodeId, ShadowOptions};
@@ -23,6 +24,7 @@ pub const SHADOW_ROOT: Interface = interface("ShadowRoot")
         }),
         Get("clonable", |cx| Ok(options(cx)?.clonable.into())),
         Get("serializable", |cx| Ok(options(cx)?.serializable.into())),
+        Get("customElementRegistry", registry::of_node),
         Get("host", |cx| {
             let node = cx.this_node()?;
             let host = host_of(&cx.world.document.borrow(), node);
@@ -83,6 +85,7 @@ pub fn attach(cx: &mut Cx) -> JsResult {
         declarative: false,
         available_to_internals: crate::html::custom_elements::is_defined(cx, node),
     };
+    let registry = registry::given(cx, dict, node)?;
     let (can_host, known) = {
         let document = cx.world.document.borrow();
         (document.element(node).is_some_and(spook_dom::Element::can_host_shadow), document.shadow_root(node))
@@ -105,6 +108,11 @@ pub fn attach(cx: &mut Cx) -> JsResult {
         return cx.wrap(root);
     }
     let root = mutation::create_in(cx, node, NodeData::ShadowRoot { host: node, options });
+    {
+        let mut tree = cx.world.document.borrow_mut();
+        let registry = registry.unwrap_or_else(|| tree.registry(tree.owner(node)));
+        tree.set_registry(root, registry);
+    }
     if let Some(element) = cx.world.document.borrow_mut().element_mut(node) {
         element.extra_mut().shadow_root = Some(root);
     }

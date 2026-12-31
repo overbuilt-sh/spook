@@ -148,6 +148,7 @@ pub const ELEMENT: Interface = interface("Element")
             attr::remove(cx, node, cx.arg(0))
         }),
         Method("attachShadow", 1, shadow::attach),
+        Get("customElementRegistry", crate::html::custom_elements::registry::of_node),
         Get("shadowRoot", |cx| {
             let node = cx.this_node()?;
             let root = {

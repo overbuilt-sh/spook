@@ -13,6 +13,7 @@ mod flat;
 pub mod forms;
 mod names;
 mod node;
+mod registry;
 mod selects;
 
 pub use changes::Change;
@@ -23,4 +24,5 @@ pub use node::{
     Animated, Attribute, CustomFormState, CustomStates, DocumentKind, Element, Extra, Mode, Namespace,
     NodeData, NodeId, SelectionDirection, ShadowOptions, is_custom_element_name,
 };
+pub use registry::Registry;
 pub use selects::Selects;

@@ -829,6 +829,7 @@ impl World {
                 if !loose.is_empty() {
                     loose.get(&id).into_iter().flatten().for_each(|object| tracer.value(*object));
                 }
+                self.reactions.trace_registry(document.registry(id), tracer);
                 self.observers.trace_node(id, tracer);
                 self.watchers.trace_node(id, tracer);
                 bytes += 200;
@@ -886,6 +887,7 @@ impl World {
         *doomed = unused;
         self.form_past_names.borrow_mut().retain(|form, _| document.contains(*form));
         self.stale_selects.borrow_mut().retain(|select| document.contains(*select));
+        document.retain_registries(|number| self.reactions.has_registry(number));
         self.reactions.forget(&document);
         self.overlays.sweep(&document);
         self.linked.sweep(&document);

@@ -5,13 +5,15 @@ use super::forms;
 use crate::dom::mutation;
 use crate::webidl::Member::{Async, Get, Method};
 use crate::webidl::{Cx, Interface, State, interface};
-use spook_dom::{CustomFormState, Element, Namespace, NodeData, NodeId, is_custom_element_name};
+use registry::Owner;
+use spook_dom::{CustomFormState, Element, Namespace, NodeData, NodeId, Registry, is_custom_element_name};
 use spook_js::{FastMap, FastSet, JsResult, ObjectId, Tracer, Value};
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::rc::Rc;
 
 mod association;
+pub mod registry;
 mod states;
 pub use association::{parser_added, tree_changed};
 pub use states::CUSTOM_STATE_SET;
@@ -74,7 +76,7 @@ impl Definition {
     }
 }
 
-/// The elements that the scripts of a window defined.
+/// The elements that a registry has.
 #[derive(Default)]
 pub struct Definitions {
     all: RefCell<Vec<Rc<Definition>>>,
@@ -83,12 +85,15 @@ pub struct Definitions {
     /// Promises of `whenDefined`.
     waiting: RefCell<HashMap<String, ObjectId>>,
     is_defining: Cell<bool>,
+    /// The registry as scripts know it, once they do.
+    object: Cell<Option<ObjectId>>,
 }
 
 impl Definitions {
     pub fn trace(&self, tracer: &mut Tracer) {
         self.all.borrow().iter().for_each(|definition| definition.trace(tracer));
         self.waiting.borrow().values().for_each(|o| tracer.object(*o));
+        self.object.get().into_iter().for_each(|o| tracer.object(o));
     }
 
     fn called(&self, name: &str) -> Option<Rc<Definition>> {
@@ -105,6 +110,7 @@ impl Definitions {
 pub struct Reactions {
     /// What defines them, which stays if they move to another window.
     custom: RefCell<FastMap<NodeId, Rc<Definition>>>,
+    registries: registry::Table,
     /// Whether a page has elements of its own. Without, nothing has to hear of
     /// changes.
     is_used: Cell<bool>,
@@ -127,6 +133,7 @@ pub struct Reactions {
 
 impl Reactions {
     pub fn trace(&self, tracer: &mut Tracer) {
+        self.registries.trace(tracer);
         self.stack.borrow().iter().flatten().for_each(|(element, _)| tracer.value(*element));
         self.backup.borrow().iter().for_each(|(element, _)| tracer.value(*element));
         for reaction in self.queues.borrow().values().flatten() {
@@ -145,8 +152,18 @@ impl Reactions {
         }
     }
 
+    /// Marks the registry of a node that is in use.
+    pub fn trace_registry(&self, registry: Registry, tracer: &mut Tracer) {
+        self.registries.trace_node(registry, tracer);
+    }
+
+    pub fn has_registry(&self, number: u32) -> bool {
+        self.registries.has(number)
+    }
+
     /// Marks what defines any element.
     pub fn trace_all(&self, tracer: &mut Tracer) {
+        self.registries.trace_all(tracer);
         let mut known = HashSet::new();
         for definition in self.custom.borrow().values() {
             if known.insert(Rc::as_ptr(definition)) {
@@ -157,6 +174,7 @@ impl Reactions {
 
     /// Lets go of definitions that were freed, as no element in use had them.
     pub fn collected(&self, is_live: &dyn Fn(ObjectId) -> bool) {
+        self.registries.collected(is_live);
         let is_kept = |d: &Definition| d.constructor.as_object().is_none_or(is_live);
         self.custom.borrow_mut().retain(|_, definition| is_kept(definition));
     }
@@ -165,26 +183,20 @@ impl Reactions {
         self.custom.borrow_mut().retain(|node, _| document.contains(*node));
         self.failed.borrow_mut().retain(|node| document.contains(*node));
         self.fields.borrow_mut().forget(document);
+        self.registries.forget(document);
     }
 }
 
-struct Registry;
-impl State for Registry {}
-
-pub fn registry(cx: &mut Cx) -> JsResult {
-    cx.cached("customElements", |cx| cx.create("CustomElementRegistry", Registry))
-}
-
-pub const REGISTRY: Interface = interface("CustomElementRegistry").members(&[
+pub const REGISTRY: Interface = interface("CustomElementRegistry").constructor(0, registry::make).members(&[
     Method("define", 2, define),
     Method("get", 1, |cx| {
         let name = cx.string(0)?;
-        let found = cx.window().elements.called(&name);
+        let found = registry::this(cx)?.definitions().called(&name);
         Ok(found.map_or(Value::Undefined, |d| d.constructor))
     }),
     Method("getName", 1, |cx| {
         let constructor = cx.function(0)?;
-        let found = cx.window().elements.made_by(constructor);
+        let found = registry::this(cx)?.definitions().made_by(constructor);
         cx.nullable(found.as_ref().map(|d| d.name.as_str()))
     }),
     Async("whenDefined", 1, |cx| {
@@ -192,22 +204,24 @@ pub const REGISTRY: Interface = interface("CustomElementRegistry").members(&[
         if !is_custom_element_name(&name) {
             return cx.throw("SyntaxError", &format!("'{name}' is not a valid custom element name"));
         }
-        let found = cx.window().elements.called(&name);
-        if let Some(definition) = found {
+        let owner = registry::this(cx)?;
+        let own = owner.definitions();
+        if let Some(definition) = own.called(&name) {
             return Ok(definition.constructor);
         }
-        let window = cx.window();
-        let known = window.elements.waiting.borrow().get(&name).copied();
+        let known = own.waiting.borrow().get(&name).copied();
         let promise = known.unwrap_or_else(|| cx.vm.new_host_promise());
-        window.elements.waiting.borrow_mut().insert(name, promise);
+        own.waiting.borrow_mut().insert(name, promise);
         Ok(promise.into())
     }),
     Method("upgrade", 1, |cx| {
-        let root = cx.node(0)?;
-        let nodes = cx.world.document.borrow().shadow_including_descendants(root);
+        let (owner, root) = (registry::this(cx)?, cx.node(0)?);
+        let mut nodes = cx.world.document.borrow().shadow_including_descendants(root);
+        nodes.retain(|node| owner.is_of(cx, *node));
         upgrade_all(cx, &nodes);
         Ok(Value::Undefined)
     }),
+    Method("initialize", 1, registry::initialize),
 ]);
 
 /// `customElements.define(name, constructor, options)`
@@ -219,13 +233,16 @@ fn define(cx: &mut Cx) -> JsResult {
     if !is_custom_element_name(&name) {
         return cx.throw("SyntaxError", &format!("'{name}' is not a valid custom element name"));
     }
-    let window = cx.window();
-    let own = &window.elements;
+    let owner = registry::this(cx)?;
+    let own = owner.definitions();
     if own.all.borrow().iter().any(|d| d.name == name || d.constructor == constructor) {
         return cx.throw("NotSupportedError", "The name or constructor is in use already");
     }
     let local = cx.member_string(options, "extends")?;
     if let Some(local) = &local {
+        if owner.is_scoped() {
+            return cx.throw("NotSupportedError", "Only the registry of a window can extend other elements");
+        }
         let is_unknown = super::elements::interface_name(local) == "HTMLUnknownElement";
         if is_custom_element_name(local) || is_unknown {
             return cx.throw("NotSupportedError", &format!("'{local}' cannot be extended"));
@@ -240,15 +257,7 @@ fn define(cx: &mut Cx) -> JsResult {
     cx.world.reactions.is_used.set(true);
     own.all.borrow_mut().push(definition.clone());
     own.by_name.borrow_mut().insert(definition.name.clone(), definition.clone());
-    let document = window.document.get();
-    cx.world.document.borrow_mut().register_element(
-        document,
-        &definition.name,
-        &definition.local,
-        definition.disabled.iter().any(|feature| feature == "shadow"),
-    );
-    let candidates = cx.world.document.borrow_mut().upgrade_candidates(document, &name, &definition.local);
-    for node in candidates {
+    for node in owner.add(cx, &definition) {
         try_upgrade(cx, node);
     }
     let waiting = own.waiting.borrow_mut().remove(&name);
@@ -311,12 +320,13 @@ fn read_definition(cx: &mut Cx, name: &str, local: &str, constructor: Value) -> 
 
 fn definition_for(cx: &Cx, node: NodeId) -> Option<Rc<Definition>> {
     let document = cx.world.document.borrow();
-    lookup(cx, node, document.element(node)?)
+    lookup(cx, node, document.registry(node), document.element(node)?)
 }
 
-fn lookup(cx: &Cx, owner: NodeId, element: &Element) -> Option<Rc<Definition>> {
+fn lookup(cx: &Cx, owner: NodeId, registry: Registry, element: &Element) -> Option<Rc<Definition>> {
     let name = element.custom_name()?;
-    cx.world.window_for(owner)?.elements.called(name).filter(|d| d.local == element.name)
+    let owner = registry::find(cx, owner, registry)?;
+    owner.definitions().called(name).filter(|d| d.local == element.name)
 }
 
 pub fn is_defined(cx: &Cx, node: NodeId) -> bool {
@@ -331,6 +341,9 @@ pub fn disables(cx: &Cx, node: NodeId, feature: &str) -> bool {
 /// Upgrades those of some elements that have a definition by now.
 pub fn upgrade_all(cx: &mut Cx, nodes: &[NodeId]) {
     for node in nodes {
+        if cx.world.document.borrow().is_connected(*node) {
+            registry::note(cx, *node);
+        }
         try_upgrade(cx, *node);
     }
 }
@@ -443,6 +456,7 @@ fn call(cx: &mut Cx, node: NodeId, callback: usize, arguments: Vec<Value>) {
 }
 
 pub fn connected(cx: &mut Cx, node: NodeId) {
+    registry::note(cx, node);
     if !cx.world.reactions.is_used.get() {
         return;
     }
@@ -466,6 +480,7 @@ pub fn moved(cx: &mut Cx, node: NodeId) {
 }
 
 pub fn adopted(cx: &mut Cx, node: NodeId, old: NodeId, new: NodeId) {
+    registry::adopted(cx, node, old);
     if is_defined(cx, node) {
         let arguments = [old, new].map(|n| cx.wrap(n).unwrap_or_default()).to_vec();
         call(cx, node, ADOPTED, arguments);
@@ -580,7 +595,8 @@ fn upgrade(cx: &mut Cx, node: NodeId, element: Value, definition: &Rc<Definition
     }
     cx.world.reactions.upgrading.borrow_mut().push(node);
     definition.building.borrow_mut().push(Some(element));
-    let result = cx.vm.construct_object(definition.constructor, &[]);
+    let owner = registry::of(cx, node);
+    let result = registry::run(cx, definition.constructor, owner);
     definition.building.borrow_mut().pop();
     cx.world.reactions.upgrading.borrow_mut().pop();
     let problem = match result {
@@ -601,21 +617,30 @@ fn upgrade(cx: &mut Cx, node: NodeId, element: Value, definition: &Rc<Definition
 }
 
 /// Finishes `document.createElement`, which runs the constructor right away.
-pub fn create(cx: &mut Cx, owner: NodeId, mut data: Element, is: Option<String>) -> JsResult {
+/// `options` can have a registry other than that of the document.
+pub fn create(cx: &mut Cx, owner: NodeId, mut data: Element, options: Option<ObjectId>) -> JsResult {
+    let registry = registry::given(cx, options, owner)?;
+    let is = cx.member_string(options, "is")?;
+    if registry.is_some() && is.is_some() {
+        return cx.throw("NotSupportedError", "An element with a registry of its own cannot extend others");
+    }
+    let registry = registry.unwrap_or_else(|| cx.world.document.borrow().registry(owner));
     if let Some(is) = is {
         data.extra_mut().is_value = Some(is.into());
     }
-    let definition = lookup(cx, owner, &data);
+    let definition = lookup(cx, owner, registry, &data);
     if let Some(definition) = &definition
         && definition.name == definition.local
     {
-        if let Some(made) = autonomous(cx, owner, data.prefix.clone(), definition) {
+        if let Some(made) = autonomous(cx, owner, registry, data.prefix.clone(), definition) {
             return Ok(made);
         }
         let node = mutation::create_in(cx, owner, NodeData::Element(data));
+        cx.world.document.borrow_mut().set_registry(node, registry);
         return Ok(unknown(cx, node));
     }
     let node = mutation::create_in(cx, owner, NodeData::Element(data));
+    cx.world.document.borrow_mut().set_registry(node, registry);
     let element = cx.wrap(node)?;
     if definition.is_some() {
         try_upgrade(cx, node);
@@ -635,10 +660,12 @@ fn unknown(cx: &mut Cx, node: NodeId) -> Value {
 fn autonomous(
     cx: &mut Cx,
     owner: NodeId,
+    registry: Registry,
     prefix: Option<std::sync::Arc<str>>,
     definition: &Definition,
 ) -> Option<Value> {
-    let result = cx.vm.construct_object(definition.constructor, &[]).and_then(|made| {
+    let of = registry::find(cx, owner, registry);
+    let result = registry::run(cx, definition.constructor, of).and_then(|made| {
         cx.hold(&[made]);
         cx.checkpoint_if_done();
         let problem = {
@@ -673,6 +700,7 @@ fn autonomous(
     let made = cx.check(result)?;
     if let Some(node) = cx.node_of(made) {
         let mut tree = cx.world.document.borrow_mut();
+        tree.set_registry(node, registry);
         if tree.element(node).is_some_and(|e| e.prefix != prefix)
             && let Some(element) = tree.element_mut(node)
         {
@@ -685,15 +713,16 @@ fn autonomous(
 /// <https://html.spec.whatwg.org/multipage/parsing.html#create-an-element-for-the-token>
 pub(super) fn from_token(cx: &mut Cx, token: NodeId) -> NodeId {
     let Some(definition) = definition_for(cx, token) else { return token };
-    let (attributes, prefix, owner) = {
+    let (attributes, prefix, owner, registry) = {
         let mut tree = cx.world.document.borrow_mut();
-        let owner = tree.owner(token);
+        let (owner, registry) = (tree.owner(token), tree.registry(token));
         let Some(element) = tree.element_mut(token) else { return token };
-        (std::mem::take(&mut element.attributes), element.prefix.clone(), owner)
+        (std::mem::take(&mut element.attributes), element.prefix.clone(), owner, registry)
     };
     enter(cx);
     let node = if definition.name == definition.local {
-        let instance = autonomous(cx, owner, prefix, &definition).unwrap_or_else(|| unknown(cx, token));
+        let instance =
+            autonomous(cx, owner, registry, prefix, &definition).unwrap_or_else(|| unknown(cx, token));
         cx.node_of(instance).unwrap_or(token)
     } else {
         let result = cx.wrap(token).and_then(|element| upgrade(cx, token, element, &definition));
@@ -715,8 +744,10 @@ pub(super) fn from_token(cx: &mut Cx, token: NodeId) -> NodeId {
 pub fn construct(cx: &mut Cx) -> JsResult {
     let target = cx.new_target();
     let world = cx.world.clone();
-    let found = cx.window().elements.made_by(target);
-    let Some(definition) = found else { return cx.type_error("Illegal constructor") };
+    let owner = registry::active(cx, target).unwrap_or_else(|| Owner::Window(cx.window()));
+    let Some(definition) = owner.definitions().made_by(target) else {
+        return cx.type_error("Illegal constructor");
+    };
     let expected = if definition.name == definition.local {
         "HTMLElement"
     } else {
@@ -747,6 +778,7 @@ pub fn construct(cx: &mut Cx) -> JsResult {
             }
             definition.apply(&mut data);
             let node = mutation::create_in(cx, document, NodeData::Element(data));
+            cx.world.document.borrow_mut().set_registry(node, owner.registry());
             cx.world.reactions.custom.borrow_mut().insert(node, definition.clone());
             association::track(cx, node, &definition);
             Ok(world.wrap_as(cx.vm, node, id, Some(prototype)))

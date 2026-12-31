@@ -558,13 +558,15 @@ impl XmlParser {
                 matches!(document.data(self.target), Some(NodeData::Document(_)));
         }
         let owner = document.owner(parent);
-        let construct = document.has_definition(owner, &element)
+        let registry = document.parsed_registry(parent, &element);
+        let construct = document.has_definition(owner, registry, &element)
             && matches!(document.data(self.target), Some(NodeData::Document(_)))
             && !self
                 .open
                 .iter()
                 .any(|open| document.element(open.node).is_some_and(|e| e.is_html("template")));
         let node = document.create_in(owner, NodeData::Element(element));
+        document.set_registry(node, registry);
         if !construct {
             self.mutations.insert(document, parent, node, None);
         }

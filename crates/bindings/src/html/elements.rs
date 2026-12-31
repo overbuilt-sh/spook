@@ -141,6 +141,7 @@ pub const HTML_ELEMENT: Interface = interface("HTMLElement")
     .members(&[
         Reflect("title", "title", Str),
         Reflect("lang", "lang", Str),
+        Reflect("htmlCustomElementRegistry", "customelementregistry", Str),
         Attr(
             "translate",
             |cx| {
@@ -1237,6 +1238,7 @@ pub const TEMPLATE: Interface = html(
         ),
         Reflect("shadowRootClonable", "shadowrootclonable", Bool),
         Reflect("shadowRootSerializable", "shadowrootserializable", Bool),
+        Reflect("shadowRootCustomElementRegistry", "shadowrootcustomelementregistry", Str),
     ],
 );
 
