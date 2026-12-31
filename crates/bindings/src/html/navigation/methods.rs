@@ -217,7 +217,7 @@ fn traverse(cx: &mut Cx, window: &Rc<Window>, key: String, info: Value) -> JsRes
     api.traversing.borrow_mut().push((key.clone(), tracker.clone()));
     let own = window.clone();
     let queued = Rc::downgrade(&tracker);
-    cx.world.clone().queue_for(None, Vec::new(), move |cx, _| {
+    session::queue_traversal(cx, &window.navigable, move |cx| {
         // A different traversal may already have consumed this tracker.
         let Some(queued) = queued.upgrade() else { return };
         if !own.navigation.traversing.borrow().iter().any(|(_, t)| Rc::ptr_eq(t, &queued)) {

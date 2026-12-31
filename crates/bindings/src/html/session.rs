@@ -402,7 +402,7 @@ pub fn traverse_by(cx: &mut Cx, navigable: &Rc<Navigable>, by: i32) {
         }
         return cx.world.embedder.navigate(Navigation::Traverse(by));
     }
-    cx.world.clone().queue_for(None, Vec::new(), move |cx, _| {
+    queue_traversal(cx, navigable, move |cx| {
         let target = {
             let steps = top.entries.steps.borrow();
             let place = isize::try_from(by).ok().and_then(|by| steps.1.checked_add_signed(by));
@@ -413,6 +413,19 @@ pub fn traverse_by(cx: &mut Cx, navigable: &Rc<Navigable>, by: i32) {
         {
             go_to(cx, &top, step);
         }
+    });
+}
+
+/// Goes back or forward in a task. What an earlier traversal queued, such as
+/// `hashchange`, comes before that, even if its listeners asked for this one.
+/// The host sees to that for the page itself.
+pub fn queue_traversal(cx: &Cx, navigable: &Rc<Navigable>, run: impl FnOnce(&mut Cx) + 'static) {
+    let world = &cx.world;
+    if is_page(cx, &navigable.top()) {
+        return world.queue_for(None, Vec::new(), move |cx, _| run(cx));
+    }
+    world.queue_for(None, Vec::new(), move |cx, _| {
+        cx.world.queue_for(None, Vec::new(), move |cx, _| run(cx));
     });
 }
 
@@ -502,9 +515,6 @@ pub fn go_to(cx: &mut Cx, top: &Rc<Navigable>, step: u64) -> bool {
         refused(cx, top, step);
         return false;
     }
-    for (navigable, entry) in changes.iter().filter(|(navigable, _)| !navigable.is_top()) {
-        navigation::may_traverse(cx, navigable, entry);
-    }
     let mut agreed = Vec::with_capacity(changes.len());
     for (navigable, entry) in changes {
         let stays = navigable.window().is_none_or(|window| window.serial == entry.document);
@@ -516,6 +526,10 @@ pub fn go_to(cx: &mut Cx, top: &Rc<Navigable>, step: u64) -> bool {
         } else if let Some(window) = navigable.window() {
             navigation::refused(cx, &window, &entry.key);
         }
+    }
+    // Frames only hear of it once nothing that goes away objects.
+    for (navigable, entry) in agreed.iter().filter(|(navigable, _)| !navigable.is_top()) {
+        navigation::may_traverse(cx, navigable, entry);
     }
     if is_page(cx, top) {
         cx.world.step.set(step);

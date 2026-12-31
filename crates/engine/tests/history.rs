@@ -449,6 +449,44 @@ fn a_sandboxed_frame_hears_that_it_may_not_move_its_page() {
 }
 
 #[test]
+fn documents_are_asked_before_their_frame_hears_that_it_goes_back() {
+    let mut page = load("/top");
+    page.evaluate(
+        "const frame = document.createElement('iframe'); frame.src = '/a'; document.body.append(frame); 0",
+    )
+    .unwrap();
+    expect(&mut page, "frame.contentDocument.title", "/a");
+    page.wait();
+    page.evaluate("frame.src = '/b'; 0").unwrap();
+    expect(&mut page, "frame.contentDocument.title", "/b");
+    page.wait();
+    page.evaluate(
+        "const child = frame.contentWindow;
+         child.onbeforeunload = child.navigation.onnavigate = e => { log.push(e.type) };
+         child.navigation.back(); 0",
+    )
+    .unwrap();
+    expect(&mut page, "frame.contentDocument.title", "/a");
+    assert_eq!(page.evaluate("log.join()").unwrap(), "beforeunload,navigate");
+}
+
+#[test]
+fn a_traversal_that_another_one_leads_to_comes_after_all_of_its_events() {
+    let mut page = open_child(with_form("<title>/form</title>"));
+    page.evaluate("for (const hash of 'abc') child.history.pushState(0, '', '#' + hash); 0").unwrap();
+    page.evaluate(
+        "const first = child.navigation.entries().at(-3).key;
+         child.navigation.onnavigate = () => {
+             child.navigation.onnavigate = null; child.navigation.traverseTo(first);
+         };
+         child.onhashchange = () => log.push(child.location.hash);
+         child.history.back(); 0",
+    )
+    .unwrap();
+    expect(&mut page, "log.join()", "#b,#a");
+}
+
+#[test]
 fn intercepted_fragments_fire_neither_popstate_nor_hashchange() {
     let mut page = load("/start");
     let script = "history.replaceState({n:1}, '');
