@@ -1122,7 +1122,10 @@ impl crate::HighlightPaint {
     /// A computed value of the lines that a highlight adds.
     pub fn line_text(&self, name: &str) -> Option<String> {
         let own = match name {
-            "text-underline-offset" => self.underline_offset.as_ref().and_then(Option::as_ref),
+            "text-underline-offset" => {
+                let own = self.underline_offset.as_ref().and_then(Option::as_ref);
+                return Some(own.map_or_else(|| "auto".to_owned(), shapes::length));
+            }
             "text-decoration-thickness" => match self.decoration.as_ref().map(|own| &own.thickness) {
                 Some(Thickness::Length(thickness)) => Some(thickness),
                 Some(Thickness::FromFont) => return Some("from-font".to_owned()),
@@ -2036,7 +2039,9 @@ impl ComputedStyle {
             "text-decoration-skip-ink" => on(text.skips_ink, "auto", "none"),
             "mix-blend-mode" => word(self.blend_mode.name()),
             "will-change" => word(self.will_change_text.as_deref().unwrap_or("auto")),
-            "text-underline-offset" => text.underline_offset.as_ref().map_or_else(|| word("auto"), length),
+            "text-underline-offset" => {
+                text.underline_offset.as_ref().map_or_else(|| word("auto"), shapes::length)
+            }
             "text-decoration-thickness" => match self.decoration.as_ref().map(|own| &own.thickness) {
                 Some(Thickness::Length(thickness)) => length(thickness),
                 Some(Thickness::FromFont) => word("from-font"),
