@@ -1280,8 +1280,13 @@ impl<'a> Planner<'a> {
     fn spread(&self, fragment: &Fragment, top: f32, [above, below]: [f32; 2]) -> f32 {
         let mut rest = fragment.rect.height - above - below;
         let mut y = top + above;
-        while rest > self.end(y) - y + SLACK && self.end(y) > y {
-            rest -= self.end(y) - y;
+        for _ in 0..MAX_COLUMNS {
+            counts::count(Work::Piece);
+            let room = self.end(y) - y;
+            if rest <= room + SLACK || room <= 0.0 {
+                break;
+            }
+            rest -= room;
             y = self.next(y);
         }
         y + rest + below - top - fragment.rect.height

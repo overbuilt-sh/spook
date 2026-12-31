@@ -24,6 +24,8 @@ pub enum Work {
     Again,
     /// Comparing a place in a text with where a box in it ends.
     Box,
+    /// Going on to the next piece of a box that repeats its borders.
+    Piece,
 }
 
 #[cfg(not(test))]
@@ -32,7 +34,7 @@ pub fn count(_: Work) {}
 
 #[cfg(test)]
 thread_local! {
-    static COUNTS: [std::cell::Cell<usize>; 8] = Default::default();
+    static COUNTS: [std::cell::Cell<usize>; 9] = Default::default();
 }
 
 #[cfg(test)]
@@ -192,5 +194,18 @@ mod tests {
         let growth = growth(Work::Box, "", &body, [25, 100]);
         // It would be 16 times as much if each were compared with all.
         assert!(growth <= 8.0, "{growth} times as much");
+    }
+
+    #[test]
+    fn boxes_do_not_repeat_their_borders_without_end() {
+        let css = "div{columns:2;height:50px} p{height:10px}
+                   b{display:block;border:1px solid;box-decoration-break:clone;height:";
+        let pieces =
+            |height: &str| count(Work::Piece, &format!("{css}{height}}}"), "<div><p><b></b></p></div>");
+        let few = pieces("200px");
+        assert!(few > 0, "nothing was counted");
+        // There would be millions.
+        let many = pieces("1e9px");
+        assert!(many <= few * 1000, "{many} instead of {few}");
     }
 }
