@@ -109,12 +109,51 @@ impl Backing {
     }
 
     /// The picture for scripts to read, if they may.
-    fn png(&self, cx: &mut Cx) -> JsResult<Option<Vec<u8>>> {
+    fn file(&self, cx: &mut Cx, format: Format) -> JsResult<Option<Vec<u8>>> {
         if !self.is_clean() {
             return cx.throw("SecurityError", "The canvas shows data of other origins");
         }
-        let png = self.surface().to_png();
-        Ok(png)
+        let file = format.write(&self.surface());
+        Ok(file)
+    }
+}
+
+/// What kind of file to make. Other kinds than these become PNG files:
+/// <https://html.spec.whatwg.org/multipage/canvas.html#a-serialisation-of-the-bitmap-as-a-file>
+#[derive(Clone, Copy)]
+enum Format {
+    Png,
+    /// With the quality.
+    Jpeg(f64),
+}
+
+impl Format {
+    fn new(kind: &str, quality: Option<f64>) -> Self {
+        if !kind.eq_ignore_ascii_case("image/jpeg") {
+            return Self::Png;
+        }
+        // The same as in other browsers.
+        Self::Jpeg(quality.filter(|quality| (0.0..=1.0).contains(quality)).unwrap_or(0.92))
+    }
+
+    /// From two arguments, of which the second one only counts if it is a number.
+    fn from_args(cx: &mut Cx, first: usize) -> JsResult<Self> {
+        let kind = if cx.arg(first).is_undefined() { String::new() } else { cx.string(first)? };
+        Ok(Self::new(&kind, cx.arg(first + 1).as_number()))
+    }
+
+    fn write(self, surface: &Surface) -> Option<Vec<u8>> {
+        match self {
+            Self::Png => surface.to_png(),
+            Self::Jpeg(quality) => surface.to_jpeg(quality),
+        }
+    }
+
+    fn mime(self) -> &'static str {
+        match self {
+            Self::Png => "image/png",
+            Self::Jpeg(_) => "image/jpeg",
+        }
     }
 }
 
@@ -251,29 +290,33 @@ pub fn resized(cx: &mut Cx, node: NodeId) {
     }
 }
 
-fn png(cx: &mut Cx) -> JsResult<Option<Vec<u8>>> {
+fn file(cx: &mut Cx, format: Format) -> JsResult<Option<Vec<u8>>> {
     let node = cx.this_node()?;
     refuse_placeholder(cx)?;
     match backing_of(cx, cx.this) {
-        Some(backing) => backing.png(cx),
-        None => Ok(blank(cx, size(cx, node)).to_png()),
+        Some(backing) => backing.file(cx, format),
+        None => Ok(format.write(&blank(cx, size(cx, node)))),
     }
 }
 
 pub fn to_data_url(cx: &mut Cx) -> JsResult {
-    let text = png(cx)?
-        .map_or_else(|| "data:,".to_owned(), |bytes| format!("data:image/png;base64,{}", to_base64(&bytes)));
+    let format = Format::from_args(cx, 0)?;
+    let text = match file(cx, format)? {
+        Some(bytes) => format!("data:{};base64,{}", format.mime(), to_base64(&bytes)),
+        None => "data:,".to_owned(),
+    };
     cx.new_string(&text)
 }
 
-fn png_blob(cx: &mut Cx, bytes: Vec<u8>) -> JsResult {
-    blob::object(cx, Blob { bytes: bytes.into(), kind: "image/png".into(), ..Blob::default() })
+fn file_blob(cx: &mut Cx, bytes: Vec<u8>, format: Format) -> JsResult {
+    blob::object(cx, Blob { bytes: bytes.into(), kind: format.mime().into(), ..Blob::default() })
 }
 
 pub fn to_blob(cx: &mut Cx) -> JsResult {
     let callback = cx.function(0)?;
-    let blob = match png(cx)? {
-        Some(bytes) => png_blob(cx, bytes)?,
+    let format = Format::from_args(cx, 1)?;
+    let blob = match file(cx, format)? {
+        Some(bytes) => file_blob(cx, bytes, format)?,
         None => Value::Null,
     };
     cx.queue(vec![callback, blob], |cx, values| {

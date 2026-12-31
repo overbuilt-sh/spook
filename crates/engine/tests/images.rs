@@ -548,6 +548,37 @@ fn decode_rejects_after_the_images_frame_is_removed_or_navigated() {
 }
 
 #[test]
+fn canvases_give_jpeg_files() {
+    let mut page = Page::new(200.0, 100.0);
+    page.load_html(
+        "<!doctype html><canvas id=c width=32 height=16></canvas><canvas id=empty width=0></canvas><img id=photo>
+         <script>
+         const pen = c.getContext('2d'), log = [];
+         pen.fillStyle = 'rgba(0, 0, 255, 0.5)';
+         pen.fillRect(0, 0, 32, 16);
+         const url = (...rest) => c.toDataURL(...rest), usual = url('ImAge/jpEg');
+         photo.src = usual;
+         c.toBlob(b => log.push(b.type), 'image/jpeg', 0.5);
+         new OffscreenCanvas(5, 5).convertToBlob({ type: 'image/jpeg' }).then(b => log.push(b.type));
+         </script>",
+        None,
+    );
+    wait_for(&mut page, "log.toSorted().join()", "image/jpeg,image/jpeg");
+    wait_for(&mut page, "photo.naturalWidth", "32");
+    // Black is under it.
+    let drawn = "pen.clearRect(0, 0, 32, 16); pen.drawImage(photo, 0, 0);
+        const [r, g, b, a] = pen.getImageData(9, 9, 1, 1).data; [r < 9, g < 9, Math.abs(b - 128) < 9, a].join()";
+    assert_eq!(page.evaluate(drawn).as_deref(), Ok("true,true,true,255"));
+    let kinds = "for (let x = 0; x < 32; x++) { pen.fillStyle = `hsl(${x * 40} 90% 50%)`; pen.fillRect(x, x % 9, 1, 9) }
+        const now = url('image/jpeg');
+        [[2], [-0.1], ['0.1'], [null], [NaN]].every(([q]) => url('image/jpeg', q) === now) + ' '
+        + (url('image/jpeg', 0.1).length < now.length && now.length < url('image/jpeg', 1).length) + ' '
+        + [url(), url('image/jpg'), url(null)].every(u => u.startsWith('data:image/png;')) + ' '
+        + empty.toDataURL('image/jpeg')";
+    assert_eq!(page.evaluate(kinds).as_deref(), Ok("true true true data:,"));
+}
+
+#[test]
 fn lazy_frames_wait_until_the_user_comes_near() {
     let mut page = Page::new(200.0, 100.0);
     page.load_html(
