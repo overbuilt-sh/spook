@@ -172,12 +172,19 @@ fn pages_have_a_say() {
     assert_eq!(selected(&page), "one  three");
     drag(&mut page, (1.0, 45.0), (40.0, 45.0));
     assert_eq!(page.selected_text(), None);
-    // Links are still followed.
+    // Links are still followed if the mouse moves a bit.
+    page.evaluate("log = []; ondragstart = e => log.push(e.target.localName)").unwrap();
+    drag(&mut page, (3.0, 105.0), (13.0, 105.0));
+    page.poll();
+    assert_eq!(page.selected_text(), None);
+    assert_eq!(page.evaluate("log.includes(2) + location.hash").as_deref(), Ok("true#x"));
+    assert_eq!(page.evaluate("log.includes('a')").as_deref(), Ok("false"));
+    // From further away they are dragged, which is no click and selects nothing.
     page.evaluate("log = []").unwrap();
     drag(&mut page, (3.0, 105.0), (40.0, 105.0));
     page.poll();
     assert_eq!(page.selected_text(), None);
-    assert_eq!(page.evaluate("log.includes(2) + location.hash").as_deref(), Ok("true#x"));
+    assert_eq!(page.evaluate("[log.includes('a'), log.includes(2)].join()").as_deref(), Ok("true,false"));
     // Two clicks select in them as well.
     page.click(20.0, 105.0);
     page.click(20.0, 105.0);
