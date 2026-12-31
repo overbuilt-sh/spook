@@ -1273,6 +1273,18 @@ pub fn wheel_turned(vm: &mut Vm, world: &Rc<World>, mouse: Mouse, x: f64, y: f64
     })
 }
 
+/// Whether a key types something, and is not one with a name such as "Enter".
+/// That can be more than one letter: Arabic keyboards have a key for "لا", and a
+/// dead key gives its accent together with a letter that cannot carry it.
+pub(super) fn types_text(key: &str) -> bool {
+    let mut chars = key.chars();
+    match (chars.next(), chars.next()) {
+        (Some(_), None) => true,
+        (Some(first), Some(_)) => !first.is_ascii_alphabetic(),
+        (None, _) => false,
+    }
+}
+
 /// The number that `keyCode` had: <https://w3c.github.io/uievents/#legacy-key-models>
 fn key_code(key: &Key) -> u32 {
     let mut chars = key.key.chars();
@@ -1405,7 +1417,7 @@ pub fn key_pressed(vm: &mut Vm, world: &Rc<World>, key: &Key) -> bool {
             .filter(|&node| slider::takes_key(cx, node, key))
             .map(|node| (node, cx.world.input.focus_revision.get()));
         let is_shortcut = key.modifiers.control || key.modifiers.meta;
-        let inserts = !is_shortcut && (key.key.chars().count() == 1 || key.key == "Enter");
+        let inserts = !is_shortcut && (types_text(&key.key) || key.key == "Enter");
         let document = window.document.get();
         let was_editable = inserts
             && before.is_some_and(|node| cx.world.document.borrow().is_editing_host(node))
@@ -1432,7 +1444,7 @@ pub fn key_pressed(vm: &mut Vm, world: &Rc<World>, key: &Key) -> bool {
             return false;
         }
         // Letters look for an option below, once the page heard of them.
-        if (key.key == " " || key.key.chars().count() > 1)
+        if (key.key == " " || !types_text(&key.key))
             && before == cx.world.document.borrow().interaction().focused
             && choices::picker_key(cx, key)
         {
@@ -1691,8 +1703,8 @@ fn edit_host(cx: &mut Cx, host: NodeId, key: &Key) -> bool {
             };
             return typing::format(cx, host, command);
         }
-        character if character.chars().count() == 1 && !control && !meta => {
-            typing::insert(cx, host, character);
+        text if types_text(text) && !control && !meta => {
+            typing::insert(cx, host, text);
         }
         _ => return false,
     }
@@ -2023,8 +2035,8 @@ fn edit(cx: &mut Cx, node: NodeId, key: &Key) -> bool {
             change(cx, node, (start, end), "\n", "insertLineBreak");
             true
         }
-        character if character.chars().count() == 1 && !is_command => {
-            change(cx, node, (start, end), character, "insertText");
+        typed if types_text(typed) && !is_command => {
+            change(cx, node, (start, end), typed, "insertText");
             true
         }
         _ => false,

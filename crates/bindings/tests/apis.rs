@@ -1817,6 +1817,26 @@ fn the_user_clicks_and_types() {
 }
 
 #[test]
+fn keys_can_type_more_than_one_letter() {
+    let mut page = Page::new("<body><input id=i>", &[]);
+    page.run(
+        "for (const type of ['keydown', 'keypress', 'beforeinput', 'input', 'keyup'])
+            i.addEventListener(type, e => console.log(type, e.data ?? e.key));
+        i.focus()",
+    );
+    let world = page.world.clone();
+    let key = Key { key: "لا".to_owned(), code: "KeyB".to_owned(), ..Key::default() };
+    assert!(!input::key_pressed(&mut page.vm, &world, &key));
+    input::key_released(&mut page.vm, &world, &key);
+    assert_eq!(page.log(), "keydown لا\nkeypress لا\nbeforeinput لا\ninput لا\nkeyup لا");
+    // Keys with names do not type them.
+    for name in ["Dead", "F5", "Shift", "Unidentified"] {
+        input::key_pressed(&mut page.vm, &world, &Key { key: name.to_owned(), ..Key::default() });
+    }
+    assert_eq!(page.eval("i.value"), "لا");
+}
+
+#[test]
 fn elements_capture_the_mouse() {
     let mut page = Page::new("<body><p id=a>x</p><p id=b>y</p>", &[]);
     page.run(
