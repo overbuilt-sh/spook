@@ -1,8 +1,8 @@
 //! Bodies, which arrive in pieces.
 
 use super::decode::Decoder;
-use super::network;
 use super::pool::{Arriving, Connection};
+use super::{PATIENCE, network};
 use crate::Error;
 use crate::dictionaries::Dictionary;
 use hyper::body::{Body as _, Bytes, Frame, SizeHint};
@@ -14,9 +14,6 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::task::{Context, Poll, ready};
 use std::time::{Duration, Instant};
-
-/// How long nothing may arrive.
-const PATIENCE: Duration = Duration::from_secs(60);
 
 /// The body of a request, which is there from the start.
 pub struct Once(Option<Bytes>);
