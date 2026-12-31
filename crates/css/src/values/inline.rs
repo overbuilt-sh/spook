@@ -187,6 +187,7 @@ pub(super) fn parse(cursor: &mut Cursor, property: Longhand) -> Option<Value> {
         Longhand::TextBoxTrim => keyword(cursor, &TRIMS).map(Value::TextBoxTrim),
         Longhand::MarginTrim => {
             let sides = keyword(cursor, &MARGIN_TRIMS)?;
+            cursor.skip_whitespace();
             let other =
                 MARGIN_TRIMS.iter().find(|(_, trims)| sides[0] != sides[1] && *trims == sides.map(|is| !is));
             let both = other.and_then(|other| keyword(cursor, &[(other.0, [true; 2])]));
