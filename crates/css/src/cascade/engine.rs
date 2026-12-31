@@ -512,7 +512,11 @@ impl StyleEngine {
     }
 
     /// What it means that an element with these names has another feature.
-    pub(super) fn targets(&self, feature: Feature, names: &[Name]) -> impl Iterator<Item = Target> {
+    pub(super) fn targets<'a>(
+        &'a self,
+        feature: Feature,
+        names: &'a [Name],
+    ) -> impl Iterator<Item = Target> + 'a {
         self.all_dependencies().flat_map(move |dependencies| dependencies.targets(feature, names))
     }
 
