@@ -3,7 +3,8 @@
 use super::condition::{Condition, eat_word};
 use super::{Cursor, Token};
 use crate::Viewport;
-use crate::values::{Length, media_length, media_pixels};
+use crate::values::{Length, calc, media_length, media_pixels, non_negative_number, number};
+use std::cell::Cell;
 use std::cmp::Ordering;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -11,12 +12,21 @@ enum Quantity {
     Width,
     Height,
     AspectRatio,
+    DeviceWidth,
+    DeviceHeight,
+    DeviceAspectRatio,
+    Resolution,
+    /// Bits of each color, entries of a table of colors and bits of a gray.
+    Color,
+    ColorIndex,
+    Monochrome,
 }
 
 #[derive(Clone, Debug, PartialEq)]
 enum Limit {
-    Ratio(f32),
+    Ratio([f32; 2]),
     Length(Length),
+    Number(f32),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -88,7 +98,7 @@ impl MediaQuery {
 
 impl Feature {
     fn matches(&self, viewport: Viewport) -> bool {
-        let Viewport { width, height, dark, paper, needs } = viewport;
+        let Viewport { width, height, dark, paper, needs, density, window } = viewport;
         let [width, height] = paper.unwrap_or([width, height]);
         match self {
             Self::Fixed(value) => *value,
@@ -99,17 +109,34 @@ impl Feature {
             Self::ForcedColors(wanted) => needs.forced_colors == *wanted,
             Self::Landscape(landscape) => (width > height) == *landscape,
             Self::Range(quantity, limits) => {
-                let actual = match quantity {
-                    Quantity::Width => width,
-                    Quantity::Height => height,
-                    Quantity::AspectRatio => width / height.max(1.0),
+                // Pages do not learn how large the screen really is.
+                let device = window.unwrap_or([width, height]);
+                let (actual, size) = match quantity {
+                    Quantity::Width => (width, [0.0; 2]),
+                    Quantity::Height => (height, [0.0; 2]),
+                    Quantity::DeviceWidth => (device[0], [0.0; 2]),
+                    Quantity::DeviceHeight => (device[1], [0.0; 2]),
+                    Quantity::AspectRatio => (0.0, [width, height]),
+                    Quantity::DeviceAspectRatio => (0.0, device),
+                    Quantity::Resolution => (density, [0.0; 2]),
+                    Quantity::Color => (8.0, [0.0; 2]),
+                    Quantity::ColorIndex | Quantity::Monochrome => (0.0, [0.0; 2]),
                 };
                 limits.iter().all(|(allowed, limit)| {
-                    let limit = match limit {
-                        Limit::Ratio(ratio) => *ratio,
-                        Limit::Length(length) => media_pixels(length, [width, height]),
+                    let order = match limit {
+                        // This way, all have an order, also those with a zero.
+                        Limit::Ratio([across, down]) => {
+                            let [width, height] = size.map(f64::from);
+                            (width * f64::from(*down)).partial_cmp(&(height * f64::from(*across)))
+                        }
+                        Limit::Length(length) => actual.partial_cmp(&media_pixels(length, [width, height])),
+                        // Different units of a resolution do not come to quite the same.
+                        Limit::Number(n) if (actual - n).abs() <= 1e-5 * actual.abs() => {
+                            Some(Ordering::Equal)
+                        }
+                        Limit::Number(n) => actual.partial_cmp(n),
                     };
-                    actual.partial_cmp(&limit).is_some_and(|o| allowed.contains(&o))
+                    order.is_some_and(|order| allowed.contains(&order))
                 })
             }
         }
@@ -170,11 +197,37 @@ const AT_MOST: &[Ordering] = &[Ordering::Less, Ordering::Equal];
 const EQUAL: &[Ordering] = &[Ordering::Equal];
 const AT_LEAST: &[Ordering] = &[Ordering::Greater, Ordering::Equal];
 const GREATER: &[Ordering] = &[Ordering::Greater];
+const OTHER: &[Ordering] = &[Ordering::Less, Ordering::Greater];
 
-fn parse_feature(function: Option<&str>, mut cursor: Cursor) -> Option<Feature> {
+fn parse_feature(function: Option<&str>, cursor: Cursor) -> Option<Feature> {
     if function.is_some() {
         return None;
     }
+    let is_sign = |token: &Token| matches!(token, Token::Function(name) if name.eq_ignore_ascii_case("sign"));
+    if !cursor.tokens().iter().any(is_sign) {
+        return feature(cursor);
+    }
+    // Known gap: signs of what depends on the size of the viewport, which is not
+    // known yet.
+    let depends = Cell::new(false);
+    let tokens = calc::with_signs(cursor.tokens(), &|length| {
+        let is_fixed = |length: &Length| {
+            matches!(
+                length,
+                Length::Px(_) | Length::Em(_) | Length::Rem(_) | Length::Font(..) | Length::RootFont(..)
+            )
+        };
+        let is_known = match length {
+            Length::Calc(calc) => calc.all(&is_fixed),
+            length => is_fixed(length),
+        };
+        depends.set(depends.get() || !is_known);
+        media_pixels(length, [0.0; 2])
+    })?;
+    if depends.get() { None } else { feature(Cursor::new(&tokens)) }
+}
+
+fn feature(mut cursor: Cursor) -> Option<Feature> {
     cursor.trim();
     let mut ahead = cursor;
     if let Some(Token::Ident(name)) = ahead.next() {
@@ -202,29 +255,46 @@ fn bare(name: &str) -> Option<Feature> {
     if name == "forced-colors" {
         return Some(Feature::ForcedColors(true));
     }
+    if let Some(quantity) = quantity(name).filter(|quantity| *quantity != Quantity::Resolution) {
+        let limit = match quantity {
+            Quantity::AspectRatio | Quantity::DeviceAspectRatio => return Some(Feature::Fixed(true)),
+            _ => Limit::Number(0.0),
+        };
+        return Some(Feature::Range(quantity, vec![(OTHER, limit)]));
+    }
     let present = match name {
-        "width"
-        | "height"
-        | "aspect-ratio"
-        | "color"
-        | "hover"
+        "hover"
         | "any-hover"
         | "pointer"
         | "any-pointer"
         | "orientation"
         | "resolution"
+        | "-webkit-device-pixel-ratio"
         | "update"
         | "prefers-color-scheme"
         | "overflow-block"
         | "overflow-inline"
         | "scripting" => true,
-        "monochrome" | "grid" | "color-index" | "inverted-colors" | "prefers-reduced-transparency" => false,
+        "grid" | "inverted-colors" | "prefers-reduced-transparency" => false,
         _ => return None,
     };
     Some(Feature::Fixed(present))
 }
 
 fn plain(name: &str, mut value: Cursor) -> Option<Feature> {
+    // An older name of the resolution: <https://compat.spec.whatwg.org/#css-media-queries>
+    if let Some(end) = name.strip_prefix("-webkit-")
+        && let Some(limit) = match end {
+            "device-pixel-ratio" => Some(EQUAL),
+            "min-device-pixel-ratio" => Some(AT_LEAST),
+            "max-device-pixel-ratio" => Some(AT_MOST),
+            _ => None,
+        }
+    {
+        let limits = vec![(limit, Limit::Number(number(&mut value)?))];
+        value.skip_whitespace();
+        return value.is_empty().then_some(Feature::Range(Quantity::Resolution, limits));
+    }
     let (limit, base) = match name {
         _ if name.starts_with("min-") => (AT_LEAST, &name[4..]),
         _ if name.starts_with("max-") => (AT_MOST, &name[4..]),
@@ -232,11 +302,17 @@ fn plain(name: &str, mut value: Cursor) -> Option<Feature> {
     };
     if let Some(quantity) = quantity(base) {
         let limit = (limit, read_value(quantity, &mut value)?);
+        value.skip_whitespace();
         return value.is_empty().then(|| Feature::Range(quantity, vec![limit]));
     }
+    let start = value;
     let word = match value.next()? {
         Token::Ident(word) => word.to_ascii_lowercase(),
         Token::Number(n) => n.to_string(),
+        Token::Function(_) => {
+            value = start;
+            whole(&mut value)?.to_string()
+        }
         _ => return None,
     };
     value.skip_whitespace();
@@ -244,7 +320,6 @@ fn plain(name: &str, mut value: Cursor) -> Option<Feature> {
         return None;
     }
     let word = word.as_str();
-    let whole = || word.parse::<u32>().ok();
     // A value that a feature does not have makes the test unknown, not false.
     let one_of = |words: &[(&str, bool)]| {
         words.iter().find(|(own, _)| *own == word).map(|(_, is_so)| Feature::Fixed(*is_so))
@@ -291,8 +366,6 @@ fn plain(name: &str, mut value: Cursor) -> Option<Feature> {
             _ => None,
         },
         "grid" => one_of(&[("0", true), ("1", false)]),
-        "monochrome" => Some(Feature::Fixed(whole()? == 0)),
-        "min-color" | "color" => Some(Feature::Fixed(whole()? <= 8)),
         _ => None,
     }
 }
@@ -302,23 +375,40 @@ fn quantity(name: &str) -> Option<Quantity> {
         "width" => Quantity::Width,
         "height" => Quantity::Height,
         "aspect-ratio" => Quantity::AspectRatio,
+        "device-width" => Quantity::DeviceWidth,
+        "device-height" => Quantity::DeviceHeight,
+        "device-aspect-ratio" => Quantity::DeviceAspectRatio,
+        "resolution" => Quantity::Resolution,
+        "color" => Quantity::Color,
+        "color-index" => Quantity::ColorIndex,
+        "monochrome" => Quantity::Monochrome,
         _ => return None,
     })
 }
 
+/// Reads a whole number. The results of math functions are rounded.
+fn whole(cursor: &mut Cursor) -> Option<f32> {
+    let is_plain = matches!(cursor.peek(), Some(Token::Number(_)));
+    let n = number(cursor)?;
+    if is_plain { (n.fract() == 0.0).then_some(n) } else { Some((n + 0.5).floor()) }
+}
+
 fn read_value(quantity: Quantity, cursor: &mut Cursor) -> Option<Limit> {
-    if quantity == Quantity::AspectRatio {
-        let Token::Number(width) = cursor.next()? else { return None };
-        cursor.skip_whitespace();
-        if !cursor.eat(&Token::Delim('/')) {
-            return Some(Limit::Ratio(*width));
+    match quantity {
+        Quantity::AspectRatio | Quantity::DeviceAspectRatio => {
+            let width = non_negative_number(cursor)?;
+            cursor.skip_whitespace();
+            if !cursor.eat(&Token::Delim('/')) {
+                return Some(Limit::Ratio([width, 1.0]));
+            }
+            cursor.skip_whitespace();
+            Some(Limit::Ratio([width, non_negative_number(cursor)?]))
         }
-        cursor.skip_whitespace();
-        let Token::Number(height) = cursor.next()? else { return None };
-        return Some(Limit::Ratio(width / height));
+        Quantity::Resolution => calc::parse_resolution(cursor).map(Limit::Number),
+        Quantity::Color | Quantity::ColorIndex | Quantity::Monochrome => whole(cursor).map(Limit::Number),
+        // Relative units in media queries use the initial font size.
+        _ => media_length(cursor).map(Limit::Length),
     }
-    // Relative units in media queries use the initial font size.
-    media_length(cursor).map(Limit::Length)
 }
 
 /// `(width >= 600px)` and `(400px < width <= 700px)`.

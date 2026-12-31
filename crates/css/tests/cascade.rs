@@ -1081,6 +1081,50 @@ fn media_queries() {
 }
 
 #[test]
+fn media_queries_about_the_screen() {
+    let viewport = Viewport { density: 2.0, window: Some([1200.0, 900.0]), ..VIEWPORT };
+    let is_green = |query: &str| {
+        let css = format!("#t{{color:red}} @media {query}{{#t{{color:green}}}}");
+        style_in(&css, "<div id=t>", viewport).color == GREEN
+    };
+    for query in [
+        "(min-resolution: 2dppx)",
+        "(resolution: 192dpi)",
+        "(1x < resolution <= calc(1x + 96dpi))",
+        "(-webkit-min-device-pixel-ratio: 1.5)",
+        "(-webkit-device-pixel-ratio: 2)",
+        "(-webkit-device-pixel-ratio)",
+        "(max-device-width: 1200px)",
+        "(device-height > 899px)",
+        "(device-aspect-ratio: 4/3)",
+        "(device-width)",
+        "(color: 8)",
+        "(min-color: -10) and (not (max-monochrome: -1))",
+        "(grid: calc(2 * sign(16px - 1rem)))",
+        "(width > calc(1px * (1 + sign(16px - 1rem))))",
+        "(min-aspect-ratio: calc(3 / 4))",
+        "(min-aspect-ratio: calc(-1)/2)",
+        "(max-aspect-ratio: 0/0)",
+    ] {
+        assert!(is_green(query), "{query}");
+    }
+    for query in [
+        "(max-resolution: 1.5dppx)",
+        "(-webkit-max-device-pixel-ratio: 1)",
+        "(device-width: 800px)",
+        "(color: 4)",
+        "(monochrome)",
+        "(color-index)",
+        "not (min-resolution)",
+        "not (resolution: 2)",
+        "not (aspect-ratio > -1)",
+        "not (color: 1.5)",
+    ] {
+        assert!(!is_green(query), "{query}");
+    }
+}
+
+#[test]
 fn supports() {
     let color = |q: &str| {
         style_of(&format!("#t{{color:red}} @supports {q}{{#t{{color:green}}}}"), "<div id=t>").color

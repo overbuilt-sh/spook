@@ -7,7 +7,7 @@ use crate::cascade::{has_counts, with_counts};
 use crate::values::container::is_container_name;
 use crate::values::position_try::Try;
 use crate::values::registered::is_custom_name;
-use crate::values::{Length, calc, image, motion, number};
+use crate::values::{Length, calc, image, motion, non_negative_number, number};
 use std::cmp::Ordering;
 use std::rc::Rc;
 
@@ -512,13 +512,13 @@ fn limit(quantity: Quantity, cursor: &mut Cursor) -> Option<Limit> {
 }
 
 fn ratio(cursor: &mut Cursor) -> Option<f32> {
-    let width = crate::values::number(cursor).filter(|width| *width >= 0.0)?;
+    let width = non_negative_number(cursor)?;
     cursor.skip_whitespace();
     if !cursor.eat(&Token::Delim('/')) {
         return Some(width);
     }
     cursor.skip_whitespace();
-    Some(width / crate::values::number(cursor).filter(|height| *height >= 0.0)?)
+    Some(width / non_negative_number(cursor)?)
 }
 
 fn comparison(cursor: &mut Cursor) -> Option<Comparison> {

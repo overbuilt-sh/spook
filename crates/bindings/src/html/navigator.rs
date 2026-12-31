@@ -55,7 +55,7 @@ pub const NAVIGATOR: Interface = interface("Navigator")
     .mixins(&[EVERYWHERE, super::plugins::OF_NAVIGATOR]);
 
 fn screen_size(cx: &mut Cx, axis: usize) -> JsResult {
-    Ok(cx.view().viewport()[axis].into())
+    Ok(cx.view().screen_size()[axis].into())
 }
 
 pub const SCREEN: Interface = interface("Screen").members(&[

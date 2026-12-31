@@ -300,6 +300,19 @@ fn device_scale_can_select_a_new_density_of_the_same_resource() {
 }
 
 #[test]
+fn style_sheets_follow_the_density_of_the_screen() {
+    let mut page = Page::new(200.0, 100.0);
+    page.load_html(
+        "<style>b { color: red } @media (min-resolution: 1.5dppx) { b { color: lime } }</style><b id=b>b</b>",
+        None,
+    );
+    let state = "getComputedStyle(b).color + matchMedia('(-webkit-min-device-pixel-ratio: 2)').matches";
+    assert_eq!(page.evaluate(state).unwrap(), "rgb(255, 0, 0)false");
+    page.set_scale(2.0);
+    assert_eq!(page.evaluate(state).unwrap(), "rgb(0, 255, 0)true");
+}
+
+#[test]
 fn picture_type_hints_recognize_supported_png_and_icon_mime_types() {
     // Selection uses the hint before fetching. Use the same decodable
     // resource for both hints to isolate selection from format decoding.

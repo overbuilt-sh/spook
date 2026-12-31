@@ -2335,7 +2335,7 @@ pub(crate) fn number(cursor: &mut Cursor) -> Option<f32> {
 
 /// A number that cannot be negative: literals must not be, and the results of
 /// math functions are clamped.
-pub(super) fn non_negative_number(cursor: &mut Cursor) -> Option<f32> {
+pub(crate) fn non_negative_number(cursor: &mut Cursor) -> Option<f32> {
     let mut ahead = *cursor;
     let is_plain = matches!(ahead.peek(), Some(Token::Number(_)));
     let n = number(&mut ahead)?;

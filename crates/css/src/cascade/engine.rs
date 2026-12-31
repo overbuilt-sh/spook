@@ -84,6 +84,10 @@ pub struct Viewport {
     /// one is that of the first page, without its margins.
     pub paper: Option<[f32; 2]>,
     pub needs: Needs,
+    /// How many pixels of the screen there are for each CSS pixel.
+    pub density: f32,
+    /// Set in frames: the size of the window that they are in.
+    pub window: Option<[f32; 2]>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -409,6 +413,8 @@ impl Viewport {
             dark: false,
             paper: None,
             needs: Needs { less_motion: false, more_contrast: false, forced_colors: false },
+            density: 1.0,
+            window: None,
         }
     }
 }
