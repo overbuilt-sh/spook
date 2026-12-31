@@ -3059,6 +3059,19 @@ fn contained_boxes_are_sized_as_if_empty() {
 }
 
 #[test]
+fn columns_sized_as_if_empty_keep_their_widths_and_gaps() {
+    let width = |css: &str| {
+        let css = format!("#t{{float:left;contain:size;{css}}}");
+        boxes(&css, "<div id=t><p style=width:90px>a</p></div>", "t")[0][2]
+    };
+    assert_eq!(width("columns:2 40px;column-gap:20px"), 100.0);
+    assert_eq!(width("columns:60px 1;column-gap:5px"), 60.0);
+    assert_eq!(width("columns:3;column-gap:5px"), 10.0);
+    // What stands in for the content is all of it.
+    assert_eq!(width("columns:2 40px;column-gap:20px;contain-intrinsic-width:30px"), 30.0);
+}
+
+#[test]
 fn contained_boxes_hold_what_is_positioned() {
     let html = "<div class=o><b id=t></b></div>";
     let css = ".o{margin:20px;contain:layout} #t{position:fixed;top:1px;left:2px;width:3px;height:4px}";

@@ -1784,7 +1784,9 @@ impl Layout<'_> {
                 }
             }
         };
-        let width = match columns_of(node).filter(|_| !emptied) {
+        // Columns and what is between them are there without any content too.
+        let stands_in = emptied && node.style.emptied_size(0).is_some();
+        let width = match columns_of(node).filter(|_| !stands_in) {
             Some(own) => self.columns_intrinsic(own, &node.style, width, intrinsic),
             None => width,
         };
