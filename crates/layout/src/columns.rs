@@ -288,6 +288,7 @@ impl Filled {
             top: row.top + y,
             bottom: row.bottom + y,
             ascent: None,
+            trims: [0.0; 2],
         }));
         children.extend(self.children.into_iter().map(|mut child| {
             child.shift([x, y]);
@@ -399,6 +400,10 @@ impl Layout<'_> {
         let was_cutting = self.cutting.replace(true);
         let mut flow = Flow::default();
         flow.span = Some(width);
+        // Each column starts and ends like the box:
+        // <https://drafts.csswg.org/css-inline-3/#text-box-trim>
+        let ([first, last, margins, ..], [above, below]) = (self.trims.get(), style.text_box_trim);
+        self.trims.set([first, last, margins, above, below]);
         let strip = match &node.content {
             BoxContent::Inlines(items) => {
                 let content = (&items[..], node.first_line.as_deref());
@@ -571,7 +576,8 @@ impl Layout<'_> {
                 Strip::Flow(strip) => {
                     last = None;
                     let is_last = index + 1 == count;
-                    self.fill_columns(strip.clone(), strips, is_last, &mut room, &mut filled);
+                    let ends = [index == 0, is_last];
+                    self.fill_columns(strip.clone(), strips, ends, &mut room, &mut filled);
                 }
                 Strip::Across { fragment, margins: [above, below], height, joined } => {
                     let mut fragment = fragment.clone();
@@ -606,17 +612,21 @@ impl Layout<'_> {
         filled
     }
 
-    /// Puts one strip in columns, below what is there already.
+    /// Puts one strip in columns, below what is there already. `ends` is whether
+    /// this is the first one and the last one in the box.
     fn fill_columns(
         &self,
         mut strip: Fragment,
         strips: &Strips,
-        is_last: bool,
+        ends: [bool; 2],
         place: &mut Room,
         filled: &mut Filled,
     ) {
         let Strips { style, columns, width, height, limit, .. } = strips;
         let Some(own) = style.columns.as_deref() else { return };
+        let is_last = ends[1];
+        // The box itself does not start or end next to what goes across.
+        let trims = [0, 1].map(|side| ends[side] || !style.text_box_trim[side]);
         let tall = strip.rect.height;
         let mut room = (height.unwrap_or(*limit).min(*limit) - filled.height).max(0.0);
         let least = (tall / MAX_COLUMNS as f32).max(1.0);
@@ -669,6 +679,7 @@ impl Layout<'_> {
         }
         let plan = |strip: &Fragment, cuts: &Cuts| {
             let mut planner = Planner::new(self, cuts.clone(), depth);
+            planner.trims = trims;
             let plan = planner.plan(strip, 0.0);
             (planner, plan)
         };
@@ -818,7 +829,8 @@ impl Layout<'_> {
                 }));
             }
             let bottom = top + row_height;
-            filled.rows.push(LineSpan { children: first..filled.children.len(), top, bottom, ascent: None });
+            let children = first..filled.children.len();
+            filled.rows.push(LineSpan { children, top, bottom, ascent: None, trims: [0.0; 2] });
             filled.height = bottom;
         }
     }

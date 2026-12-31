@@ -1025,6 +1025,7 @@ impl Layout<'_> {
             indent,
             contents,
             trims: trims[0],
+            trims_at_breaks: [trims[3], trims[4]],
             truncates: block.ellipsis && !self.keeps_long_lines.take(),
             open: Vec::new(),
             ellipsis: None,
@@ -1325,6 +1326,8 @@ struct Lines<'a> {
     contents: Contents,
     /// Whether to leave out what is above the text in the first line.
     trims: bool,
+    /// The same where a column starts, and below the text where one ends.
+    trims_at_breaks: [bool; 2],
     /// Whether lines that are too long are cut off.
     truncates: bool,
     /// Inline boxes that continue onto the next line.
@@ -1933,7 +1936,15 @@ impl<'a> Lines<'a> {
         if self.layout.cutting.get() {
             let children = from..self.contents.fragments.len();
             let ascent = solid.then_some(own_baseline - top);
-            self.contents.lines.push(LineSpan { children, top, bottom, ascent });
+            let trims = [0, 1].map(|side| {
+                if !solid || !self.trims_at_breaks[side] {
+                    return 0.0;
+                }
+                let is_above = (side == 0) != self.block.writing.is_flipped();
+                let half = if side == 0 { own_baseline - top } else { bottom - own_baseline };
+                half - self.layout.text_edge(self.block, is_above)
+            });
+            self.contents.lines.push(LineSpan { children, top, bottom, ascent, trims });
         }
         self.contents.height = bottom;
         if solid {

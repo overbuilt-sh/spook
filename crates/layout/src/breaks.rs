@@ -234,6 +234,9 @@ pub struct LineSpan {
     pub bottom: f32,
     /// From the line's top, so it follows the line through column breaks.
     pub ascent: Option<f32>,
+    /// How much goes away above the text if a column starts with this line, and
+    /// below it if one ends with it and more lines follow.
+    pub trims: [f32; 2],
 }
 
 /// How tall the columns are that a strip is cut into, row by row. The last row
@@ -498,6 +501,8 @@ pub struct Planner<'a> {
     pub depth: u32,
     /// Set if these are pages and not columns.
     pub pages: Option<Pages>,
+    /// Whether `text-box-trim` counts where columns start and where they end.
+    pub trims: [bool; 2],
     rules: Rules,
     /// How much room what follows the next box needs, if it should not go to
     /// another column than the end of that box.
@@ -736,6 +741,7 @@ impl<'a> Planner<'a> {
             forced: 0,
             depth,
             pages: None,
+            trims: [true; 2],
             rules: Rules::COLUMNS,
             follower: 0.0,
             origin: 0.0,
@@ -747,7 +753,7 @@ impl<'a> Planner<'a> {
 
     /// The same for pages, each of which is a row.
     pub fn for_pages(layout: &'a Layout<'a>, cuts: Cuts, pages: Pages) -> Self {
-        Self { pages: Some(pages), rules: Rules::PAGES, ..Self::new(layout, cuts, 0) }
+        Self { pages: Some(pages), trims: [false; 2], rules: Rules::PAGES, ..Self::new(layout, cuts, 0) }
     }
 
     /// Whether something else than a break value puts these on different pages.
@@ -868,7 +874,7 @@ impl<'a> Planner<'a> {
             return self.lead(fragment);
         };
         if let Some(line) = breaking.lines.first() {
-            return line.bottom;
+            return line.bottom - self.trims(&breaking.lines, 0)[1];
         }
         match in_flow(fragment).next() {
             Some(first) if breaking.stacks => first.rect.y + self.least(first),
@@ -934,9 +940,10 @@ impl<'a> Planner<'a> {
             let count = breaking.lines.len();
             let [orphans, widows] = together(fragment);
             let first = if orphans + widows <= count { orphans } else { count };
-            let last = breaking.lines[first - 1].bottom;
+            let bottom = |at: usize| breaking.lines[at].bottom - self.trims(&breaking.lines, at)[1];
+            let last = bottom(first - 1);
             // Nothing keeps lines together that do not fit in any column.
-            let last = if last > self.most() + SLACK { breaking.lines[0].bottom } else { last };
+            let last = if last > self.most() + SLACK { bottom(0) } else { last };
             return if first == count { last + tail(fragment, last, 0.0) } else { last };
         }
         let first = fragment.children.iter().position(|child| !is_aside(child));
@@ -1402,6 +1409,14 @@ impl<'a> Planner<'a> {
         moved.collect()
     }
 
+    /// How much of a line goes away where a column starts and ends. Layout has
+    /// trimmed the end of the last one already, if it is.
+    fn trims(&self, lines: &[LineSpan], index: usize) -> [f32; 2] {
+        let [above, below] = lines[index].trims;
+        let counts = [self.trims[0], self.trims[1] && index + 1 < lines.len()];
+        [if counts[0] { above } else { 0.0 }, if counts[1] { below } else { 0.0 }]
+    }
+
     /// Where the content of a box ended, and where it does now.
     fn lines(
         &mut self,
@@ -1420,25 +1435,37 @@ impl<'a> Planner<'a> {
         let later = if has_rows { 1 } else { lines_together(&fragment.style)[0] };
         if orphans + widows <= count {
             // Columns should be high enough for these, if they can.
-            let group = lines[orphans - 1].bottom - lines[0].top;
+            let group = lines[orphans - 1].bottom - self.trims(lines, orphans - 1)[1] - lines[0].top;
             if group <= self.most() + SLACK {
                 self.tallest = self.tallest.max(group);
             }
         }
         let mut shifts = Vec::with_capacity(count);
         let (mut shift, mut first, mut index) = (0.0, 0, 0);
+        // How far the first line in the current column starts above that.
+        let mut lift = 0.0;
+        let mut lifted = Vec::new();
         let mut skip = None;
         if Self::has_gap(fragment) {
             // The first line does not have to be in the column where the box
             // starts.
             let old = top + lines[0].top;
-            let need = lines[orphans.min(count) - 1].bottom - lines[0].top;
+            let last = orphans.min(count) - 1;
+            let need = lines[last].bottom - self.trims(lines, last)[1] - lines[0].top;
             let (y, range) = self.beside_leading_floats(fragment, lines, need, top);
             (shift, skip) = (y - old, range);
             skip.into_iter().for_each(|range| self.clones.skip(range));
             if need <= self.most() + SLACK && y + need > self.end(y) + SLACK && !self.is_start(y) {
                 self.shortage = self.shortage.min(y + need - self.end(y));
                 shift = self.fitting(y, need) - old;
+            }
+        } else {
+            // Layout has trimmed what the first column starts with.
+            let y = top + lines[0].top;
+            let edge = fragment.breaking.as_ref().map_or(0.0, |breaking| breaking.edges[0]);
+            if lines[0].top >= edge - SLACK && self.index(y) > 0 && self.is_start(y) {
+                lift = self.trims(lines, 0)[0];
+                shift = -lift;
             }
         }
         while index < count {
@@ -1455,10 +1482,12 @@ impl<'a> Planner<'a> {
                     }
                 }
             }
-            let start = top + lines[first].top + shift;
+            let start = top + lines[first].top + shift + lift;
             let end = self.end(start);
-            self.tallest = self.tallest.max(line.bottom - line.top);
-            let mut bottom = top + line.bottom + shift;
+            let [above, below] = self.trims(lines, index);
+            let above = if index == 0 { lift } else { above };
+            self.tallest = self.tallest.max(line.bottom - line.top - above - below);
+            let mut bottom = top + line.bottom + shift - below;
             if index + 1 == count {
                 bottom += follower;
             }
@@ -1474,13 +1503,19 @@ impl<'a> Planner<'a> {
                 shifts.truncate(at);
             }
             first = index;
-            let need = lines[index].bottom - lines[index].top;
-            shift = self.fitting(start, need) - top - lines[index].top;
+            let [above, below] = self.trims(lines, index);
+            let need = lines[index].bottom - lines[index].top - above - below;
+            let y = self.fitting(start, need);
+            (lift, shift) = (above, y - above - top - lines[index].top);
+            if lift > 0.0 {
+                // It is in the column that it starts above of.
+                lifted.push((index, y));
+            }
         }
         if skip.is_some() {
             self.clones.end_skip();
         }
-        let end = self.column(top + lines[first].top + shift)[1];
+        let end = self.column(top + lines[first].top + shift + lift)[1];
         let over = (top + lines[count - 1].bottom + shift - end).max(0.0);
         let over = if self.pages.is_some() { 0.0 } else { over };
         if over > SLACK {
@@ -1493,6 +1528,9 @@ impl<'a> Planner<'a> {
                 plan.moves[child].0 = *shift;
                 is_line[child] = true;
             }
+        }
+        for (line, y) in lifted {
+            plan.floors.extend(lines[line].children.clone().map(|child| (child, y)));
         }
         let mut reach = (lines[count - 1].bottom, lines[count - 1].bottom + shift - over);
         for (index, child) in fragment.children.iter().enumerate().filter(|(index, _)| !is_line[*index]) {

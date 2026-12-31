@@ -1,7 +1,7 @@
 //! Grids: <https://drafts.csswg.org/css-grid/>
 //!
 //! Known gaps: intrinsic contributions across subgrids, dense lane packing, and
-//! baselines that columns share with subgrids.
+//! turned subgrids of lanes.
 
 mod areas;
 mod axis;
@@ -269,9 +269,13 @@ impl Item<'_> {
             && style.margin.bottom != Size::Auto
     }
 
-    /// Whether its ratio makes it as wide as the height of its rows asks for.
+    /// Whether its ratio makes it as wide as the height of its rows asks for, or
+    /// its lines are as long as those are high while it shares the columns.
     fn follows_rows(&self) -> bool {
         let style = &self.node.style;
+        if self.node.across().is_some() && subgrid::shares(self.node, 1) {
+            return true;
+        }
         style.width == Size::Auto
             && self.node.across().is_none()
             && (self.node.replaced.is_some() || style.aspect_ratio.ratio.is_some())
@@ -462,14 +466,18 @@ impl<'a> Grid<'a> {
             let ends = own_ends(&node.style, style.writing);
             let down = Direction { item_rtl: ends[1], ..Direction::default() };
             let direction = Direction { rtl: style.rtl, item_rtl: ends[0], reversed: false };
+            // Subgrids always fill the tracks that they share.
+            let fills = [0, 1].map(|axis| !lanes && subgrid::shares(node, axis));
             let mut item = Item {
                 baselines: [None; 2],
                 index,
                 node,
                 place,
-                align: used(align.item(down, 0.0), has_ratio),
+                align: if fills[0] { Align::Stretch } else { used(align.item(down, 0.0), has_ratio) },
                 justify: if across && !(lone && justify.place == spook_css::align::Place::Stretch) {
                     Align::Start
+                } else if fills[1] {
+                    Align::Stretch
                 } else {
                     used(justify.item(direction, 0.0), replaced)
                 },
@@ -483,7 +491,9 @@ impl<'a> Grid<'a> {
                 (true, true) => &[0],
                 (true, false) => &[1],
             };
-            item.find_baselines([align, justify], axes, style);
+            for axis in axes.iter().filter(|axis| !fills[**axis]) {
+                item.find_baselines([align, justify], &[*axis], style);
+            }
             item
         });
         Self { items: items.collect(), rows, columns, placement, row_lanes: across, is_open }
@@ -540,6 +550,7 @@ impl Layout<'_> {
             self.repeat_size(nodes, style, 1, room, column_gap)
         });
         let mut inherited_columns = Vec::new();
+        let mut shared_across = baselines::Reaches::new();
         let mut grid = Grid::new(nodes, style, [row_repeats, column_repeats]);
         grid.skip_cycles(1, &style.grid.auto_columns, |item| item.node.across().is_none());
         let inherited = style.grid.inherited_tracks;
@@ -550,7 +561,10 @@ impl Layout<'_> {
         let (axis, sizes) = if across {
             (grid.axis(1, &style.grid.auto_columns, &[]), vec![width; count[1]])
         } else {
-            self.column_sizes(&grid, style, Room::Exactly(width), column_gap, known)
+            let (axis, sizes, shared) =
+                self.column_sizes(&grid, style, Room::Exactly(width), column_gap, known);
+            shared_across = shared;
+            (axis, sizes)
         };
         let justify = packing::flow(flex.justify_content, reverse && !across);
         let columns = Lanes::new(&axis, &sizes, column_gap, (justify, style.rtl), Some(width))
@@ -569,10 +583,10 @@ impl Layout<'_> {
         // and caches for final layout unless they also inherit rows.
         if !across {
             for (index, item) in grid.items.iter().enumerate() {
-                if item.node.style.grid.columns.subgrid.is_some() {
+                if subgrid::shares(item.node, 1) {
                     let width = columns.length(&item.place[1]);
                     let axes = [None, Some((&columns, &grid.columns, before[1]))];
-                    if let Some(node) = subgrid::inherit(item, width, axes, &Default::default()) {
+                    if let Some(node) = subgrid::inherit(item, width, axes, Some(&shared_across)) {
                         inherited_columns.push((index, node));
                     }
                 }
@@ -598,19 +612,38 @@ impl Layout<'_> {
         grid.skip_cycles(0, &style.grid.auto_rows, |_| made_up.next() == Some(true));
         // Items in subgrids share baselines with those around them.
         let mut nested = Vec::new();
-        for (item, space) in grid.items.iter().zip(&spaces) {
-            if !across && subgrid::has_baselines(item.node) {
+        // Those with turned subgrids are found in another way.
+        let is_turned: Vec<bool> =
+            grid.items.iter().map(|item| !across && subgrid::has_turned(item.node, 0)).collect();
+        let mut turned = Vec::new();
+        for (index, (item, space)) in grid.items.iter().zip(&spaces).enumerate() {
+            if is_turned[index] {
+                let span = &item.place[0];
+                let edges = vec![[0.0; 2]; span.len()];
+                let way = subgrid::Way {
+                    first: span.start,
+                    edges: &edges,
+                    gap: row_gap,
+                    is_mirrored: false,
+                    is_rtl: false,
+                };
+                let inset = inset(&item.node.style, space.width);
+                let room = space.exact_width.map(|width| (width - inset.left - inset.right).max(0.0));
+                self.gather((item.node, &item.place), 0, way, (space.width, room, None), &mut turned);
+            } else if !across && subgrid::has_baselines(item.node) {
                 let span = &item.place[0];
                 let edges = vec![[0.0; 2]; span.len()];
                 self.nested_baselines(item, space, row_gap, (span.start, &edges), &mut nested);
             }
         }
-        let mut most: baselines::Reaches = style.grid.shared_baselines.iter().copied().collect();
-        let is_shared = !most.is_empty() || !nested.is_empty();
+        let mut most: baselines::Reaches = style.grid.shared_baselines[0].iter().copied().collect();
+        let is_shared =
+            !most.is_empty() || !nested.is_empty() || turned.iter().any(|item| item.baseline.is_some());
         for own in &nested {
             let most = most.entry(own.group).or_insert(f32::NEG_INFINITY);
             *most = own.reach.max(*most);
         }
+        subgrid::reach_furthest(&turned, &mut most);
         let shims = baselines::shims(&grid.items, 0, &mut most, |index, baseline| {
             let (item, size) = (&grid.items[index], measured[index]);
             let width = columns.length(&item.place[1]);
@@ -618,13 +651,18 @@ impl Layout<'_> {
         });
         let mut spans: Vec<Range<usize>> = grid.items.iter().map(|item| item.place[0].clone()).collect();
         let mut extra = Vec::new();
-        for (item, space) in grid.items.iter().zip(&spaces) {
-            if item.node.style.grid.rows.subgrid.is_some() {
+        for (index, (item, space)) in grid.items.iter().zip(&spaces).enumerate() {
+            if !is_turned[index] && item.node.style.grid.rows.subgrid.is_some() {
                 self.subgrid_rows(item, space, row_gap, &mut spans, &mut extra, across);
             }
         }
         for own in nested {
             extra.push(own.height + most[&own.group] - own.reach);
+            spans.push(own.span);
+        }
+        for own in turned {
+            let size = own.size.unwrap_or_else(|| self.contribution(own.node, Intrinsic::Max, false));
+            extra.push(size + own.extra + own.shim(&most));
             spans.push(own.span);
         }
         let axis = grid.axis(0, &style.grid.auto_rows, &spans);
@@ -634,6 +672,10 @@ impl Layout<'_> {
             let demand = |index: usize, demand: Demand| {
                 if index >= grid.items.len() {
                     return extra[index - grid.items.len()];
+                }
+                if is_turned[index] {
+                    // All that counts is what is in there.
+                    return 0.0;
                 }
                 let node = &grid.items[index].node;
                 let around = margins[index][0] + margins[index][1] + shims[index];
@@ -714,7 +756,8 @@ impl Layout<'_> {
         // <https://drafts.csswg.org/css-grid/#algo-overview>
         let depth = self.retries.get();
         if known.is_none() && depth < 2 && grid.items.iter().any(Item::follows_rows) {
-            let (_, again) = self.column_sizes(&grid, style, Room::Exactly(width), column_gap, Some(&rows));
+            let (_, again, _) =
+                self.column_sizes(&grid, style, Room::Exactly(width), column_gap, Some(&rows));
             if again.iter().zip(&column_sizes).any(|(new, old)| (new - old).abs() > 0.01) {
                 self.retries.set(depth + 1);
                 let contents = self.grid_around(nodes, style, (width, height), limits, Some(&rows));
@@ -759,7 +802,7 @@ impl Layout<'_> {
                 height: rows.length(&item.place[0]),
             };
             let axes = [Some((&rows, &grid.rows, before[0])), None];
-            let inherited = subgrid::inherit(item, area.width, axes, &most);
+            let inherited = subgrid::inherit(item, area.width, axes, Some(&most));
             let bound = inherited.as_ref().map(|node| Item { node, ..item.clone() });
             let space = match &bound {
                 Some(item) if !item.stretches_across() => self.item_space(item, area.width),
@@ -782,7 +825,7 @@ impl Layout<'_> {
             let height = laid.fragment.rect.height;
             baselines::reach_down((baseline, at), &grid.items[index], style, area.width, height)
         });
-        let across = baselines::shims(&grid.items, 1, &mut Default::default(), |index, baseline| {
+        let across = baselines::shims(&grid.items, 1, &mut shared_across, |index, baseline| {
             let (area, laid) = &boxes[index];
             let Rect { width, height, .. } = laid.fragment.rect;
             self.reach_across(baseline, &grid.items[index], style, area.width, [width, height])
@@ -905,7 +948,7 @@ impl Layout<'_> {
             return self.packed_width(&grid, style, gap, intrinsic);
         }
         let room = if intrinsic == Intrinsic::Min { Room::Min } else { Room::Max };
-        let (axis, sizes) = self.column_sizes(&grid, style, room, gap, None);
+        let (axis, sizes, _) = self.column_sizes(&grid, style, room, gap, None);
         let size = axis.total(&sizes, gap);
         if repeats > 1 && style.grid.columns.repeats_intrinsic() && most.is_none() {
             let per_repeat = self.repeat_size(nodes, style, 1, least.unwrap_or_default(), gap);
@@ -914,8 +957,9 @@ impl Layout<'_> {
         size
     }
 
-    /// Also returns what the sizes are of. `rows` are those that the items will
-    /// be in, if that is known.
+    /// Also returns what the sizes are of, and how far baselines reach that
+    /// others in subgrids share. `rows` are those that the items will be in, if
+    /// that is known.
     fn column_sizes(
         &self,
         grid: &Grid,
@@ -923,20 +967,41 @@ impl Layout<'_> {
         room: Room,
         gap: f32,
         rows: Option<&Lanes>,
-    ) -> (Axis, Vec<f32>) {
+    ) -> (Axis, Vec<f32>, baselines::Reaches) {
         let before = grid.placement.before;
         let fixed = if rows.is_none() { grid.fixed_rows(style) } else { None };
         let rows = rows.or(fixed.as_ref());
         let mut contributions = Vec::new();
-        if grid.items.iter().any(|item| item.node.style.grid.columns.subgrid.is_some()) {
+        let mut most: baselines::Reaches = style.grid.shared_baselines[1].iter().copied().collect();
+        let in_lanes = style.display.is_grid_lanes();
+        let shares = |item: &Item| match in_lanes {
+            true => item.node.style.grid.columns.subgrid.is_some(),
+            false => subgrid::shares(item.node, 1),
+        };
+        if grid.items.iter().any(shares) {
+            let mut own = Vec::new();
             for item in &grid.items {
                 let span = item.place[1].clone();
                 let around = subgrid::Around {
-                    rows: rows.filter(|_| !style.display.is_grid_lanes()),
+                    rows: rows.filter(|_| !in_lanes),
                     place: &item.place[0],
                     fills: item.node.replaced.is_none() && item.stretches_down(),
+                    in_lanes,
                 };
-                subgrid::contribute(&mut contributions, item.node, span, [0.0; 2], gap, style.rtl, around);
+                own.push(contributions.len());
+                self.contribute(&mut contributions, (item.node, span), [0.0; 2], gap, style.rtl, around);
+            }
+            if contributions.iter().any(|item| item.baseline.is_some()) {
+                for (item, index) in grid.items.iter().zip(own) {
+                    let Some(baseline) = item.baselines[1] else { continue };
+                    let group = (baseline.group(), item.track(1, baseline.group()));
+                    let reach = self.natural_reach(baseline, item, style, Intrinsic::Max);
+                    contributions[index].baseline = Some((group, reach));
+                }
+                subgrid::reach_furthest(&contributions, &mut most);
+                for item in &mut contributions {
+                    item.extra += item.shim(&most);
+                }
             }
         }
         let spans: Vec<Range<usize>> = if contributions.is_empty() {
@@ -994,7 +1059,7 @@ impl Layout<'_> {
             let axes = [Some((rows, &grid.rows, before[0])), None];
             grid.items
                 .iter()
-                .map(|item| subgrid::inherit(item, 0.0, axes, &Default::default()))
+                .map(|item| subgrid::inherit(item, 0.0, axes, (!in_lanes).then_some(&Default::default())))
                 .collect::<Vec<_>>()
         });
         let own = |i: usize, kind| {
@@ -1053,6 +1118,9 @@ impl Layout<'_> {
                 return self.within(Some(height), false, || demand(i, kind));
             }
             let Some(item) = contributions.get(i) else { return demand(i, kind) };
+            if let Some(size) = item.size {
+                return size + item.extra;
+            }
             item.extra
                 + match item.height {
                     Some(height) => self.within(Some(height), false, || demand(i, kind)),
@@ -1077,10 +1145,10 @@ impl Layout<'_> {
             let sizes = grid.lane_demands(1, &spans, &axis.hidden, &outer, |items, ask| {
                 size_tracks(&axis, room, gap, stretch, items, ask)
             });
-            return (axis, sizes);
+            return (axis, sizes, most);
         }
         let sizes = size_tracks(&axis, room, gap, stretch, &spans, &outer);
-        (axis, sizes)
+        (axis, sizes, most)
     }
 
     /// The width of an item in an area of this width, while its height is up

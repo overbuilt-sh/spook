@@ -645,6 +645,40 @@ fn text_box_trim_takes_away_what_is_around_lines() {
 }
 
 #[test]
+fn text_box_trim_applies_to_each_column() {
+    // Lines are 60 high, with 20 to trim above and below the text.
+    let css = "#m{columns:3;column-gap:0;column-fill:auto;width:300px;height:150px;line-height:3;\
+               orphans:1;widows:1} p{margin:0}";
+    let places = |own: &str, html: &str| -> Vec<[f32; 2]> {
+        texts(&format!("{css}{own}"), &format!("<div id=m>{html}</div>"))
+            .iter()
+            .map(|t| [t[0], t[1]])
+            .collect()
+    };
+    let lines = "a<br>b<br>c<br>d<br>e";
+    let block = format!("<p>{lines}</p>");
+    let three = [[0.0, 0.0], [0.0, 60.0], [0.0, 120.0], [100.0, 0.0], [100.0, 60.0]];
+    assert_eq!(places("#m{text-box:trim-both}", lines), three);
+    assert_eq!(places("#m{text-box:trim-both}", &block), three);
+    assert_eq!(places("p{text-box:trim-both;box-decoration-break:clone}", &block), three);
+    // Otherwise a block is only trimmed where it starts and ends itself.
+    let own = [[0.0, 0.0], [0.0, 60.0], [100.0, 20.0], [100.0, 80.0], [200.0, 20.0]];
+    assert_eq!(places("p{text-box:trim-both}", &block), own);
+    // That goes for each side alone.
+    let start = [[0.0, 0.0], [0.0, 60.0], [0.0, 120.0], [100.0, 20.0], [100.0, 80.0]];
+    assert_eq!(places("#m{text-box:trim-both} p{text-box:trim-start}", &block), start);
+    let end = [[0.0, 0.0], [0.0, 60.0], [100.0, 0.0], [100.0, 60.0], [100.0, 120.0]];
+    assert_eq!(places("#m{text-box:trim-both} p{text-box:trim-end}", &block), end);
+    // Another block can be what a column starts with.
+    let next = [[0.0, 0.0], [0.0, 60.0], [100.0, 0.0]];
+    assert_eq!(places("#m{height:120px;text-box:trim-start}", "<p>a<br>b<p>c"), next);
+    // Columns between boxes that go across are not at the edges of the box.
+    let css = "#m{height:auto;text-box:trim-both} h1{column-span:all;margin:0;height:10px}";
+    let between = [[0.0, 30.0], [100.0, 30.0], [200.0, 30.0]];
+    assert_eq!(places(css, "<h1></h1><p>a<br>b<br>c</p><h1></h1>"), between);
+}
+
+#[test]
 fn margin_trim_drops_margins_at_the_edges_of_a_box() {
     let css = "body{margin:0} #t,.root{display:flow-root} .a{height:50px;margin:10px 0 20px} .e{margin:30px 0 40px}";
     let get = |own: &str, html: &str, id: &str| {
@@ -1389,6 +1423,82 @@ fn items_in_subgrids_share_baselines_with_those_outside() {
                section{align-items:last baseline;padding-bottom:20px}#t{height:10px}";
     let [_, p, t] = place(css, one);
     assert_eq!((p[1], t[1]), (50.0, 70.0));
+}
+
+#[test]
+fn turned_subgrids_share_the_tracks_that_go_across_them() {
+    let place = |css: &str, html: &str, ids: [&str; 4]| {
+        let css = format!(
+            "div{{display:grid;width:200px;place-content:start}} section{{display:grid;writing-mode:vertical-lr}} i{{min-height:1px}}
+             #a{{width:30px;height:10px}} #b{{width:50px;height:25px}}{css}"
+        );
+        ids.map(|id| boxes(&css, &format!("<div id=g>{html}</div>"), id)[0])
+    };
+    let items = "<section id=s><p id=a></p><p id=b></p></section><i id=t></i><i id=u></i>";
+    // Its rows are the columns of the grid.
+    let css = "div{grid-template-columns:auto auto} section{grid-template-rows:subgrid;grid-column:span 2}";
+    let columns = |more: &str| {
+        let [a, b, t, u] = place(&format!("{css}{more}"), items, ["a", "b", "t", "u"]);
+        ([a[0], b[0]], [t[0], t[2]], [u[0], u[2]])
+    };
+    assert_eq!(columns(""), ([0.0, 30.0], [0.0, 30.0], [30.0, 50.0]));
+    // What is around them counts for the tracks at the ends.
+    assert_eq!(columns("section{padding-left:5px}"), ([5.0, 35.0], [0.0, 35.0], [35.0, 50.0]));
+    // The first of its rows can be the last column.
+    assert_eq!(columns("section{writing-mode:vertical-rl}"), ([50.0, 0.0], [0.0, 50.0], [50.0, 30.0]));
+    let css_rtl = "div{direction:rtl;justify-content:end}";
+    assert_eq!(columns(css_rtl), ([0.0, 30.0], [30.0, 50.0], [0.0, 30.0]));
+    // Its columns are the rows of the grid.
+    let css = "div{grid-template:auto auto/auto auto} section{grid-template-columns:subgrid;grid-row:span 2} i{grid-column:2}";
+    let [a, b, t, u] = place(css, items, ["a", "b", "t", "u"]);
+    assert_eq!(([a[1], b[1]], [t[1], t[3]], [u[1], u[3]]), ([0.0, 10.0], [0.0, 10.0], [10.0, 25.0]));
+    // Turned back, its rows are those of the outermost grid again.
+    let html =
+        "<section id=s><section id=r><p id=a></p><p id=b></p></section></section><i id=t></i><i id=u></i>";
+    let more = "#r{writing-mode:horizontal-tb;grid-template:subgrid/none;grid-area:auto/span 2}";
+    let [a, b, t, u] = place(&format!("{css}{more}"), html, ["a", "b", "t", "u"]);
+    assert_eq!(([a[1], b[1]], [t[1], t[3]], [u[1], u[3]]), ([0.0, 10.0], [0.0, 10.0], [10.0, 25.0]));
+}
+
+#[test]
+fn turned_subgrids_share_baselines_with_the_rows_around_them() {
+    // Without text, a baseline is at the bottom of a box.
+    let place = |css: &str| {
+        let css = format!(
+            "div{{display:grid;grid-template-columns:50px 50px;align-items:baseline}}
+             section{{display:grid;writing-mode:sideways-rl;grid-template-columns:subgrid;justify-items:baseline}}
+             p{{writing-mode:horizontal-tb;width:20px}}{css}"
+        );
+        let html = "<div id=g><section><p id=p></p></section><i id=t></i></div>";
+        let [g, p, t] = ["g", "p", "t"].map(|id| boxes(&css, html, id)[0]);
+        (g[3], p[1], t[1])
+    };
+    assert_eq!(place("p{height:30px} i{height:10px}"), (30.0, 0.0, 20.0));
+    assert_eq!(place("p{height:10px} i{height:30px}"), (30.0, 20.0, 0.0));
+    // The row has room for what is below them as well.
+    assert_eq!(place("p{height:10px;margin-bottom:15px} i{height:30px}"), (45.0, 20.0, 0.0));
+}
+
+#[test]
+fn subgrids_fill_the_tracks_that_they_share() {
+    let size = |css: &str| {
+        let css = format!("div{{display:grid;grid-template:100px/100px}} section{{display:grid;{css}}}");
+        let found = boxes(&css, "<div><section id=t></section></div>", "t")[0];
+        [found[2], found[3]]
+    };
+    let columns = "grid-template-columns:subgrid;height:10px;";
+    let rows = "grid-template-rows:subgrid;width:10px;";
+    for limit in ["width:50px", "width:150px", "max-width:50px", "min-width:150px", "margin:0 auto"] {
+        assert_eq!(size(&format!("{columns}justify-self:start;{limit}")), [100.0, 10.0], "{limit}");
+    }
+    for limit in ["height:50px", "height:150px", "max-height:50px", "min-height:150px", "margin:auto 0"] {
+        assert_eq!(size(&format!("{rows}align-self:start;{limit}")), [10.0, 100.0], "{limit}");
+    }
+    // The rows of a turned one are columns.
+    let turned = "writing-mode:vertical-rl;grid-template-rows:subgrid;height:10px;justify-self:start;";
+    assert_eq!(size(&format!("{turned}width:50px")), [100.0, 10.0]);
+    // The other way they are like all items.
+    assert_eq!(size("grid-template-columns:subgrid;height:50px;align-self:end"), [100.0, 50.0]);
 }
 
 #[test]
@@ -3341,6 +3451,30 @@ fn only_text_gives_lines_their_height_in_old_documents() {
         assert_eq!(old("br{line-height:50px}", "a<br>"), 20.0);
         assert_eq!(old("div{display:list-item;line-height:50px}", "<br><img>"), 100.0);
     }
+}
+
+#[test]
+fn tables_of_pictures_have_no_gaps_in_old_documents() {
+    let css = "table{display:table;border-spacing:0}tr{display:table-row}td{display:table-cell;padding:0}";
+    let table = |rows: &str| {
+        let html = format!("<body><table id=t>{rows}</table>");
+        let (doc, tree) = lay_out(spook_html::parse(&html), css);
+        let is = |n: NodeId| doc.element(n).is_some_and(|e| e.attr("id") == Some("t"));
+        let mut out = Vec::new();
+        collect(tree.root.as_ref().unwrap(), 0.0, 0.0, &|f| f.node.is_some_and(is), &mut out);
+        out[0][3]
+    };
+    // As they were written: with links, breaks and white space around them.
+    let row = "<tr>\n<td>\n<img>\n</td>\n<td><a href=x> <img> </a> </td>\n<td><img><br></td></tr>";
+    assert_eq!(table(row), 20.0);
+    assert_eq!(table(&row.repeat(3)), 60.0);
+    assert_eq!(table("<tr><td><img><br><img></td><td><img></td></tr>"), 40.0);
+    // Those that only keep others apart can be lower than any letter.
+    assert_eq!(table("<tr><td><img style=height:1px></td></tr>"), 1.0);
+    assert_eq!(table("<tr><td><img style='height:1px;vertical-align:middle'></td></tr>"), 1.0);
+    // A space that shows is text.
+    assert_eq!(table("<tr><td>&nbsp;</td></tr>"), 20.0);
+    assert_eq!(table("<tr><td><img style=height:1px></td><td>&nbsp;</td></tr>"), 20.0);
 }
 
 #[test]

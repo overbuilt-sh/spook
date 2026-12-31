@@ -563,10 +563,10 @@ pub struct GridStyle {
     pub subgrid_inset: [f32; 2],
     /// Axes bound to a finite range of the parent during layout.
     pub inherited_tracks: [bool; 2],
-    /// How far baselines are from the edge of a row that they keep to, where
-    /// others outside of a subgrid share them. By that edge, first or last, and
-    /// the row.
-    pub shared_baselines: Vec<((usize, usize), f32)>,
+    /// How far baselines are from the edge of a track that they keep to, where
+    /// others outside of a subgrid share them, for rows and columns. By that
+    /// edge, first or last, and the track.
+    pub shared_baselines: [Vec<((usize, usize), f32)>; 2],
     pub lane_direction: LaneDirection,
     pub lane_dense: bool,
     pub fit_tolerance: FitTolerance,
