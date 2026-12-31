@@ -39,7 +39,7 @@ pub struct Animation {
 enum Source {
     Png(Box<Png>),
     Gif(Option<Box<Gif<File>>>, [u32; 2]),
-    WebP(Option<Box<WebPDecoder<File>>>, Option<Profile>),
+    WebP(Option<Box<WebPDecoder<File>>>, Option<Box<Profile>>),
 }
 
 struct Png {
@@ -160,7 +160,7 @@ impl Animation {
             LoopCount::Times(count) => count.get().into(),
         };
         let profile = decoder.icc_profile().ok().flatten().and_then(|profile| Profile::read(&profile));
-        Self::new(file, Source::WebP(None, profile), size, frames, plays)
+        Self::new(file, Source::WebP(None, profile.map(Box::new)), size, frames, plays)
     }
 
     /// How large the file is.
@@ -572,7 +572,7 @@ mod tests {
         for (repeat, count) in [(None, 2), (Some(Repeat::Finite(1)), 4), (Some(Repeat::Infinite), 9)] {
             assert_eq!(show(&file([3, 1], &two, repeat), 9).len(), count);
         }
-        assert!(Animation::read(&file([3, 1], &[first.clone()], Some(Repeat::Infinite))).is_none());
+        assert!(Animation::read(&file([3, 1], std::slice::from_ref(&first), Some(Repeat::Infinite))).is_none());
         // What is cut off is left out, and the rest goes on.
         let mut cut = file([3, 1], &[first.clone(), first.clone(), first], Some(Repeat::Infinite));
         cut.truncate(cut.len() - 3);

@@ -294,7 +294,7 @@ pub mod tests {
         for interlaced in [false, true] {
             let file = file([64, 64], &[Frame { interlaced, ..frame(&colors, 64) }], None);
             let all = Bitmap::decode(&file).unwrap().pixels().2;
-            for (index, colors) in colors.chunks_exact(64).enumerate() {
+            for (index, colors) in colors.as_chunks::<64>().0.iter().enumerate() {
                 let row = if interlaced { super::interlaced(index, 64) } else { index };
                 assert_eq!(all[row * 256..][..256], pixels(colors));
             }
