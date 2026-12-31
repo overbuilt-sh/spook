@@ -30,7 +30,7 @@ pub fn active_in(cx: &Cx, root: NodeId) -> Option<NodeId> {
     if root != document {
         return None;
     }
-    cx.world.window_for(document)?;
+    // This is also so where nothing can have the focus.
     let tree = cx.world.document.borrow();
     crate::dom::document::body(&tree, document)
         .or_else(|| crate::dom::document::root_element(&tree, document))
