@@ -188,8 +188,8 @@ pub fn navigable(vm: &mut Vm, world: &World, spot: &Spot) -> Rc<Navigable> {
     new
 }
 
-/// `postMessage` to a window in a tab. `target` is the origin that may get it, or `None` for
-/// any.
+/// `postMessage` to a window in a tab. `target` is the origin that may get it,
+/// or `None` for any.
 pub fn post(cx: &Cx, spot: &Spot, from: &Window, message: Message, target: Option<url::Origin>) {
     let Some(post) = lock(&spot.tab.inside).post.clone() else { return };
     let (spot, origin) = (spot.clone(), from.origin.clone());
