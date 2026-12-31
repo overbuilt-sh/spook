@@ -24,6 +24,13 @@ const PROGRAMS: &[(&str, &str, &str, &str)] = &[
          list.children[500].classList.add('chosen');",
         "for (let i = 0; i < 100; i++) sum += list.querySelectorAll('.chosen').length + list.querySelectorAll('select').length",
     ),
+    (
+        "classes",
+        "<p id=one class='item is-first large'></p>",
+        "",
+        "for (let i = 0; i < 20000; i++) {
+             one.classList.toggle('selected'); one.classList.add('a', 'b'); one.classList.remove('b'); sum += one.classList.length }",
+    ),
 ];
 
 fn main() {
