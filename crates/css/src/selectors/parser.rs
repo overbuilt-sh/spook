@@ -284,7 +284,7 @@ fn parse_compound(cursor: &mut Cursor, place: Place, highlight: &mut Option<Rc<s
                         return None;
                     }
                 } else if let Some(element) =
-                    parse_pseudo_element(cursor, highlight, &mut compound.cue_selector)?
+                    parse_pseudo_element(cursor, place, highlight, &mut compound.cue_selector)?
                 {
                     if matches!(compound.reach.as_deref(), Some(Reach::ViewTransition { .. })) {
                         return None;
@@ -556,6 +556,7 @@ fn parse_one_compound(cursor: Cursor, place: Place) -> Option<SelectorList> {
 /// `None` means that it is not valid.
 fn parse_pseudo_element(
     cursor: &mut Cursor,
+    place: Place,
     highlight: &mut Option<Rc<str>>,
     cue_selector: &mut Option<CueSelector>,
 ) -> Option<Option<PseudoElement>> {
@@ -590,7 +591,8 @@ fn parse_pseudo_element(
             "backdrop" | "file-selector-button" | "spelling-error" | "grammar-error" if double => {
                 PseudoElement::Other
             }
-            name if double && name.starts_with("-webkit-") => PseudoElement::Other,
+            // Nothing shows these, but they do not make selectors wrong.
+            name if double && name.starts_with("-webkit-") && !place.is_strict => PseudoElement::Other,
             _ => return if double { None } else { Some(None) },
         },
         Token::Function(name) if double => {
@@ -718,7 +720,7 @@ pub fn pseudo_element_name(css: &str) -> Option<String> {
         return cursor.is_empty().then_some(name);
     }
     let mut highlight = None;
-    parse_pseudo_element(&mut cursor, &mut highlight, &mut None)??;
+    parse_pseudo_element(&mut cursor, Place::default(), &mut highlight, &mut None)??;
     if !cursor.is_empty() {
         return None;
     }

@@ -1142,9 +1142,21 @@ fn supports() {
         assert_eq!(color(query), GREEN, "{query}");
     }
     for query in
-        ["(color:nope)", "not (color:red)", "(widht:1px)", "color:red", "selector(a:b)", "not unknown(x)"]
+        ["(color:nope)", "not (color:red)", "(widht:1px)", "color:red", "selector(a:b)", "unknown(x)"]
     {
         assert_eq!(color(query), RED, "{query}");
+    }
+    // What nobody knows is not supported, and `not` turns that around.
+    for query in [
+        "not unknown(!@#% { ... } more() @stuff [ ])",
+        "(not (unknown()))",
+        "not selector(::-webkit-unknown-part)",
+        "font-tech(color-COLRv1) and font-format(WOFF2)",
+        "not font-tech(features-opentype, variations)",
+        "not font-format(\"woff\")",
+        "not font-tech()",
+    ] {
+        assert_eq!(color(query), GREEN, "{query}");
     }
 }
 
