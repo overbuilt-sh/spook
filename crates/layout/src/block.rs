@@ -554,6 +554,7 @@ impl Layout<'_> {
             trims[2] && !isolated && inset.bottom == 0.0 && fixed_height.is_none(),
         ]);
         let mut abbreviated = None;
+        let first_line = node.first_line.as_deref();
         let mut contents = match &node.content {
             _ if let Some(own) = columns => {
                 let limit = fixed_height.unwrap_or(max_height);
@@ -564,10 +565,10 @@ impl Layout<'_> {
                 let again = |flow: &mut Flow| {
                     self.trims.set(trims);
                     self.borrows.set(borrows);
-                    self.inline(items, width, height_basis, style, flow)
+                    self.inline((items, first_line), width, height_basis, style, flow)
                 };
                 self.keeps_long_lines.set(true);
-                let all = self.inline(items, width, height_basis, style, flow);
+                let all = self.inline((items, first_line), width, height_basis, style, flow);
                 let is_long = |f: &Fragment| f.rect.x < -0.01 || f.rect.x + f.rect.width > width + 0.01;
                 match all.fragments.iter().any(is_long) {
                     // Positioned boxes would be in there twice.
@@ -579,7 +580,7 @@ impl Layout<'_> {
                     false => all,
                 }
             }
-            BoxContent::Inlines(items) => self.inline(items, width, height_basis, style, flow),
+            BoxContent::Inlines(items) => self.inline((items, first_line), width, height_basis, style, flow),
             BoxContent::Flex(items) => self.flex(items, style, width, item_height, limits),
             BoxContent::Grid(items) => self.grid(items, style, width, item_height, limits),
             BoxContent::Foreign(nodes) => self.strangers(nodes, [width, fixed_height.unwrap_or(min_height)]),
@@ -920,7 +921,10 @@ impl Layout<'_> {
         flow.clamp = Some(counting);
         self.retries.set(depth + 1);
         match &node.content {
-            BoxContent::Inlines(items) => _ = self.inline(items, basis.0, basis.1, &node.style, &mut flow),
+            BoxContent::Inlines(items) => {
+                let content = (&items[..], node.first_line.as_deref());
+                _ = self.inline(content, basis.0, basis.1, &node.style, &mut flow);
+            }
             BoxContent::Blocks(blocks) => {
                 self.stack(blocks, &node.style, basis, [false; 2], None, &mut flow);
             }
@@ -1000,7 +1004,7 @@ impl Layout<'_> {
             Size::MinContent => Some(self.intrinsic(node, Intrinsic::Min)),
             Size::MaxContent => Some(match &node.content {
                 BoxContent::Inlines(items) if node.columns.is_some() => {
-                    self.intrinsic_inline(items, style, Intrinsic::Max)
+                    self.intrinsic_inline((items, None), style, Intrinsic::Max)
                 }
                 _ => self.intrinsic(node, Intrinsic::Max),
             }),
@@ -1445,8 +1449,9 @@ impl Layout<'_> {
     fn marker(&self, marker: &Marker, line: Option<f32>, side: Option<f32>) -> Fragment {
         let Marker { style, content } = marker;
         // Wide enough for anything, and still exact.
-        let room = if style.rtl { self.intrinsic_inline(content, style, Intrinsic::Max) } else { 1e6 };
-        let contents = self.inline(content, room, None, style, &mut Flow::default());
+        let room =
+            if style.rtl { self.intrinsic_inline((content, None), style, Intrinsic::Max) } else { 1e6 };
+        let contents = self.inline((content, None), room, None, style, &mut Flow::default());
         let width = contents.fragments.iter().map(|f| f.rect.x + f.rect.width).fold(0.0, f32::max);
         let baseline = contents.last_baseline.unwrap_or(contents.height);
         Fragment {
@@ -1517,7 +1522,9 @@ impl Layout<'_> {
                 self.relied.set(asks_for_height(&node.style));
                 natural.used_width(&node.style, (None, height), &inset(&node.style, 0.0), None)
             }
-            (BoxContent::Inlines(items), _) => self.intrinsic_inline(items, &node.style, intrinsic),
+            (BoxContent::Inlines(items), _) => {
+                self.intrinsic_inline((items, node.first_line.as_deref()), &node.style, intrinsic)
+            }
             (BoxContent::Blocks(blocks), _) => match intrinsic {
                 Intrinsic::Min => widest(blocks),
                 Intrinsic::Max => self.widest_with_floats(blocks),

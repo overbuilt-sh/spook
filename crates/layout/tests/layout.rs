@@ -2390,6 +2390,76 @@ fn first_letters() {
 }
 
 #[test]
+fn first_lines_have_a_font_of_their_own() {
+    let css = "p::first-line{font-size:40px}";
+    // Each letter is half as wide as high, and lines are 200px.
+    let all = [[0.0, 0.0, 100.0, 40.0], [100.0, 0.0, 80.0, 40.0], [0.0, 40.0, 40.0, 20.0]];
+    assert_eq!(texts(css, "<p>aaaa bbbb cccc"), all);
+    // Boxes that go on in the next line look like themselves again.
+    let html = "<p><b id=t>aaaa bbbb cccc</b>";
+    assert_eq!(texts(css, html), all);
+    assert_eq!(boxes(css, html, "t"), [[0.0, 0.0, 180.0, 40.0], [0.0, 40.0, 40.0, 20.0]]);
+    // So do words that are cut.
+    let anywhere = format!("{css} p{{overflow-wrap:anywhere}}");
+    let html = format!("<p>{}", "a".repeat(16));
+    assert_eq!(texts(&anywhere, &html), [[0.0, 0.0, 200.0, 40.0], [0.0, 40.0, 60.0, 20.0]]);
+    assert_eq!(texts(css, "<p>a<br>b<br>c").iter().map(|t| t[3]).collect::<Vec<_>>(), [40.0, 20.0, 20.0]);
+    let floating = "<p><s style='float:left;width:10px;height:5px'></s>a";
+    assert_eq!(texts(css, floating), [[10.0, 0.0, 20.0, 40.0]]);
+    // The line itself is as high as it says, whatever is on it.
+    let height = |css: &str| boxes(css, "<p id=t><b>a</b><br>b", "t")[0][3];
+    assert_eq!(height("p::first-line{line-height:50px} b{line-height:0}"), 70.0);
+    // Only the line of an inline block is that, not what is in it.
+    let sizes = |css: &str, html: &str| texts(css, html).iter().map(|t| [t[2], t[3]]).collect::<Vec<_>>();
+    let html = "<p><i style='display:inline-block'>a</i>b";
+    assert_eq!(sizes(css, html), [[10.0, 20.0], [20.0, 40.0]]);
+    // Letters are relative to the line.
+    let css = format!("{css} p::first-letter{{font-size:2em}}");
+    assert_eq!(sizes(&css, "<p>ab"), [[40.0, 80.0], [20.0, 40.0]]);
+    assert_eq!(sizes(&format!("{css} p::first-letter{{float:left}}"), "<p>ab"), [[40.0, 80.0], [20.0, 40.0]]);
+}
+
+#[test]
+fn first_lines_are_those_of_the_first_block_inside() {
+    let sizes = |css: &str, html: &str| texts(css, html).iter().map(|text| text[3]).collect::<Vec<_>>();
+    let css = "div::first-line{font-size:40px}";
+    assert_eq!(sizes(css, "<div><p>a</p><p>b</p></div>"), [40.0, 20.0]);
+    assert_eq!(sizes(css, "<div>a<p>b</p></div>"), [40.0, 20.0]);
+    assert_eq!(sizes(css, "<div><s style='float:left'>a</s><p>b</p></div>"), [20.0, 40.0]);
+    assert_eq!(sizes(css, "<div><b><p>a</p></b></div>"), [40.0]);
+    // An empty block is still the first one.
+    assert_eq!(sizes(css, "<div><p></p><p>a</p></div>"), [20.0]);
+    assert_eq!(sizes(css, "<div><p style='display:flex'>a</p></div>"), [20.0]);
+    // Blocks in each other can share a line, which is that of the inner one
+    // in that of the outer one.
+    let both = format!("{css} p::first-line{{font-size:2em}}");
+    assert_eq!(sizes(&both, "<div><p>a<br>b</p><p>c</p></div>"), [80.0, 20.0, 40.0]);
+}
+
+#[test]
+fn first_lines_count_for_the_width_of_a_box() {
+    let width = |html: &str| {
+        let css = "#t{float:left} #t::first-line{font-size:40px}";
+        boxes(css, &format!("<div id=t>{html}</div>"), "t")[0][2]
+    };
+    assert_eq!(width("a<br>bbb"), 30.0);
+    assert_eq!(width("aaa<br>b"), 60.0);
+}
+
+#[test]
+fn first_lines_have_a_box_if_that_shows() {
+    let css = "p::first-line{background:red}";
+    let line = [0.0, 0.0, 20.0, 20.0];
+    assert_eq!(boxes(css, "<p id=t>ab<br>c", "t"), [[0.0, 0.0, 200.0, 40.0], line]);
+    // One for each of the blocks that it is the first line of.
+    let both = "div::first-line{background:blue} p::first-line{background:red}";
+    assert_eq!(boxes(both, "<div><p id=t>ab<br>c</p></div>", "t")[1..], [line; 2]);
+    // The rest of the line stays where it is if this moves up.
+    let raised = "p::first-line{vertical-align:10px}";
+    assert_eq!(boxes(raised, "<p id=t>ab<br>c", "t")[0][3], 50.0);
+}
+
+#[test]
 fn empty_list_items_have_a_line() {
     assert_eq!(boxes("", "<ul><li id=t>", "t"), [[0.0, 0.0, 200.0, 20.0]]);
     assert_eq!(

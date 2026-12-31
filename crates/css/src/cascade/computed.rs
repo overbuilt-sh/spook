@@ -1181,6 +1181,24 @@ impl ComputedStyle {
             }
     }
 
+    /// Goes on the same first lines as a parent that this only inherits from.
+    pub fn follow_lines(&mut self, parent: &Self) {
+        let Some(lines) = parent.first_lines() else { return };
+        let styles = lines.styles.iter().map(|line| Self::inheriting(line).into()).collect();
+        let lines = FirstLines { rules: lines.rules.clone(), styles };
+        Rc::make_mut(self.parts.get_or_insert_default()).lines = Some(lines.into());
+    }
+
+    /// Changes this and how it looks on first lines.
+    pub fn change_on_lines(&mut self, change: impl Fn(&mut Self)) {
+        change(self);
+        if self.first_lines().is_some()
+            && let Some(lines) = &mut Rc::make_mut(self.parts.get_or_insert_default()).lines
+        {
+            Rc::make_mut(lines).styles.iter_mut().for_each(|line| change(Rc::make_mut(line)));
+        }
+    }
+
     /// How this looks on the first lines of blocks, if that is different.
     pub fn first_lines(&self) -> Option<&FirstLines> {
         self.parts.as_ref()?.lines.as_deref()

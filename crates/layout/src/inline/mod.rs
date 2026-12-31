@@ -11,7 +11,7 @@ pub mod transform;
 
 use crate::align::{clamp_baseline, static_part};
 use crate::block::{Contents, Intrinsic, LaidOut, Layout, Sizing, inset};
-use crate::boxes::{BoxNode, InlineItem};
+use crate::boxes::{BoxNode, FirstLine, InlineItem};
 use crate::breaks::{Breaking, LineSpan};
 use crate::clamp::{Clamp, Escaped, Held};
 use crate::floats::Flow;
@@ -41,6 +41,9 @@ const MAX_BALANCED: usize = 10;
 const OBJECT_REPLACEMENT: char = '\u{fffc}';
 
 type Style = Rc<ComputedStyle>;
+
+/// Inline content, and how it looks on the first line if that is different.
+type Content<'a> = (&'a [InlineItem], Option<&'a FirstLine>);
 
 enum Event<'a> {
     /// `origin` is the node that the text comes from.
@@ -110,6 +113,7 @@ enum Piece {
     },
 }
 
+#[derive(Clone)]
 struct Atomic {
     /// Size of the margin box, and where its baseline is from the top.
     width: f32,
@@ -272,18 +276,20 @@ fn as_atomic(
 
 impl Layout<'_> {
     /// Cuts inline content into unbreakable chunks. `basis` resolves percentage
-    /// padding and margins.
+    /// padding and margins. Also returns those for the first line if it looks
+    /// different. Its styles have no say in where a line can end, so both are cut
+    /// in the same places, and the boxes in the text are the same.
     fn chunks(
         &self,
-        items: &[InlineItem],
+        (items, first): Content,
         block: &ComputedStyle,
         basis: f32,
         smallest: bool,
         atomic: &dyn Fn(&BoxNode) -> Atomic,
-    ) -> Vec<Chunk> {
+    ) -> (Vec<Chunk>, Option<Vec<Chunk>>) {
         let (text, events, steps) = text::collect(items, block);
         if events.is_empty() {
-            return Vec::new();
+            return (Vec::new(), None);
         }
         let mut atomics = Vec::new();
         for event in &events {
@@ -291,7 +297,13 @@ impl Layout<'_> {
                 atomics.push(atomic(node));
             }
         }
-        self.pieces((text, events, steps), atomics, block, basis, smallest)
+        let on_line = first.map(|first| {
+            let content = text::collect(&first.items, &first.style);
+            self.pieces(content, atomics.clone(), &first.style, basis, smallest)
+        });
+        let chunks = self.pieces((text, events, steps), atomics, block, basis, smallest);
+        let on_line = on_line.filter(|on_line| on_line.len() == chunks.len());
+        (chunks, on_line)
     }
 
     /// The boxes in the text are laid out by now, so that boxes in boxes do not
@@ -605,7 +617,12 @@ impl Layout<'_> {
             }
             x = end;
         }
-        let (index, at) = found?;
+        self.split(chunk, found?, basis)
+    }
+
+    /// Cuts a chunk at a byte of one of its pieces. Without anything to leave for
+    /// the next lines it stays whole.
+    fn split(&self, chunk: &mut Chunk, (index, at): (usize, usize), basis: f32) -> Option<Chunk> {
         let mut rest = chunk.pieces.split_off(index);
         if let Some(Piece::Text { text, shaped, node, style, level, origin, .. }) = rest.first_mut()
             && at > 0
@@ -641,6 +658,29 @@ impl Layout<'_> {
         };
         (chunk.width, chunk.trailing, chunk.hyphen, chunk.forced) = (kept, 0.0, None, false);
         Some(rest)
+    }
+
+    /// Cuts a chunk where `kept` ends, which is the start of the same one in
+    /// other styles.
+    fn split_like(&self, chunk: &mut Chunk, kept: &Chunk, basis: f32) -> Option<Chunk> {
+        let count = |piece: &Piece| match piece {
+            Piece::Text { text, .. } => text.chars().count(),
+            Piece::Atomic(_) => 1,
+            _ => 0,
+        };
+        let mut left: usize = kept.pieces.iter().map(count).sum();
+        for (index, piece) in chunk.pieces.iter().enumerate() {
+            let own = count(piece);
+            if own > left {
+                let at = match piece {
+                    Piece::Text { text, .. } => text.char_indices().nth(left).map_or(0, |(at, _)| at),
+                    _ => 0,
+                };
+                return self.split(chunk, (index, at), basis);
+            }
+            left -= own;
+        }
+        None
     }
 
     fn shape(&self, style: &ComputedStyle, text: &str, level: u8) -> Arc<ShapedText> {
@@ -709,7 +749,7 @@ impl Layout<'_> {
 
     /// The width of the longest line if lines only end where they must, or
     /// wherever they can.
-    pub fn intrinsic_inline(&self, items: &[InlineItem], block: &ComputedStyle, intrinsic: Intrinsic) -> f32 {
+    pub fn intrinsic_inline(&self, content: Content, block: &ComputedStyle, intrinsic: Intrinsic) -> f32 {
         let [first, forced, soft] = block.text_indent.starts(0.0);
         let measure = |node: &BoxNode| Atomic {
             width: self.outer_intrinsic(node, intrinsic),
@@ -722,7 +762,12 @@ impl Layout<'_> {
         let (mut widest, mut line, mut trailing, mut preserved) = (0.0f32, first, 0.0, false);
         // Whether anything is on the line, as the space before it is not enough.
         let mut is_there = true;
-        for mut chunk in self.chunks(items, block, 0.0, intrinsic == Intrinsic::Min, &measure) {
+        let (chunks, on_line) = self.chunks(content, block, 0.0, intrinsic == Intrinsic::Min, &measure);
+        let mut on_line = on_line.map(Vec::into_iter);
+        for mut chunk in chunks {
+            if let Some(own) = on_line.as_mut().and_then(Iterator::next) {
+                chunk = own;
+            }
             self.tabs(&mut chunk, line, 0.0, None);
             for float in &chunk.floats {
                 let width = self.outer_intrinsic(float, intrinsic);
@@ -746,6 +791,7 @@ impl Layout<'_> {
                 line = if chunk.forced { forced } else { soft };
                 trailing = 0.0;
                 is_there = false;
+                on_line = None;
             }
         }
         if preserved && intrinsic == Intrinsic::Max {
@@ -756,7 +802,7 @@ impl Layout<'_> {
 
     pub fn inline(
         &self,
-        items: &[InlineItem],
+        (items, first): Content,
         width: f32,
         height: Option<f32>,
         block: &Style,
@@ -784,10 +830,13 @@ impl Layout<'_> {
         }
         let trims = self.trims.take();
         let keeps_long_lines = self.keeps_long_lines.take();
-        let chunks = self.chunks(items, block, width, false, &atomic);
+        let (chunks, on_line) = self.chunks((items, first), block, width, false, &atomic);
+        let first = on_line.zip(first.map(|first| &first.style));
+        let first_style = first.as_ref().map(|first| first.1);
         self.trims.set(trims);
         self.keeps_long_lines.set(keeps_long_lines);
-        let mut contents = self.fill(chunks, width, height, block, flow);
+        let (mut contents, is_alone) = self.fill(chunks, first, (width, height), block, flow);
+        let block = first_style.filter(|_| is_alone).unwrap_or(block);
         if let (true, Some(baseline)) = (trims[1], contents.last_baseline) {
             contents.height = baseline + self.text_edge(block, block.writing.is_flipped());
             if let Some(line) = contents.lines.last_mut() {
@@ -799,20 +848,27 @@ impl Layout<'_> {
     }
 
     /// Fills lines with chunks. Apart from the above, as few locals as possible
-    /// should be on the stack while boxes in boxes are laid out.
+    /// should be on the stack while boxes in boxes are laid out. `first` is for
+    /// the first line. Also returns whether no other
+    /// line came after that.
     fn fill(
         &self,
         chunks: Vec<Chunk>,
-        width: f32,
-        height: Option<f32>,
+        first: Option<(Vec<Chunk>, &Style)>,
+        (width, height): (f32, Option<f32>),
         block: &Style,
         flow: &mut Flow,
-    ) -> Contents {
+    ) -> (Contents, bool) {
         let trims = self.trims.take();
+        // Those for the lines after the first, if they look different there.
+        let (chunks, mut later, block) = match first {
+            Some((on_line, style)) => (on_line, Some((chunks, block)), style),
+            None => (chunks, None, block),
+        };
         let strut = self.extent(block);
         let [indent, forced_indent, soft_indent] = block.text_indent.starts(width);
         let contents = Contents::default();
-        let line_height = strut.above + strut.below;
+        let mut line_height = strut.above + strut.below;
         let mut lines = Lines {
             layout: self,
             block,
@@ -838,16 +894,23 @@ impl Layout<'_> {
         let mut trailing = 0.0;
         let mut tall = line_height;
         let mut solid = false;
-        let limit =
-            match block.text.wrap_style == spook_css::text::TextWrapStyle::Balance && flow.is_clear(0.0) {
-                true => self.balanced(&chunks, width, block, flow.clamp.as_ref()),
-                false => f32::INFINITY,
-            };
+        let limit = match block.text.wrap_style == spook_css::text::TextWrapStyle::Balance
+            && flow.is_clear(0.0)
+        {
+            true => {
+                let (chunks, block) = later.as_ref().map_or((&chunks, block), |later| (&later.0, later.1));
+                self.balanced(chunks, width, block, flow.clamp.as_ref())
+            }
+            false => f32::INFINITY,
+        };
         let mut chunks = chunks.into_iter().peekable();
         // What is left of a word that was cut.
         let mut rest = None;
         let mut is_rest = false;
+        // How many chunks are on this line or before it.
+        let mut taken = 0;
         while let Some(mut chunk) = rest.take().or_else(|| chunks.next()) {
+            taken += usize::from(!is_rest);
             for float in std::mem::take(&mut chunk.floats) {
                 let room = lines.edges.1 - lines.edges.0 - (used - trailing);
                 if !waiting.is_empty() || (solid && self.float_width(&float, width, height) > room + 0.01) {
@@ -855,11 +918,11 @@ impl Layout<'_> {
                     continue;
                 }
                 let top = lines.contents.height;
-                lines.contents.fragments.push(self.float(&float, top, (width, height), block, flow));
+                lines.contents.fragments.push(self.float(&float, top, (width, height), lines.block, flow));
                 lines.edges = flow.free(top, tall, width);
             }
             left -= usize::from(chunk.solid && !std::mem::take(&mut is_rest));
-            self.tabs(&mut chunk, used, width, Some(block));
+            self.tabs(&mut chunk, used, width, Some(lines.block));
             let mut needed = chunk.width - chunk.trailing;
             if let Some(hyphen) = chunk.hyphen {
                 // The hyphen needs room too, unless the word goes on.
@@ -882,14 +945,24 @@ impl Layout<'_> {
                 lines.edges = before;
                 if lines.end(&mut line, false, true, flow) {
                     lines.leave_out(waiting, std::iter::once(chunk).chain(chunks));
-                    return lines.contents;
+                    return (lines.contents, later.is_some());
+                }
+                if let Some((all, block)) = later.take() {
+                    let mut left = lines.start_later(all, taken - 1, block).into_iter();
+                    // Its floats have been seen to.
+                    if let Some(own) = left.next() {
+                        chunk = Chunk { floats: Vec::new(), ..own };
+                        needed = chunk.width - chunk.trailing;
+                    }
+                    chunks = left.peekable();
+                    line_height = lines.strut.above + lines.strut.below;
                 }
                 lines.next(&mut waiting, line_height, flow);
                 lines.indent = soft_indent;
                 used = soft_indent;
                 tall = if flow.is_empty() { line_height } else { line_height.max(self.chunk_height(&chunk)) };
                 solid = false;
-                self.tabs(&mut chunk, used, width, Some(block));
+                self.tabs(&mut chunk, used, width, Some(lines.block));
             }
             if !solid && chunk.solid && !flow.is_empty() {
                 // Without room for even one word, go below the next float.
@@ -907,12 +980,22 @@ impl Layout<'_> {
             trailing = chunk.trailing;
             solid |= chunk.solid;
             let (forced, clear) = (chunk.forced, chunk.clear);
+            // Where the first line ends in this one, for the others.
+            let cut = later
+                .as_mut()
+                .filter(|_| rest.is_some())
+                .and_then(|(all, _)| self.split_like(all.get_mut(taken - 1)?, &chunk, width));
             line.push(chunk);
             if forced || rest.is_some() {
                 is_rest = rest.is_some();
                 if lines.end(&mut line, forced, is_rest || left > 0, flow) {
                     lines.leave_out(waiting, rest.into_iter().chain(chunks));
-                    return lines.contents;
+                    return (lines.contents, later.is_some());
+                }
+                if let Some((all, block)) = later.take() {
+                    chunks = lines.start_later(all, taken, block).into_iter().peekable();
+                    (is_rest, rest) = (cut.is_some(), cut);
+                    line_height = lines.strut.above + lines.strut.below;
                 }
                 lines.next(&mut waiting, line_height, flow);
                 lines.contents.clear = if forced { clear } else { Clear::default() };
@@ -935,7 +1018,7 @@ impl Layout<'_> {
             }
         }
         lines.next(&mut waiting, line_height, flow);
-        lines.contents
+        (lines.contents, later.is_some())
     }
 
     /// How tall a chunk makes a line, leaving out any vertical alignment.
@@ -1108,7 +1191,7 @@ struct Lines<'a> {
     dropped: Vec<Chunk>,
 }
 
-impl Lines<'_> {
+impl<'a> Lines<'a> {
     /// Puts a box in a group, and works out its place in there. `own` is what a
     /// box with text looks like.
     fn align(
@@ -1293,6 +1376,30 @@ impl Lines<'_> {
             }
         }
         flow.is_done()
+    }
+
+    /// Goes on after a first line that looks different, with `block` as it is
+    /// otherwise. `chunks` are all of them, of which `taken` were on that line.
+    /// Returns those that are left.
+    fn start_later(&mut self, mut chunks: Vec<Chunk>, taken: usize, block: &'a Style) -> Vec<Chunk> {
+        let left = chunks.split_off(taken.min(chunks.len()));
+        let mut open: Vec<Style> = Vec::new();
+        for piece in chunks.into_iter().flat_map(|chunk| chunk.pieces) {
+            match piece {
+                Piece::Open { style, .. } => open.push(style),
+                Piece::Close { .. } => _ = open.pop(),
+                _ => {}
+            }
+        }
+        // The outermost ones are only around the first line.
+        let around = self.open.len().saturating_sub(open.len());
+        self.open.drain(..around);
+        for (own, style) in self.open.iter_mut().zip(open) {
+            own.metrics = self.layout.extent(&style).metrics;
+            own.style = style;
+        }
+        (self.block, self.strut) = (block, self.layout.extent(block));
+        left
     }
 
     /// Hides chunks. Only what is not part of the lines may still show.
@@ -1629,7 +1736,7 @@ impl Lines<'_> {
             let item =
                 InlineItem::Text { text: text.to_owned(), node: None, style: style.clone(), origin: None };
             // Wide enough for anything, and still exact.
-            let contents = self.layout.inline(&[item], 1e4, None, &style, &mut Flow::default());
+            let contents = self.layout.inline((&[item], None), 1e4, None, &style, &mut Flow::default());
             let mut fragments = contents.fragments;
             let left = fragments.iter().map(|f| f.rect.x).fold(f32::INFINITY, f32::min);
             let right = fragments.iter().map(|f| f.rect.x + f.rect.width).fold(f32::NEG_INFINITY, f32::max);

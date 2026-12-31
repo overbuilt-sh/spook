@@ -45,7 +45,7 @@ const RULES: [&str; 51] = [
     ".a { display: list-item; list-style: decimal }",
     ".d { writing-mode: vertical-rl } .a { writing-mode: horizontal-tb }",
     "html { writing-mode: vertical-lr }",
-    ".a::first-letter { font-size: 2em; float: left }",
+    ".a::first-letter { font-size: 2em; float: left } .c::first-line { font-size: 2em } .a::first-line { background: red }",
     ".b { display: contents }",
     ".c { visibility: hidden } .a { opacity: 0.5 }",
     ".d { background: red } .b { color: blue; outline: 1px solid }",
