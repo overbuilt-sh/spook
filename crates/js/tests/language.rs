@@ -774,6 +774,50 @@ fn large_switches_find_the_first_equal_case() {
 }
 
 #[test]
+fn traps_are_held_to_what_their_target_has() {
+    let fixed = "const t = {}; Object.defineProperty(t, 'a', { value: 1 }); t.b = 2;";
+    check(&[
+        (
+            &format!(
+                "{fixed} const p = new Proxy(t, {{ get: (t, k, r) => k === 'a' ? 1 : [k, r === p].join() }}); [p.a, p.b, p.c]"
+            ),
+            "1,b,true,c,true",
+        ),
+        (
+            &format!("{fixed} new Proxy(t, {{ get: () => 5 }}).a"),
+            "throws TypeError: 'get' on proxy: the trap result for property 'a' is inconsistent with the target",
+        ),
+        // What the trap itself does to the target counts.
+        (
+            "new Proxy({}, { get(t, k) { Object.defineProperty(t, k, { value: 1, configurable: false }); return 2 } }).a",
+            "throws TypeError: 'get' on proxy: the trap result for property 'a' is inconsistent with the target",
+        ),
+        (
+            &format!(
+                "{fixed} 'use strict'; const p = new Proxy(t, {{ set: () => true }}); p.b = 5; p.c = 6; [t.b, t.c, Reflect.set(p, 'b', 1)]"
+            ),
+            "2,,true",
+        ),
+        (
+            &format!("{fixed} new Proxy(t, {{ set: () => true }}).a = 5"),
+            "throws TypeError: 'set' on proxy: the trap result for property 'a' is inconsistent with the target",
+        ),
+        (
+            "new Proxy([1, 2], { get: () => 7 }).length",
+            "throws TypeError: 'get' on proxy: the trap result for property 'length' is inconsistent with the target",
+        ),
+        (
+            "const p = new Proxy([1, 2], { get: (t, k) => k === 'length' ? t.length : k }); [p.length, p[0], p[5]]",
+            "2,0,5",
+        ),
+        (
+            "const p = new Proxy(new Proxy({ a: 1 }, { get: (t, k) => t[k] + 1 }), { get: (t, k) => t[k] + 1 }); p.a",
+            "3",
+        ),
+    ]);
+}
+
+#[test]
 fn literals_make_objects() {
     check(&[
         (
