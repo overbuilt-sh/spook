@@ -1794,7 +1794,7 @@ impl Layout<'_> {
         let alone = |measure: &dyn Fn() -> f32| self.within(None, false, measure);
         let width = match (&node.content, node.replaced) {
             _ if emptied => node.style.emptied_size(0).unwrap_or_else(|| match &node.content {
-                BoxContent::Grid(_) => self.grid_width(&[], &node.style, intrinsic),
+                BoxContent::Grid(_) => self.grid_width(&[], &node.style, intrinsic, None),
                 _ => 0.0,
             }),
             _ if let Some([width, _]) = node.control => width * node.style.scale,
@@ -1838,7 +1838,14 @@ impl Layout<'_> {
             (BoxContent::Parts(_) | BoxContent::Foreign(_), _) => 0.0,
             (BoxContent::Ruby(column), _) => alone(&|| self.ruby_width(column)),
             (BoxContent::Math(formula), _) => alone(&|| self.formula_width(node, formula, intrinsic)),
-            (BoxContent::Grid(items), _) => alone(&|| self.grid_width(items, &node.style, intrinsic)),
+            (BoxContent::Grid(items), _) => {
+                // How long the lines of turned items can be is up to the rows.
+                let turns =
+                    items.iter().any(|item| item.across().is_some() && !item.style.position.leaves_flow());
+                self.relied.set(turns);
+                let known = height.filter(|_| turns);
+                alone(&|| self.grid_width(items, &node.style, intrinsic, known))
+            }
             (BoxContent::Flex(items), _) => {
                 let shown: Vec<_>;
                 let items: &[Rc<BoxNode>] = if items.iter().any(|item| is_collapsed(item)) {

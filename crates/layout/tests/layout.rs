@@ -5546,6 +5546,40 @@ fn columns_of_grids_follow_what_got_wider_inside_boxes_with_their_rows() {
 }
 
 #[test]
+fn turned_grid_items_have_lines_as_long_as_their_rows() {
+    // <https://wpt.live/css/css-grid/alignment/grid-content-alignment-second-pass-001.html>
+    let place = |css: &str| {
+        let css = format!("#g{{display:grid;width:100px;height:40px;{css}}} #t{{writing-mode:vertical-lr}}");
+        boxes(&css, "<div id=g><div id=t>aaaa aa</div></div>", "t")[0]
+    };
+    // Letters are half as wide as lines are high.
+    assert_eq!(place(""), [0.0, 0.0, 100.0, 40.0]);
+    assert_eq!(place("place-content:start"), [0.0, 0.0, 40.0, 40.0]);
+    assert_eq!(place("place-content:center"), [30.0, 0.0, 40.0, 40.0]);
+    assert_eq!(place("place-content:start;align-items:start"), [0.0, 0.0, 40.0, 40.0]);
+    assert_eq!(place("place-content:start;height:200px"), [0.0, 0.0, 20.0, 70.0]);
+    assert_eq!(place("place-content:start;height:200px;grid-auto-rows:min-content"), [0.0, 0.0, 40.0, 40.0]);
+    // No line is shorter than the longest word.
+    assert_eq!(place("place-content:start;height:30px"), [0.0, 0.0, 40.0, 40.0]);
+}
+
+#[test]
+fn grids_are_as_wide_as_turned_items_in_their_rows() {
+    // <https://wpt.live/css/css-grid/layout-algorithm/grid-intrinsic-size-with-orthogonal-items.html>
+    let sizes = |css: &str| {
+        let css = format!("#g{{display:inline-grid;height:60px;{css}}} #t{{writing-mode:vertical-lr}}");
+        ["g", "t"].map(|id| {
+            let found = boxes(&css, "<div id=g><div id=t>aaa aa a aaa aa a</div></div>", id)[0];
+            [found[2], found[3]]
+        })
+    };
+    assert_eq!(sizes(""), [[60.0, 60.0]; 2]);
+    assert_eq!(sizes("grid:minmax(40px,80px)/auto"), [[60.0, 60.0]; 2]);
+    assert_eq!(sizes("grid:minmax(auto,40px)/auto"), [[80.0, 60.0], [80.0, 40.0]]);
+    assert_eq!(sizes("height:auto;min-height:0;grid:60px/auto"), [[60.0, 60.0]; 2]);
+}
+
+#[test]
 fn absolute_boxes_are_aligned() {
     let place = |container: &str, item: &str| {
         let css = format!(
