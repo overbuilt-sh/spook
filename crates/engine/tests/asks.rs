@@ -482,6 +482,42 @@ fn scripts_copy_text_after_a_click() {
 }
 
 #[test]
+fn frames_of_the_same_site_can_lock_the_pointer() {
+    let mut page = Page::new(300.0, 200.0);
+    let html = "<style>*{margin:0} iframe{border:0;display:block;width:300px;height:100px}</style>
+        <iframe id=f srcdoc='<body style=height:90px>'></iframe>
+        <iframe id=g sandbox='allow-scripts allow-pointer-lock' srcdoc=\"<body style=height:90px><script>
+            onclick = () => document.body.requestPointerLock().catch(e => parent.postMessage(e.name, '*'))
+        </script>\"></iframe><script>log = []; onmessage = e => log.push(e.data)</script>";
+    page.load_html(html, parse_address("http://localhost/"));
+    page.wait();
+    page.evaluate(
+        "inner = f.contentDocument; inner.onclick = () => inner.body.requestPointerLock();
+         inner.onpointermove = e => log.push(e.view === f.contentWindow, e.clientX, e.movementX); 0",
+    )
+    .unwrap();
+    let click = |page: &mut Page, y: f32| {
+        page.mouse_pressed(20.0, y, 0, Modifiers::default());
+        page.mouse_released(20.0, y, 0, Modifiers::default());
+        page.wait();
+    };
+    click(&mut page, 150.0);
+    assert_eq!(page.evaluate("log.splice(0).join()").unwrap(), "SecurityError");
+    assert!(!page.wants_pointer_lock());
+
+    click(&mut page, 30.0);
+    assert!(page.wants_pointer_lock());
+    page.set_pointer_lock(true);
+    page.relative_motion((3.0, 0.0), Modifiers::default());
+    assert_eq!(page.evaluate("log.splice(0).join()").unwrap(), "true,20,3");
+    let owners = "[inner.pointerLockElement === inner.body, document.pointerLockElement === null].join()";
+    assert_eq!(page.evaluate(owners).unwrap(), "true,true");
+    // The browser gets it back once the frame is gone.
+    page.evaluate("f.remove(); 0").unwrap();
+    assert!(!page.wants_pointer_lock());
+}
+
+#[test]
 fn scripts_read_the_clipboard_if_the_host_lets_them() {
     let mut page = Page::new(300.0, 200.0);
     let html = "<script>said = ''; read = () => navigator.clipboard.readText()\

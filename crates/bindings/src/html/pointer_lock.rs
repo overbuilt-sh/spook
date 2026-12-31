@@ -4,6 +4,7 @@ use super::capture;
 use super::input::Mouse;
 use crate::dom::events;
 use crate::webidl::Cx;
+use crate::window::Window;
 use crate::world::World;
 use spook_dom::NodeId;
 use spook_js::{JsResult, Value, Vm};
@@ -63,6 +64,12 @@ pub fn element(cx: &mut Cx) -> JsResult {
     cx.wrap_opt(seen)
 }
 
+/// The browser only tells the user that the site of the page has the pointer.
+fn is_foreign(window: &Window) -> bool {
+    let top = window.navigable.top().window();
+    window.navigable.container.is_some() && top.is_none_or(|top| top.origin != window.origin)
+}
+
 const PROMISE: &str = "pendingPointerLock";
 
 pub fn request(cx: &mut Cx) -> JsResult {
@@ -78,9 +85,7 @@ pub fn request(cx: &mut Cx) -> JsResult {
             Some("WrongDocumentError")
         }
         Some(ref w) if !w.user.is_active() && pointer.target().is_none() => Some("NotAllowedError"),
-        Some(ref w) if !w.sandbox.allows(Sandbox::POINTER_LOCK) || w.navigable.container.is_some() => {
-            Some("SecurityError")
-        }
+        Some(ref w) if !w.sandbox.allows(Sandbox::POINTER_LOCK) || is_foreign(w) => Some("SecurityError"),
         _ if raw => Some("NotSupportedError"),
         _ if matches!(pointer, Pointer::Waiting(..)) => Some("InvalidStateError"),
         _ => None,
@@ -146,6 +151,15 @@ pub fn exit(cx: &mut Cx) -> JsResult {
         finish(cx, false);
     }
     Ok(Value::Undefined)
+}
+
+/// The document of a window goes away, with what has the pointer in it.
+pub fn unloading(cx: &mut Cx, window: &Window) {
+    if let Pointer::Waiting(node, ..) | Pointer::Locked(node, ..) = cx.world.input.pointer.get()
+        && cx.world.info_document(node) == window.document.get()
+    {
+        finish(cx, false);
+    }
 }
 
 pub fn removed(cx: &mut Cx, node: NodeId) {

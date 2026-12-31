@@ -442,10 +442,15 @@ pub fn relative_motion(vm: &mut Vm, world: &Rc<World>, delta: (f64, f64), modifi
     let mouse = Mouse { x, y, modifiers, ..Mouse::default() };
     let moved = [delta.0, delta.1];
     world.task(vm, |cx| {
-        send_here(cx, target, "pointermove", mouse, moved, &[], false);
-        if world.input.pointer.get().target() == Some(target) && !world.input.is_handled.get() {
-            send_here(cx, target, "mousemove", mouse, moved, &[], false);
-        }
+        let Some(window) = world.window_for(target) else { return };
+        let [left, top] = place_of(cx, &window);
+        let mouse = Mouse { x: x - left, y: y - top, ..mouse };
+        cx.in_realm(window.realm, |cx| {
+            send_here(cx, target, "pointermove", mouse, moved, &[], false);
+            if world.input.pointer.get().target() == Some(target) && !world.input.is_handled.get() {
+                send_here(cx, target, "mousemove", mouse, moved, &[], false);
+            }
+        });
     });
 }
 

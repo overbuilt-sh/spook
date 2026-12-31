@@ -781,6 +781,7 @@ fn leave(cx: &mut Cx, window: &Rc<Window>) -> (Instant, Instant) {
         close(cx, &child);
     }
     fullscreen::unloading(cx, window);
+    super::pointer_lock::unloading(cx, window);
     cx.world.close_window(window);
     (before, after)
 }
