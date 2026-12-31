@@ -2996,6 +2996,22 @@ fn table_rows_and_spans() {
 const FOUR_ROW: &str = "<table style='border-spacing:0'><tr><td>a";
 
 #[test]
+fn removed_rows_leave_no_room() {
+    let html = "<table id=t><tbody id=g><tr id=a><td>a<tr><td>b<tbody><tr id=c><td>c</table>";
+    let heights = |css: &str| {
+        let css = format!("table{{border-spacing:0 10px}} td{{padding:0}} {css}");
+        ["t", "a", "c"].map(|id| boxes(&css, html, id)[0][3])
+    };
+    assert_eq!(heights(""), [100.0, 20.0, 20.0]);
+    assert_eq!(heights("#g{visibility:collapse}"), [40.0, 0.0, 20.0]);
+    // Rows cannot be there without their section.
+    assert_eq!(heights("#g{visibility:collapse} tr{visibility:visible}"), [40.0, 0.0, 20.0]);
+    // The height that a table asks for is shared before rows are removed.
+    assert_eq!(heights("#t{height:160px}"), [160.0, 40.0, 40.0]);
+    assert_eq!(heights("#t{height:160px} #a{visibility:collapse}"), [110.0, 0.0, 40.0]);
+}
+
+#[test]
 fn table_borders_and_captions() {
     let css = "table{border-collapse:collapse} td{border:2px solid} #b{border:6px solid}";
     let found = table(css, FOUR);

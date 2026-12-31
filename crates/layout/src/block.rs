@@ -364,6 +364,8 @@ pub struct Contents {
     pub columns: Option<Box<Strips>>,
     /// How much narrower the box gets without columns that were removed.
     pub removed: f32,
+    /// The same for the height without rows that were removed.
+    pub lowered: f32,
     /// The width of a formula, which is only known once it is laid out.
     pub width: Option<f32>,
     pub formula: Metrics,
@@ -740,8 +742,8 @@ impl Layout<'_> {
             height = (natural + (fixed - natural) * mix.2).min(max_height).max(min_height);
         }
         if matches!(node.content, BoxContent::Table(_)) {
-            // Rows are never cut off.
-            height = height.max(contents.height);
+            // Rows are never cut off, and there is no room for those that were removed.
+            height = (height - contents.lowered).max(contents.height);
         }
         if height != contents.height {
             // The end of the last child is not that of the box then:

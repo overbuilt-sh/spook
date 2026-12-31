@@ -170,17 +170,23 @@ impl Layout<'_> {
             .map(|cell| self.measure_cell(table, cell, space(cell), height > 0.0))
             .collect();
         let mut rows = row_heights(table, &measured, height);
-        let kept = |row: usize| !table.rows[row].style.table.collapsed;
-        rows.iter_mut()
-            .zip(&table.rows)
-            .filter(|(_, node)| node.style.table.collapsed)
-            .for_each(|(row, _)| row.height = 0.0);
-        let gap = |row: usize| if kept(row) { down } else { 0.0 };
+        // All rows of a section go with it, whatever they say themselves.
+        let mut lost: Vec<bool> = table.rows.iter().map(|row| row.style.table.collapsed).collect();
+        for (section, range) in &table.sections {
+            if section.style.table.collapsed {
+                lost[range.clone()].fill(true);
+            }
+        }
+        let mut lowered = 0.0;
+        for (row, _) in rows.iter_mut().zip(&lost).filter(|(_, lost)| **lost) {
+            lowered += std::mem::take(&mut row.height) + down;
+        }
+        let gap = |row: usize| if lost[row] { 0.0 } else { down };
         let ys = starts(rows.iter().enumerate().map(|(index, row)| (gap(index), row.height)));
         let bottom = ys[rows.len()] + if rows.is_empty() { 0.0 } else { down };
 
         let width = width - removed;
-        let mut contents = Contents { height: bottom, removed, ..Contents::default() };
+        let mut contents = Contents { height: bottom, removed, lowered, ..Contents::default() };
         let (left, right) = (across, (width - across).max(across));
         let rtl = style.rtl;
         // Where things are: from the first to the last line, inside the spacing.
