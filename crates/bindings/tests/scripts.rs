@@ -656,3 +656,17 @@ fn handlers_only_become_code_where_scripts_run() {
     );
     assert_eq!(log, "true\nnull\nfunction\n5");
 }
+
+#[test]
+fn listeners_hear_of_errors_before_promises_go_on() {
+    let markup = "<script>
+        addEventListener('error', e => {
+            console.log('first'); e.preventDefault(); Promise.resolve().then(() => console.log('then'));
+        });
+        addEventListener('error', () => console.log('second'));
+        </script>
+        <script>queueMicrotask(() => console.log('job')); console.log('body'); throw 1</script>
+        <script>setTimeout(\"queueMicrotask(() => console.log('later job')); throw 2\")</script>";
+    let expected = "body\nfirst\nsecond\njob\nthen\nfirst\nsecond\nlater job\nthen";
+    assert_eq!(output(markup, &[]), expected);
+}

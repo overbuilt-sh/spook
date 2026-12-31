@@ -646,9 +646,9 @@ fn run(cx: &mut Cx, script: &Script) {
     let could_write = scripts.no_writing.replace(script.is_async);
     let result =
         cx.vm.in_realm(window.realm, |vm| vm.run_script_at(&text, &address, script.place.borrow().clone()));
-    cx.check(result);
-    // What promises do right after the script still belongs to it.
-    cx.checkpoint_if_done();
+    // What promises do right after the script still belongs to it, but every
+    // listener hears of an error before that.
+    cx.as_script(|cx| cx.check(result));
     scripts.current.set(outer);
     scripts.no_writing.set(could_write);
     if script.is_external {
