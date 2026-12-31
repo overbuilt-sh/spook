@@ -1391,7 +1391,7 @@ fn frames_made_with_a_script_address_load_once_it_ran() {
     let addresses =
         ["'text'", "''", "void parent.log.push('ran')", "1", "new String('x')", "{", "'a%2525' // # ? %0a"];
     let mut markup = String::from(
-        "<script>var log = [], texts; const read = () => [...frames].map(w => w.document.body.textContent).join('|');
+        "<script>var log = [], texts; const read = () => Array.from(frames, w => w.document.body.textContent).join('|');
          onload = () => { log.push('page'); texts = read() }</script>",
     );
     for (name, address) in addresses.iter().enumerate() {
