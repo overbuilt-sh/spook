@@ -36,6 +36,25 @@ impl Editor<'_, '_> {
         }
     }
 
+    /// Moves a caret right after an element to the end of the text in it if the
+    /// element is only there for how that looks. Text that follows markup from
+    /// a script then goes on like it, as in other browsers, but not within
+    /// links, mentions and other things that mean something.
+    pub fn caret_into_look(&mut self, element: NodeId) {
+        if self.around(element).is_none_or(|[_, after]| self.ends() != (after, after)) {
+            return;
+        }
+        let mut node = element;
+        while self.is_only_look(node) && self.is_inline(node) && self.is_editable(node) {
+            let Some(last) = self.last(node) else { return };
+            node = last;
+        }
+        if node != element && self.is_text(node) {
+            let end = (node, self.length(node));
+            self.place(end, end);
+        }
+    }
+
     /// Moves a caret at the start or the end of a text to its outside.
     fn leave_text(&mut self) {
         let ((node, offset), _) = self.ends();

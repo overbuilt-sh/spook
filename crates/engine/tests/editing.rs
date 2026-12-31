@@ -7385,6 +7385,26 @@ fn markup_brings_its_own_look() {
 }
 
 #[test]
+fn the_caret_is_in_the_look_of_markup_from_scripts() {
+    let cases = [
+        ("<i>x</i>", "italic", "I #text 1 true"),
+        ("<u><i>x</i></u>", "underline", "I #text 1 true"),
+        // What means something is left as it is.
+        ("<i class=c>x</i>", "italic", "e DIV 2 false"),
+        ("<a href=z>x</a>", "underline", "e DIV 2 false"),
+    ];
+    for (markup, look, expected) in cases {
+        let mut page = load("<div><div id=e contenteditable><b>ab</b></div></div>");
+        run(&mut page, "getSelection().collapse(document.createTreeWalker(e, 4).nextNode(), 1)");
+        run(&mut page, &format!("document.execCommand('insertHTML', false, '{markup}')"));
+        let caret = "(({ anchorNode: node, anchorOffset: offset }) =>\
+            [node.id || node.parentNode.nodeName, node.nodeName, offset].join(' '))(getSelection())";
+        let state = format!("{caret} + ' ' + document.queryCommandState('{look}')");
+        assert_eq!(run(&mut page, &state), expected, "{markup}");
+    }
+}
+
+#[test]
 fn a_line_that_became_empty_stays() {
     let cases = [
         // An editor that is all there is in its line.
