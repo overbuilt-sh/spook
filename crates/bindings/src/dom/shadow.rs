@@ -284,9 +284,11 @@ pub fn slots_moved(cx: &mut Cx, node: NodeId) {
         let mut told = Vec::new();
         for slot in &moving {
             let name = document.element(*slot).and_then(|e| e.attr("name")).unwrap_or("");
+            if !document.children(host).any(|n| wanted_slot(&document, n) == Some(name)) {
+                continue;
+            }
             let named = slots_named(&document, root, name);
-            let is_filled = document.children(host).any(|n| wanted_slot(&document, n) == Some(name));
-            if is_filled && named.first() == Some(slot) {
+            if named.first() == Some(slot) {
                 told.push(*slot);
                 told.extend(named.iter().find(|other| !moving.contains(other)));
             }
