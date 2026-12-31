@@ -6074,3 +6074,27 @@ fn fields_for_files_have_a_button() {
     let old = format!("{css} #t::-webkit-file-upload-button {{ {button}; padding: 0 }}");
     assert_eq!(texts(&old, html), [[0.0, 0.0, 110.0, 20.0], [110.0, 0.0, 140.0, 20.0]]);
 }
+
+#[test]
+fn first_letters_have_the_punctuation_around_them() {
+    let first = |text: &str| lengths("p::first-letter{color:red}", &format!("<p>{text}"))[0];
+    for (text, length) in [
+        ("«\u{a0}Test", 3),
+        ("\u{201c} Test", 3),
+        ("(T)est", 3),
+        ("T(est)", 1),
+        ("T–est", 1),
+        ("T\u{a0}»est", 1),
+        ("T\u{2003}.est", 3),
+        ("T.\u{2003}est", 2),
+        ("T\u{300}!\u{300}est", 4),
+        // Hindi writes several consonants as one.
+        ("\u{938}\u{94d}\u{925}\u{932}", 3),
+    ] {
+        assert_eq!(first(text), length, "{text}");
+    }
+    // Only one text is looked at.
+    assert_eq!(lengths("p::first-letter{color:red}", "<p><b>“</b>abc"), [1, 3]);
+    let sizes = texts("p::first-letter{font-size:40px}", "<p><b>“</b>abc");
+    assert_eq!(sizes.iter().map(|text| text[3]).collect::<Vec<_>>(), [40.0, 20.0]);
+}
