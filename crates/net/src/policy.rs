@@ -35,7 +35,9 @@ impl Request {
             _ if self.mode == Mode::Navigate || self.is_prefetch() => {
                 "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8"
             }
-            Destination::Image => "image/png,image/svg+xml,image/*;q=0.8,*/*;q=0.5",
+            // As all other browsers do, this names WebP, which servers only send
+            // then instead of files that are larger.
+            Destination::Image => "image/webp,image/png,image/svg+xml,image/*;q=0.8,*/*;q=0.5",
             Destination::Json => "application/json,*/*;q=0.5",
             Destination::SpeculationRules => "application/speculationrules+json,*/*;q=0.5",
             Destination::Style => "text/css,*/*;q=0.1",
@@ -394,6 +396,15 @@ mod tests {
         };
         assert!(get(Space::Public, frame).is_err());
         assert!(get(Space::Loopback, frame).is_ok());
+    }
+
+    #[test]
+    fn servers_hear_that_pictures_can_be_webp() {
+        let url = Url::parse("https://example.org/").unwrap();
+        let mut request = Request::get(url.clone(), url);
+        assert_eq!(request.usual_accept(), "*/*");
+        request.destination = Destination::Image;
+        assert!(request.usual_accept().split(',').any(|kind| kind == "image/webp"));
     }
 
     #[test]
