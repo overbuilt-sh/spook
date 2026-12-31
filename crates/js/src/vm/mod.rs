@@ -111,11 +111,15 @@ const MAX_STACK: usize = 4 << 20;
 const TICKS: u32 = 10_000;
 /// The least for a collection that nobody waits for.
 const MIN_QUIET_COLLECT: usize = 4 << 20;
-const MIN_COLLECT: usize = 8 << 20;
+/// Everything is looked at again once this much more has survived, or as much as
+/// there was, up to a limit, or half of what there was.
+const MIN_COLLECT: usize = 16 << 20;
+const MOST_DOUBLED: usize = 64 << 20;
 /// Collects what is new after this many bytes. That takes a few milliseconds.
 const YOUNG: usize = 4 << 20;
-/// After this many bytes, or as many as there were, everything is looked at again.
-const MOST_YOUNG: usize = 128 << 20;
+/// The same after this many new bytes, or as many as there were, even if little
+/// of it survived: names and shapes only go then.
+const MOST_YOUNG: usize = 256 << 20;
 
 /// An exception handler of a running function.
 #[derive(Clone, Copy, Debug)]
@@ -563,7 +567,8 @@ impl Vm {
         self.hooks.collected(&|object| objects.contains(object));
         self.reported.retain(|(promise, _)| objects.contains(*promise));
         self.collect_at = YOUNG;
-        self.collect_fully_at = self.heap.live + MIN_COLLECT.max(self.heap.live / 2);
+        self.collect_fully_at =
+            self.heap.live + MIN_COLLECT.max(self.heap.live.min(MOST_DOUBLED)).max(self.heap.live / 2);
         for registry in registries {
             self.jobs.push_back((Job::Finalize(registry), None));
         }

@@ -51,6 +51,18 @@ fn weak_references_are_cleared() {
     assert_eq!(common::run_in(&mut vm, "[ref.deref() === undefined, log]"), "true,gone");
 }
 
+/// A weak reference shows when everything was looked at.
+#[test]
+fn garbage_alone_rarely_makes_everything_be_looked_at() {
+    let mut vm = common::new_vm();
+    common::run_in(&mut vm, "var ref = new WeakRef({}); var make = n => { while (n--) 'x'.repeat(1e5) }; 0");
+    assert_eq!(common::run_in(&mut vm, "make(1700); 0"), "0");
+    assert_eq!(common::run_in(&mut vm, "ref.deref() === undefined"), "false");
+    // But not never.
+    assert_eq!(common::run_in(&mut vm, "make(3500); 0"), "0");
+    assert_eq!(common::run_in(&mut vm, "ref.deref() === undefined"), "true");
+}
+
 #[test]
 fn persistent_handles_keep_values() {
     let mut vm = common::new_vm();
