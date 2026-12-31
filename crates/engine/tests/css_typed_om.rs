@@ -105,6 +105,25 @@ fn perspective_origin_resolves_only_when_read_as_a_used_value() {
 }
 
 #[test]
+fn filters_are_added_after_a_space() {
+    let mut page = Page::new(200.0, 100.0);
+    page.load_html("<p id=p></p>", None);
+    page.wait();
+    let script = "const map = p.attributeStyleMap, add = (...values) => {
+            try { map.append('filter', ...values) } catch (error) { return error.name }
+            return p.style.filter;
+        };
+        const all = [add('blur(1px)', 'grayscale(1)'), add('invert(1) opacity(0.5)')];
+        p.style.filter = ''; all.push(add('blur(1px), grayscale(1)') + p.style.filter);
+        p.style.filter = 'none'; all.push(add('blur(1px)') + ' ' + p.style.filter);
+        all.join('|')";
+    assert_eq!(
+        page.evaluate(script).as_deref(),
+        Ok("blur(1px) grayscale(1)|blur(1px) grayscale(1) invert(1) opacity(0.5)|TypeError|TypeError none")
+    );
+}
+
+#[test]
 fn background_layers_and_object_positions_transfer_between_elements() {
     let mut page = Page::new(400.0, 200.0);
     page.load_html(
