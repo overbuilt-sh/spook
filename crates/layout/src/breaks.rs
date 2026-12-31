@@ -1119,7 +1119,9 @@ impl<'a> Planner<'a> {
             }
             last = next;
         }
-        if is_end && follower > 0.0 && self.is_whole(last) {
+        // The end of an empty box that is just high can go along without the rest.
+        let is_whole = is_solid(last) || self.lead(last) >= last.rect.height - SLACK;
+        if is_end && follower > 0.0 && is_whole {
             need = Need::new(last.rect.y + last.rect.height - start + follower);
         }
         if need.height > self.most() + SLACK { own } else { need }

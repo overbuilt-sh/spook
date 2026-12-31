@@ -4672,6 +4672,22 @@ fn tables_repeat_their_borders() {
 }
 
 #[test]
+fn empty_boxes_with_a_height_do_not_take_all_of_a_table_to_the_next_page() {
+    // <https://wpt.live/css/css-break/table/table-fragmentation-002c-print.html>
+    let css = "body{margin:0} p{margin:0;height:20px} td{padding:0;border:10px solid} #t{height:60px}
+        #a{box-decoration-break:clone;border:10px solid;border-spacing:10px;width:100px}";
+    let html = "<p></p><table id=a><tr><td><div id=t></div></table>";
+    // Pages are 100 high. The content starts below three edges, and the next page
+    // repeats the border of the table.
+    let tops = |id: &str| -> Vec<Vec<[f32; 2]>> {
+        let pages = paged(css, html, id);
+        pages.iter().map(|page| page.iter().map(|[_, y, _, height]| [*y, *height]).collect()).collect()
+    };
+    assert_eq!(tops("t"), [[[50.0, 40.0]], [[10.0, 20.0]]]);
+    assert_eq!(tops("a"), [[[20.0, 80.0]], [[0.0, 60.0]]]);
+}
+
+#[test]
 fn forced_breaks_end_what_stays_together() {
     let css = "body{margin:0} i,b{display:block;height:40px} #t{break-inside:avoid} b{break-before:page}";
     let pages = paged(css, "<i></i><div id=t><i></i><b></b></div>", "t");
