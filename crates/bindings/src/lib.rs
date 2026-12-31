@@ -58,7 +58,7 @@ pub use html::forms::{
     editing_value, labeled as labeled_control, selector_range, selector_validity, value as control_value,
 };
 pub use html::geolocation::{NoPlace, Place, Seeker};
-pub use html::hints::{is_for_image, is_picture_type, preload_request};
+pub use html::hints::{dictionary_request, is_for_image, is_picture_type, preload_request};
 pub use html::loads::allows_auto_sizes;
 pub use html::location::{FragmentTarget, fragment_target};
 pub use html::markup::{Decoding, Markup, encoding_so_far, escape, read as read_markup};

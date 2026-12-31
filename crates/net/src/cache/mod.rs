@@ -97,7 +97,11 @@ pub struct Entry {
 impl Entry {
     pub fn new(response: &Response, request: &HeaderMap, asked: SystemTime) -> Self {
         let names = all(&response.headers, "vary").unwrap_or_default().to_ascii_lowercase();
-        let names = names.split(',').map(str::trim).filter(|name| !name.is_empty());
+        // These only say how a body comes, which is not kept like that:
+        // <https://www.rfc-editor.org/rfc/rfc9842#section-6.2>
+        let is_undone =
+            |name: &str| matches!(name, "accept-encoding" | "available-dictionary" | "dictionary-id");
+        let names = names.split(',').map(str::trim).filter(|name| !name.is_empty() && !is_undone(name));
         let is_cookie = |name: &str| name.eq_ignore_ascii_case("set-cookie");
         Self {
             url: response.url.to_string(),
@@ -173,7 +177,7 @@ impl Entry {
         }
     }
 
-    fn size(&self) -> usize {
+    pub fn size(&self) -> usize {
         let headers = self.headers.iter().map(|(name, value)| name.len() + value.len() + 48);
         self.body.len() + headers.sum::<usize>() + 256
     }
@@ -188,7 +192,7 @@ pub fn wants_news(request: &HeaderMap) -> bool {
 }
 
 /// All values of a header, together.
-fn all(headers: &[(String, String)], name: &str) -> Option<String> {
+pub fn all(headers: &[(String, String)], name: &str) -> Option<String> {
     let values = headers.iter().filter(|(known, _)| known.eq_ignore_ascii_case(name));
     values.map(|(_, value)| value.clone()).reduce(|all, next| all + ", " + &next)
 }

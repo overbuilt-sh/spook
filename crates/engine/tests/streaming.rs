@@ -2070,6 +2070,41 @@ fn a_page_that_was_blank_at_first_comes_to_rest() {
 }
 
 #[test]
+fn dictionaries_wait_until_the_page_is_there() {
+    let server = serve("Link: </from-header>; rel=compression-dictionary\r\n");
+    let mut page = Page::new(100.0, 100.0);
+    page.navigate(server.url.clone());
+    server
+        .page
+        .send(
+            "<!doctype html><link rel=compression-dictionary href=/from-markup as=image imagesrcset='/no 1x'
+             integrity=sha256-YQ== type=no/type onload=\"log.push('dictionary')\" onerror=\"log.push('error')\">
+             <script>var log = []; addEventListener('load', () => log.push('page'))</script>
+             <script src=/slow.js></script><script src=/a.js></script>",
+        )
+        .unwrap();
+    server.page.send("").unwrap();
+    wait_for(&mut page, |page| run(page, "log.join()") == "page,dictionary");
+    wait_for(&mut page, |_| server.has_seen("/from-header"));
+    let seen = server.seen.lock().unwrap().clone();
+    let place = |path: &str| seen.iter().position(|seen| seen == path).unwrap();
+    assert!(
+        place("/from-markup").min(place("/from-header")) > place("/slow.js").max(place("/a.js")),
+        "{seen:?}"
+    );
+    assert_eq!(seen.len(), 5, "{seen:?}");
+    // What comes later does not wait, and other credentials are another request.
+    let add = "var link = document.createElement('link'); link.rel = 'compression-dictionary';
+        link.href = '/later'; link.onload = () => log.push('later'); document.head.append(link)";
+    page.evaluate(add).unwrap();
+    wait_for(&mut page, |page| run(page, "log.join()") == "page,dictionary,later");
+    page.evaluate("link.crossOrigin = 'use-credentials'").unwrap();
+    wait_for(&mut page, |page| run(page, "log.join()") == "page,dictionary,later,later");
+    assert_eq!(server.seen.lock().unwrap().iter().filter(|seen| *seen == "/later").count(), 2);
+    assert_eq!(run(&mut page, "link.relList.supports('compression-dictionary')"), "true");
+}
+
+#[test]
 fn pages_hear_once_of_what_they_preload() {
     let server = serve("");
     let mut page = Page::new(100.0, 100.0);

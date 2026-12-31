@@ -4,6 +4,7 @@ use super::decode::Decoder;
 use super::network;
 use super::pool::{Arriving, Connection};
 use crate::Error;
+use crate::dictionaries::Dictionary;
 use hyper::body::{Body as _, Bytes, Frame, SizeHint};
 use std::convert::Infallible;
 use std::future::poll_fn;
@@ -89,9 +90,10 @@ impl Body {
         self.patience = Duration::MAX;
     }
 
-    /// Undoes a `Content-Encoding`.
-    pub fn decode(&mut self, header: &str) {
-        self.decoders = Decoder::all(header, self.left);
+    /// Undoes a `Content-Encoding`. The server may have used a dictionary only if
+    /// it was offered one.
+    pub fn decode(&mut self, header: &str, dictionary: Option<&Dictionary>) {
+        self.decoders = Decoder::all(header, self.left, dictionary);
     }
 
     /// The next piece, or `None` at the end.

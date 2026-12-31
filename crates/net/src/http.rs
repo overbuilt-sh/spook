@@ -4,6 +4,7 @@ use crate::cache::{self, Entry, Freshness};
 use crate::clear::clear;
 use crate::client::{Client, Content, Keeping};
 use crate::control;
+use crate::dictionaries::Offered;
 use crate::metadata::{self, Distance};
 use crate::transport::{Group, Message, runtime};
 use crate::{
@@ -12,7 +13,7 @@ use crate::{
 };
 use hyper::header::{HeaderMap, HeaderName, HeaderValue};
 use hyper::{Method, header};
-use spook_policy::{Destination, base64, is_local};
+use spook_policy::{Destination, base64, is_local, is_trustworthy};
 use std::borrow::Cow;
 use std::pin::Pin;
 use std::time::{Instant, SystemTime};
@@ -57,6 +58,7 @@ pub async fn fetch(request: &Request, client: &Client) -> Result<(Response, Cont
             _ => control::Asked::default(),
         };
         let with_cors = is_foreign && request.mode == Mode::Cors;
+        request.way.hides_answer = is_foreign && request.mode == Mode::NoCors;
         let origin_text = origin.clone().unwrap_or_default();
         // CSP has its reports sent like this, so they are not meant. Nobody gets
         // to know what becomes of them.
@@ -328,6 +330,7 @@ async fn send(
     let with_credentials = access.is_some();
     let url = &request.url;
     let is_get = matches!(request.method.as_str(), "GET" | "HEAD");
+    let dictionaries = may_share(request).then_some(&client.dictionaries);
     let mut headers = HeaderMap::new();
     headers.insert(header::USER_AGENT, HeaderValue::from_static(crate::USER_AGENT));
     for (name, value) in &request.headers {
@@ -404,6 +407,8 @@ async fn send(
         Some(key) => client.cache.take_turn(key).await,
         None => None,
     };
+    // What is in the cache may be there for someone who could not read it.
+    let shows = |response: &Response| !with_cors || cors::check(request, origin, response).is_ok();
     let mut known = None;
     if let Some(key) = key.as_ref().filter(|_| reads(mode) && request.method == "GET") {
         known = client.cache.find(key, &headers).await;
@@ -427,6 +432,10 @@ async fn send(
                 let mut response = entry.response(url);
                 let now = Some(Instant::now());
                 (response.times.asked, response.times.answered) = (now, now);
+                // It may be from before the browser was started.
+                if let Some(dictionaries) = dictionaries.filter(|_| shows(&response)) {
+                    dictionaries.add(key, entry);
+                }
                 return Ok((response, Content::Whole(entry.body.clone())));
             }
             for (theirs, ours) in
@@ -440,6 +449,21 @@ async fn send(
     }
     if mode == CacheMode::OnlyIfCached {
         return Err(Error::Network("there is no answer from before".to_owned()));
+    }
+
+    let offered = match (dictionaries, &key) {
+        (Some(all), Some(key)) if request.method == "GET" && !headers.contains_key(header::RANGE) => {
+            all.find(key, url, request.destination, reach)
+        }
+        _ => None,
+    };
+    if let Some(Offered { dictionary, id }) = &offered {
+        headers
+            .insert(header::ACCEPT_ENCODING, HeaderValue::from_static("gzip, deflate, br, zstd, dcb, dcz"));
+        headers.insert("available-dictionary", value_of(&format!(":{}:", base64::encode(&dictionary.hash)))?);
+        if let Some(id) = id {
+            headers.insert("dictionary-id", value_of(id)?);
+        }
     }
 
     let message = Message {
@@ -473,11 +497,15 @@ async fn send(
         }
         let values = headers.iter().filter(|(name, _)| name == "clear-site-data");
         let values = values.map(|(_, value)| value.as_str());
-        if clear(&client.cookies, url, request.place.as_ref(), values)
-            && let Some(partition) = partition
-        {
-            let url_origin = url.origin();
-            client.clear_cache(move |own, other| own == partition && other.origin() == url_origin);
+        let rest = clear(&client.cookies, url, request.place.as_ref(), values);
+        if let Some(partition) = partition {
+            if rest.cookies {
+                client.dictionaries.clear_site(&partition, url);
+            }
+            if rest.cache {
+                let url_origin = url.origin();
+                client.clear_cache(move |own, other| own == partition && other.origin() == url_origin);
+            }
         }
     }
     if let (Some(access), Some(login), 200..400) = (access, password(url), answer.status.as_u16())
@@ -513,6 +541,9 @@ async fn send(
             Response { times: entry.times(times), ..entry.response(url) },
             Content::Whole(entry.body.clone()),
         );
+        if let Some(dictionaries) = dictionaries.filter(|_| shows(&answer.0)) {
+            dictionaries.add(key, &entry);
+        }
         client.cache.store(key.clone(), entry);
         return Ok(answer);
     }
@@ -531,7 +562,7 @@ async fn send(
         answer.body.allow_anything();
     }
     if !codings.is_empty() && request.method != "HEAD" {
-        answer.body.decode(&codings.join(","));
+        answer.body.decode(&codings.join(","), offered.as_ref().map(|offered| &offered.dictionary));
     }
     let mut keeping = None;
     if let Some(key) = key {
@@ -545,6 +576,7 @@ async fn send(
                     key,
                     entry,
                     answer.body.arrived.clone(),
+                    dictionaries.cloned(),
                     turn,
                 )));
             } else if response.status < 500 {
@@ -553,6 +585,18 @@ async fn send(
         }
     }
     Ok((response, Content::Arriving(Box::new(answer.body), keeping)))
+}
+
+/// Whether an answer may be compressed with what the browser has from before, or
+/// be used for that later. Nobody on the way may see any of it, and a page could
+/// tell something about an answer that it may not read from how large it is:
+/// <https://www.rfc-editor.org/rfc/rfc9842#section-9.3>
+fn may_share(request: &Request) -> bool {
+    let top = request.place.as_ref().and_then(|place| Url::parse(place.top.as_deref()?).ok());
+    (request.url.scheme() == "https" || is_local(&request.url))
+        && request.client.as_ref().is_none_or(is_trustworthy)
+        && top.as_ref().is_none_or(is_trustworthy)
+        && !request.way.hides_answer
 }
 
 /// How soon something is needed, from 0 to 7:
@@ -570,7 +614,7 @@ fn urgency(request: &Request) -> u8 {
         Destination::Empty => 2,
         Destination::Image | Destination::Track => 4,
         Destination::Audio | Destination::Video => 5,
-        Destination::Report => 6,
+        Destination::CompressionDictionary | Destination::Report => 6,
         _ => 3,
     };
     match request.priority {

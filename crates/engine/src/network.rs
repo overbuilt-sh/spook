@@ -27,6 +27,9 @@ pub fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
+/// How many requests wait until the page is there.
+const MAX_LATE: usize = 32;
+
 pub type GivenPictures = Rc<RefCell<HashMap<String, Arc<Bitmap>>>>;
 
 /// What all pages of a browser share.
@@ -162,6 +165,9 @@ pub struct Network {
     sheets: Arc<Mutex<HashMap<String, (Url, ReferrerPolicy)>>>,
     /// Requests that were sent before anything asked for them.
     early: Arc<Mutex<HashMap<Key, Early>>>,
+    /// Those that wait until the page has everything that it needs itself, or
+    /// nothing if it does.
+    late: Arc<Mutex<Option<Vec<Request>>>>,
     /// What was loaded for the page, until that asks.
     loads: Arc<Mutex<Vec<Load>>>,
 }
@@ -217,6 +223,7 @@ impl Network {
             blobs: Arc::default(),
             sheets: Arc::default(),
             early: Arc::default(),
+            late: Arc::new(Mutex::new(Some(Vec::new()))),
             loads: Arc::default(),
         }
     }
@@ -505,13 +512,34 @@ impl Network {
         })
     }
 
+    /// The same as [`Self::start_early`] for what only later pages profit from,
+    /// so that the page is there first.
+    pub fn start_late(&self, request: Request) {
+        if let Some(late) = &mut *lock(&self.late) {
+            if late.len() < MAX_LATE {
+                late.push(request);
+            }
+            return;
+        }
+        self.start_early(request);
+    }
+
+    /// The page has everything that it needs.
+    pub fn page_loaded(&self) {
+        let late = lock(&self.late).take();
+        for request in late.into_iter().flatten() {
+            self.start_early(request);
+        }
+    }
+
     /// Starts to load something that the page will ask for soon. Returns whether
     /// nothing had done so before.
     pub fn start_early(&self, mut request: Request) -> bool {
-        let is_prefetch = request.is_prefetch();
+        // Nobody takes these, so they only have to be in the cache.
+        let is_for_later = request.is_prefetch() || request.destination == Destination::CompressionDictionary;
         let own = request.policies.as_ref().unwrap_or(&self.policies);
         // Nobody asks for these again who could hear about violations.
-        let policies = if is_prefetch { own.clone() } else { Arc::new(own.inherit()) };
+        let policies = if is_for_later { own.clone() } else { Arc::new(own.inherit()) };
         request.policies = Some(policies.clone());
         let key = self.key(&request);
         let mut early = lock(&self.early);
@@ -549,7 +577,7 @@ impl Network {
                     done(result);
                 }
                 // It is in the cache now, if it may be.
-                _ if is_prefetch => {}
+                _ if is_for_later => {}
                 _ => *state = EarlyState::Ready(result.into()),
             }
         };
@@ -598,7 +626,11 @@ impl Network {
     /// Whether something that started early arrived, or `None` if it is on its
     /// way.
     pub fn early_state(&self, request: &Request) -> Option<bool> {
-        match lock(&self.early).get(&self.key(request)).map(|early| &early.state) {
+        let key = self.key(request);
+        if lock(&self.late).iter().flatten().any(|late| self.key(late) == key) {
+            return None;
+        }
+        match lock(&self.early).get(&key).map(|early| &early.state) {
             Some(EarlyState::Loading(..)) => None,
             Some(EarlyState::Ready(result)) => Some(result.is_ok()),
             Some(EarlyState::Taken { has_worked }) => Some(*has_worked),

@@ -10,6 +10,7 @@ pub enum Destination {
     Empty,
     Audio,
     AudioWorklet,
+    CompressionDictionary,
     Document,
     Embed,
     Font,
@@ -32,10 +33,11 @@ pub enum Destination {
 }
 
 impl Destination {
-    pub const ALL: [Self; 22] = [
+    pub const ALL: [Self; 23] = [
         Self::Empty,
         Self::Audio,
         Self::AudioWorklet,
+        Self::CompressionDictionary,
         Self::Document,
         Self::Embed,
         Self::Font,
@@ -62,6 +64,7 @@ impl Destination {
             Self::Empty => "",
             Self::Audio => "audio",
             Self::AudioWorklet => "audioworklet",
+            Self::CompressionDictionary => "compression-dictionary",
             Self::Document => "document",
             Self::Embed => "embed",
             Self::Font => "font",

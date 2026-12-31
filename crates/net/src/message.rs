@@ -252,6 +252,8 @@ pub struct Way {
     pub(crate) was_elsewhere: bool,
     /// Whether nobody may know anymore who asked.
     pub(crate) hides_origin: bool,
+    /// Whether the page may not know what is in the answer.
+    pub(crate) hides_answer: bool,
     pub(crate) distance: Distance,
 }
 

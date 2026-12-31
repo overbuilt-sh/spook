@@ -414,6 +414,9 @@ fn special_changed(cx: &mut Cx, node: NodeId, name: &str, old: Option<&str>, new
         ("link", "imagesrcset" | "imagesizes") if old != new && !loads::is_stylesheet(cx, node) => {
             loads::link_changed(cx, node)
         }
+        ("link", "crossorigin") if old != new && hints::is_for_dictionary(cx, node) => {
+            loads::link_changed(cx, node)
+        }
         ("link", "as" | "href" | "rel" | "media" | "disabled" | "type") => loads::link_changed(cx, node),
         ("style", "media") => cx.view_of(node).sheets_changed(),
         ("style", "type") => loads::style_changed(cx, node),
