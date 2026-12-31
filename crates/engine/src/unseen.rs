@@ -174,7 +174,8 @@ impl View {
             _ => false,
         };
         // It can show at any time, so that it keeps what it has in memory.
-        let is_hidden = || self.path(laid, document, node).is_some_and(|path| self.shows_nothing(document, &path));
+        let is_hidden =
+            || self.path(laid, document, node).is_some_and(|path| self.shows_nothing(document, &path));
         if sight == Sight::Seen && (is_cut_off() || is_hidden()) { Sight::Near } else { sight }
     }
 
