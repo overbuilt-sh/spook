@@ -1072,7 +1072,9 @@ impl StyleEngine {
             if !is_control || is_restyled || style.is_base_select() || style.border_radius != *usual {
                 return;
             }
-            style.has_native_corners = style.appearance && style.appearance_name != "menulist-button";
+            // Only a list that opens is anything else with this one.
+            let is_plain = is_select && !is_list && style.appearance_name == "menulist-button";
+            style.has_native_corners = style.appearance && !is_plain;
             if !style.has_native_corners {
                 style.border_radius = [const { [LengthPercentage::ZERO; 2] }; 4];
             }

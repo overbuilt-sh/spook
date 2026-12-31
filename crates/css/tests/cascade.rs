@@ -445,7 +445,10 @@ fn controls_lose_their_round_corners_with_a_border_or_background_of_the_page() {
             // Scripts do not hear of what is only part of the native look.
             assert_eq!((is_round(css, html), radius(css, html).as_str()), (true, "0px"), "{html} {css}");
         }
-        for css in ["appearance: none", "appearance: menulist-button", "border-top-left-radius: 0"] {
+        // Only a list that opens looks different with `menulist-button`.
+        let is_plain = html.contains("select");
+        assert_eq!(is_round("appearance: menulist-button", html), !is_plain, "{html}");
+        for css in ["appearance: none", "border-top-left-radius: 0"] {
             let corners = styled(css, html).border_radius.clone();
             assert!(corners.iter().flatten().all(|length| length.resolve(0.0) == 0.0), "{html} {css}");
         }
@@ -462,6 +465,7 @@ fn controls_lose_their_round_corners_with_a_border_or_background_of_the_page() {
     let list = styled("appearance: none; appearance: menulist-button", "<select id=t></select>");
     assert_eq!(list.value_text("appearance").as_deref(), Some("menulist-button"));
     assert!(list.appearance);
+    assert!(is_round("appearance: menulist-button", "<select id=t multiple></select>"));
 }
 
 #[test]
