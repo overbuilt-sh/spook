@@ -172,7 +172,7 @@ pub(super) fn type_in(cx: &mut Cx, node: NodeId, date: DateEdit, typed: Typed) {
             next = inserted;
             (kind, text)
         }
-        Typed::Cut | Typed::Backward | Typed::Forward => {
+        Typed::Cut | Typed::Moved | Typed::Backward | Typed::Forward => {
             if date.part == Part::All {
                 next = DateEdit::default();
             } else {
@@ -181,6 +181,7 @@ pub(super) fn type_in(cx: &mut Cx, node: NodeId, date: DateEdit, typed: Typed) {
             }
             let kind = match typed {
                 Typed::Cut => "deleteByCut",
+                Typed::Moved => "deleteByDrag",
                 Typed::Backward => "deleteContentBackward",
                 _ => "deleteContentForward",
             };

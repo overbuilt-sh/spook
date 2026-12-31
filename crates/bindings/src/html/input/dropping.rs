@@ -2,6 +2,7 @@
 //! else with it. The last steps of
 //! <https://html.spec.whatwg.org/multipage/dnd.html#drag-and-drop-processing-model>
 
+use super::dragging::{self, Text};
 use super::{Mouse, Typed, date, is_text, place_of, reachable, select_text, text_at, type_in};
 use crate::dom::range::Point;
 use crate::dom::text::length;
@@ -58,9 +59,44 @@ pub fn place_at(cx: &Cx, under: NodeId, mouse: Mouse) -> Option<Place> {
     Some(Place::Editor(host, inside.unwrap_or_else(|| typing::first_place(cx, host))))
 }
 
+/// Removes text where it was dragged from, if the user can write there. Returns
+/// where the place for it is then.
+pub fn take_out(cx: &mut Cx, text: Text, place: Place) -> Place {
+    if !dragging::is_selected(cx, text) {
+        return place;
+    }
+    match (text, place) {
+        (Text::Page(_, document, _), Place::Editor(host, at)) => {
+            let place = typing::keep_place(cx, at);
+            typing::remove_dragged(cx, document);
+            Place::Editor(host, place.start.get())
+        }
+        (Text::Page(_, document, _), Place::Field(..)) => {
+            typing::remove_dragged(cx, document);
+            place
+        }
+        (Text::Field(node, _, (_, end)), _) => {
+            let size = |cx: &Cx| length(&forms::editing_value(&cx.world.document.borrow(), node));
+            let before = size(cx);
+            type_in(cx, node, Typed::Moved);
+            let gone = before.saturating_sub(size(cx));
+            match place {
+                Place::Field(other, at) if other == node && at >= end => {
+                    Place::Field(node, at.saturating_sub(gone))
+                }
+                place => place,
+            }
+        }
+    }
+}
+
 /// Puts what was dragged there, with the caret after it.
 pub fn insert(cx: &mut Cx, place: Place, items: &[(String, String)]) {
     let Some(text) = text_of(items) else { return };
+    let (Place::Field(node, _) | Place::Editor(node, _)) = place;
+    if !cx.world.document.borrow().is_connected(node) {
+        return;
+    }
     match place {
         Place::Field(node, at) => {
             if !focus_on(cx, node) || !is_text(cx, node) {

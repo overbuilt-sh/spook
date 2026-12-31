@@ -68,6 +68,8 @@ fn the_mouse_selects_across_elements_and_lines() {
     // Up again, and over more than one block.
     drag(&mut page, (49.0, 45.0), (49.0, 15.0));
     assert_eq!(selected(&page), "two three\n\nfour");
+    // What is selected would be dragged.
+    page.click(300.0, 250.0);
     drag(&mut page, (49.0, 15.0), (25.0, 105.0));
     assert_eq!(selected(&page), "two three\n\nfour five\n\nsix\nse");
     // Scripts see the same.
@@ -79,6 +81,37 @@ fn the_mouse_selects_across_elements_and_lines() {
     assert_eq!(page.selected_text(), None);
     assert_eq!(page.evaluate("getSelection().type").as_deref(), Ok("Caret"));
     assert!(drawn(&mut page) == before);
+}
+
+#[test]
+fn selecting_can_start_next_to_a_link_and_in_what_was_selected() {
+    let mut page = load("<p>one <a href=#x>link</a> two</p>");
+    drag(&mut page, (46.0, 15.0), (88.0, 15.0));
+    assert_eq!(selected(&page), "lin");
+    drag(&mut page, (98.0, 15.0), (56.0, 15.0));
+    assert_eq!(selected(&page), "ink");
+    // Only letters that show as selected are dragged, and a click clears them.
+    let none = Modifiers::default();
+    drag(&mut page, (1.0, 15.0), (37.0, 15.0));
+    assert_eq!(selected(&page), "one");
+    page.mouse_pressed(14.0, 15.0, 0, none);
+    page.mouse_moved(16.0, 15.0, none);
+    assert_eq!(selected(&page), "one");
+    page.mouse_released(16.0, 15.0, 0, none);
+    assert_eq!(page.selected_text(), None);
+    let place = "(s => [s.type, s.anchorNode.data, s.anchorOffset].join())(getSelection())";
+    assert_eq!(page.evaluate(place).as_deref(), Ok("Caret,one ,1"));
+    // Two clicks still select a word, and pages that do not want drags keep all
+    // of selecting.
+    page.click(300.0, 250.0);
+    (0..2).for_each(|_| _ = page.click(14.0, 15.0));
+    assert_eq!(selected(&page), "one");
+    page.click(300.0, 250.0);
+    let setup = "ondragstart = e => e.preventDefault(); t = document.querySelector('p').firstChild;
+                 getSelection().setBaseAndExtent(t, 0, t, 3)";
+    page.evaluate(setup).unwrap();
+    drag(&mut page, (14.0, 15.0), (37.0, 15.0));
+    assert_eq!(selected(&page), "ne");
 }
 
 #[test]

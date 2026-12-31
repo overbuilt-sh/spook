@@ -983,6 +983,16 @@ pub trait Embedder {
         None
     }
 
+    /// Whether a point is on text of an element that the user can select.
+    fn has_text_at(&self, _node: NodeId, _x: f64, _y: f64) -> bool {
+        false
+    }
+
+    /// Whether a point is on what is selected in the text of a control.
+    fn is_on_selected(&self, _control: NodeId, _x: f64, _y: f64) -> bool {
+        false
+    }
+
     /// True for the upper half of a native number stepper, false for the lower.
     fn number_step_at(&self, _node: NodeId, _x: f64, _y: f64) -> Option<bool> {
         None

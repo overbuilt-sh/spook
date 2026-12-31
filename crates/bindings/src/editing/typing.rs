@@ -368,7 +368,8 @@ fn edit(
     change: impl FnOnce(&mut Editor),
 ) -> bool {
     let document = cx.world.document.borrow().owner(host);
-    let clipboard = matches!(kind, "insertFromPaste" | "insertFromDrop" | "deleteByCut");
+    let is_taken = matches!(kind, "deleteByCut" | "deleteByDrag");
+    let clipboard = is_taken || matches!(kind, "insertFromPaste" | "insertFromDrop");
     let insert = matches!(
         kind,
         "insertText" | "insertParagraph" | "insertLineBreak" | "insertFromPaste" | "insertFromDrop"
@@ -455,7 +456,7 @@ fn edit(
     editor.islands = Some(islands);
     if !input.is_composing {
         let selection = editor.ends();
-        if kind == "deleteByCut" && selection.0 == selection.1 {
+        if is_taken && selection.0 == selection.1 {
             return false;
         }
         let reset_inert = redirected && selection == ends;
@@ -769,17 +770,41 @@ fn take(cx: &mut Cx, document: NodeId, cut: bool) -> bool {
     } else {
         None
     };
+    let Some(items) = items_between(cx, start, end) else { return true };
+    clipboard::put(cx, items);
+    let Some(host) = host else { return true };
+    edit(cx, host, "deleteByCut", Input::default(), |editor| editor.delete_selection(PLAIN))
+}
+
+/// A part of a page as text and, if there is any, as markup.
+fn items_between(cx: &mut Cx, start: Point, end: Point) -> Option<Vec<(String, String)>> {
     let text = range::rendered_text(cx, start, end);
     if text.is_empty() && !has_content(cx, start, end) {
-        return true;
+        return None;
     }
     let html = range::to_html(cx, start, end);
     let Clip { text, html } = Clip::from_selection(text, html);
     let mut items = vec![("text/plain".to_owned(), text)];
     items.extend(html.map(|html| ("text/html".to_owned(), html)));
-    clipboard::put(cx, items);
-    let Some(host) = host else { return true };
-    edit(cx, host, "deleteByCut", Input::default(), |editor| editor.delete_selection(PLAIN))
+    Some(items)
+}
+
+/// What is dragged of a page with its selection.
+pub fn selected_items(cx: &mut Cx, document: NodeId) -> Vec<(String, String)> {
+    let ends = selected(cx, document).filter(|(start, end)| start != end);
+    ends.and_then(|(start, end)| items_between(cx, start, end)).unwrap_or_default()
+}
+
+/// Whether the user could remove what is selected in a document.
+pub fn can_remove(cx: &mut Cx, document: NodeId) -> bool {
+    host_in_use(cx).is_some_and(|host| cx.world.document.borrow().owner(host) == document)
+}
+
+/// Removes what is selected in a document, as it was dragged somewhere else.
+pub fn remove_dragged(cx: &mut Cx, document: NodeId) {
+    if let Some(host) = host_around(cx, document) {
+        edit(cx, host, "deleteByDrag", Input::default(), |editor| editor.delete_selection(PLAIN));
+    }
 }
 
 pub fn copy(cx: &mut Cx, document: NodeId) -> bool {

@@ -4129,6 +4129,26 @@ impl Embedder for View {
         self.text_offset(node, x as f32, y as f32)
     }
 
+    fn has_text_at(&self, node: NodeId, x: f64, y: f64) -> bool {
+        self.is_over_text(node, [x as f32, y as f32])
+    }
+
+    fn is_on_selected(&self, control: NodeId, x: f64, y: f64) -> bool {
+        let laid = self.laid();
+        let editing = {
+            let document = self.document.borrow();
+            let root = laid.tree.root.as_ref();
+            root.and_then(|root| controls::editing(&document, root, &self.fonts))
+        };
+        let Some(editing) = editing.filter(|editing| editing.node == control) else { return false };
+        let Some(own) = self.boxes(control).first().copied() else { return false };
+        let (x, y) = ((x - own.x) as f32 + editing.shift[0], (y - own.y) as f32 + editing.shift[1]);
+        let is_in = |[left, top, width, height]: &[f32; 4]| {
+            (*left..left + width).contains(&x) && (*top..top + height).contains(&y)
+        };
+        editing.selection.iter().any(is_in)
+    }
+
     fn number_step_at(&self, node: NodeId, x: f64, y: f64) -> Option<bool> {
         let laid = self.lay_out(true);
         let (fragment, matrix, link) = laid.locate(&self.document.borrow(), node)?;
