@@ -299,6 +299,8 @@ pub struct View {
     /// When there is something to do again.
     due: Cell<Option<Instant>>,
     pub wants_frame: Cell<bool>,
+    /// Whether there are frames for scripts. Pages start without.
+    pub has_scripts: Cell<bool>,
     /// How many entries the history has, and which one this is.
     pub history: Cell<(usize, usize)>,
     nested: RefCell<nested::History>,
@@ -503,6 +505,7 @@ impl View {
             messages: RefCell::default(),
             due: Cell::new(None),
             wants_frame: Cell::new(false),
+            has_scripts: Cell::new(false),
             history: Cell::new((1, 0)),
             nested: RefCell::default(),
         }
@@ -1467,6 +1470,11 @@ impl View {
             self.stop_seeking();
         }
         let mut laid = self.lay_out(true);
+        // Other pages do this in their frames, when observers would hear of a
+        // size. Documents inside of others only exist where there are scripts.
+        if self.around.is_none() && !self.has_scripts.get() {
+            self.remember_sizes();
+        }
         self.remembered.borrow_mut().values_mut().for_each(Known::show);
         let (focused, animated) = {
             let document = self.document.borrow();
