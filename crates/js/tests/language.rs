@@ -833,6 +833,27 @@ fn instances_get_the_prototype_of_the_moment() {
 }
 
 #[test]
+fn products_and_quotients() {
+    check(&[
+        (
+            "const f = x => [x * 2, x / 2, x * x, x / x, 6 / x].join(); [3, '4', null, true, [8], 'a', { valueOf: () => 2 }].map(f).join(' ')",
+            "6,1.5,9,1,2 8,2,16,1,1.5 0,0,0,NaN,Infinity 2,0.5,1,1,6 16,4,64,1,0.75 NaN,NaN,NaN,NaN,NaN 4,1,4,1,3",
+        ),
+        (
+            "const f = x => x / 0, g = x => x * -0; [f(1), f(-1), f(0), 1 / g(1), 1 / g(-1), 1 / (0 / -5)]",
+            "Infinity,-Infinity,NaN,-Infinity,Infinity,-Infinity",
+        ),
+        ("const f = (a, b) => [a * b, a / b, a * 3n, a / 2n].join(); f(7n, 2n)", "14,3,21,3"),
+        ("const f = a => a * 2; try { f(1n) } catch (e) { e.name }", "TypeError"),
+        ("const f = a => a / 0n; try { f(1n) } catch (e) { e.name }", "RangeError"),
+        (
+            "const log = [], o = n => ({ valueOf() { log.push(n); return n } }); [o(6) / o(3), o(2) * o(4), log]",
+            "2,8,6,3,2,4",
+        ),
+    ]);
+}
+
+#[test]
 fn literals_make_objects() {
     check(&[
         (

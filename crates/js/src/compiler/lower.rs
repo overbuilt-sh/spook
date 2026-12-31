@@ -367,6 +367,8 @@ impl Lowering<'_> {
             return self.define(|to| match op {
                 BinaryOp::Add => Op::AddConstant { to, left, constant },
                 BinaryOp::Sub => Op::SubConstant { to, left, constant },
+                BinaryOp::Mul => Op::MulConstant { to, left, constant },
+                BinaryOp::Div => Op::DivConstant { to, left, constant },
                 _ => Op::ComputeConstant { op, to, left, constant },
             });
         }
@@ -376,6 +378,7 @@ impl Lowering<'_> {
             BinaryOp::Add => Op::AddRegisters { to, left, right },
             BinaryOp::Sub => Op::SubRegisters { to, left, right },
             BinaryOp::Mul => Op::MulRegisters { to, left, right },
+            BinaryOp::Div => Op::DivRegisters { to, left, right },
             _ => Op::Compute { op, to, left, right },
         });
     }

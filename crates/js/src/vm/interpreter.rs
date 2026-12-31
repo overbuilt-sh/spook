@@ -52,8 +52,6 @@ fn compute_numbers(op: BinaryOp, a: f64, b: f64) -> Packed {
     match op {
         BinaryOp::BitAnd => Packed::number(f64::from(to_int32(a) & to_int32(b))),
         BinaryOp::BitOr => Packed::number(f64::from(to_int32(a) | to_int32(b))),
-        BinaryOp::Mul => Packed::number(a * b),
-        BinaryOp::Div => Packed::number(a / b),
         op if op.is_comparison() => Packed::bool(compare_numbers(op, a, b)),
         op => compute_rarely(op, a, b),
     }
@@ -685,6 +683,15 @@ impl Vm {
                     Op::MulRegisters { to, left, right } => {
                         numbers!(to, get!(left), get!(right), *, Self::multiply_values);
                     }
+                    Op::MulConstant { to, left, constant } => {
+                        numbers!(to, get!(left), constant!(constant), *, Self::multiply_values);
+                    }
+                    Op::DivRegisters { to, left, right } => {
+                        numbers!(to, get!(left), get!(right), /, Self::divide_values);
+                    }
+                    Op::DivConstant { to, left, constant } => {
+                        numbers!(to, get!(left), constant!(constant), /, Self::divide_values);
+                    }
                     Op::Compute { op, to, left, right } => compute!(op, to, get!(left), get!(right)),
                     Op::ComputeConstant { op, to, left, constant } => {
                         compute!(op, to, get!(left), constant!(constant));
@@ -807,6 +814,10 @@ impl Vm {
 
     fn multiply_values(&mut self, left: Value, right: Value) -> JsResult {
         self.arithmetic(BinaryOp::Mul, left, right)
+    }
+
+    fn divide_values(&mut self, left: Value, right: Value) -> JsResult {
+        self.arithmetic(BinaryOp::Div, left, right)
     }
 
     #[inline(always)]

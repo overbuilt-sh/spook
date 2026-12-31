@@ -613,6 +613,21 @@ pub enum Op {
         left: u16,
         right: u16,
     },
+    DivRegisters {
+        to: u16,
+        left: u16,
+        right: u16,
+    },
+    MulConstant {
+        to: u16,
+        left: u16,
+        constant: u16,
+    },
+    DivConstant {
+        to: u16,
+        left: u16,
+        constant: u16,
+    },
     AddConstant {
         to: u16,
         left: u16,
@@ -779,6 +794,9 @@ impl Op {
             | Self::AddRegisters { to, .. }
             | Self::SubRegisters { to, .. }
             | Self::MulRegisters { to, .. }
+            | Self::DivRegisters { to, .. }
+            | Self::MulConstant { to, .. }
+            | Self::DivConstant { to, .. }
             | Self::AddConstant { to, .. }
             | Self::SubConstant { to, .. }
             | Self::Compute { to, .. }
