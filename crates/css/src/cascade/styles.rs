@@ -902,11 +902,13 @@ impl Styles {
         };
         let (mut found, mut follows) = ([None; 2], [false; 2]);
         let mut decoration = HighlightDecoration::default();
+        let mut seen = Vec::new();
         for node in document.flat_ancestors(node) {
             let Some(entry) = self.map.entry(node) else { continue };
             let lookup = Lookup { context: &context, styles: &self.map, node, own: Some(&entry.style) };
+            let top = top.map(|top| &**top);
             let (own, own_follows, line) =
-                engine.highlight(&entry.matches, lookup, &entry.style, top.map(|top| &**top), layer, svg);
+                engine.highlight(&entry.matches, lookup, &entry.style, top, (layer, svg), &mut seen);
             follows = [0, 1].map(|i| if found[i].is_none() { own_follows[i] } else { follows[i] });
             found = [found[0].or(own[0]), found[1].or(own[1])];
             decoration.lines = decoration.lines.or(line.lines);

@@ -1712,26 +1712,33 @@ impl StyleEngine {
         lookup: Lookup,
         style: &ComputedStyle,
         root: Option<&ComputedStyle>,
-        layer: HighlightLayer,
-        svg: bool,
+        (layer, svg): (HighlightLayer, bool),
+        seen: &mut Vec<Vec<Match>>,
     ) -> ([Option<Color>; 2], [bool; 2], HighlightDecoration) {
+        let nothing = ([None; 2], [false; 2], HighlightDecoration::default());
         let Context { viewport, substitutions, units, .. } = *lookup.context;
-        let mut matched = Vec::new();
         let (part, name) = match layer {
             HighlightLayer::Selection => (PseudoElement::Selection, None),
             HighlightLayer::TargetText => (PseudoElement::TargetText, None),
             HighlightLayer::Named(name) => (PseudoElement::Highlight, Some(name)),
         };
         let is_selection = layer == HighlightLayer::Selection;
-        for rule in &matches.parts {
+        let is_about = |rule: &Match| {
             let IndexedRule { selector, containers, .. } = &self.rules[rule.0 as usize];
-            if selector.subject.pseudo_element == Some(part)
+            selector.subject.pseudo_element == Some(part)
                 && selector.highlight.as_deref() == name
                 && (containers.is_empty() || lookup.matches(containers))
-            {
-                self.declarations(*rule, &mut matched);
-            }
+        };
+        let rules: Vec<Match> = matches.parts.iter().copied().filter(is_about).collect();
+        // What the same rules say was found further inside. Most pages that have
+        // any have one for all elements.
+        if rules.is_empty() || !svg && seen.contains(&rules) {
+            return nothing;
         }
+        work::extra();
+        let mut matched = Vec::new();
+        rules.iter().for_each(|rule| self.declarations(*rule, &mut matched));
+        seen.push(rules);
         let declarations = cascade(&mut matched);
         let last = |property: Longhand| declarations.iter().rev().find(|d| d.property == property);
         let inherits = |d: &Declaration| matches!(d.value, Value::Inherit | Value::Unset);
@@ -1755,7 +1762,7 @@ impl StyleEngine {
         .map(|property| !svg && last(property).is_some_and(|d| !rollback::is_special(d) && !inherits(d)));
         let decorated = lines || style_set || color || thickness;
         if !has_ink && !has_background && !has_fill && !decorated && !offset && !shadows {
-            return ([None; 2], [false; 2], HighlightDecoration::default());
+            return nothing;
         }
         let root = Some(root.unwrap_or(style));
         let calls = OwnCalls { engine: self, lookup, matched: &matched, asks: &Cell::new(false) };

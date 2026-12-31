@@ -916,6 +916,33 @@ mod tests {
         assert!(steps >= 1000, "{steps} steps");
     }
 
+    #[test]
+    fn highlights_do_not_go_through_the_same_rules_for_each_ancestor() {
+        let paint = |css: &str| {
+            let document = spook_html::parse(&format!("{}<p>text", "<div>".repeat(50)));
+            let engine = Rc::new(StyleEngine::new([parse_stylesheet(css).into()]));
+            let mut styles = Styles::default();
+            styles.update(&StyleInput {
+                engine: &engine,
+                document: &document,
+                root: document.root(),
+                container: None,
+                viewport: Viewport::screen(800.0, 600.0),
+                units: &|font, _| font.size,
+                fonts: 0,
+            });
+            let is_text = |id: &spook_dom::NodeId| document.element(*id).is_some_and(|e| e.name == "p");
+            let text = document.descendants(document.root()).find(is_text).unwrap();
+            EXTRAS.set(0);
+            let paint = styles.highlight_paint(&document, text, None, &|font, _| font.size).unwrap();
+            (EXTRAS.get(), paint.background.map(|color| color.r), paint.ink.map(|color| color.g))
+        };
+        assert_eq!(paint("::selection{background:#100000;color:#002000}"), (1, Some(16), Some(32)));
+        // What others say around it still counts.
+        let css = "::selection{color:#002000} div::selection{background:#100000;color:#003000}";
+        assert_eq!(paint(css), (2, Some(16), Some(32)));
+    }
+
     /// How much a document takes that plain ones do not.
     fn extras(css: &str, html: &str) -> u64 {
         EXTRAS.set(0);
