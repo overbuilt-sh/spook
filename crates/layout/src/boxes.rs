@@ -289,6 +289,9 @@ pub fn build_margin(
     Some((node, builder.has_vertical))
 }
 
+/// How many styles of a grid are remembered that it had in shared tracks.
+const MAX_BOUND: usize = 4;
+
 impl BoxNode {
     pub fn new(node: Option<NodeId>, style: Rc<ComputedStyle>, mut content: BoxContent) -> Self {
         // Nothing is added to these anymore, and they stay as long as the page.
@@ -344,6 +347,30 @@ impl BoxNode {
             is_in_inline: self.is_in_inline.clone(),
             cache: Cache::default(),
         }
+    }
+
+    /// The same grid with the style that it has in the tracks it shares, which one
+    /// inside a turned box needs too. Those often stay the same from one
+    /// measurement to the next, and so does what is known about the box then.
+    /// Otherwise the work would double with each nested one.
+    pub fn bind(&self, style: ComputedStyle) -> Rc<Self> {
+        let mut known = self.cache.bound.borrow_mut();
+        if let Some(bound) = known.iter().find(|bound| *bound.style == style) {
+            return bound.clone();
+        }
+        let mut bound = self.with_style(Rc::new(style));
+        if let BoxContent::Turned(inner, _) = &mut bound.content {
+            let mut own = (*inner.style).clone();
+            own.grid = bound.style.grid.clone();
+            own.flex = bound.style.flex.clone();
+            *inner = Rc::new(inner.with_style(Rc::new(own)));
+        }
+        let bound = Rc::new(bound);
+        if known.len() == MAX_BOUND {
+            known.remove(0);
+        }
+        known.push(bound.clone());
+        bound
     }
 }
 
@@ -1623,4 +1650,22 @@ pub fn makes_line(items: &[InlineItem]) -> bool {
         InlineItem::Open { style, .. } => has_edges(style),
         InlineItem::Close { .. } | InlineItem::OutOfFlow(_) | InlineItem::Float(_) => false,
     })
+}
+
+#[test]
+fn grids_stay_the_same_in_the_same_tracks() {
+    let node = BoxNode::new(None, Rc::new(ComputedStyle::default()), BoxContent::Grid(Vec::new()));
+    let bind = |size: usize| {
+        let mut style = ComputedStyle::default();
+        style.font_size = size as f32;
+        node.bind(style)
+    };
+    let first = bind(0);
+    assert!(Rc::ptr_eq(&first, &bind(0)));
+    assert!(!Rc::ptr_eq(&first, &bind(1)));
+    assert!(Rc::ptr_eq(&first, &bind(0)));
+    // Only a few are kept.
+    (1..=MAX_BOUND).for_each(|size| _ = bind(size));
+    assert!(!Rc::ptr_eq(&first, &bind(0)));
+    assert_eq!(node.cache.bound.borrow().len(), MAX_BOUND);
 }

@@ -742,12 +742,5 @@ pub(super) fn inherit(
             fill(&mut style.margin.right);
         }
     }
-    let mut bound = item.node.with_style(Rc::new(style));
-    if let BoxContent::Turned(inner, _) = &mut bound.content {
-        let mut own = (*inner.style).clone();
-        own.grid = bound.style.grid.clone();
-        own.flex = bound.style.flex.clone();
-        *inner = Rc::new(inner.with_style(Rc::new(own)));
-    }
-    Some(Rc::new(bound))
+    Some(item.node.bind(style))
 }

@@ -202,6 +202,8 @@ pub struct Cache {
     margins: Cell<Option<(Situation, Margins)>>,
     pub measured: RefCell<Vec<(Space, Measured)>>,
     laid: RefCell<Vec<Kept>>,
+    /// The same box in the tracks that it shares with the grid around it.
+    pub bound: RefCell<Vec<Rc<BoxNode>>>,
 }
 
 /// The natural width of a box, along with the height of its content area if
