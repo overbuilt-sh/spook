@@ -208,6 +208,9 @@ pub struct LaidOut {
     pub natural: f32,
     pub first_baseline: Option<f32>,
     pub last_baseline: Option<f32>,
+    /// If the last baseline is that of a table inside: the last one outside of
+    /// tables, if any. Inline blocks only have that one.
+    pub outside_tables: Option<Option<f32>>,
     pub formula: Metrics,
 }
 
@@ -289,6 +292,8 @@ pub struct Contents {
     pub height: f32,
     pub first_baseline: Option<f32>,
     pub last_baseline: Option<f32>,
+    /// See [`LaidOut::outside_tables`].
+    pub outside_tables: Option<Option<f32>>,
     /// The floats that what comes after the last line has to be below.
     pub clear: Clear,
     /// Where the lines are, if someone needs to know.
@@ -604,6 +609,7 @@ impl Layout<'_> {
         }
         if style.containment(false).layout {
             (contents.first_baseline, contents.last_baseline) = (None, None);
+            contents.outside_tables = None;
         }
         let side = style.rtl.then_some(width + horizontal);
         if let Some(marker) = &node.marker
@@ -740,6 +746,7 @@ impl Layout<'_> {
             natural: emptied.map_or(contents.height, |height| height - spill) + vertical,
             first_baseline,
             last_baseline,
+            outside_tables: contents.outside_tables.map(|at| at.map(|b| b + inset.top)),
             formula: contents.formula,
         }
     }
@@ -1308,6 +1315,7 @@ impl Layout<'_> {
                 at_top = false;
                 contents.first_baseline = contents.first_baseline.or(laid.first_baseline.map(|b| b + top));
                 contents.last_baseline = laid.last_baseline.map(|b| b + top).or(contents.last_baseline);
+                contents.outside_tables = None;
                 y = top + laid.fragment.rect.height + laid.margin.bottom;
                 pending = MarginStrut::default();
                 flow.block(y, progress);
@@ -1319,7 +1327,12 @@ impl Layout<'_> {
                 let scrolls = self.scrolls_down(block);
                 let clamped = |at: f32| clamp_baseline(at, laid.fragment.rect.height, scrolls) + top;
                 contents.first_baseline = contents.first_baseline.or(laid.first_baseline.map(clamped));
+                let is_table = matches!(block.content, BoxContent::Table(_) | BoxContent::Captioned(_));
+                let own = if is_table { None } else { laid.outside_tables.unwrap_or(laid.last_baseline) };
+                let known = contents.outside_tables.unwrap_or(contents.last_baseline);
+                let outside = own.map(clamped).or(known);
                 contents.last_baseline = laid.last_baseline.map(clamped).or(contents.last_baseline);
+                contents.outside_tables = (outside != contents.last_baseline).then_some(outside);
                 y = top + laid.fragment.rect.height;
                 pending = if drops_bottom { MarginStrut::default() } else { laid.bottom };
                 flow.block(y, progress);
@@ -1534,7 +1547,7 @@ impl Layout<'_> {
                     items
                 };
                 let flex = &node.style.flex;
-                let wraps = flex.wrap != FlexWrap::NoWrap;
+                let wraps = node.style.line_wrap() != FlexWrap::NoWrap;
                 if flex.column && wraps && intrinsic == Intrinsic::Max {
                     let widest = widest(items);
                     self.relied.set(true);
@@ -1837,7 +1850,8 @@ fn move_down(contents: &mut Contents, offset: f32) {
     if let Some((_, [_, y])) = &mut contents.grid_lines {
         *y += offset;
     }
-    for baseline in [&mut contents.first_baseline, &mut contents.last_baseline] {
+    let outside = contents.outside_tables.as_mut();
+    for baseline in [&mut contents.first_baseline, &mut contents.last_baseline].into_iter().chain(outside) {
         *baseline = baseline.map(|baseline| baseline + offset);
     }
 }

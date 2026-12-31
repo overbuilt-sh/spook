@@ -40,10 +40,11 @@ use crate::values::timeline;
 use crate::values::transform::{OffsetPosition, Origins, Transform, TransformStyle};
 use crate::values::writing::Orientation;
 use crate::values::{
-    AspectRatio, BorderStyle, Clear, ClipMargin, Color, Declaration, Display, FlexStyle, Float, FontFamily,
-    FontStyle, FontUnit, Gauge, Language, Length, LengthPercentage, LineHeight, ListStyle, Longhand,
-    MouseCursor, Overflow, PointerEvents, Position, Size, TextAlign, TextStyle, UnicodeBidi, Unparsed,
-    UserSelect, Value, VerticalAlign, WhiteSpace, WhiteSpaceTrim, WritingMode, parse_property, placed_name,
+    AspectRatio, BorderStyle, Clear, ClipMargin, Color, Declaration, Display, FlexStyle, FlexWrap, Float,
+    FontFamily, FontStyle, FontUnit, Gauge, Language, Length, LengthPercentage, LineHeight, ListStyle,
+    Longhand, MouseCursor, Overflow, PointerEvents, Position, Size, TextAlign, TextStyle, UnicodeBidi,
+    Unparsed, UserSelect, Value, VerticalAlign, WhiteSpace, WhiteSpaceTrim, WritingMode, parse_property,
+    placed_name,
 };
 use spook_dom::{Document, NodeId};
 use std::borrow::Cow;
@@ -1830,6 +1831,12 @@ impl ComputedStyle {
     /// Whether what sticks out of the box does not count as its content.
     pub fn is_layout_contained(&self) -> bool {
         self.containment(false).layout
+    }
+
+    /// How lines of a flex container follow each other. A `-webkit-box` only has
+    /// one, whatever `flex-wrap` says.
+    pub fn line_wrap(&self) -> FlexWrap {
+        if self.legacy_box { FlexWrap::NoWrap } else { self.flex.wrap }
     }
 
     /// What `contain` says, without other properties.

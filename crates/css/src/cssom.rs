@@ -277,6 +277,27 @@ fn emphasis_parts(value: Cursor) -> Option<[String; 2]> {
     Some([emphasis_style(&mark), color])
 }
 
+/// What `font-variant-alternates` asks for, in the order of its grammar.
+fn alternates_text(alternates: &[Alternate]) -> String {
+    let one = |asked: &Alternate| match asked.names.as_slice() {
+        [] => asked.kind.word().to_owned(),
+        names => {
+            let ident = |name: &Rc<str>| write_tokens(&[Token::Ident(name.to_string())]);
+            format!("{}({})", asked.kind.word(), list(names, ident))
+        }
+    };
+    if alternates.is_empty() {
+        return "normal".to_owned();
+    }
+    alternates.iter().map(one).collect::<Vec<_>>().join(" ")
+}
+
+/// `font-variant`, from the text of each of its longhands.
+fn variant_text(words: impl IntoIterator<Item = String>) -> String {
+    let words: Vec<String> = words.into_iter().filter(|word| word != "normal").collect();
+    if words.is_empty() { "normal".to_owned() } else { words.join(" ") }
+}
+
 /// The canonical form of a shorthand whose longhands are known, if they are.
 fn shorthand_text(name: &str, declarations: &[Declaration]) -> Option<String> {
     match name {
@@ -290,6 +311,16 @@ fn shorthand_text(name: &str, declarations: &[Declaration]) -> Option<String> {
                 })
                 .collect::<Option<Vec<_>>>()?;
             Some(placement(&lines))
+        }
+        "font-variant" | "font-variant-alternates" => {
+            let one = |declaration: &Declaration| match (declaration.property, &declaration.value) {
+                (_, Value::FontAlternates(alternates)) => Some(alternates_text(alternates)),
+                (Longhand::FontFeatures(group), Value::FontSettings(features)) => {
+                    Some(crate::values::font::features_text(group, features))
+                }
+                _ => None,
+            };
+            Some(variant_text(declarations.iter().map(one).collect::<Option<Vec<_>>>()?))
         }
         "grid-template-areas" => match declarations {
             [Declaration { value: Value::GridAreas(areas), .. }] => Some(grids::areas(areas)),
@@ -1722,11 +1753,7 @@ impl ComputedStyle {
                 n @ (62 | 87 | 112) => format!("{n}.5%"),
                 n => format!("{n}%"),
             },
-            "font-variant" => {
-                let words = FeatureGroup::VARIANTS.map(|group| self.features_text(group));
-                let words: Vec<String> = words.into_iter().filter(|word| word != "normal").collect();
-                if words.is_empty() { word("normal") } else { words.join(" ") }
-            }
+            "font-variant" => variant_text(FeatureGroup::VARIANTS.map(|group| self.features_text(group))),
             "font-kerning" => self.features_text(FeatureGroup::Kerning),
             "font-feature-settings" => {
                 let own = self.font_options.as_ref();
@@ -2003,17 +2030,8 @@ impl ComputedStyle {
 
     fn features_text(&self, group: FeatureGroup) -> String {
         let options = self.font_options.as_ref();
-        if let Some(options) =
-            options.filter(|options| group == FeatureGroup::Alternates && !options.alternates.is_empty())
-        {
-            let one = |asked: &Alternate| match asked.names.as_slice() {
-                [] => asked.kind.word().to_owned(),
-                names => {
-                    let ident = |name: &Rc<str>| write_tokens(&[Token::Ident(name.to_string())]);
-                    format!("{}({})", asked.kind.word(), list(names, ident))
-                }
-            };
-            return options.alternates.iter().map(one).collect::<Vec<_>>().join(" ");
+        if let Some(options) = options.filter(|_| group == FeatureGroup::Alternates) {
+            return alternates_text(&options.alternates);
         }
         let features = options.map(|options| options.features[group as usize].as_slice());
         crate::values::font::features_text(group, features.unwrap_or_default())

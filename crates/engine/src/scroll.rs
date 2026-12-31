@@ -1053,7 +1053,7 @@ fn is_scroller(document: &Document, fragment: &Fragment) -> bool {
 pub fn ends(style: &ComputedStyle) -> [bool; 2] {
     let is_flex = matches!(style.display, Display::Flex | Display::InlineFlex);
     let is_reversed = is_flex && style.flex.reverse;
-    let is_wrapped = is_flex && style.flex.wrap == FlexWrap::WrapReverse;
+    let is_wrapped = is_flex && style.line_wrap() == FlexWrap::WrapReverse;
     let (row, column) = (!style.flex.column, style.flex.column);
     let along_lines = style.rtl != (is_reversed && row || is_wrapped && column);
     let across_lines = is_reversed && column || is_wrapped && row;

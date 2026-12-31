@@ -1016,9 +1016,12 @@ impl StyleEngine {
             };
             let mut base = style(&declarations, None);
             // The default textarea height and the rows of fields and lists are
-            // only for those that do not go by their content or by nothing.
+            // only for those that do not go by their content or by a size that
+            // stands in for it. Being empty takes no rows from a list.
             if base.field_sizing_content && (element.is_html("textarea") || element.is_html("select"))
-                || element.is_html("select") && base.containment(false).height
+                || element.is_html("select")
+                    && base.containment(false).height
+                    && base.emptied_size(usize::from(!base.writing.is_vertical())).is_some()
             {
                 let is_hint = |(key, d): &(Key, &Declaration)| {
                     d.property == Longhand::Height && (key.0 == 0 || *key == weakest)

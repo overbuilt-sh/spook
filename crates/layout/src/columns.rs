@@ -45,6 +45,8 @@ struct Lift {
     low: f32,
     /// Where the last of the boxes ends.
     end: f32,
+    /// Whether each comes right after the one before it, in the same box.
+    joined: Vec<bool>,
 }
 
 impl Lift {
@@ -65,6 +67,9 @@ impl Lift {
         let mut shift = 0.0;
         let (mut from, mut rest) = (top, if is_fixed { height } else { f32::INFINITY });
         let (mut over, mut floors) = (Vec::new(), Vec::new());
+        // How far down boxes go that are out of the flow, and whether the last
+        // child went across.
+        let (mut aside, mut is_joined) = (0.0f32, false);
         let breaking = &mut fragment.breaking;
         fragment.children.edit(|children| {
             let mut index = 0;
@@ -75,6 +80,9 @@ impl Lift {
                 }
                 let is_float = child.style.float != Float::None;
                 if !goes_on(child) && !is_float || has_lines && !is_float {
+                    if child.style.position.leaves_flow() && child.is_box() {
+                        aside = aside.max(lowest(child, top));
+                    }
                     index += 1;
                     continue;
                 }
@@ -89,7 +97,9 @@ impl Lift {
                     breaking.iter_mut().for_each(|breaking| breaking.groups.removed(index));
                     child.rect.x += left;
                     self.out.push((start, self.end, child));
+                    self.joined.push(std::mem::replace(&mut is_joined, true));
                 } else {
+                    is_joined = false;
                     if first < seen && top + child.rect.y < self.end - SLACK {
                         // It can still start above, as with a negative margin.
                         floors.push((index, self.end));
@@ -112,6 +122,9 @@ impl Lift {
         });
         if first < self.out.len() {
             fragment.set_height(if is_fixed { from + rest - top } else { height + shift });
+        } else {
+            // All of what is positioned in it is before the next box, too.
+            self.low = self.low.max(aside);
         }
         if let Some(breaking) = &mut fragment.breaking {
             if let Some(line) = breaking.lines.last() {
@@ -155,6 +168,9 @@ enum Strip {
         fragment: Fragment,
         margins: [f32; 2],
         height: f32,
+        /// Whether its margin joins that of the box above, which is right before
+        /// it in the same box.
+        joined: bool,
     },
 }
 
@@ -428,11 +444,11 @@ impl Layout<'_> {
         self.settling.set(settling);
 
         hoist(&mut strip, false, false);
-        let mut lifted = Lift { out: Vec::new(), before: Vec::new(), low: 0.0, end: 0.0 };
+        let mut lifted = Lift { out: Vec::new(), before: Vec::new(), low: 0.0, end: 0.0, joined: Vec::new() };
         lifted.lift(&mut strip, [0.0; 2]);
         // The strip itself has no end of its own.
         strip.breaking.iter_mut().for_each(|breaking| breaking.over.clear());
-        let spanners = lifted.out;
+        let (spanners, joined) = (lifted.out, lifted.joined);
         let mut strips = Strips {
             parts: Vec::new(),
             style: style.clone(),
@@ -471,7 +487,7 @@ impl Layout<'_> {
             if let Some((start, end, fragment)) = spanner {
                 let margins = fragment.breaking.as_ref().and_then(|b| b.spans).unwrap_or_default();
                 let height = (end - start - margins[0] - margins[1]).max(0.0);
-                strips.parts.push(Strip::Across { fragment, margins, height });
+                strips.parts.push(Strip::Across { fragment, margins, height, joined: joined[index] });
             }
         }
         self.cutting.set(was_cutting);
@@ -554,9 +570,10 @@ impl Layout<'_> {
                     let is_last = index + 1 == count;
                     self.fill_columns(strip.clone(), strips, is_last, &mut room, &mut filled);
                 }
-                Strip::Across { fragment, margins: [above, below], height } => {
+                Strip::Across { fragment, margins: [above, below], height, joined } => {
                     let mut fragment = fragment.clone();
-                    let mut y = filled.height + last.map_or(*above, |last| collapsed(last, *above));
+                    let last_margin = last.filter(|_| *joined);
+                    let mut y = filled.height + last_margin.map_or(*above, |last| collapsed(last, *above));
                     last = Some(*below);
                     let mut height = *height;
                     let lead = match &room.outer {
@@ -607,11 +624,16 @@ impl Layout<'_> {
         if place.rows.is_some() {
             room = f32::INFINITY;
         }
-        // Without any height, all of it goes in the first column.
-        let fills = fills || own.fill == ColumnFill::Auto && is_last && place.outer.is_none();
-        if fills && !is_nested && room.is_infinite() {
-            room = lowest(&strip, 0.0).max(tall);
-        }
+        // Without any height, all of it goes in the first column, up to a forced
+        // break. In other columns, the room there will be a height.
+        let is_open = own.fill == ColumnFill::Auto
+            && is_last
+            && place.outer.is_none()
+            && !is_nested
+            && !self.cutting.get()
+            && own.height.is_none()
+            && height.is_none();
+        let fills = fills || is_open;
         let mut cuts = Cuts::new(own.height.unwrap_or(room).max(least), columns.count);
         // Where each row starts, and the one of the lattice it is in.
         let mut tops = vec![[filled.height, place.start]];
@@ -670,9 +692,9 @@ impl Layout<'_> {
                 outer.tallest = outer.tallest.max(planner.tallest);
             }
         }
-        if !fills {
+        if !fills || is_open {
             let room = cuts.height(row);
-            let height = balanced(&strip, &cuts, tall, room, &plan, depth).max(least);
+            let height = balanced(&strip, &cuts, tall, room, &plan, (depth, is_open)).max(least);
             cuts = cuts.with_last(row, height);
             (planner, first) = plan(&strip, &cuts);
         }
@@ -844,16 +866,17 @@ pub fn reach(fragment: &Fragment, top: f32) -> f32 {
 }
 
 /// The smallest height for the last row of columns that fits the strip, but not
-/// more than there is room for.
+/// more than there is room for. If it `fills` them, only forced breaks start new
+/// ones.
 fn balanced<'a>(
     strip: &Fragment,
     cuts: &Cuts,
     tall: f32,
     room: f32,
     plan: &dyn Fn(&Fragment, &Cuts) -> (Planner<'a>, crate::breaks::Plan),
-    depth: u32,
+    (depth, fills): (u32, bool),
 ) -> f32 {
-    let count = cuts.per_row as f32;
+    let count = if fills { 1.0 } else { cuts.per_row as f32 };
     let before = cuts.last_row();
     let with = |height: f32| cuts.with_last(cuts.len() - 1, height);
     let whole = lowest(strip, 0.0).max(tall).max(1.0);
@@ -885,7 +908,7 @@ fn balanced<'a>(
         }
         is_guess = !planner.shortage.is_finite() || high < whole;
         let mut more = planner.shortage;
-        if is_forced && depth == 0 {
+        if is_forced && depth == 0 && !fills {
             // What goes too far can be spread over all of the columns.
             more = more.min((planner.bottom - before - height * count) / count);
         }

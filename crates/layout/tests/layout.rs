@@ -876,6 +876,19 @@ fn boxes_across_all_columns_go_below_what_is_before_them() {
     // Only the margins of two in a row collapse.
     let two = "<s style=margin-bottom:20px></s><s id=t style=margin-top:30px></s>";
     assert_eq!(place(two), [[0.0, 40.0, 200.0, 10.0]]);
+    // That is so only if they are in the same box.
+    let two = "<s style=margin-bottom:20px></s><div><s id=t style=margin-top:30px></s></div>";
+    assert_eq!(place(two), [[0.0, 60.0, 200.0, 10.0]]);
+    // What is positioned before it is cut into the columns above, all of it.
+    let tall = |css: &str| {
+        let tall = format!(
+            "<div style=position:relative;height:100px><p id=t style=position:absolute;{css}></p></div>"
+        );
+        place(&format!("{tall}<s></s><p style=height:100px></p>"))
+    };
+    let whole = [[0.0, 0.0, 50.0, 100.0], [100.0, 0.0, 50.0, 100.0]];
+    assert_eq!(tall("top:0;width:50px;height:200px"), whole);
+    assert_eq!(tall("top:100px;width:50px;height:100px"), whole[1..]);
     // The first one takes nothing from the height of the box around it.
     let two =
         "<div style=height:80px><s style=margin-bottom:20px></s></div><s id=t style=margin-top:20px></s>";
@@ -1618,6 +1631,15 @@ fn block_select_uses_its_contained_width() {
     let html = "<select multiple id=t></select>";
     let css = "select{display:grid;contain:size;contain-intrinsic-size:55px 66px;padding:0;border:0}";
     assert_eq!(boxes(css, html, "t")[0][2..], [55.0, 66.0]);
+    // Without a height in place of that of its content, it keeps its rows.
+    for rows in ["multiple", "multiple size=2", "size=10"] {
+        let height = |css: &str| {
+            let html = format!("<select {rows} id=t></select>");
+            boxes(&format!("select{{padding:0;border:0;{css}}}"), &html, "t")[0][3]
+        };
+        assert_eq!(height("contain:size;contain-intrinsic-size:55px none"), height(""), "{rows}");
+        assert_eq!(height("contain:size;contain-intrinsic-size:none 66px"), 66.0, "{rows}");
+    }
 }
 
 #[test]
@@ -1848,6 +1870,30 @@ fn baseline_is_start_for_positioned_flex_children() {
     assert_eq!(top("align-items:baseline"), 0.0);
     assert_eq!(top("align-items:baseline;flex-wrap:wrap-reverse"), 0.0);
     assert_eq!(top("align-items:flex-start;flex-wrap:wrap-reverse"), 40.0);
+}
+
+#[test]
+fn inline_blocks_do_not_line_up_by_tables() {
+    // How far down the line starts that the inline block is in.
+    let line = |inner: &str| {
+        let css = "table{border-spacing:0} td{padding:0;height:20px;vertical-align:baseline} p{margin:0}\
+                   #i{display:inline-block;width:50px;height:80px} #b{display:inline-block;width:5px;height:5px}";
+        let body = format!("<div><div id=i>{inner}</div><i id=b></i></div>");
+        boxes(css, &body, "b")[0][1] - boxes(css, &body, "i")[0][1]
+    };
+    let (bottom, first) = (line(""), line("<p>a</p>"));
+    assert_eq!(bottom, 75.0);
+    assert!(first < 20.0);
+    for table in [
+        "<table><tr><td></table>",
+        "<table><tr><td>a</table>",
+        "<table><caption>a</caption><tr><td>a</table>",
+    ] {
+        assert_eq!(line(table), bottom, "{table}");
+        assert_eq!(line(&format!("<div>{table}</div>")), bottom, "{table}");
+        assert_eq!(line(&format!("<p>a</p>{table}")), first, "{table}");
+        assert!(line(&format!("<div style=display:flex>{table}</div>")) < bottom, "{table}");
+    }
 }
 
 #[test]
@@ -2101,6 +2147,17 @@ fn flex_wraps_onto_lines() {
     assert_eq!(flex(css, THREE)[1..], [[100.0, 0.0, 100.0, 20.0], [0.0, 30.0, 100.0, 20.0]]);
     let reverse = "#f{flex-wrap:wrap-reverse;height:60px} #f>*{width:100px}";
     assert_eq!(flex(reverse, THREE)[1..], [[100.0, 30.0, 100.0, 30.0], [0.0, 0.0, 100.0, 30.0]]);
+}
+
+#[test]
+fn old_flexible_boxes_have_one_line() {
+    let css = "#f>*{width:100px;height:20px}";
+    for wrap in ["wrap", "wrap-reverse", "balance"] {
+        let old = flex(&format!("#f{{display:-webkit-box;flex-wrap:{wrap}}} {css}"), THREE);
+        assert_eq!(old.iter().map(|item| item[1]).collect::<Vec<_>>(), [0.0; 3], "{wrap}");
+        let new = flex(&format!("#f{{flex-wrap:{wrap}}} {css}"), THREE);
+        assert!(new.iter().any(|item| item[1] > 0.0), "{wrap}");
+    }
 }
 
 #[test]
@@ -3649,6 +3706,21 @@ fn lines_go_around_floats_that_moved_to_another_column() {
         let at = |id: &str| boxes(&css, &body, id)[0][..2].to_vec();
         assert_eq!([at("t"), at("u"), at("v")], [[0.0, 50.0], [200.0, 0.0], [300.0, 0.0]]);
     }
+}
+
+#[test]
+fn filled_columns_are_as_high_as_the_part_between_forced_breaks_needs() {
+    let own = |css: &str, body: &str| {
+        let css = format!("#t{{columns:2;column-gap:0;column-fill:auto}} b{{display:block}} {css}");
+        boxes(&css, body, "t")
+    };
+    let parts = "<b style=height:20px></b><b style=break-before:column;height:40px></b>\
+                 <b style=break-before:column;height:100px></b>";
+    assert_eq!(own("", &format!("<div id=t>{parts}</div>")), [[0.0, 0.0, 200.0, 100.0]]);
+    // In other columns, those tell how high these are.
+    let css = "#m{columns:5;column-gap:0;width:100px}";
+    let pieces = own(css, "<div id=m><div id=t><b style=height:1000px></b></div></div>");
+    assert_eq!(pieces, [0.0, 20.0, 40.0, 60.0, 80.0].map(|x| [x, 0.0, 20.0, 100.0]));
 }
 
 #[test]
