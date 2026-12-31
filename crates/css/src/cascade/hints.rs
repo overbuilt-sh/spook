@@ -1,8 +1,10 @@
 //! Attributes that style an element, from before there was CSS:
 //! <https://html.spec.whatwg.org/multipage/rendering.html#presentational-hints>
 
+use super::Viewport;
+use crate::source_set::source_of;
 use crate::syntax::parse_declarations;
-use crate::values::{Declaration, Longhand, Value};
+use crate::values::{Color, Declaration, Longhand, Value};
 use spook_dom::{Document, Element, Mode, Namespace, NodeId};
 use spook_encoding::Encoding;
 use std::borrow::Cow;
@@ -18,6 +20,7 @@ pub fn hints(
     element: &Element,
     container: Option<&Element>,
     encoding: Encoding,
+    viewport: Viewport,
 ) -> Vec<Declaration> {
     if element.namespace == Namespace::Svg {
         let mut found = super::presentation::attributes(element, document.kind(id).mode == Mode::Quirks);
@@ -56,43 +59,67 @@ pub fn hints(
         // https://html.spec.whatwg.org/multipage/rendering.html#the-page
         for (side, both, own) in [
             ("top", "marginheight", "topmargin"),
-            ("bottom", "marginheight", "bottommargin"),
+            ("bottom", "marginheight", "topmargin"),
             ("left", "marginwidth", "leftmargin"),
-            ("right", "marginwidth", "rightmargin"),
+            ("right", "marginwidth", "leftmargin"),
         ] {
             let attribute = element.attr(both).or_else(|| element.attr(own));
-            let margin = attribute.or_else(|| container?.attr(both)).and_then(dimension);
-            if let Some(margin) = margin.filter(|margin| !margin.ends_with('%')) {
-                let _ = write!(css, "margin-{side}:{margin};");
+            if let Some(margin) = attribute.or_else(|| container?.attr(both)).and_then(pixels) {
+                let _ = write!(css, "margin-{side}:{margin}px;");
             }
         }
     }
     let embedded = matches!(tag, "img" | "iframe" | "embed" | "object" | "video");
-    let is_image = embedded || (tag == "input" && element.attr("type") == Some("image"));
+    let is_button =
+        tag == "input" && element.attr("type").is_some_and(|kind| kind.eq_ignore_ascii_case("image"));
+    let is_image = embedded || is_button;
+    let has_space = matches!(tag, "img" | "embed" | "object" | "marquee") || is_button;
     let is_cell = matches!(tag, "td" | "th");
-    let aligns_blocks = is_cell || matches!(tag, "div" | "thead" | "tbody" | "tfoot" | "tr");
+    let is_table_part = is_cell || matches!(tag, "thead" | "tbody" | "tfoot" | "tr");
+    let aligns_blocks = is_table_part || tag == "div";
+    if tag == "form" && !document.kind(id).xml {
+        // The parser leaves these empty, between the rows.
+        let around = document.parent(id).and_then(|id| document.element(id));
+        let is_in_table =
+            |e: &Element| ["table", "thead", "tbody", "tfoot", "tr"].iter().any(|t| e.is_html(t));
+        if around.is_some_and(is_in_table) {
+            css += "display:none!important;";
+        }
+    }
+    let source = if tag == "img" { source_of(document, id, viewport) } else { None };
+    let sized = source.filter(|e| e.attr("width").or(e.attr("height")).is_some()).unwrap_or(element);
+    if is_image || tag == "marquee" {
+        for name in ["width", "height"] {
+            if let Some(size) = sized.attr(name).and_then(dimension) {
+                let _ = write!(css, "{name}:{size};");
+            }
+        }
+    }
     if is_cell {
         // The table decides how much room there is around the content.
         let around = std::iter::successors(document.parent(id), |id| document.parent(*id)).take(3);
         if let Some(table) = around.filter_map(|id| document.element(id)).find(|e| e.name == "table") {
-            if let Some(padding) = table.attr("cellpadding").and_then(dimension) {
-                let _ = write!(css, "padding:{padding};");
+            if let Some(padding) = table.attr("cellpadding").and_then(pixels) {
+                let _ = write!(css, "padding:{padding}px;");
             }
             css += match table.attr("rules").unwrap_or("").to_ascii_lowercase().as_str() {
                 "none" | "groups" | "rows" => "border:1px none;",
                 "cols" => "border:1px none;border-left-style:solid;border-right-style:solid;",
                 "all" => "border:1px solid;",
                 _ if table.attr("border").is_some_and(|border| table_border(border) > 0) => {
-                    "border:1px inset gray;"
+                    "border:1px inset;"
                 }
                 _ => "",
             };
+            let _ = color(&mut css, "border-color", table.attr("bordercolor").unwrap_or(""));
         }
     }
     for attribute in &element.attributes {
         let value = attribute.value.trim();
         let _ = match attribute.name.as_str() {
-            name @ ("width" | "height") if is_image || is_cell || tag == "table" => match dimension(value) {
+            name @ ("width" | "height") if is_cell || tag == "table" => match dimension(value) {
+                // Many pages say 0 for what is as large as its content.
+                Some(size) if (name == "width" || is_cell) && matches!(&*size, "0px" | "0%") => Ok(()),
                 Some(size) => write!(css, "{name}:{size};"),
                 None => Ok(()),
             },
@@ -104,42 +131,44 @@ pub fn hints(
                 Some(size) => write!(css, "height:{size};"),
                 None => Ok(()),
             },
-            "hspace" if is_image => match dimension(value) {
+            "hspace" if has_space => match dimension(value) {
                 Some(size) => write!(css, "margin-left:{size};margin-right:{size};"),
                 None => Ok(()),
             },
-            "vspace" if is_image => match dimension(value) {
+            "vspace" if has_space => match dimension(value) {
                 Some(size) => write!(css, "margin-top:{size};margin-bottom:{size};"),
                 None => Ok(()),
             },
-            "border" if tag == "img" || tag == "object" => match dimension(value) {
-                Some(size) => write!(css, "border:{size} solid;"),
-                None => Ok(()),
+            "border" if tag == "img" || tag == "object" || is_button => match pixels(value) {
+                Some(size) if size > 0 => write!(css, "border:{size}px solid;"),
+                _ => Ok(()),
+            },
+            "frameborder" if tag == "iframe" => match integer(value) {
+                None | Some(0) => write!(css, "border-width:0;"),
+                Some(_) => Ok(()),
             },
             "border" if tag == "table" => {
                 write!(css, "border-width:{}px;", table_border(value))
             }
-            "bordercolor" if tag == "table" => color(&mut css, "border-color", value),
-            "cellspacing" if tag == "table" => match dimension(value) {
-                Some(size) => write!(css, "border-spacing:{size};"),
+            "bordercolor" if tag == "table" => color(&mut css, "border-color", &attribute.value),
+            "cellspacing" if tag == "table" => match pixels(value) {
+                Some(size) => write!(css, "border-spacing:{size}px;"),
                 None => Ok(()),
             },
             "align" if tag == "caption" && value.eq_ignore_ascii_case("bottom") => {
                 write!(css, "caption-side:bottom;")
             }
-            "bgcolor" if is_cell || matches!(tag, "body" | "table" | "tr" | "thead" | "tbody" | "tfoot") => {
-                color(&mut css, "background-color", value)
+            "bgcolor" if is_table_part || matches!(tag, "body" | "table" | "marquee") => {
+                color(&mut css, "background-color", &attribute.value)
             }
             // Quoted as a whole, so nothing in it can end the string.
-            "background"
-                if is_cell || matches!(tag, "body" | "table" | "tr" | "thead" | "tbody" | "tfoot") =>
-            {
+            "background" if is_table_part || matches!(tag, "body" | "table") => {
                 let address = value.replace(['"', '\\', '\n', '\r', '\u{c}'], "");
                 let address = with_query_in(encoding, &address);
                 write!(css, "background-image:url(\"{address}\");")
             }
-            "text" if tag == "body" => color(&mut css, "color", value),
-            "color" if tag == "font" => color(&mut css, "color", value),
+            "text" if tag == "body" => color(&mut css, "color", &attribute.value),
+            "color" if matches!(tag, "font" | "hr") => color(&mut css, "color", &attribute.value),
             "face" if tag == "font" => {
                 let families = value.replace(['{', '}', ';', '\\', '!'], "");
                 write!(css, "font-family:{families};")
@@ -148,24 +177,44 @@ pub fn hints(
                 Some(size) => write!(css, "font-size:{size};"),
                 None => Ok(()),
             },
-            // The one of a legend is about where it goes, not the text in it.
-            "align" if tag != "legend" => {
+            "align" if tag == "hr" => match value.to_ascii_lowercase().as_str() {
+                "left" => write!(css, "margin-left:0;margin-right:auto;"),
+                "right" => write!(css, "margin-left:auto;margin-right:0;"),
+                "center" => write!(css, "margin-left:auto;margin-right:auto;"),
+                _ => Ok(()),
+            },
+            "align" => {
                 let value = value.to_ascii_lowercase();
                 match (value.as_str(), tag) {
+                    _ if tag == "video" => Ok(()),
                     ("left" | "right", _) if is_image || tag == "table" => write!(css, "float:{value};"),
                     ("center", "table") => write!(css, "margin-left:auto;margin-right:auto;"),
-                    ("top" | "middle" | "bottom", _) if is_image => write!(css, "vertical-align:{value};"),
+                    _ if is_image => match value.as_str() {
+                        "top" => write!(css, "vertical-align:top;"),
+                        "middle" | "center" => write!(css, "vertical-align:-webkit-baseline-middle;"),
+                        // As browsers have it, `absbottom` is the real one.
+                        "baseline" | "bottom" => write!(css, "vertical-align:baseline;"),
+                        "absbottom" => write!(css, "vertical-align:bottom;"),
+                        "texttop" => write!(css, "vertical-align:text-top;"),
+                        "absmiddle" | "abscenter" => write!(css, "vertical-align:middle;"),
+                        _ => Ok(()),
+                    },
                     ("middle", _) if aligns_blocks => write!(css, "text-align:-webkit-center;"),
+                    ("absmiddle", _) if is_table_part => write!(css, "text-align:center;"),
                     ("left" | "right" | "center", _) if aligns_blocks => {
                         write!(css, "text-align:-webkit-{value};")
                     }
-                    ("left" | "right" | "center" | "justify", _) if !is_image && tag != "table" => {
+                    ("justify", _) if aligns_blocks => write!(css, "text-align:justify;"),
+                    (
+                        "left" | "right" | "center" | "justify",
+                        "p" | "h1" | "h2" | "h3" | "h4" | "h5" | "h6",
+                    ) => {
                         write!(css, "text-align:{value};")
                     }
                     _ => Ok(()),
                 }
             }
-            "valign" => match value.to_ascii_lowercase().as_str() {
+            "valign" if is_table_part => match value.to_ascii_lowercase().as_str() {
                 value @ ("top" | "middle" | "bottom" | "baseline") => write!(css, "vertical-align:{value};"),
                 _ => Ok(()),
             },
@@ -197,9 +246,27 @@ pub fn hints(
             _ => Ok(()),
         };
     }
-    if matches!(tag, "img" | "video" | "canvas") || (is_image && tag == "input") {
+    if tag == "hr" {
+        let is_flat = element.attr("color").or(element.attr("noshade")).is_some();
+        if is_flat {
+            css += "border-style:solid;";
+        }
+        let _ = match element.attr("size").and_then(pixels) {
+            Some(size) if is_flat => write!(css, "border-width:{}px;", size as f32 / 2.0),
+            Some(1) => write!(css, "border-bottom-width:0;"),
+            Some(size) if size > 1 => write!(css, "height:{}px;", size - 2),
+            _ => Ok(()),
+        };
+    }
+    if matches!(tag, "img" | "video" | "canvas") || is_button {
         // Keeps room for the picture until it has loaded.
-        let number = |name| element.attr(name)?.trim().parse::<u32>().ok().filter(|n| *n > 0);
+        let number = |name| {
+            let value = sized.attr(name)?;
+            if tag == "canvas" {
+                return pixels(value).map(|size| size as f32);
+            }
+            measure(value).filter(|(_, is_part)| !is_part).map(|(size, _)| size)
+        };
         if let (Some(width), Some(height)) = (number("width"), number("height")) {
             let _ = write!(css, "aspect-ratio:auto {width}/{height};");
         }
@@ -258,11 +325,37 @@ fn table_border(value: &str) -> u32 {
     if value.starts_with('-') && number > 0 { 1 } else { number }
 }
 
+/// A length, or whether it is a percentage:
 /// <https://html.spec.whatwg.org/multipage/common-microsyntaxes.html#rules-for-parsing-dimension-values>
-fn dimension(value: &str) -> Option<String> {
-    let end = value.find(|c: char| !c.is_ascii_digit() && c != '.').unwrap_or(value.len());
+fn measure(value: &str) -> Option<(f32, bool)> {
+    let value = value.trim_ascii_start();
+    let digits = |text: &str| text.find(|c: char| !c.is_ascii_digit()).unwrap_or(text.len());
+    let whole = digits(value);
+    if whole == 0 {
+        return None;
+    }
+    let end = value[whole..].strip_prefix('.').map_or(whole, |part| whole + 1 + digits(part));
     let number: f32 = value[..end].parse().ok()?;
-    Some(format!("{number}{}", if value[end..].starts_with('%') { "%" } else { "px" }))
+    number.is_finite().then(|| (number, value[end..].starts_with('%')))
+}
+
+fn dimension(value: &str) -> Option<String> {
+    let (number, is_part) = measure(value)?;
+    Some(format!("{number}{}", if is_part { "%" } else { "px" }))
+}
+
+/// <https://html.spec.whatwg.org/multipage/common-microsyntaxes.html#rules-for-parsing-integers>
+fn integer(value: &str) -> Option<i64> {
+    let value = value.trim_ascii_start();
+    let digits = value.strip_prefix(['+', '-']).unwrap_or(value);
+    let end = digits.find(|c: char| !c.is_ascii_digit()).unwrap_or(digits.len());
+    let number: i64 = digits[..end].parse().ok()?;
+    Some(if value.starts_with('-') { -number } else { number })
+}
+
+/// A number of pixels, which is no less than zero.
+fn pixels(value: &str) -> Option<i64> {
+    integer(value).filter(|number| *number >= 0)
 }
 
 /// <https://html.spec.whatwg.org/multipage/rendering.html#rules-for-parsing-a-legacy-font-size>
@@ -284,10 +377,8 @@ pub fn font_size(value: &str) -> Option<&'static str> {
 }
 
 fn color(css: &mut String, property: &str, value: &str) -> std::fmt::Result {
-    let is_hex = value.len() == 6 && value.bytes().all(|b| b.is_ascii_hexdigit());
-    // Nothing in here may end the declaration and start another.
-    if !value.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'#') {
-        return Ok(());
+    match Color::from_attribute(value) {
+        Some(Color { r, g, b, .. }) => write!(css, "{property}:#{r:02x}{g:02x}{b:02x};"),
+        None => Ok(()),
     }
-    write!(css, "{property}:{}{value};", if is_hex { "#" } else { "" })
 }

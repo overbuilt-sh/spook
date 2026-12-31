@@ -361,8 +361,11 @@ impl ComputedStyle {
             L::AspectRatio => put(&mut self.aspect_ratio, &a.aspect_ratio, &b.aspect_ratio, how, |a, b| {
                 let (Some(first), Some(second)) = (a.ratio, b.ratio) else { return None };
                 let ratio = how.number(first.ln(), second.ln()).exp();
-                (a.auto == b.auto && ratio.is_finite() && ratio > 0.0)
-                    .then_some(AspectRatio { auto: a.auto, ratio: Some(ratio) })
+                (a.auto == b.auto && ratio.is_finite() && ratio > 0.0).then_some(AspectRatio {
+                    auto: a.auto,
+                    ratio: Some(ratio),
+                    written: Some([ratio, 1.0]),
+                })
             }),
             L::Clip => put(&mut self.clip, &a.clip, &b.clip, how, |a, b| {
                 let (a, b) = (a.as_ref()?, b.as_ref()?);

@@ -816,10 +816,13 @@ impl StyleEngine {
         let Some(element) = document.element(id) else {
             return (ComputedStyle::inheriting(parent).into(), None);
         };
-        let hints = hints(document, id, element, container, self.encoding);
+        let hints = hints(document, id, element, container, self.encoding, viewport);
         // Attributes give way to any style sheet of the page.
         let weakest = key(Origin::Author, false, u32::MAX, false, 0, Specificity::default(), 0);
-        let mut matched: Vec<(Key, &Declaration)> = hints.iter().map(|d| (weakest, d)).collect();
+        // The few that are important are not up to the page.
+        let strongest = key(Origin::UserAgent, true, 0, false, UNLAYERED, Specificity::default(), 0);
+        let place = |hint: &Declaration| if hint.important { strongest } else { weakest };
+        let mut matched: Vec<(Key, &Declaration)> = hints.iter().map(|d| (place(d), d)).collect();
         let is_on_top = document.top_layer().contains(&id);
         // The first element is what others are relative to.
         let animated = match context.instead {

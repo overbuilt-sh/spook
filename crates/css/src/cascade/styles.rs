@@ -1207,6 +1207,7 @@ impl Styles {
                     }
                     if let Some(parent) = document.parent(id) {
                         Self::scheme_changed(document, parent, id, &mut events);
+                        Self::sources_changed(document, parent, &mut events);
                     }
                 }
                 Change::Text { parent } => {
@@ -1329,6 +1330,7 @@ impl Styles {
         }
         if let Some((child, is_new)) = child {
             Self::scheme_changed(document, parent, child, events);
+            Self::sources_changed(document, parent, events);
             // An insertion or removal can also retarget a control's form by
             // ID. Ordinary text updates outside controls need no group work.
             if !events.validity_changed && !self.marks.validity_groups.borrow().is_empty() {
@@ -1397,6 +1399,15 @@ impl Styles {
             _ => None,
         };
         events.tasks.extend(page.filter(|_| document.text(child).is_none()).map(|page| (page, Task::Rules)));
+    }
+
+    /// The sources in a `<picture>` say how large it is.
+    fn sources_changed(document: &Document, parent: NodeId, events: &mut Events) {
+        let is = |id, name| document.element(id).is_some_and(|element| element.is_html(name));
+        if is(parent, "picture") {
+            let images = document.children(parent).filter(|id| is(*id, "img"));
+            events.tasks.extend(images.map(|image| (image, Task::Rules)));
+        }
     }
 
     /// All in an element may be disabled, enabled or selected now.

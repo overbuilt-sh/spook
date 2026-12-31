@@ -1411,10 +1411,12 @@ impl ComputedStyle {
             "max-width" => limit(&self.max_width, "none"),
             "max-height" => limit(&self.max_height, "none"),
             "box-sizing" => on(self.border_box, "border-box", "content-box"),
-            "aspect-ratio" => match (self.aspect_ratio.auto, self.aspect_ratio.ratio) {
-                (_, None) => word("auto"),
-                (true, Some(ratio)) => format!("auto {} / 1", number(ratio)),
-                (false, Some(ratio)) => format!("{} / 1", number(ratio)),
+            "aspect-ratio" => match self.aspect_ratio.written {
+                None => word("auto"),
+                Some([width, height]) => {
+                    let auto = if self.aspect_ratio.auto { "auto " } else { "" };
+                    format!("{auto}{} / {}", number(width), number(height))
+                }
             },
             "position" => word(match self.position {
                 Position::Static => "static",

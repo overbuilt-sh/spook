@@ -307,10 +307,12 @@ pub struct AspectRatio {
     pub auto: bool,
     /// Width over height.
     pub ratio: Option<f32>,
+    /// The two numbers that say so, which may make no ratio.
+    pub written: Option<[f32; 2]>,
 }
 
 impl AspectRatio {
-    pub const AUTO: Self = Self { auto: true, ratio: None };
+    pub const AUTO: Self = Self { auto: true, ratio: None, written: None };
 }
 
 impl Size {

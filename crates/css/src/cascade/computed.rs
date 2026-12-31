@@ -1911,6 +1911,17 @@ impl ComputedStyle {
             (Longhand::TextCombine, Value::Combine(value)) => self.text.combines = *value,
             (Longhand::UnicodeBidi, Value::UnicodeBidi(bidi)) => self.unicode_bidi = *bidi,
             (Longhand::TextAlign, Value::TextAlign(align)) => self.text_align = *align,
+            (Longhand::TextAlign, Value::Auto) => {
+                let around = context.parent.text_align;
+                self.text_align = if around == TextAlign::Start { TextAlign::Center } else { around };
+            }
+            (Longhand::TextAlign, Value::MatchParent) => {
+                self.text_align = match (context.parent.text_align, context.parent.rtl) {
+                    (TextAlign::Start, false) | (TextAlign::End, true) => TextAlign::Left,
+                    (TextAlign::Start, true) | (TextAlign::End, false) => TextAlign::Right,
+                    (align, _) => align,
+                };
+            }
             (Longhand::WhiteSpaceCollapse, Value::WhiteSpace(space)) => {
                 self.white_space.spaces = space.spaces;
             }

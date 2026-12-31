@@ -965,7 +965,7 @@ impl Layout<'_> {
     fn line_in(&self, style: &ComputedStyle, line: Baseline) -> f32 {
         let lines = || self.shaper.baselines(&style.font());
         match line {
-            Baseline::Own => 0.0,
+            Baseline::Own | Baseline::Halfway => 0.0,
             Baseline::TextTop => self.shaper.metrics(&style.font()).ascent,
             Baseline::TextBottom => -self.shaper.metrics(&style.font()).descent,
             Baseline::Alphabetic => lines().alphabetic,
@@ -1076,9 +1076,10 @@ impl Lines<'_> {
             line => line,
         };
         let mut shift = parent.shift;
-        if line == Baseline::Middle {
+        if matches!(line, Baseline::Middle | Baseline::Halfway) {
             // The middle of the box itself, whatever is in it.
-            shift += (above - below - parent.metrics.x_height) / 2.0;
+            let theirs = if line == Baseline::Middle { parent.metrics.x_height } else { 0.0 };
+            shift += (above - below - theirs) / 2.0;
         } else if line != Baseline::Own {
             let theirs = self.layout.line_in(around, line);
             let ours = match (line, own) {
