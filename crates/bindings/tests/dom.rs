@@ -882,6 +882,20 @@ fn selectors_find_the_same_in_every_way() {
 }
 
 #[test]
+fn only_events_can_say_whether_they_are_trusted() {
+    let mut page = page("");
+    let log = page.run(
+        "const own = new CustomEvent('own');
+         const { get, set, enumerable, configurable } = Object.getOwnPropertyDescriptor(own, 'isTrusted');
+         console.log(get.call(own), get.name, set, enumerable, configurable);
+         for (const other of [undefined, {}, Object.create(own), Event.prototype, document]) {
+             try { console.log(get.call(other)) } catch (e) { console.log(e instanceof TypeError) }
+         }",
+    );
+    assert_eq!(log, "false get isTrusted undefined true false\ntrue\ntrue\ntrue\ntrue\ntrue");
+}
+
+#[test]
 fn events_go_down_and_up() {
     let mut page = page("<div id=a><button id=b>x</button></div>");
     let log = page.run(
