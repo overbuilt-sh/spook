@@ -116,6 +116,18 @@ fn settle(cx: &mut Cx, root: NodeId, owner: NodeId) {
 /// Parses markup as it would be inside of an element:
 /// <https://html.spec.whatwg.org/multipage/dynamic-markup-insertion.html#fragment-parsing-algorithm-steps>
 pub fn parse_fragment(cx: &mut Cx, context: NodeId, markup: &str, shadow_roots: bool) -> JsResult<NodeId> {
+    parse_for(cx, context, context, markup, shadow_roots)
+}
+
+/// The same for what goes into a `holder`, which is a shadow root if it is not
+/// the context itself. The custom elements are those that this knows.
+fn parse_for(
+    cx: &mut Cx,
+    context: NodeId,
+    holder: NodeId,
+    markup: &str,
+    shadow_roots: bool,
+) -> JsResult<NodeId> {
     let (element, owner, is_xml) = {
         let document = cx.world.document.borrow();
         let element = document.element(context).cloned().unwrap_or_else(|| Element::new("body", Vec::new()));
@@ -156,7 +168,7 @@ pub fn parse_fragment(cx: &mut Cx, context: NodeId, markup: &str, shadow_roots: 
         nodes.into_iter().for_each(|node| policy::check_attributes(cx, node));
     }
     if !element.is_html("template") {
-        registry::parsed(cx, context, fragment);
+        registry::parsed(cx, holder, fragment);
     }
     // Connected insertions already enqueue upgrades. Markup parsed into an
     // ordinary detached element also uses its document's registry.
@@ -300,7 +312,7 @@ pub const SHADOW_MARKUP: &[Member] = &[
 
 fn set_shadow(cx: &mut Cx, root: NodeId, markup: &str, shadow_roots: bool) -> JsResult {
     let host = crate::dom::shadow::host_of(&cx.world.document.borrow(), root).unwrap_or(root);
-    let fragment = parse_fragment(cx, host, markup, shadow_roots)?;
+    let fragment = parse_for(cx, host, root, markup, shadow_roots)?;
     mutation::replace_all(cx, root, Some(fragment));
     Ok(Value::Undefined)
 }
