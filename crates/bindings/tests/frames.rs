@@ -76,6 +76,8 @@ fn servers_say_what_objects_show() {
         Page::new("<script>const log = e => console.log(e.type, e.target.id)</script>", &[("page", "a")]);
     let picture = ("image/png".to_owned(), String::new());
     page.host.resources.insert("https://example.org/dir/picture".to_owned(), picture);
+    // The host of these tests only knows what it is given, also of these.
+    page.host.resources.insert("data:,a".to_owned(), ("text/plain".to_owned(), "a".to_owned()));
     let log = page.run(
         "for (const [id, data, type] of [
              ['page', 'page'], ['picture', 'picture'], ['named', 'a.png'], ['missing', 'missing'],
@@ -1761,7 +1763,8 @@ fn objects_can_show_empty_documents() {
          console.log(frames.length, o.contentWindow === frames[0])",
     );
     assert_eq!(log, "1 true\nload about:blank 1");
-    assert_eq!(page.eval("(o.data = 'about:blank.png', frames.length)"), "0");
+    // A picture tells that it is there too, but has no document.
+    assert_eq!(page.eval("(o.onload = null, o.data = 'about:blank.png', frames.length)"), "0");
 }
 
 #[test]

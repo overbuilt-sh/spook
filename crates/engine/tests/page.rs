@@ -8085,6 +8085,7 @@ fn mouse_events_say_where_they_are_in_what_is_positioned() {
          </script>",
         None,
     );
+    page.wait();
     assert_eq!(page.evaluate("[a, b, c].map(at).join(' ')").as_deref(), Ok("15,25 5,5 5,5"));
     assert_eq!(page.evaluate("scrollTo(0, 10); [a, c].map(at).join(' ')").as_deref(), Ok("15,35 5,15"));
 }
