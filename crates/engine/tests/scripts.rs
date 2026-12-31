@@ -2776,6 +2776,20 @@ fn boxes_that_moved_leave_their_room_with_margins_and_padding() {
 }
 
 #[test]
+fn transformed_boxes_only_reach_to_where_they_went() {
+    const PAGE: &str = "<style>section{width:100px;height:100px;overflow:scroll;padding:10px}
+        section>div{width:200px;height:200px}</style>
+        <section><div style='transform:translate(-300px,-300px)'></div></section>
+        <section><div style='transform:translate(-25%,-25%)'></div></section>
+        <section><div style='transform:translateZ(0)'></div></section>
+        <section><div style='transform:translate(50px,50px)'></div></section>
+        <section><div style='transform:translate(-300px,-300px)'></div><div></div></section>";
+    let mut page = load(serve(&[("/", HTML, PAGE)]));
+    let sizes = "[...document.querySelectorAll('section')].map(s=>s.scrollWidth+'x'+s.scrollHeight).join()";
+    assert_eq!(page.evaluate(sizes).unwrap(), "120x120,170x170,220x220,260x260,220x420");
+}
+
+#[test]
 fn boxes_can_scroll_in_one_direction_and_be_cut_off_in_the_other() {
     const PAGE: &str = "<style>div{width:100px;height:100px} p{width:300px;height:300px;margin:0}</style>
         <div id=a style='overflow:clip scroll'><p></div><div id=b style='overflow:auto clip'><p></div>

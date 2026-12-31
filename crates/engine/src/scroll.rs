@@ -621,14 +621,7 @@ impl Tree {
         }
         areas.extend(Area::new(fragment.node, &style.scroll, bounds(rect)));
         if let Some([a, b, c, d, e, f]) = transform {
-            let turned = |[left, top, right, bottom]: Bounds| {
-                let corners = [[left, top], [right, top], [left, bottom], [right, bottom]];
-                corners.into_iter().fold(NOTHING, |all, [px, py]| {
-                    let (px, py) = (px - rect.x, py - rect.y);
-                    let (px, py) = (a * px + c * py + e + rect.x, b * px + d * py + f + rect.y);
-                    join(all, [px, py, px, py])
-                })
-            };
+            let turned = |bounds| turned(bounds, [rect.x, rect.y], [a, b, c, d, e, f]);
             shown = turned(shown);
             areas.iter_mut().for_each(|area| area.bounds = turned(area.bounds));
         }
@@ -1146,6 +1139,16 @@ pub fn ends(style: &ComputedStyle) -> [bool; 2] {
     }
 }
 
+/// What is around a box after its transform, which is relative to `corner`.
+fn turned([left, top, right, bottom]: Bounds, corner: [f32; 2], [a, b, c, d, e, f]: [f32; 6]) -> Bounds {
+    let corners = [[left, top], [right, top], [left, bottom], [right, bottom]];
+    corners.into_iter().fold(NOTHING, |all, [x, y]| {
+        let (x, y) = (x - corner[0], y - corner[1]);
+        let (x, y) = (a * x + c * y + e + corner[0], b * x + d * y + f + corner[1]);
+        join(all, [x, y, x, y])
+    })
+}
+
 /// How far a box scrolls to show all of `content`:
 /// <https://drafts.csswg.org/css-overflow-3/#scrollable-overflow-region>
 fn range(fragment: &Fragment, port: Rect, rect: Rect, mut content: Bounds) -> [[f32; 2]; 2] {
@@ -1153,6 +1156,8 @@ fn range(fragment: &Fragment, port: Rect, rect: Rect, mut content: Bounds) -> [[
     let padding = style.padding.map(|length| length.resolve_size(rect.width));
     let is_vertical = style.writing.is_vertical();
     let has_items = matches!(style.display, Display::Flex | Display::InlineFlex) || style.display.is_grid();
+    // Where the boxes in the flow end, without transforms and with them.
+    let mut lowest = [f32::NEG_INFINITY; 2];
     for child in &fragment.children {
         let style = &child.style;
         let is_text = matches!(child.content, FragmentContent::Text { .. });
@@ -1168,7 +1173,15 @@ fn range(fragment: &Fragment, port: Rect, rect: Rect, mut content: Bounds) -> [[
             spook_layout::relative_offset(style, fragment.content_area()[2], height, fragment.style.rtl)
         });
         let place = child.rect.translate(rect.x - right, rect.y - down);
-        let [left, top, right, bottom] = bounds(place);
+        let [mut left, mut top, mut right, mut bottom] = bounds(place);
+        lowest[0] = lowest[0].max(bottom);
+        // Transformed boxes are only where they went, but take no padding along.
+        if let Some(transform) = child.transform() {
+            let moved = turned(bounds(place), [place.x, place.y], transform);
+            (left, top) = (left.max(moved[0]), top.max(moved[1]));
+            (right, bottom) = (right.min(moved[2]), bottom.min(moved[3]));
+        }
+        lowest[1] = lowest[1].max(bottom);
         // Where blocks end is known already, as their margins can collapse.
         if !is_vertical || has_items {
             content[0] = content[0].min(left - margin.left - padding.left);
@@ -1180,7 +1193,10 @@ fn range(fragment: &Fragment, port: Rect, rect: Rect, mut content: Bounds) -> [[
         }
     }
     if let Some(scrolling) = &fragment.scrolling {
-        let [x, y] = [rect.x + scrolling.end[0], rect.y + scrolling.end[1]];
+        let [x, mut y] = [rect.x + scrolling.end[0], rect.y + scrolling.end[1]];
+        if !is_vertical && !has_items && lowest[1] < lowest[0] {
+            y -= lowest[0] - lowest[1];
+        }
         content = join(content, [x, y, x, y]);
     }
     let [from_right, from_bottom] = ends(style);
