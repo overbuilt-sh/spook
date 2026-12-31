@@ -757,7 +757,11 @@ impl Layout<'_> {
                     least = if node.replaced.is_some() { least.min(size) } else { least.max(size) };
                 }
             }
-            let least = least.min(own_size.unwrap_or(f32::INFINITY)).min(main.max);
+            // Controls get as small as what is not in percent, as they need no room
+            // for any content.
+            let squeezed = (own_size.is_some() && node.is_sized_control() && size.has_percentage())
+                .then(|| content_size(size, Some(0.0), inset, style).unwrap_or(0.0) + inset);
+            let least = squeezed.unwrap_or(least.min(own_size.unwrap_or(f32::INFINITY))).min(main.max);
             main.min = main.min.max(least);
         }
         if matches!(node.content, BoxContent::Table(_) | BoxContent::Captioned(_)) {

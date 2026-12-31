@@ -2015,9 +2015,10 @@ impl Layout<'_> {
         (around, fills): (Option<f32>, bool),
     ) -> f32 {
         let style = &node.style;
-        // Pictures do not keep a box from getting narrow if they follow its width:
+        // Pictures and controls do not keep a box from getting narrow if they
+        // follow its width:
         // https://drafts.csswg.org/css-sizing/#min-content-zero
-        let basis = (intrinsic == Intrinsic::Min && node.replaced.is_some() && !style.writing.is_vertical())
+        let basis = (intrinsic == Intrinsic::Min && node.is_compressible() && !style.writing.is_vertical())
             .then_some(0.0);
         let squeezed = |size: &Size, horizontal| {
             let basis = basis.filter(|_| size.has_percentage())?;
@@ -2035,7 +2036,7 @@ impl Layout<'_> {
             // see as their height:
             // <https://drafts.csswg.org/css-sizing-3/#compressible-replaced-elements>
             Size::Fixed(length)
-                if node.replaced.is_some()
+                if node.is_compressible()
                     && intrinsic == Intrinsic::Min
                     && style.writing.is_vertical() == style.upright.is_some() =>
             {

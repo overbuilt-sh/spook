@@ -1056,7 +1056,9 @@ impl Layout<'_> {
                     let is_picture = node.replaced.is_some();
                     // These follow the width of the area, however narrow:
                     // https://drafts.csswg.org/css-sizing-3/#compressible-replaced-elements
-                    if is_picture && (style.width.has_percentage() || style.max_width.has_percentage()) {
+                    if node.is_compressible()
+                        && (style.width.has_percentage() || style.max_width.has_percentage())
+                    {
                         return self.outer_intrinsic(node, Intrinsic::Min);
                     }
                     if !auto(&style.width) || style.min_width != Size::Auto {

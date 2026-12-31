@@ -4625,6 +4625,30 @@ fn pictures_with_percentages_shrink() {
 }
 
 #[test]
+fn controls_with_percentages_shrink() {
+    let css = "body,input,p{margin:0} input{border:0;padding:0;font:20px a} #f{display:flex;width:150px}";
+    let size = |html: &str| boxes(css, html, "a")[0][2];
+    // Text has room for twenty letters, and ranges are 130 pixels wide.
+    for kind in ["text", "range"] {
+        let item = |own: &str| {
+            size(&format!(
+                "<div id=f><p style='flex:0 0 100px'></p><input id=a type={kind} style='{own}'></div>"
+            ))
+        };
+        assert_eq!(item("width:100%"), 50.0, "{kind}");
+        assert_eq!(item("width:calc(80px + 100%)"), 80.0, "{kind}");
+        assert_eq!(item("width:120px"), 120.0, "{kind}");
+        let around = |width: u32| {
+            size(&format!(
+                "<div style='width:{width}px'><div style='display:table'><input id=a type={kind} style='width:100%'></div></div>"
+            ))
+        };
+        assert_eq!(around(20), 20.0, "{kind}");
+        assert_eq!(around(90), 90.0, "{kind}");
+    }
+}
+
+#[test]
 fn columns_do_not_stretch_boxes_past_their_limit() {
     let css = "#c{columns:2;column-gap:0;column-fill:auto;width:100px;height:100px} #a{height:50px} #b{height:150px;contain:size}";
     let html = |style: &str| {
