@@ -2120,7 +2120,7 @@ fn a_page_can_have_the_next_one_loaded_ahead() {
     let rules = r#"<script type=speculationrules>{"prefetch": [
         {"urls": ["/now.js", "http://127.0.0.1:1/elsewhere"]},
         {"where": {"and": [{"href_matches": "/*"}, {"not": {"href_matches": "/logout*"}}]}, "eagerness": "moderate"},
-        {"urls": ["/unknown.js"], "limits": 1}]}</script>
+        {"urls": ["/unknown.js"], "limits": 1}, {"urls": ["/hint.js"], "expects_no_vary_search": 0}]}</script>
         <body style=margin:0><a href=/next.js>next page</a><div style=height:30px></div><a href=/logout>logout</a>"#;
     server.page.send(rules).unwrap();
     server.page.send("").unwrap();
@@ -2131,6 +2131,7 @@ fn a_page_can_have_the_next_one_loaded_ahead() {
     assert_eq!(page.link_at(10.0, 60.0).unwrap().path(), "/logout");
     rest(&mut page);
     assert!(!server.has_seen("/logout") && !server.has_seen("/unknown.js") && !server.has_seen("/next.js"));
+    assert!(!server.has_seen("/hint.js"));
     page.mouse_moved(10.0, 5.0, Default::default());
     rest(&mut page);
     assert!(server.has_seen("/next.js"));

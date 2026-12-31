@@ -505,6 +505,10 @@ fn read_rule(cx: &mut Cx, rule: ObjectId, bases: &Bases, tags: &Tags) -> JsResul
     if requirements.is_none_or(|all| all.iter().any(|one| one != "anonymous-client-ip-when-cross-origin")) {
         return Ok(None);
     }
+    // What it says is not used yet, but it has to be a text.
+    if !matches!(cx.member(Some(rule), "expects_no_vary_search")?, None | Some(Value::String(_))) {
+        return Ok(None);
+    }
     let (urls, condition) = (cx.member(Some(rule), "urls")?, cx.member(Some(rule), "where")?);
     let targets = match (source.as_deref(), urls, condition) {
         (None | Some("list"), Some(Value::Object(_)), None) => {
