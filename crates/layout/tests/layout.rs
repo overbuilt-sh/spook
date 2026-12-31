@@ -4193,6 +4193,13 @@ fn rows_that_stay_together_take_their_group_to_the_next_column() {
 }
 
 #[test]
+fn lanes_of_a_given_size_keep_it_at_breaks() {
+    let css = format!("{COLUMNS} #t{{display:grid-lanes;grid-template-rows:180px}} #t>*{{width:10px}}");
+    let body = "<div id=m><div id=t><p style=height:50px></p><p style=height:200px></p></div></div>";
+    assert_eq!(boxes(&css, body, "t"), [[0.0, 0.0, 100.0, 100.0], [100.0, 0.0, 100.0, 80.0]]);
+}
+
+#[test]
 fn flex_lines_without_height_go_to_columns_of_their_own() {
     let css = format!(
         "{COLUMNS} #m{{columns:4;width:400px}} #f{{display:flex;flex-wrap:wrap}}\

@@ -622,6 +622,15 @@ pub fn is_solid(fragment: &Fragment) -> bool {
         || fragment.breaking.as_ref().is_some_and(|breaking| breaking.solid)
 }
 
+/// Whether the room below the children of a box, which end at `end`, is only the
+/// margin of one of them. Lanes of a given size can leave more.
+fn is_margin_below(fragment: &Fragment, end: f32, room: f32) -> bool {
+    let is_last = |child: &&Fragment| (child.rect.y + child.rect.height - end).abs() <= SLACK;
+    let margin = |child: &Fragment| child.style.margin.bottom.resolve(fragment.rect.width).unwrap_or(0.0);
+    let last = fragment.children.iter().filter(|child| goes_on(child)).filter(is_last);
+    last.map(margin).fold(0.0, f32::max) >= room - SLACK
+}
+
 /// How much has to follow the last child, if `follower` has to follow the box.
 /// Borders and padding are never cut off from what they are right below.
 fn tail(fragment: &Fragment, end: f32, follower: f32) -> f32 {
@@ -1347,12 +1356,12 @@ impl<'a> Planner<'a> {
                 (new - room.max(old)).max(0.0)
             };
             // A margin below the last child ends with the column.
+            let gap = room - old;
             let stacks = fragment.node.is_some()
                 && plan.filled.is_none()
                 && fragment.style.display != Display::Cell
                 && (breaking.is_some_and(|breaking| breaking.stacks && breaking.lines.is_empty())
-                    || fragment.style.display.is_grid_lanes());
-            let gap = room - old;
+                    || fragment.style.display.is_grid_lanes() && is_margin_below(fragment, old, gap));
             if is_free && !is_given && stacks && old > 0.0 && gap > SLACK && plan.over.is_empty() {
                 let bottom = top + new;
                 let rest = (self.end(bottom - 3.0 * SLACK) - bottom).max(0.0);
