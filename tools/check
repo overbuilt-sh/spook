@@ -9,7 +9,8 @@ of crates that only use what changed. "all" runs every test, and those of the en
 compared with the long way: once, before a merge. --at checks out a commit or a branch from GitHub first.
 
 Everything is always built with the same features, those of the whole workspace: with `-p` alone cargo picks others for
-each choice of crates, and builds most of them again. Build files stay, see tools/build.
+each choice of crates, and builds most of them again. Build files stay, see tools/build. On the Mac it only looks at the formatting, or with SPOOK_ON_MAC=1 at clippy too;
+tests never run there.
 """
 import os, re, sys
 import building
@@ -53,7 +54,7 @@ def users(names, crates):
 
 def test(name, only, *args, **env):
     # Cargo starts each test program through this, which leaves out those of other crates.
-    host = re.search(r"host: (.*)", os.popen(" ".join(["rustc", *building.CARGO[1:], "-vV"])).read())[1]
+    host = re.search(r"host: (.*)", os.popen(" ".join(["rustc", *building.CARGO[-1:], "-vV"])).read())[1]
     runner = f"CARGO_TARGET_{host.upper().replace('-', '_')}_RUNNER"
     env |= {runner: str(ROOT / "tools/run-test"), "SPOOK_TEST_ONLY": " ".join(sorted(only))}
     ok, log = building.run(name, ["test", "--workspace", "--locked", "--no-fail-fast", *args], **env)
@@ -91,6 +92,9 @@ def main():
     ok, log = building.run("format", ["fmt", "--all", "--check"])
     if not ok:
         print("\n".join(line for line in log.read_text().splitlines() if line.startswith("Diff in"))[:2000])
+    if sys.platform == "darwin":
+        no_tests = True
+        building.elsewhere("tools/check")
     good, log = building.run("clippy", ["clippy", "--workspace", "--all-targets", "--locked", "--keep-going", "--", "-D", "warnings"])
     if not good:
         print("\n".join(re.findall(r"^error.*(?:\n[ 0-9].*)*", log.read_text(), re.M)[:15])[:8000])

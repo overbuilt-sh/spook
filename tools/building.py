@@ -6,7 +6,21 @@ TARGET = pathlib.Path(os.environ.get("CARGO_TARGET_DIR", ROOT / "target"))
 # That of CI, so that what is fine here is fine there.
 CARGO = ["cargo", "+" + os.environ.get("SPOOK_TOOLCHAIN", "1.101.0")]
 # What the build files may take, in GB.
-ROOM = float(os.environ.get("SPOOK_TARGET_GB", 20))
+ROOM = float(os.environ.get("SPOOK_TARGET_GB", 10 if sys.platform == "darwin" else 20))
+
+
+def elsewhere(command):
+    """This Mac is somebody's to work with: it does not build for tools unless they say so, and then in the background."""
+    if sys.platform != "darwin":
+        return
+    if not os.environ.get("SPOOK_ON_MAC"):
+        sys.exit(f"Not on the Mac: push, then run `{command} --at BRANCH` in the clone of the test machine.\n"
+                 "SPOOK_ON_MAC=1 does it here all the same, for a small change, in the background.")
+    battery = subprocess.run(["pmset", "-g", "batt"], stdout=subprocess.PIPE, text=True).stdout
+    if "Battery Power" in battery and int(battery.split("%")[0].split()[-1]) < 50:
+        sys.exit("The battery is below half.")
+    CARGO[:0] = ["taskpolicy", "-b", "nice", "-n", "19"]
+    os.environ["CARGO_BUILD_JOBS"] = "4"
 
 
 def git(*args):

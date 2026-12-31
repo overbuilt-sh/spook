@@ -6,12 +6,13 @@
 #   tools/update-spook --github   build nothing: take the newest build that GitHub has ready
 #   tools/update-spook --undo     go back to the version before
 #
-# It never closes Spook: if it is open, it waits up to 10 minutes for you to quit it. It never installs what does not
+# It stays in the background: a low priority, 4 jobs at once, not on a battery below half, and never everything from
+# nothing unless there is --from-nothing. It never closes Spook: if it is open, it waits up to 10 minutes for you to quit it. It never installs what does not
 # contain the version that is there. A new version has to open a page with an empty profile first, and the profile is
 # copied before it changes. All this is as the updater does it that runs on a schedule, on the same files; that one
 # replaces what this installs by the first release that contains it.
 #
-# The sources and build files are its own, in ~/Library/Caches/spook-update, and stay there: SPOOK_BUILD_GB (25) at most. On GitHub
+# The sources and build files are its own, in ~/Library/Caches/spook-update, and stay there: SPOOK_BUILD_GB (10) at most. On GitHub
 # are the releases of main that passed CI, and trial builds:
 #   gh workflow run mac-app.yml --ref <branch> -f trial=true [-f commit=<commit>]
 export PATH=/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin:$HOME/.cargo/bin
@@ -23,7 +24,7 @@ P=${SPOOK_PROFILE_DIR:-"$HOME/Library/Application Support/Spook"}
 # Never the target directory of another checkout: cargo would take the crates of that one for its own.
 SOURCE=${SPOOK_BUILD_DIR:-$HOME/Library/Caches/spook-update}/source
 B=${SOURCE:h}/target
-MOST=${SPOOK_BUILD_GB:-25}
+MOST=${SPOOK_BUILD_GB:-10}
 PROFILE=${SPOOK_PROFILE_NAME:-quick}
 TOOLCHAIN=${SPOOK_TOOLCHAIN:-1.101.0}
 WAIT=${SPOOK_WAIT:-600}
@@ -40,12 +41,28 @@ plist() { plutil -extract $2 raw "$1/Contents/Info.plist" 2> /dev/null }
 # How many commits the second has that the first has not. Nothing if the first is not part of it.
 ahead() { gh api "repos/$R/compare/$1...$2" --jq 'select(.behind_by == 0) | .ahead_by' 2> /dev/null }
 
-check= github= wanted=
+undo() {
+  is_open && fail "quit Spook first"
+  [[ -d $D/previous/Spook.app ]] || fail "there is no version before this one"
+  mkdir $D/lock 2> /dev/null || fail "an update is running"
+  trap 'rmdir $D/lock' EXIT
+  mv "$APP" $D/undone.app || exit 1
+  mv $D/previous/Spook.app "$APP" || { mv $D/undone.app "$APP"; exit 1 }
+  rm -rf $D/undone.app
+  cp $D/previous/commit $D/commit
+  # Or the next update on the schedule would bring back what was not wanted.
+  touch $D/hold
+  note "went back to $(cat $D/commit)"
+  say "went back to $(plist "$APP" SpookCommit | cut -c1-9). There are no updates until $D/hold is removed"
+}
+
+check= github= wanted= nothing=
 for arg; do
   case $arg in
-    --undo) exec $D/update.sh undo ;;
+    --undo) undo; exit ;;
     --check) check=1 ;;
     --github) github=1 ;;
+    --from-nothing) nothing=1 ;;
     -*) sed -n '2,/^export/s/^# \{0,1\}//p' $0; exit 2 ;;
     *) wanted=$arg ;;
   esac
@@ -98,7 +115,10 @@ from_here() {
   ci=$(gh api "repos/$R/actions/workflows/ci.yml/runs?head_sha=$sha&per_page=1" --jq '.workflow_runs[0] | .conclusion // .status // "not run"' 2> /dev/null)
   [[ $ci == success ]] || say "note: CI of this commit: ${ci:-unknown}"
   [[ -n $check ]] && exit 0
-  git show $sha:apps/browser/macos/bundle.sh | grep -q TRIAL || fail "${sha[1,9]} is from before Spook could be built like this: use --github"
+  if [[ $(pmset -g batt) == *Battery\ Power* && $(pmset -g batt | grep -o '[0-9]*%' | head -1 | tr -d %) -lt 50 ]]; then
+    fail "the battery is below half: connect the Mac, or use --github, which builds nothing"
+  fi
+  git show ${sha}:apps/browser/macos/bundle.sh | grep -q TRIAL || fail "${sha[1,9]} is from before Spook could be built like this: use --github"
 
   # Too big: first what only saves time, then all of it.
   too_big() { (($(du -sk $B | cut -f1) > MOST * 1000000)) }
@@ -106,9 +126,12 @@ from_here() {
     rm -rf $B/*/incremental(N); too_big && rm -rf $B/*(N/)
     say "removed old build files"
   fi
+  [[ -n $nothing || -d $B/$PROFILE/.fingerprint ]] \
+    || fail "nothing is built here yet, so all of the browser would have to be compiled: use --github, or --from-nothing if the Mac is free for it"
   # Only the files that differ are written, so the crates of all others stay built.
   git checkout -q --force --detach $sha || fail "could not check out $sha"
-  if ! TRIAL=1 PROFILE=$PROFILE CARGO_TARGET_DIR=$B RUSTUP_TOOLCHAIN=$TOOLCHAIN nice -n 10 sh apps/browser/macos/bundle.sh > $B/log 2>&1; then
+  if ! TRIAL=1 PROFILE=$PROFILE CARGO_TARGET_DIR=$B RUSTUP_TOOLCHAIN=$TOOLCHAIN CARGO_BUILD_JOBS=4 \
+    taskpolicy -b nice -n 19 sh apps/browser/macos/bundle.sh > $B/log 2>&1; then
     grep -A8 '^error' $B/log | head -40 >&2
     fail "the build of ${sha[1,9]} failed, see $B/log"
   fi
@@ -183,13 +206,14 @@ print '<!DOCTYPE html><title>It works</title><h1>Checking the new version of Spo
 print yes > $W/site/ran.txt
 port=$((20000 + RANDOM % 20000))
 /usr/bin/python3 -I -u -m http.server $port --bind 127.0.0.1 --directory $W/site > /dev/null 2> $W/log & server=$!
-for i in {1..40}; do grep -q . $W/log || nc -z 127.0.0.1 $port 2> /dev/null && break; sleep .1; done
+for i in {1..40}; do nc -z 127.0.0.1 $port 2> /dev/null && break; sleep .1; done
 open -g -n -a $new --env SPOOK_PROFILE=$W/profile --args http://127.0.0.1:$port/ || fail "macOS could not open the new version"
-for i in {1..150}; do grep -q "GET /ran.txt" $W/log && break; sleep .2; done
+for i in {1..150}; do grep -qs "GET /ran.txt" $W/log && break; sleep .2; done
 pid=$(pgrep -f "Spook.app/Contents/MacOS/Spook http://127.0.0.1:$port/")
 sleep 3
-grep -q "GET /ran.txt" $W/log && [[ -n $pid ]] && kill -0 $pid || { print -r -- "$sha~0" > $D/bad; fail "$sha does not start here, the old one stays" }
-kill $pid; while kill -0 $pid 2> /dev/null; do sleep .1; done; pid=
+grep -q "GET /ran.txt" $W/log && [[ -n $pid ]] \
+  || { print -r -- "$sha~0" > $D/bad; fail "$sha does not start here, the old one stays" }
+kill $pid 2> /dev/null || fail "$sha ran a page and then ended, or somebody closed its window: nothing changed, try again"; while kill -0 $pid 2> /dev/null; do sleep .1; done; pid=
 say "it starts and runs a page"
 
 # The updater compares this with the commit of a release: with "~0" it is the same commit for GitHub, but another text,

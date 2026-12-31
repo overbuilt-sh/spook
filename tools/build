@@ -7,7 +7,8 @@ PROFILE is "quick" unless told: to try a change, not to measure. "timing" is for
 "release" is what users get. With NAME the program is kept as target/builds/NAME, to have two of them side by side.
 --at checks out a commit or a branch from GitHub first, which needs a clone without changes.
 
-Build files stay. If they take more than SPOOK_TARGET_GB (20), the profile not used for longest goes.
+Build files stay. If they take more than SPOOK_TARGET_GB (20, on a Mac 10), the profile not used for longest goes.
+On the Mac it only builds with SPOOK_ON_MAC=1.
 """
 import re, shutil, sys
 import building
@@ -17,6 +18,7 @@ def main():
     args = sys.argv[1:]
     if "-h" in args or "--help" in args:
         sys.exit(__doc__)
+    building.elsewhere("tools/build")
     lock = building.alone()
     if args[:1] == ["--at"]:
         building.go_to(args[1])
