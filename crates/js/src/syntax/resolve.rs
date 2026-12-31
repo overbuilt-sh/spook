@@ -204,7 +204,7 @@ impl Resolver<'_> {
 
     /// Notes a use of `arguments` that needs no object. Says if it is another
     /// variable, or if there is an object anyway.
-    fn use_arguments(&mut self, what: ArgumentsUse, id: ExprId) -> bool {
+    fn use_arguments(&mut self, what: ArgumentsUse, used: ExprId) -> bool {
         let mut next = self.current;
         while let Some(id) = next {
             let scope = &self.scopes[id.0 as usize];
@@ -229,9 +229,9 @@ impl Resolver<'_> {
                 }
                 let Some(current) = self.current else { return false };
                 let is_last =
-                    self.arguments_uses.tries == 0 && self.returned.is_some_and(|e| self.ends_with(e, id));
+                    self.arguments_uses.tries == 0 && self.returned.is_some_and(|e| self.ends_with(e, used));
                 let uses = &mut self.arguments_uses;
-                uses.places.push((current, self.ast.expr_at(id)));
+                uses.places.push((current, self.ast.expr_at(used)));
                 if let ArgumentsUse::Apply(_) = what {
                     uses.is_applied = true;
                     uses.is_applied_midway |= !is_last;

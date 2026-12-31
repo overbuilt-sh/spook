@@ -724,7 +724,7 @@ impl Styles {
             State::UserInvalid,
         ];
         let is_same =
-            (&old.name, old.namespace, &old.attributes) == (&new.name, new.namespace, &new.attributes);
+            (&old.name, &old.namespace, &old.attributes) == (&new.name, &new.namespace, &new.attributes);
         if !is_same
             || new.attr("dir").is_some()
             || STATES.iter().any(|state| self.uses(Feature::State(*state)))
