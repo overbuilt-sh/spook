@@ -107,6 +107,7 @@ pub struct Page {
     pressed_at: Option<(Rc<View>, Option<NodeId>)>,
     /// Where the mouse is selecting text in the page.
     selecting: Option<Selecting>,
+    carrying: Option<Carrying>,
 
     history: Vec<Entry>,
     /// Documents that history entries refer to.
@@ -130,8 +131,26 @@ struct Selecting {
     scrolls_at: Instant,
 }
 
+/// The mouse drags something in the page.
+struct Carrying {
+    /// When the page hears of it again.
+    tells_at: Instant,
+    /// Since when it is near an edge of something that scrolls.
+    near_since: Option<Instant>,
+    scrolls_at: Instant,
+}
+
+/// The time until a page hears again of what the mouse drags while it rests.
+const AGAIN: Duration = Duration::from_millis(50);
+
+/// How long that has to be near an edge until it scrolls, as it may only pass.
+const LINGER: Duration = Duration::from_millis(200);
+
+/// How near that is, at most.
+const EDGE: f32 = 32.0;
+
 /// The time between two steps of scrolling while the mouse selects something
-/// further away.
+/// further away, or drags something to an edge.
 const STEP: Duration = Duration::from_millis(16);
 
 /// How long the mouse is over a link before that seems to be on purpose.
@@ -352,6 +371,7 @@ impl Page {
             gesture: None,
             pressed_at: None,
             selecting: None,
+            carrying: None,
             history: Vec::new(),
             kept: shelf.place(),
             current: 0,
@@ -727,6 +747,7 @@ impl Page {
         }
         self.shown.view.receive();
         self.scroll_past_edge();
+        self.carry_on();
         self.run_errands();
         self.turn();
         self.follow();
@@ -1603,6 +1624,7 @@ impl Page {
                 measure(Stage::Script, || input::text_dragged(vm, world, offset));
             }
             self.select_until([x, y], modifiers);
+            self.carry_on();
             return self.after_scripts();
         }
         let hovered = self.shown.view.hit(x, y);
@@ -1645,6 +1667,60 @@ impl Page {
             self.shown.view.wake_at(now + STEP);
             self.select_until(at, modifiers);
         }
+    }
+
+    /// Goes on with what the mouse drags while that rests. Only this wakes the
+    /// page for it, so it sleeps again once nothing is dragged.
+    fn carry_on(&mut self) {
+        let scripts = self.shown.scripts.as_ref().filter(|scripts| !scripts.world.is_stopped());
+        let Some(at) = scripts.and_then(|scripts| input::dragged_at(&scripts.world)) else {
+            self.carrying = None;
+            return;
+        };
+        let now = Instant::now();
+        let new = Carrying { tells_at: now + AGAIN, near_since: None, scrolls_at: now };
+        let Carrying { mut tells_at, near_since, mut scrolls_at } = self.carrying.take().unwrap_or(new);
+        let steps = self.steps_at_edges(at.map(|side| side as f32));
+        let near_since = (!steps.is_empty()).then(|| near_since.unwrap_or(now));
+        if let Some(since) = near_since {
+            scrolls_at = scrolls_at.max(since + LINGER);
+            if now >= scrolls_at {
+                scrolls_at = now + STEP;
+                self.shown.goal = None;
+                for (view, target, axis, by) in steps {
+                    view.scroll_axis(target, axis, by);
+                }
+            }
+        }
+        let is_due = now >= tells_at;
+        if is_due {
+            tells_at = now + AGAIN;
+        }
+        let next = near_since.map_or(tells_at, |_| tells_at.min(scrolls_at));
+        self.shown.view.wake_at(next);
+        self.carrying = Some(Carrying { tells_at, near_since, scrolls_at });
+        if is_due {
+            let Scripts { vm, world } = self.shown.scripts();
+            measure(Stage::Script, || input::drag_rests(vm, world));
+            self.after_scripts();
+        }
+    }
+
+    /// What scrolls, along which axis and how far, while the mouse has something
+    /// near an edge. The nearer, the faster.
+    fn steps_at_edges(&self, at: [f32; 2]) -> Vec<(Rc<View>, Option<NodeId>, usize, f32)> {
+        let (inside, x, y) = self.shown.view.view_at(at[0], at[1]);
+        let node = inside.hit(x, y);
+        let step = |(axis, sign): (usize, f32)| {
+            let (view, target) = inside.find_scroller(node, axis, sign)?;
+            let (_, seen, ..) = view.scrolled_area(target)?;
+            let from_start = at[axis] - view.corner()[axis] - seen[axis];
+            let left = if sign < 0.0 { from_start } else { seen[axis + 2] - from_start };
+            // Something has to be left in the middle where nothing scrolls.
+            let edge = EDGE.min(seen[axis + 2] / 4.0);
+            (left < edge).then(|| (view, target, axis, sign * ((edge - left) * 0.4).clamp(1.0, 20.0)))
+        };
+        [(0, -1.0), (0, 1.0), (1, -1.0), (1, 1.0)].into_iter().filter_map(step).collect()
     }
 
     pub fn mouse_left(&mut self) {

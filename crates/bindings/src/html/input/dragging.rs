@@ -1,8 +1,8 @@
 //! Something in a page is dragged to somewhere else in it:
 //! <https://html.spec.whatwg.org/multipage/dnd.html#drag-and-drop-processing-model>
 //!
-//! Known gaps: pages only hear of a drag when the mouse moves, files that a page
-//! adds get lost, and an element for the picture shows only if it is in the page.
+//! Known gaps: files that a page adds get lost, and an element for the picture
+//! shows only if it is in the page.
 
 use super::dropping::{self, Place};
 use super::{
@@ -241,6 +241,22 @@ pub fn is_started(world: &World) -> bool {
     world.input.dragging.borrow().as_ref().is_some_and(|drag| drag.is_started)
 }
 
+/// Where the mouse has what it drags, if pages hear of that.
+pub fn place(world: &World) -> Option<[f64; 2]> {
+    let (x, y) = world.input.pointer.get().position().filter(|_| is_started(world))?;
+    Some([x, y])
+}
+
+/// Tells pages again that something is dragged while the mouse rests, which they
+/// may use to scroll or to open what is below.
+pub fn rest(cx: &mut Cx) {
+    let world = cx.world.clone();
+    let modifiers = world.input.dragging.borrow().as_ref().map(|drag| drag.modifiers);
+    if let (Some([x, y]), Some(modifiers)) = (place(&world), modifiers) {
+        follow(cx, Mouse { x, y, modifiers, ..Mouse::default() }, true);
+    }
+}
+
 /// Whether what is dropped may be used in some way.
 fn allows(allowed: &str, effect: &str) -> bool {
     match effect {
@@ -410,7 +426,7 @@ fn address(cx: &Cx, node: NodeId) -> Option<String> {
     url.map(String::from)
 }
 
-/// Tells pages where the drag is now, if anything changed.
+/// Tells pages where the drag is now, if anything changed or `is_new` says so.
 pub fn follow(cx: &mut Cx, mouse: Mouse, is_new: bool) {
     let world = cx.world.clone();
     let has_moved = world.input.pointer.get().position() != Some((mouse.x, mouse.y));

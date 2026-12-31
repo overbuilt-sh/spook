@@ -496,6 +496,17 @@ pub fn mouse_moved(vm: &mut Vm, world: &Rc<World>, mouse: Mouse) -> bool {
     })
 }
 
+/// Where the mouse has something that it drags in the page.
+pub fn dragged_at(world: &World) -> Option<[f64; 2]> {
+    dragging::place(world)
+}
+
+/// The mouse still drags something, wherever it is. Hosts say so every now and
+/// then until [`dragged_at`] has nothing anymore.
+pub fn drag_rests(vm: &mut Vm, world: &Rc<World>) {
+    world.task(vm, dragging::rest);
+}
+
 pub fn mouse_left(vm: &mut Vm, world: &Rc<World>) {
     // While it is pressed it still belongs to the page.
     if world.input.is_pressed() {
