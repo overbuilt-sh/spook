@@ -37,6 +37,12 @@ const MAX_CACHED_WORDS: usize = 50_000;
 /// The same for those with clusters.
 const MAX_CLUSTERED: usize = 5_000;
 
+/// How many bytes all of these may take together, as some are whole paragraphs.
+const MAX_WORD_BYTES: usize = 32 << 20;
+
+/// About what the tables need for a text besides what is in it.
+const ENTRY_BYTES: usize = 64;
+
 /// Ways to choose fonts that are remembered, before all of them are forgotten.
 const MAX_SELECTIONS: usize = 2000;
 
@@ -141,6 +147,8 @@ pub(crate) struct Cache {
     /// The last one used, which text nearly always stays with.
     recent_words: usize,
     word_count: usize,
+    /// About how much memory these and the next two take.
+    word_bytes: usize,
     /// The same for texts of which more has to be known.
     clustered: HashMap<(WordKey, Box<str>), Rc<Clustered>>,
     /// Texts that were shaped as a whole and then cut.
@@ -547,11 +555,43 @@ impl Cache {
     fn forget_words_of(&mut self, selections: &HashSet<usize>) {
         let is_it = |key: &WordKey| selections.contains(&key.0);
         for (_, list) in self.word_lists.extract_if(|key, _| is_it(key)) {
-            self.word_count -= std::mem::take(&mut self.words[list]).1.len();
+            let words = std::mem::take(&mut self.words[list]).1;
+            self.word_count -= words.len();
+            self.word_bytes -= words.iter().map(|(text, word)| word_size(text, word)).sum::<usize>();
             self.free_lists.push(list);
         }
-        self.clustered.retain(|(key, _), _| !is_it(key));
-        self.parts.retain(|(key, ..), _| !is_it(key));
+        let clustered = self.clustered.extract_if(|(key, _), _| is_it(key));
+        self.word_bytes -= clustered.map(|((_, text), own)| clustered_size(&text, &own)).sum::<usize>();
+        let parts = self.parts.extract_if(|(key, ..), _| is_it(key));
+        self.word_bytes -= parts.map(|(key, own)| parts_size(&key, &own)).sum::<usize>();
+    }
+
+    /// Notes that there will be this much more, and starts over if that is too
+    /// much.
+    fn add_word_bytes(&mut self, bytes: usize) {
+        if self.word_bytes + bytes > MAX_WORD_BYTES {
+            self.forget_words();
+        }
+        self.word_bytes += bytes;
+    }
+
+    fn forget_clustered(&mut self) {
+        let old = std::mem::take(&mut self.clustered);
+        self.word_bytes -= old.iter().map(|((_, text), own)| clustered_size(text, own)).sum::<usize>();
+    }
+
+    fn forget_parts(&mut self) {
+        let old = std::mem::take(&mut self.parts);
+        self.word_bytes -= old.iter().map(|(key, own)| parts_size(key, own)).sum::<usize>();
+    }
+
+    /// How much all of them take, counted again.
+    #[cfg(test)]
+    fn counted_word_bytes(&self) -> usize {
+        let words = self.words.iter().flat_map(|(_, words)| words).map(|(text, word)| word_size(text, word));
+        let clustered = self.clustered.iter().map(|((_, text), own)| clustered_size(text, own));
+        let parts = self.parts.iter().map(|(key, own)| parts_size(key, own));
+        words.chain(clustered).chain(parts).sum()
     }
 
     /// Lets go of all that was chosen from web fonts that are gone, by their
@@ -575,7 +615,7 @@ impl Cache {
         self.words.clear();
         self.word_lists.clear();
         self.free_lists.clear();
-        self.word_count = 0;
+        (self.word_count, self.word_bytes) = (0, 0);
         self.clustered.clear();
         self.parts.clear();
     }
@@ -872,6 +912,21 @@ impl Cache {
         }
         shaped
     }
+}
+
+// About how many bytes a text takes in each of the tables.
+
+fn word_size(text: &str, shaped: &ShapedText) -> usize {
+    ENTRY_BYTES + text.len() + shaped.bytes()
+}
+
+fn clustered_size(text: &str, (shaped, clusters): &Clustered) -> usize {
+    word_size(text, shaped) + size_of_val(&**clusters)
+}
+
+fn parts_size((_, text, ends): &PartsKey, parts: &[Arc<ShapedText>]) -> usize {
+    let parts = parts.iter().map(|part| size_of_val(part) + part.bytes()).sum::<usize>();
+    ENTRY_BYTES + text.len() + size_of_val(&**ends) + parts
 }
 
 /// Whether a letter stands upright between those of Chinese or Japanese:
@@ -1376,8 +1431,9 @@ impl Fonts {
         }
         let new = Rc::new((Arc::new(shaped), origins));
         if cache.clustered.len() >= MAX_CLUSTERED {
-            cache.clustered.clear();
+            cache.forget_clustered();
         }
+        cache.add_word_bytes(clustered_size(text, &new));
         cache.clustered.insert(key, new.clone());
         new
     }
@@ -1463,6 +1519,7 @@ impl TextShaper for Fonts {
         if cache.word_count >= MAX_CACHED_WORDS {
             cache.forget_words();
         }
+        cache.add_word_bytes(word_size(text, &shaped));
         let list = cache.word_list(key);
         cache.words[list].1.insert(text.into(), shaped.clone());
         cache.word_count += 1;
@@ -1545,8 +1602,9 @@ impl TextShaper for Fonts {
         let parts: Rc<[Arc<ShapedText>]> = parts.collect();
         let mut cache = self.cache.borrow_mut();
         if cache.parts.len() >= MAX_CLUSTERED {
-            cache.parts.clear();
+            cache.forget_parts();
         }
+        cache.add_word_bytes(parts_size(&key, &parts));
         cache.parts.insert(key, parts.clone());
         parts
     }
@@ -1594,5 +1652,37 @@ impl PathSink for Sink {
     }
     fn close(&mut self) {
         self.commands.push(OutlineCommand::Close);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use spook_css::ComputedStyle;
+
+    #[test]
+    fn long_texts_do_not_fill_the_memory() {
+        let fonts = Fonts::new();
+        let request = ComputedStyle::default().font();
+        let long = "word ".repeat(1000);
+        let kept = fonts.shape(&request, &long);
+        assert!(kept.bytes() > long.len() * size_of::<Glyph>());
+        let (mut most, mut has_started_over) = (0, false);
+        for number in 0..250 {
+            let text = format!("{number} {long}");
+            fonts.shape(&request, &text);
+            fonts.shape_parts(&request, &text, false, &[text.len() / 2, text.len()]);
+            let cache = fonts.cache.borrow();
+            assert_eq!(cache.word_bytes, cache.counted_word_bytes());
+            has_started_over |= cache.word_bytes < most;
+            most = most.max(cache.word_bytes);
+        }
+        assert!(most <= MAX_WORD_BYTES && has_started_over, "{most}");
+        // Whoever has one keeps it, and others get the same again.
+        assert_eq!(*kept, *fonts.shape(&request, &long));
+        let mut cache = fonts.cache.borrow_mut();
+        let all = cache.selections.keys().copied().collect();
+        cache.forget_words_of(&all);
+        assert_eq!((cache.word_bytes, cache.word_count), (0, 0));
     }
 }

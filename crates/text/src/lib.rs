@@ -119,6 +119,13 @@ pub struct ShapedText {
 }
 
 impl ShapedText {
+    /// About how much memory it takes.
+    pub(crate) fn bytes(&self) -> usize {
+        let runs = self.runs.iter().map(|run| size_of_val(run) + size_of_val(&*run.glyphs)).sum::<usize>();
+        let clusters = self.clusters.as_ref().map_or(0, |clusters| size_of_val(&**clusters));
+        size_of::<Self>() + self.text.len() + runs + clusters
+    }
+
     /// The same without what is hidden.
     pub fn shown(self: &Arc<Self>) -> Arc<Self> {
         if !self.runs.iter().any(|run| run.hidden) {
