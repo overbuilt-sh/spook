@@ -349,6 +349,44 @@ mod tests {
         }
     }
 
+    /// An `id` is often only there for scripts, or left from a drawing program.
+    #[test]
+    fn hidden_drawings_with_names_rest_unless_somebody_uses_these() {
+        let mut page = open(
+            "<script></script><svg id=all style='display: none'><g id=part><rect id=box width=9 height=9><animate
+                attributeName=x dur=1s values='0;10' repeatCount=indefinite /></rect></g></svg>
+            <svg width=20 height=20><circle id=other r=5 /><use id=user href='#other' /></svg>
+            <div id=clipped style='width: 20px; height: 20px; background: red'></div>",
+        );
+        let rests = |page: &mut Page, about: &str| {
+            frames(page, 400);
+            assert_eq!(frames(page, 600), 0, "{about}");
+        };
+        let goes_on = |page: &mut Page, about: &str| {
+            let count = frames(page, 1000);
+            assert!(count > 5, "{about}: {count}");
+        };
+        rests(&mut page, "at first");
+        for (start, end) in [
+            ("user.setAttribute('href', '#part')", "user.setAttribute('href', '#other')"),
+            ("user.setAttribute('href', '#box')", "user.remove()"),
+        ] {
+            page.evaluate(start).unwrap();
+            goes_on(&mut page, start);
+            // Nothing else has to be painted again for that.
+            page.evaluate("clipped.style.color = 'blue'").unwrap();
+            goes_on(&mut page, start);
+            page.evaluate(end).unwrap();
+            rests(&mut page, end);
+        }
+        // Boxes can show them as well.
+        page.evaluate("part.outerHTML = `<clipPath id=clip>${part.innerHTML}</clipPath>`").unwrap();
+        page.evaluate("clipped.style.clipPath = 'url(#clip)'").unwrap();
+        goes_on(&mut page, "a clip");
+        page.evaluate("clipped.style.clipPath = ''").unwrap();
+        rests(&mut page, "without a clip");
+    }
+
     /// Drawings that another one shows a part of go on.
     #[test]
     fn hidden_drawings_go_on_for_others() {

@@ -11,7 +11,7 @@ use spook_dom::{Attribute, Document, Element, Namespace, NodeId};
 use spook_graphics::DisplayItem;
 use spook_text::{FontUnit, Fonts, TextShaper};
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 use std::rc::Rc;
 
@@ -122,6 +122,8 @@ pub struct Scene<'a> {
     ids: RefCell<HashMap<NodeId, HashMap<Box<str>, Option<NodeId>>>>,
     /// See [`Self::sources`].
     reached: RefCell<Reached>,
+    /// All elements that something referred to by their id.
+    referred: RefCell<HashSet<NodeId>>,
 }
 
 /// Where an element is drawn.
@@ -164,7 +166,15 @@ pub struct Viewport {
 
 impl<'a> Scene<'a> {
     pub fn new(document: &'a Document, styles: &'a StyleMap, fonts: &'a Fonts, host: &'a dyn Host) -> Self {
-        Self { document, styles, fonts, host, ids: RefCell::default(), reached: RefCell::default() }
+        Self {
+            document,
+            styles,
+            fonts,
+            host,
+            ids: RefCell::default(),
+            reached: RefCell::default(),
+            referred: RefCell::default(),
+        }
     }
 
     /// The page around the elements, for more than the size of its window.
@@ -204,6 +214,11 @@ impl<'a> Scene<'a> {
         self.host.highlights().is_some()
     }
 
+    /// The elements that something drawn since this was last asked referred to.
+    pub fn referred(&self) -> HashSet<NodeId> {
+        self.referred.take()
+    }
+
     /// What was drawn since this was last asked depends on, or `None` if nobody can
     /// tell when that is different.
     pub fn sources(&self) -> Option<Vec<Source>> {
@@ -216,6 +231,7 @@ impl<'a> Scene<'a> {
     fn by_id(&self, from: NodeId, id: &str) -> Option<NodeId> {
         let found = self.look_up(from, id);
         self.reached.borrow_mut().add(Source::Id(from, id.into(), found));
+        self.referred.borrow_mut().extend(found);
         found
     }
 

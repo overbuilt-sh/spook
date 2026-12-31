@@ -356,20 +356,32 @@ impl Timeline {
         next.map_or(Next::Never, |next| Next::After(next.minus(self.now).seconds()))
     }
 
-    /// Whether nothing outside of the `<svg>` can show what is animated in it, such
-    /// as a `<use>` elsewhere, and none of it is the size of the `<svg>`.
-    pub fn is_on_its_own(&self, document: &Document) -> bool {
-        let has_name = |node: NodeId| {
-            document.element(node).is_some_and(|element| element.attr("id").is_some_and(|id| !id.is_empty()))
+    /// The elements with an `id` through which others can show what is animated, such
+    /// as a `<use>` elsewhere. `None` if it can show without that, as it is the
+    /// `<svg>` itself or in another one.
+    pub fn named(&self, document: &Document) -> Option<Vec<NodeId>> {
+        let has_name = |node: &NodeId| {
+            document.element(*node).is_some_and(|element| element.attr("id").is_some_and(|id| !id.is_empty()))
         };
-        let is_own = |target: NodeId| {
-            let mut around = std::iter::once(target).chain(document.ancestors(target));
-            target != self.root && !has_name(self.root) && {
-                let mut inside = around.by_ref().take_while(|node| *node != self.root);
-                !inside.any(has_name)
+        let mut found = Vec::new();
+        for target in self.animations.iter().filter_map(|animation| animation.target) {
+            let mut around = document.ancestors(target);
+            if target == self.root || !around.any(|node| node == self.root) {
+                return None;
             }
-        };
-        self.animations.iter().filter_map(|animation| animation.target).all(is_own)
+            let inside = std::iter::once(target).chain(document.ancestors(target));
+            found.extend(inside.take_while(|node| *node != self.root).filter(has_name));
+        }
+        found.extend(Some(self.root).filter(has_name));
+        found.sort_unstable();
+        found.dedup();
+        Some(found)
+    }
+
+    /// Whether anything goes along a path that can be somewhere else.
+    pub fn has_paths(&self, document: &Document) -> bool {
+        let is_path = |node| document.element(node).is_some_and(|element| element.name == "mpath");
+        self.animations.iter().any(|animation| document.children(animation.node).any(is_path))
     }
 
     /// Changes what the elements look like. Shapes that others move along

@@ -4770,8 +4770,8 @@ impl Embedder for View {
         fragment.map_or([0.0; 2], |fragment| geometry::scroll_size(fragment).map(f64::from))
     }
 
-    fn is_out_of_sight(&self, node: NodeId) -> bool {
-        self.is_out_of_sight(node)
+    fn is_out_of_sight(&self, node: NodeId, named: &[NodeId]) -> bool {
+        self.is_out_of_sight(node, named)
     }
 
     fn svg_unit(&self, node: Option<NodeId>, unit: &str, side: Side) -> f64 {

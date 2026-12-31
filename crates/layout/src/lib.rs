@@ -159,6 +159,12 @@ pub fn layout(input: &Input) -> LayoutTree {
 }
 
 impl LayoutTree {
+    /// Whether any box goes along a path.
+    pub fn has_routes(&self) -> bool {
+        let is_on_one = |root: &Fragment| root.style.route().is_some() || root.children.summary().has_routes;
+        self.root.as_ref().is_some_and(is_on_one)
+    }
+
     /// The first difference between two of them, for finding bugs.
     pub fn difference(&self, other: &Self) -> Option<String> {
         fn compare(a: &Fragment, b: &Fragment) -> Option<String> {

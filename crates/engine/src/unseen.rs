@@ -6,12 +6,13 @@
 
 use crate::geometry::{self, Located};
 use crate::laid::{Laid, around};
-use crate::view::View;
+use crate::view::{Frame, View};
 use spook_animation::{Animation, Watch};
 use spook_css::{Longhand, Position};
 use spook_dom::{Document, NodeId};
 use spook_layout::Fragment;
 use std::collections::HashMap;
+use std::rc::Rc;
 use std::time::Instant;
 
 /// How far shadows and the like reach. What scrolls comes into view with a new
@@ -122,9 +123,20 @@ impl View {
     }
 
     /// Whether an outermost `<svg>` does not show at all, until the page changes or
-    /// something is scrolled.
-    pub fn is_out_of_sight(&self, node: NodeId) -> bool {
+    /// something is scrolled, and neither do others that refer to any of `named`.
+    pub fn is_out_of_sight(&self, node: NodeId, named: &[NodeId]) -> bool {
         let laid = self.laid();
+        if !named.is_empty() {
+            // Painting shows who refers to what. Boxes can also go along paths.
+            let is_used = |frame: &Rc<Frame>| {
+                !Rc::ptr_eq(&frame.laid, &laid)
+                    || frame.laid.tree.has_routes()
+                    || named.iter().any(|node| frame.painting.referred.contains(node))
+            };
+            if self.frame.borrow().as_ref().is_none_or(is_used) {
+                return false;
+            }
+        }
         let document = self.document.borrow();
         // Nor a document that is only that.
         if !document.parent(node).is_some_and(|parent| document.element(parent).is_some()) {
@@ -233,7 +245,7 @@ impl View {
         let (moved, at) = match part {
             None => (*own, [0.0; 2]),
             Some(_) => {
-                let child = own.children.iter().find(|child| std::rc::Rc::ptr_eq(&child.style, style))?;
+                let child = own.children.iter().find(|child| Rc::ptr_eq(&child.style, style))?;
                 (child, [child.rect.x, child.rect.y])
             }
         };

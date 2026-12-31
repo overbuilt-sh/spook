@@ -207,6 +207,10 @@ fn schedule(world: &World, clocks: &[Clock], now: f64) {
 pub fn look(world: &World) {
     let mut clocks = world.smil.clocks.borrow_mut();
     let mut has_news = false;
+    let has_paths = {
+        let document = world.document.borrow();
+        clocks.iter().any(|clock| clock.timeline.has_paths(&document))
+    };
     for clock in &mut *clocks {
         // Most have nothing that moves all the time.
         let moves = clock.is_unseen || matches!(clock.timeline.next(), Next::Always);
@@ -214,9 +218,11 @@ pub fn look(world: &World) {
             continue;
         }
         let root = clock.timeline.root;
+        let named = clock.timeline.named(&world.document.borrow());
         let is_unseen = !world.smil.hears_repeats.get()
-            && clock.timeline.is_on_its_own(&world.document.borrow())
-            && view_of(world, root).is_out_of_sight(root);
+            && named
+                .filter(|named| named.is_empty() || !has_paths)
+                .is_some_and(|named| view_of(world, root).is_out_of_sight(root, &named));
         has_news |= is_unseen != clock.is_unseen;
         clock.is_unseen = is_unseen;
     }

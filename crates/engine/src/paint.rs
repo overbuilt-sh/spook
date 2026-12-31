@@ -66,6 +66,8 @@ pub struct Painting {
     fields: Vec<(NodeId, bool)>,
     named: Vec<Named>,
     parts: Parts,
+    /// The elements that something shows because of their `id`.
+    pub referred: HashSet<NodeId>,
 }
 
 /// Where an element with a name for view transitions is in the list. They come in
@@ -235,6 +237,7 @@ impl Painting {
             drawing.items = old.start..old.start + items.len();
             list.items.splice(old, items);
         }
+        self.referred.extend(scene.referred());
         list.finish();
         if is_moved {
             self.parts.clear();
@@ -306,6 +309,7 @@ pub fn paint(
             fields: Vec::new(),
             named: Vec::new(),
             parts: Parts::default(),
+            referred: HashSet::new(),
         };
     };
     let is_body = |f: &&Fragment| f.node.and_then(|n| document.element(n)).is_some_and(|e| e.name == "body");
@@ -398,6 +402,8 @@ pub fn paint(
         tops: tops.iter().map(|top| std::ptr::from_ref(top.fragment)).collect(),
         gap: None,
     };
+    // This is only about what is painted.
+    scene.referred();
     if root.style.is_transformed() {
         // Transforms do not move the background of the page.
         painter.canvas_background();
@@ -412,6 +418,12 @@ pub fn paint(
     list.finish();
     hits.finish();
     parts.finish();
+    let mut referred = scene.referred();
+    // Those that stayed did not ask again.
+    referred.extend(drawings.iter().flat_map(|drawing| &drawing.sources).filter_map(|source| match source {
+        Origin::Id(_, _, found) => *found,
+        _ => None,
+    }));
     Painting {
         background: page_color,
         // A page of another kind would not fit to what is around it, unless there
@@ -424,6 +436,7 @@ pub fn paint(
         fields,
         named,
         parts,
+        referred,
     }
 }
 

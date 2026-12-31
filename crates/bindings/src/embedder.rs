@@ -1177,8 +1177,8 @@ pub trait Embedder {
     // element.
 
     /// Whether an outermost `<svg>` does not show at all, until the page changes or
-    /// something is scrolled.
-    fn is_out_of_sight(&self, _node: NodeId) -> bool {
+    /// something is scrolled, and neither do others that refer to any of `named`.
+    fn is_out_of_sight(&self, _node: NodeId, _named: &[NodeId]) -> bool {
         false
     }
 
