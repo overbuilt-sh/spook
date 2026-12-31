@@ -588,7 +588,9 @@ fn parse_pseudo_element(
             "selection" if double => PseudoElement::Selection,
             "target-text" if double => PseudoElement::TargetText,
             "cue" if double => PseudoElement::Cue,
-            "backdrop" | "file-selector-button" | "spelling-error" | "grammar-error" if double => {
+            "backdrop" | "file-selector-button" | "search-text" | "spelling-error" | "grammar-error"
+                if double =>
+            {
                 PseudoElement::Other
             }
             // Nothing shows these, but they do not make selectors wrong.
