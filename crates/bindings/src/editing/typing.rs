@@ -10,7 +10,7 @@ use crate::embedder::{Clip, TextStep};
 use crate::html::{clipboard, data_transfer, input};
 use crate::webidl::Cx;
 use spook_css::{Display, WhiteSpace};
-use spook_dom::{Element, NodeId};
+use spook_dom::{Document, Element, NodeId};
 use spook_js::Value;
 use std::collections::HashSet;
 use std::rc::Rc;
@@ -361,6 +361,37 @@ fn only_locked(cx: &Cx, start: Point, end: Point) -> bool {
             .all(|node| tree.is_inert(node) || super::nodes::outer_host(&tree, node).is_none())
 }
 
+/// What can be part of the lines that become one once all between two places is
+/// gone, except for what is between these. An editor can have thousands of others.
+fn joined(tree: &Document, (start, end): (Point, Point), is_inline: &dyn Fn(NodeId) -> bool) -> Vec<NodeId> {
+    let around = |node| std::iter::once(node).chain(tree.ancestors(node));
+    let Some(common) = around(start.0).find(|node| tree.is_inclusive_descendant(end.0, *node)) else {
+        return Vec::new();
+    };
+    let branch = |node, child: u32| match node == common {
+        true => tree.children(common).nth(child as usize),
+        false => around(node).find(|node| tree.parent(*node) == Some(common)),
+    };
+    let last = branch(end.0, end.1);
+    let mut found: Vec<NodeId> = branch(start.0, start.1.saturating_sub(1)).into_iter().chain(last).collect();
+    // The last line can go on after that, and also after what is around it.
+    let mut inner = last;
+    let mut outer = Some(common);
+    while let Some(parent) = outer {
+        let mut next = inner.and_then(|inner| tree.next_sibling(inner));
+        while let Some(node) = next.filter(|node| is_inline(*node)) {
+            found.push(node);
+            next = tree.next_sibling(node);
+        }
+        if !is_inline(parent) {
+            break;
+        }
+        inner = Some(parent);
+        outer = tree.parent(parent);
+    }
+    found
+}
+
 /// Asks the page, changes the document, and tells the page.
 fn edit(
     cx: &mut Cx,
@@ -397,16 +428,24 @@ fn edit(
     let reported =
         if insert || kind.starts_with("delete") { paragraph_edges(cx, reported) } else { reported };
     let input = Input { kind, range: Some(reported), ..input };
+    // Lines that are joined take along what is in them.
+    let joined = match kind.starts_with("delete") {
+        // Where that goes is only known later.
+        true if target.0 == target.1 => vec![host],
+        true if target.0.0 != target.1.0 => match Editor::new(cx, document) {
+            Some(editor) => joined(&editor.tree(), target, &|node| editor.is_inline(node)),
+            None => Vec::new(),
+        },
+        _ => Vec::new(),
+    };
     // Listeners can lock more, which then has to stay.
     let islands: HashSet<NodeId> = {
         let tree = cx.world.document.borrow();
         let is_locked = |node: &NodeId| super::nodes::is_locked(&tree, *node);
         let mut found: HashSet<NodeId> =
             range::contained(&tree, &LiveRange::new(target.0, target.1)).filter(is_locked).collect();
-        // Lines that are joined take along what is in them.
-        if kind.starts_with("delete") && (target.0 == target.1 || target.0.0 != target.1.0) {
-            found.extend(tree.descendants(host).filter(is_locked));
-        }
+        let inside = joined.iter().flat_map(|node| std::iter::once(*node).chain(tree.descendants(*node)));
+        found.extend(inside.filter(is_locked));
         found
     };
     // A nested undo can restore a different selection in the same editor.
@@ -1051,6 +1090,37 @@ impl Editor<'_, '_> {
         let length = text::length(new);
         if self.is_text(end.0) && end.1 >= length {
             self.place((end.0, end.1 - length), end);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn joining_lines_does_not_look_at_all_of_an_editor() {
+        let chip = "<b contenteditable=false>@</b>";
+        let many = "<p>x</p>".repeat(3000);
+        for (html, chips) in [
+            (format!("{many}<p>A<i id=a></i></p><p><i id=b></i>B {chip}</p>{many}{chip}"), 1),
+            (format!("{many}<p>{chip}A<i id=a></i></p><i id=b></i>B {chip}{chip}{many}{chip}"), 3),
+            (format!("{many}A<i id=a></i><ul><li><i id=b></i>B {chip}</li></ul>{many}{chip}"), 1),
+            // The line goes on after an element that the end is in.
+            (format!("{many}<u><p>A<i id=a></i></p><i id=b></i>B {chip}</u> C {chip}{many}{chip}"), 2),
+        ] {
+            let tree = spook_html::parse(&format!("<!doctype html>{html}"));
+            let at = |id| (tree.element_by_id(tree.root(), id).unwrap(), 0);
+            let is_inline = |node: NodeId| {
+                let is_block = |e: &Element| ["body", "p", "ul", "li"].contains(&e.name.as_str());
+                !tree.element(node).is_some_and(is_block)
+            };
+            let roots = joined(&tree, (at("a"), at("b")), &is_inline);
+            let inside = roots.iter().flat_map(|node| std::iter::once(*node).chain(tree.descendants(*node)));
+            let inside: Vec<NodeId> = inside.collect();
+            assert!(inside.len() < 20, "{}", inside.len());
+            let found = inside.iter().filter(|node| super::super::nodes::is_locked(&tree, **node)).count();
+            assert_eq!(found, chips, "{}", html.replace(&many, "..."));
         }
     }
 }

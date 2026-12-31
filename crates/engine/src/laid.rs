@@ -92,19 +92,14 @@ impl Laid {
         self.texts.get_or_init(|| find().unwrap_or_default())
     }
 
-    /// The texts that are in some nodes, given with all that is around them, and
-    /// maybe others. The user types in one place, while a page can be long.
-    pub fn texts_in(&self, around: &HashSet<NodeId>) -> SomeTexts<'_> {
-        let Some(root) = self.tree.root.as_ref().filter(|_| {
-            self.texts.get().is_none() && self.glances.replace(self.glances.get() + 1) < MAX_GLANCES
-        }) else {
-            return SomeTexts::All(self.texts());
-        };
-        let some = Texts::within(root, &self.movers, around);
-        if is_checking() {
-            some.check(&Texts::of(root, &self.movers), around);
-        }
-        SomeTexts::Some(some)
+    /// Whether somebody asked for all of them already.
+    pub fn has_texts(&self) -> bool {
+        self.texts.get().is_some()
+    }
+
+    /// Whether to look only for some of them, for one of maybe many questions.
+    pub fn takes_glance(&self) -> bool {
+        !self.has_texts() && self.glances.replace(self.glances.get() + 1) < MAX_GLANCES
     }
 
     /// The pieces of the box of an element.
@@ -203,23 +198,6 @@ impl Laid {
     pub fn on_window(&self, place: &Placed, scroll: [f32; 2]) -> Rect {
         let [x, y] = self.movers.on_window(place.link, scroll).map(f64::from);
         Rect { x: place.rect.x + x, y: place.rect.y + y, ..place.rect }
-    }
-}
-
-/// The texts of a layout, or those that somebody asked for.
-pub enum SomeTexts<'a> {
-    All(&'a Texts),
-    Some(Texts),
-}
-
-impl std::ops::Deref for SomeTexts<'_> {
-    type Target = Texts;
-
-    fn deref(&self) -> &Texts {
-        match self {
-            Self::All(texts) => texts,
-            Self::Some(texts) => texts,
-        }
     }
 }
 

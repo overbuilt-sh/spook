@@ -124,7 +124,7 @@ fn hiding_a_stack_restores_focus_from_a_shadow_button_only_to_a_live_invoker() {
 }
 
 #[test]
-fn boxes_on_top_of_the_page_without_insets_stay_at_their_element() {
+fn boxes_on_top_of_the_page_without_insets_go_to_the_corner_of_the_window() {
     for position in ["fixed", "absolute"] {
         let mut page = Page::new(640.0, 480.0);
         page.load_html(
@@ -136,7 +136,7 @@ fn boxes_on_top_of_the_page_without_insets_stay_at_their_element() {
         );
         for (show, id) in [("a.showPopover()", "a"), ("b.showModal()", "b")] {
             let place = format!("{show}; (r => r.x + ',' + r.y)({id}.getBoundingClientRect())");
-            assert_eq!(page.evaluate(&place).as_deref(), Ok("20,50"), "{position} {show}");
+            assert_eq!(page.evaluate(&place).as_deref(), Ok("0,0"), "{position} {show}");
         }
     }
 }

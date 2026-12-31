@@ -2,7 +2,8 @@
 //! element.
 
 use crate::network::{GivenPictures, Network, Signal, Workers};
-use crate::reel::{Reel, Viewers};
+use crate::onlookers::{Onlookers, Sight};
+use crate::reel::Reel;
 use crate::responsive;
 use crate::vector::Vector;
 use spook_bindings::{PictureSource, SharedSurface};
@@ -72,6 +73,13 @@ fn image_header(response: &Response) -> Option<[u32; 2]> {
     }
 }
 
+/// Whether an answer is an SVG image. Some servers do not say so, which leaves
+/// the name of the file, but others keep that name for the bitmaps that they
+/// make from one.
+pub(crate) fn is_vector(response: &Response, is_named_vector: bool) -> bool {
+    response.mime_type() == "image/svg+xml" || (is_named_vector && !Bitmap::is_known(&response.body))
+}
+
 pub(crate) fn partial_size(response: &Response, origin: &spook_net::Origin) -> Option<[u32; 2]> {
     if response.kind != ResponseKind::Basic
         || response.status != 200
@@ -108,8 +116,7 @@ impl Loaded {
     }
 
     fn decode(response: &Response, is_named_vector: bool, depth: usize) -> Option<Self> {
-        let vector = is_named_vector || response.mime_type() == "image/svg+xml";
-        if !vector || image_header(response).is_some() {
+        if !is_vector(response, is_named_vector) {
             let bitmap = Bitmap::decode_partial(&response.body)?;
             // Nothing plays those that are inside of another one.
             let is_still = depth > 0 || bitmap.is_turned();
@@ -183,20 +190,12 @@ impl Image {
         }
     }
 
-    /// Those that have it move, if it does so by itself.
-    pub fn viewers(&self) -> Option<&Viewers> {
-        match self {
-            Self::Reel(reel) => Some(&reel.viewers),
-            Self::Vector(vector) if vector.is_animated() => Some(&vector.viewers),
-            _ => None,
-        }
-    }
-
     /// Whether it may look different some time later.
     pub fn changes(&self) -> bool {
         match self {
             Self::Bitmap(_) | Self::Awaited(_) | Self::Held(..) => false,
-            Self::Reel(reel) => !reel.is_over(),
+            // One that is over has its last frame made again after nobody saw it.
+            Self::Reel(_) => true,
             Self::Vector(vector) => vector.is_animated(),
             Self::Surface(_) | Self::Film(..) => true,
             Self::Dense(image, _) => image.changes(),
@@ -256,6 +255,17 @@ impl Image {
             Natural { ratio: Some(ratio), .. } if ratio > 2.0 => [300.0, 300.0 / ratio],
             Natural { ratio: Some(ratio), .. } => [150.0 * ratio, 150.0],
             _ => [300.0, 150.0],
+        }
+    }
+
+    /// Notes that the box of an element is what shows it next, so that it does not
+    /// move while nobody can see that.
+    pub fn name_onlooker(&self, node: NodeId) {
+        match self {
+            Self::Reel(reel) => reel.onlookers.name(node),
+            Self::Vector(vector) => vector.onlookers.name(node),
+            Self::Dense(image, _) => image.name_onlooker(node),
+            _ => {}
         }
     }
 
@@ -574,18 +584,25 @@ impl Images {
         Image::Vector(vector)
     }
 
-    /// Finds out which of the pictures that move are only in elements far from the
-    /// window.
-    pub fn look(&self, is_far: impl Fn(NodeId) -> bool) {
-        self.reels.iter().filter(|reel| reel.is_shown()).for_each(|reel| reel.viewers.look(&is_far));
-        let vectors = self.animated.iter().filter(|vector| vector.is_shown.get());
-        vectors.for_each(|vector| vector.viewers.look(&is_far));
+    fn onlookers(&self) -> impl Iterator<Item = &Onlookers> {
+        let reels = self.reels.iter().map(|reel| &reel.onlookers);
+        reels.chain(self.animated.iter().map(|vector| &vector.onlookers))
     }
 
-    /// Whether any picture that can move is in the last frame of the page.
-    pub fn may_move(&self) -> bool {
-        self.reels.iter().any(|reel| reel.is_shown())
-            || self.animated.iter().any(|vector| vector.is_shown.get())
+    /// The elements with pictures that may move.
+    pub fn watched(&self) -> HashSet<NodeId> {
+        self.onlookers().flat_map(Onlookers::nodes).collect()
+    }
+
+    /// Finds out which pictures to move, from how well those can be seen. Returns
+    /// whether some can be seen better than before.
+    pub fn look(&mut self, sights: &HashMap<NodeId, Sight>) -> bool {
+        let sight = |node: NodeId| sights.get(&node).copied().unwrap_or_default();
+        let better = self.onlookers().filter(|all| all.look(sight)).count();
+        if better > 0 {
+            self.due = None;
+        }
+        better > 0
     }
 
     /// Whether one of them soon goes on without being asked.
@@ -594,14 +611,24 @@ impl Images {
     }
 
     /// When one of them goes on.
-    pub fn next_reel(&self) -> Option<Instant> {
+    fn next_reel(&self) -> Option<Instant> {
         self.reels.iter().filter_map(|reel| reel.due()).min()
+    }
+
+    /// The same after something was painted, which may show others than before.
+    pub fn next_move(&self) -> Option<Instant> {
+        let is_stopped = self.due.is_none() && self.animated.iter().any(|vector| vector.onlookers.is_seen());
+        self.next_reel().into_iter().chain(self.due).chain(is_stopped.then(Instant::now)).min()
     }
 
     /// Moves what is animated in the pictures of the last frame. Returns when
     /// to do it again.
     pub fn advance(&mut self) -> Option<Instant> {
-        for reel in &self.reels {
+        // First there is more room for the others. The old frames stay in memory for
+        // as long as they are part of what was painted.
+        let is_away = |reel: &&Rc<Reel>| reel.onlookers.is_away();
+        self.moves += self.reels.iter().filter(is_away).filter(|reel| reel.rest()).count() as u64;
+        for reel in self.reels.iter().filter(|reel| !reel.onlookers.is_away()) {
             self.moves += u64::from(reel.advance(&self.workers, &self.signal));
         }
         self.advance_vectors().into_iter().chain(self.next_reel()).min()
@@ -617,8 +644,7 @@ impl Images {
             return self.due;
         }
         let mut next: Option<Duration> = None;
-        let is_seen = |vector: &&Rc<Vector>| vector.is_shown.get() && !vector.viewers.are_far();
-        for vector in self.animated.iter().filter(is_seen) {
+        for vector in self.animated.iter().filter(|vector| vector.onlookers.is_seen()) {
             let (is_new, after) = vector.advance();
             self.moves += u64::from(is_new);
             let after = match after {
@@ -632,13 +658,15 @@ impl Images {
         self.due
     }
 
+    /// Lets go of all frames of pictures, as nobody sees the page. Returns whether
+    /// there were any.
+    pub fn rest(&self) -> bool {
+        self.reels.iter().filter(|reel| reel.rest()).count() > 0
+    }
+
     /// Before a new frame says which pictures it has.
     pub fn forget_shown(&mut self) {
-        for vector in &self.animated {
-            vector.is_shown.set(false);
-            vector.viewers.forget();
-        }
-        self.reels.iter().for_each(|reel| reel.forget_shown());
+        self.onlookers().for_each(Onlookers::forget);
         self.due = None;
     }
 
@@ -708,6 +736,21 @@ impl Images {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn bitmaps_can_have_the_name_of_an_svg_image() {
+        let is_shown = |kind: &str, body: &[u8], is_named_vector| {
+            let url = Url::parse("https://example.org/logo.svg").unwrap();
+            is_vector(&Response::found(url, kind, body.to_vec()), is_named_vector)
+        };
+        for body in [&b"\xff\xd8\xff\xe0"[..], b"RIFF\x04\0\0\0WEBPVP8 ", b"\x89PNG\r\n\x1a\n", b"GIF89a"] {
+            assert!(!is_shown("image/jpeg", body, true), "{body:?}");
+            assert!(!is_shown("text/plain", body, true), "{body:?}");
+        }
+        assert!(is_shown("text/plain", b"<svg/>", true));
+        assert!(is_shown("image/svg+xml", b"<svg/>", false));
+        assert!(!is_shown("text/plain", b"<svg/>", false));
+    }
 
     #[test]
     fn partial_dimensions_require_a_valid_direct_same_origin_response() {

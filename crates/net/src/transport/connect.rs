@@ -37,6 +37,9 @@ const SILENCE: Duration = Duration::from_secs(10);
 /// How long a connection may be silent before the other side is asked whether it
 /// is still there.
 const PROBE: Duration = Duration::from_secs(45);
+/// The same once it did not answer. Systems ask up to ten times before they give
+/// up, and streams of messages only start again after that.
+const PROBE_AGAIN: Duration = Duration::from_secs(5);
 
 /// How much may be on its way at once: for one answer, and for all of a
 /// connection. Less would slow down connections that are fast but long.
@@ -177,7 +180,7 @@ pub async fn dial(
     names.prefer(key, address);
     let _ = stream.set_nodelay(true);
     // Otherwise nobody may ever notice that a server is gone that only sends.
-    let probes = TcpKeepalive::new().with_time(PROBE).with_interval(PROBE);
+    let probes = TcpKeepalive::new().with_time(PROBE).with_interval(PROBE_AGAIN);
     let _ = SockRef::from(&stream).set_tcp_keepalive(&probes);
     if !key.is_secure {
         return Ok((Wire::Plain(stream), address));
@@ -356,6 +359,24 @@ impl AsyncWrite for Wire {
 mod tests {
     use super::*;
     use std::sync::atomic::{AtomicUsize, Ordering};
+
+    /// A stream of messages can be silent for hours, and nobody would notice.
+    #[test]
+    fn systems_ask_silent_servers_whether_they_are_there() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let url = url::Url::parse(&format!("http://{address}/")).unwrap();
+        let key = Key::new(&url, Default::default()).unwrap();
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        let dialed = runtime.block_on(dial(&Names::default(), &key, &[address], encryption().streams));
+        let Ok((Wire::Plain(stream), _)) = dialed else { panic!("there is a connection") };
+        let socket = SockRef::from(&stream);
+        assert!(socket.keepalive().unwrap());
+        assert_eq!(socket.tcp_keepalive_time().unwrap(), PROBE);
+        assert_eq!(socket.tcp_keepalive_interval().unwrap(), PROBE_AGAIN);
+        // Systems ask up to ten times.
+        assert!(PROBE + PROBE_AGAIN * 10 < Duration::from_secs(120));
+    }
 
     #[test]
     fn a_lost_packet_costs_little() {

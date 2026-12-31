@@ -10,6 +10,7 @@ mod decode;
 mod names;
 mod pool;
 mod quic;
+mod surroundings;
 
 pub use body::Body;
 pub use connect::{Wire, trust_only};
@@ -32,8 +33,10 @@ use std::time::{Duration, Instant};
 use tokio::runtime::Runtime;
 use url::Url;
 
-/// How long a server may take to begin its answer. Some wait on purpose.
-const PATIENCE: Duration = Duration::from_secs(120);
+/// How long a server may say nothing, before its answer and within it. Some wait
+/// on purpose, and others think for minutes, so this is as long as in other
+/// browsers. Connections that are gone are noticed earlier.
+const PATIENCE: Duration = Duration::from_secs(300);
 /// How often a request is sent again if the connection was gone.
 const ATTEMPTS: usize = 3;
 

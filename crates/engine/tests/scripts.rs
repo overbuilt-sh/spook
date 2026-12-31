@@ -3885,14 +3885,15 @@ fn windows_do_not_list_frames_in_shadow_trees() {
     page.load_html(
         "<div id=h></div><iframe name=light></iframe>
          <script>h.attachShadow({ mode: 'closed' }).innerHTML = '<iframe name=dark></iframe>';
-             const inner = h.appendChild(document.createElement('iframe'));
-             inner.name = 'slotted'</script>",
+             const inner = document.createElement('iframe');
+             inner.name = 'slotted';
+             h.append(inner)</script>",
         None,
     );
     page.wait();
     let script = "[length, frames[0].name, frames[1].name, frames[2], 'light' in window, 'dark' in window,
         Object.keys(window).filter(key => key >= 0)].join()";
-    assert_eq!(page.evaluate(script).unwrap(), "2,slotted,light,,true,false,0,1");
+    assert_eq!(page.evaluate(script).unwrap(), "2,light,slotted,,true,false,0,1");
 }
 
 #[test]

@@ -4,8 +4,8 @@
 use crate::backgrounds;
 use crate::deck::Decks;
 use crate::images::{Image, source};
+use crate::onlookers::Onlookers;
 use crate::paint::{self, Pictures};
-use crate::reel::Viewers;
 use crate::scroll::Tree;
 use crate::sheets;
 use crate::web_fonts::OwnFonts;
@@ -260,9 +260,7 @@ pub struct Vector {
     is_lent: Cell<bool>,
     /// What moves in it, if anything does, and when it started.
     timeline: Option<(RefCell<Timeline>, Instant)>,
-    /// Whether it is in the last frame.
-    pub is_shown: Cell<bool>,
-    pub viewers: Viewers,
+    pub onlookers: Onlookers,
     engine: Rc<StyleEngine>,
     fonts: Rc<OwnFonts>,
     /// What its address says about how to show it.
@@ -366,15 +364,13 @@ impl Vector {
     ) -> Self {
         let timeline = document.has_animations().then(|| (RefCell::new(Timeline::new(root)), start));
         let styled = RefCell::default();
-        let is_shown = Cell::new(false);
         let new = Self {
             document: document.into(),
             root,
             url,
             is_lent: Cell::new(false),
             timeline,
-            is_shown,
-            viewers: Viewers::default(),
+            onlookers: Onlookers::default(),
             engine,
             fonts,
             fragment,
@@ -495,8 +491,7 @@ impl Vector {
         if self.is_lent.replace(true) {
             return true;
         }
-        self.is_shown.set(true);
-        self.viewers.ask(None);
+        self.onlookers.add();
         let size = [300.0, 150.0];
         let mut index = self.style(size);
         let target = fragment.and_then(|id| {
@@ -621,7 +616,7 @@ impl Vector {
 
     /// The same with another `preserveAspectRatio`.
     fn draw_as(&self, [x, y, width, height]: Area, ratio: Option<&str>, out: &mut Vec<DisplayItem>) {
-        self.is_shown.set(true);
+        self.onlookers.add();
         if width <= 0.0 || height <= 0.0 {
             return;
         }

@@ -92,7 +92,7 @@ fn all_highlights_have_the_same_below_their_own() {
         fonts: 0,
     });
     let highlight =
-        |tag: &str, name| styles.highlight(&document, find(tag), Some(name), &|font, _| font.size).unwrap();
+        |tag: &str, name| styles.highlight(&document, find(tag), name, &|font, _| font.size).unwrap();
     let [red, lime, blue] =
         [[255, 0, 0], [0, 255, 0], [0, 0, 255]].map(|[r, g, b]| Some(Color::rgb(r, g, b)));
     let yellow = Some(Color::rgb(255, 255, 0));
@@ -101,7 +101,7 @@ fn all_highlights_have_the_same_below_their_own() {
     assert_eq!(highlight("span", "*"), [yellow, lime]);
     assert_eq!(highlight("p", "a"), [lime, yellow]);
     assert_eq!(highlight("p", "other"), [lime, blue]);
-    assert_eq!(styles.target_text_paint(&document, find("p"), &|font, _| font.size), None);
+    assert!(styles.target_text_paint(&document, find("p"), &|font, _| font.size).is_none());
 }
 
 #[test]

@@ -941,6 +941,68 @@ mod tests {
         assert_eq!(paint(css), (2, Some(16), Some(32)));
     }
 
+    /// Pages can have a form for each of many things.
+    #[test]
+    fn typing_only_checks_the_groups_that_a_field_is_in() {
+        use spook_dom::{Document, NodeId};
+        thread_local! {
+            static ASKED: std::cell::RefCell<Vec<NodeId>> = const { std::cell::RefCell::new(Vec::new()) };
+        }
+        fn validity(document: &Document, id: NodeId) -> Option<bool> {
+            ASKED.with_borrow_mut(|asked| asked.push(id));
+            let is_wrong = |node: NodeId| {
+                let extra = document.element(node).and_then(|element| element.extra.as_ref());
+                extra.is_some_and(|extra| extra.value.as_deref() == Some("wrong"))
+            };
+            let is_own = |node: NodeId| spook_dom::forms::owner(document, node) == Some(id);
+            let is_form = document.element(id)?.is_html("form");
+            Some(match is_form {
+                true => !document.descendants(document.root()).any(|node| is_own(node) && is_wrong(node)),
+                false => !document.descendants(id).any(is_wrong),
+            })
+        }
+        let others = "<form><fieldset><input></fieldset></form>".repeat(50);
+        let html = format!(
+            "<!doctype html>{others}<form id=own><fieldset id=set><input id=in></fieldset></form>
+            <input id=out form=own>{others}"
+        );
+        let mut document = spook_html::parse(&html);
+        document.validity = validity;
+        let find = |document: &Document, id| document.element_by_id(document.root(), id).unwrap();
+        let css = "form:invalid, fieldset:invalid { color: #100000 }";
+        let engine = Rc::new(StyleEngine::new([parse_stylesheet(css).into()]));
+        let mut styles = Styles::default();
+        let mut update = |document: &Document| {
+            ASKED.with_borrow_mut(Vec::clear);
+            styles.update(&StyleInput {
+                engine: &engine,
+                document,
+                root: document.root(),
+                container: None,
+                viewport: Viewport::screen(800.0, 600.0),
+                units: &|font, _| font.size,
+                fonts: 0,
+            });
+            let is_red = |id| styles.map().get(&find(document, id)).unwrap().color.r == 16;
+            (ASKED.with_borrow(Vec::clone), [is_red("own"), is_red("set")])
+        };
+        let (asked, are_red) = update(&document);
+        assert!(asked.len() >= 200 && are_red == [false; 2], "{}", asked.len());
+        for (field, value, expected) in [
+            ("in", "wrong", [true, true]),
+            ("in", "right", [false, false]),
+            ("out", "wrong", [true, false]),
+            ("out", "right", [false, false]),
+        ] {
+            let node = find(&document, field);
+            document.element_mut(node).unwrap().extra_mut().value = Some(value.to_owned());
+            let (asked, are_red) = update(&document);
+            assert_eq!(are_red, expected, "{field} {value}");
+            let groups = [find(&document, "own"), find(&document, "set")];
+            assert!(asked.iter().all(|node| groups.contains(node)), "{field} {value}: {}", asked.len());
+        }
+    }
+
     /// How much a document takes that plain ones do not.
     fn extras(css: &str, html: &str) -> u64 {
         EXTRAS.set(0);

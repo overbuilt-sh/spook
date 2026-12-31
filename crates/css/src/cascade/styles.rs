@@ -1556,7 +1556,7 @@ impl Styles {
         match element.name.as_str() {
             "textarea" => {
                 events.features.push((parent, Feature::State(State::PlaceholderShown)));
-                self.validity_changed(parent, events);
+                self.value_changed(document, parent, events);
             }
             "fieldset" => _ = events.controls.insert(parent),
             _ => {}
@@ -1617,12 +1617,35 @@ impl Styles {
         }
     }
 
+    /// This may also be so for any group that it could have been in.
     fn validity_changed(&self, id: NodeId, events: &mut Events) {
-        for state in [State::Valid, State::Invalid, State::UserValid, State::UserInvalid] {
-            let feature = Feature::State(state);
-            if self.uses(feature) {
-                events.features.push((id, feature));
-                events.validity_changed = true;
+        events.validity_changed |= self.note_validity(id, events);
+    }
+
+    /// Returns whether any rule is about that.
+    fn note_validity(&self, id: NodeId, events: &mut Events) -> bool {
+        let states = [State::Valid, State::Invalid, State::UserValid, State::UserInvalid];
+        let used = states.map(Feature::State).into_iter().filter(|feature| self.uses(*feature));
+        let before = events.features.len();
+        events.features.extend(used.map(|feature| (id, feature)));
+        events.features.len() > before
+    }
+
+    /// The user types in a control, or a script does. Only the groups that it is in
+    /// can be valid or not because of that, and looking at one takes long.
+    fn value_changed(&self, document: &Document, id: NodeId, events: &mut Events) {
+        if document.element(id).is_some_and(spook_dom::forms::radio::is_radio) {
+            return self.validity_changed(id, events);
+        }
+        let groups = self.marks.validity_groups.borrow();
+        if !self.note_validity(id, events) || groups.is_empty() {
+            return;
+        }
+        let is_set = |node: &NodeId| document.element(*node).is_some_and(|e| e.is_html("fieldset"));
+        let sets = document.ancestors(id).filter(is_set);
+        for group in spook_dom::forms::owner(document, id).into_iter().chain(sets) {
+            if groups.contains(&group) {
+                self.note_validity(group, events);
             }
         }
     }
@@ -1856,7 +1879,7 @@ impl Styles {
             }
             if before.value != after.value {
                 features.push(Feature::State(State::PlaceholderShown));
-                self.validity_changed(id, events);
+                self.value_changed(document, id, events);
                 if new.is_html("input") {
                     for state in [State::InRange, State::OutOfRange] {
                         if self.uses(Feature::State(state)) {

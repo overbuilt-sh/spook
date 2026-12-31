@@ -44,7 +44,7 @@ use crate::snaps::{Again, Aim, Order, Snaps};
 use crate::svg_queries;
 use crate::timing::{Stage, measure};
 use crate::turning::{Group, Turning};
-use crate::unseen::Unseen;
+use crate::unseen::{Sights, Unseen};
 use crate::vector::{Instances, Kind, Surroundings};
 use crate::web_fonts::WebFonts;
 use spook_animation::{Animations, Handle, Line, Target};
@@ -341,6 +341,7 @@ pub struct View {
     boxes: RefCell<Boxes>,
     pub turning: RefCell<Turning>,
     pub unseen: RefCell<Unseen>,
+    pub sights: RefCell<Sights>,
     pub playing: RefCell<Playing>,
     /// When the user pointed at something, and where, while that is handled.
     seen: Cell<Option<(Instant, [f32; 2])>>,
@@ -587,6 +588,7 @@ impl View {
             boxes: RefCell::default(),
             turning: RefCell::default(),
             unseen: RefCell::default(),
+            sights: RefCell::default(),
             playing: RefCell::default(),
             seen: Cell::default(),
             laid: RefCell::default(),
@@ -1387,6 +1389,29 @@ impl View {
                 || self.children().iter().any(|child| child.is_making_frames()))
     }
 
+    /// Finds out which pictures anyone can see. Returns whether some can be seen
+    /// better than before.
+    fn look_at_pictures(&self) -> bool {
+        let nodes = self.images.borrow().watched();
+        let sights = nodes.into_iter().map(|node| (node, self.sight(node))).collect();
+        self.images.borrow_mut().look(&sights)
+    }
+
+    /// Lets go of the frames of pictures that move, here and in documents inside.
+    /// Returns whether there were any.
+    pub fn rest_pictures(&self) -> bool {
+        let inside = self.children().iter().filter(|child| child.rest_pictures()).count() > 0;
+        let is_own = self.images.borrow().rest();
+        // They are also in what was painted.
+        if is_own {
+            self.frame.take();
+        }
+        if is_own || inside {
+            self.drawing.take();
+        }
+        is_own || inside
+    }
+
     /// Moves what is animated in pictures.
     pub fn advance_pictures(&self) {
         for child in self.children() {
@@ -1394,11 +1419,10 @@ impl View {
         }
         // What nobody sees does not move.
         if self.tabs.is_hidden.get() {
+            self.rest_pictures();
             return;
         }
-        if self.images.borrow().may_move() {
-            self.images.borrow().look(|node| self.is_away(node));
-        }
+        self.look_at_pictures();
         let due = self.images.borrow_mut().advance();
         if let Some(due) = due {
             self.wake_at(due);
@@ -1707,6 +1731,14 @@ impl View {
         if is_new {
             self.note_painting(&frame);
         }
+        // What moves in it may be somewhere else now, and boxes can also turn or fade
+        // without being painted.
+        if !self.tabs.is_hidden.get() && (self.look_at_pictures() || is_new) {
+            let due = self.images.borrow().next_move();
+            if let Some(due) = due {
+                self.wake_at(due);
+            }
+        }
         frame
     }
 
@@ -1850,10 +1882,6 @@ impl View {
             painting,
         });
         *self.frame.borrow_mut() = Some(frame.clone());
-        let due = self.images.borrow().next_reel();
-        if let Some(due) = due {
-            self.wake_at(due);
-        }
         (frame, true)
     }
 
@@ -2144,11 +2172,6 @@ impl View {
             let is_lazy = element.is_some_and(|(_, element)| responsive::is_lazy(element));
             let status = if is_lazy || !may_load { images.known(&source) } else { Some(images.get(&source)) };
             let status = status.unwrap_or(Status::Loading);
-            if let Status::Loaded(image, _) = &status
-                && let Some(viewers) = image.viewers().filter(|_| may_load)
-            {
-                viewers.ask(element.map(|(node, _)| node));
-            }
             let image = match status {
                 // How it is turned is not for sites to know that may not see it.
                 Status::Loaded(image @ Image::Bitmap(_), true)

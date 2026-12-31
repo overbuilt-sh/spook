@@ -1391,7 +1391,13 @@ impl<'a> Painter<'a, '_> {
                     (Rect { x: 0.0, y: 0.0, width, height }, Rect { x: 0.0, y: 0.0, width, height });
                 items.push(DisplayItem::PushFixed);
             }
-            backgrounds::layer(&layer, &source.fragment.style, origin, clip, self.pictures, items);
+            // What is behind the page or belongs to a part is not in the box of an element.
+            let node = source
+                .fragment
+                .node
+                .filter(|_| whole.is_none() && !is_fixed && !source.fragment.style.is_part);
+            let style = &source.fragment.style;
+            backgrounds::layer(&layer, style, [origin, clip], node, self.pictures, items);
             items.extend(
                 (0..usize::from(clipped)
                     + usize::from(is_fixed)
@@ -1573,6 +1579,9 @@ impl<'a> Painter<'a, '_> {
                 film = Some(crate::deck::Film { picture, radii, viewport: self.viewport });
             }
             items.extend(clip.map(|(rect, radii)| DisplayItem::PushClip { rect, radii }));
+            if !fragment.style.is_part {
+                image.name_onlooker(node);
+            }
             image.draw_zoomed(sides(object), &fragment.style, items);
             items.extend(clip.map(|_| DisplayItem::Pop));
         } else if self

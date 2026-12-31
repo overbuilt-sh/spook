@@ -1,6 +1,6 @@
 use crate::profile::{self, Profile};
 use crate::surface::Picture;
-use crate::{density, gamut, partial};
+use crate::{density, frames, gamut, icon, partial};
 use image::metadata::Orientation;
 use image::{DynamicImage, ImageDecoder, ImageReader, Limits, RgbaImage};
 use spook_css::color_space::Space;
@@ -77,26 +77,13 @@ pub fn premultiply(pixels: &mut [u8]) {
     }
 }
 
-/// A GIF can leave out its colors, as many of the empty pictures do that pages
-/// use as placeholders. The standard lets the decoder choose them then, and
-/// browsers show such pictures, but the decoder here refuses them. They are
-/// black here, and pixels that are to be transparent still are.
-fn with_colors(bytes: &[u8]) -> Cow<'_, [u8]> {
-    const HEADER: usize = 13;
-    const HAS_COLORS: u8 = 0x80;
-    const ALL_COLORS: u8 = 7;
-    let flags = bytes.get(..HEADER).filter(|header| header.starts_with(b"GIF8")).map(|header| header[10]);
-    if flags.is_none_or(|flags| flags & HAS_COLORS != 0) {
-        return bytes.into();
-    }
-    let mut all = bytes[..HEADER].to_vec();
-    all[10] |= HAS_COLORS | ALL_COLORS;
-    all.resize(HEADER + 256 * 3, 0);
-    all.extend_from_slice(&bytes[HEADER..]);
-    all.into()
-}
-
 impl Bitmap {
+    /// Whether a file starts as one of a kind that is common on the web.
+    pub fn is_known(bytes: &[u8]) -> bool {
+        let starts: [&[u8]; 2] = [b"\x89PNG\r\n\x1a\n", b"\xff\xd8\xff"];
+        frames::is_gif(bytes) || frames::is_webp(bytes) || starts.iter().any(|start| bytes.starts_with(start))
+    }
+
     /// Wait for the complete first chunk only for a PNG signature.
     pub fn header_ready(bytes: &[u8]) -> bool {
         bytes.len() >= 13 && (!bytes.starts_with(b"\x89PNG\r\n\x1a\n") || bytes.len() >= 33)
@@ -136,7 +123,7 @@ impl Bitmap {
         Self::bounded_size(width, height, 4)
     }
 
-    fn bounded_size(width: u32, height: u32, pixel_bytes: u64) -> Option<[u32; 2]> {
+    pub(crate) fn bounded_size(width: u32, height: u32, pixel_bytes: u64) -> Option<[u32; 2]> {
         ((1..=MAX_SIDE).contains(&width)
             && (1..=MAX_SIDE).contains(&height)
             && u64::from(width) * u64::from(height) * pixel_bytes <= MAX_BYTES)
@@ -147,7 +134,22 @@ impl Bitmap {
     /// animation, only the first frame is kept. Photos are turned the way that
     /// the camera says, and have the colors that their profile says.
     pub fn decode(bytes: &[u8]) -> Option<Self> {
-        let bytes = &*with_colors(bytes);
+        if icon::is_icon(bytes) { icon::read(bytes) } else { Self::decode_as_is(bytes) }
+    }
+
+    /// The same, but this takes what icon files say about what is in them as it
+    /// is.
+    pub(crate) fn decode_as_is(bytes: &[u8]) -> Option<Self> {
+        if frames::is_gif(bytes) {
+            let picture = frames::still(&frames::with_colors(bytes), false)?;
+            return Self::finish(picture.into(), Orientation::NoTransforms, None, None);
+        }
+        Self::read(bytes, false)
+    }
+
+    /// Decodes all but GIF and icon files. `is_partial` says whether pixels
+    /// count that came before an error.
+    fn read(bytes: &[u8], is_partial: bool) -> Option<Self> {
         let mut reader = ImageReader::new(Cursor::new(bytes)).with_guessed_format().ok()?;
         let mut limits = Limits::default();
         limits.max_image_width = Some(MAX_SIDE);
@@ -161,8 +163,9 @@ impl Bitmap {
         let natural = metadata.and_then(|metadata| density::size(&metadata, decoder.dimensions().into()));
         let space = gamut::png_space(bytes);
         let profile = if space.is_none() { profile::find(bytes, format, &mut decoder) } else { None };
-        let mut bitmap =
-            Self::finish(DynamicImage::from_decoder(decoder).ok()?, orientation, space, profile)?;
+        let picture =
+            if is_partial { partial::of_jpeg(decoder)? } else { DynamicImage::from_decoder(decoder).ok()? };
+        let mut bitmap = Self::finish(picture, orientation, space, profile)?;
         if let Some([width, height]) = natural {
             // That is from before it was turned.
             bitmap.natural = if swaps_sides(orientation) { [height, width] } else { [width, height] };
@@ -170,10 +173,23 @@ impl Bitmap {
         Some(bitmap)
     }
 
-    /// The same, but of a PNG file that is cut off or damaged this has what
-    /// comes before that, as pages show it.
+    /// The same, but of a PNG, GIF, WebP or JPEG file that is cut off or damaged
+    /// this has what comes before that, as pages show it.
     pub fn decode_partial(bytes: &[u8]) -> Option<Self> {
         Self::decode(bytes).or_else(|| {
+            if frames::is_gif(bytes) {
+                let picture = frames::still(&frames::with_colors(bytes), true)?;
+                return Self::finish(picture.into(), Orientation::NoTransforms, None, None);
+            }
+            if frames::is_webp(bytes) {
+                return match frames::mended_webp(bytes) {
+                    Cow::Borrowed(_) => None,
+                    Cow::Owned(mended) => Self::decode(&mended),
+                };
+            }
+            if bytes.starts_with(b"\xff\xd8") {
+                return Self::read(bytes, true);
+            }
             Self::png_size(bytes)?;
             let (picture, profile) = partial::read(bytes, MAX_BYTES as usize)?;
             let space = gamut::png_space(bytes);
@@ -476,20 +492,6 @@ mod tests {
         assert_eq!(Bitmap::gif_size(&header), None);
     }
 
-    #[test]
-    fn gifs_can_leave_out_their_colors() {
-        // The one pixel has the second color, which is the transparent one.
-        let mut gif =
-            *b"GIF89a\x01\0\x01\0\0\0\0!\xf9\x04\x01\x0a\0\x01\0,\0\0\0\0\x01\0\x01\0\0\x02\x02\x4c\x01\0;";
-        assert_eq!(Bitmap::decode(&gif).unwrap().pixels(), (1, 1, vec![0, 0, 0, 0]));
-        // Now no color is transparent.
-        gif[16] = 0;
-        assert_eq!(Bitmap::decode(&gif).unwrap().pixels(), (1, 1, vec![0, 0, 0, 255]));
-        // A frame may still have its own colors.
-        let own = b"GIF89a\x01\0\x01\0\0\0\0,\0\0\0\0\x01\0\x01\0\x80\0\0\0\xff\xff\xff\x02\x02\x4c\x01\0;";
-        assert_eq!(Bitmap::decode(own).unwrap().pixels(), (1, 1, vec![255, 255, 255, 255]));
-    }
-
     /// How it was done one pixel after the other.
     fn slow_half(picture: &Pixmap) -> Option<Pixmap> {
         let (width, height) = (picture.width(), picture.height());
@@ -637,6 +639,20 @@ mod tests {
         let head = [&[0xff, 0xe1, 0, list.len() as u8 + 2], &list[..]].concat();
         file.splice(2..2, head);
         assert_eq!(sizes(&file), Some((16.0, 32.0)));
+    }
+
+    #[test]
+    fn photos_that_end_early_show_what_there_is() {
+        let mut file = Vec::new();
+        let mut encoder = JpegEncoder::new_with_quality(&mut file, 100);
+        let pixels: Vec<u8> = (0..64u32 * 256).map(|n| 100 + (n * n / 7 % 90) as u8).collect();
+        encoder.encode(&pixels, 64, 256, ExtendedColorType::L8).unwrap();
+        let all = Bitmap::decode_partial(&file).unwrap().pixels();
+        let some = Bitmap::decode_partial(&file[..file.len() / 2]).unwrap().pixels();
+        assert_eq!((some.0, some.1), (64, 256));
+        assert_eq!(some.2[..64 * 4 * 64], all.2[..64 * 4 * 64]);
+        // Without any pixels there is nothing to show.
+        assert!(Bitmap::decode_partial(&file[..40]).is_none());
     }
 
     #[test]

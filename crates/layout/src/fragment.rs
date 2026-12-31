@@ -567,7 +567,7 @@ impl Fragment {
 
     /// Whether its content is where it seems, and it goes along with what is
     /// around it.
-    pub(crate) fn is_simple(&self) -> bool {
+    pub fn is_simple(&self) -> bool {
         let style = &self.style;
         !style.position.leaves_flow()
             && style.position != Position::Sticky

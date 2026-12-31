@@ -1735,6 +1735,29 @@ fn context(vm: &mut Vm, object: ObjectId) -> Option<(Cx<'_>, NodeId)> {
     Some((cx, node))
 }
 
+/// The same after some nodes came, left or moved. Nearly all of them have nothing to
+/// do with forms, and a page can have thousands of names.
+pub(crate) fn prune_past_names_for(cx: &Cx, nodes: &[NodeId]) {
+    let has_names = !cx.world.form_past_names.borrow().is_empty();
+    if has_names && may_change_owners(&cx.world.document.borrow(), nodes) {
+        prune_past_names(cx);
+    }
+}
+
+/// Whether a control may belong to another form once these are somewhere else.
+fn may_change_owners(document: &Document, nodes: &[NodeId]) -> bool {
+    let matters = |node: NodeId| {
+        document.element(node).is_some_and(|element| {
+            // Controls can name their form.
+            spook_dom::forms::is_listed(element)
+                || element.is_html("form")
+                || element.is_html("img")
+                || element.attr("id").is_some()
+        })
+    };
+    nodes.iter().any(|node| matters(*node) || document.descendants(*node).any(matters))
+}
+
 // Forget aliases at the owner change, even if the control returns before
 // the next lookup. Renaming a control alone leaves its aliases intact.
 pub(crate) fn prune_past_names(cx: &Cx) {
@@ -2407,6 +2430,24 @@ pub fn selected_bytes(text: &str, (start, end): (u32, u32)) -> (usize, usize) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_some_nodes_change_whose_controls_are_whose() {
+        for (html, expected) in [
+            ("text", false),
+            ("<p class=a>one <b>two</b></p>", false),
+            ("<p><input></p>", true),
+            ("<div><form></form></div>", true),
+            ("<p><img></p>", true),
+            ("<p id=a></p>", true),
+        ] {
+            let document = spook_html::parse(&format!("<!doctype html><body>{html}"));
+            let is_body = |node: &NodeId| document.element(*node).is_some_and(|e| e.is_html("body"));
+            let body = document.descendants(document.root()).find(is_body).unwrap();
+            let nodes: Vec<NodeId> = document.children(body).collect();
+            assert_eq!(may_change_owners(&document, &nodes), expected, "{html}");
+        }
+    }
 
     #[test]
     fn clamping_does_not_change_the_dirty_flag_even_when_values_match() {
