@@ -48,11 +48,11 @@ pub mod writing;
 pub use color::{Color, is_system_color};
 pub use inline::VerticalAlign;
 pub use language::Language;
-pub(crate) use property::number;
 pub use property::{
     Declaration, Longhand, Unparsed, Value, WIDE_KEYWORDS, longhands, parse_property, placed, placed_name,
     wide_keyword,
 };
+pub(crate) use property::{number, without_prefix};
 pub use text::{TextStyle, WhiteSpace, WhiteSpaceTrim};
 pub use writing::WritingMode;
 

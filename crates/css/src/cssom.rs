@@ -60,7 +60,7 @@ use crate::values::writing::{Combine, Orientation};
 use crate::values::{
     BorderStyle, ClipMargin, Color, Declaration, Display, FlexWrap, Float, FontFamily, FontStyle,
     LengthPercentage, LineHeight, Longhand, Overflow, Position, Size, TextAlign, UnicodeBidi, Value,
-    WIDE_KEYWORDS, WritingMode, longhands, parse_property, placed,
+    WIDE_KEYWORDS, WritingMode, longhands, parse_property, placed, without_prefix,
 };
 use std::collections::BTreeMap;
 use std::fmt::Write;
@@ -169,14 +169,16 @@ fn declarations_in(mut cursor: Cursor) -> Vec<DeclarationText> {
 
 /// The name that a property goes by now, which some had another one before:
 /// <https://drafts.csswg.org/css-align/#gap-legacy>,
-/// <https://drafts.csswg.org/css-ui/#appearance-switching>
+/// <https://drafts.csswg.org/css-ui/#appearance-switching>,
+/// <https://compat.spec.whatwg.org/#css-simple-aliases>
 pub fn current_name(name: &str) -> &str {
     match name {
         "grid-gap" => "gap",
         "grid-row-gap" => "row-gap",
         "grid-column-gap" | "-webkit-column-gap" => "column-gap",
         "-webkit-appearance" => "appearance",
-        name => name,
+        "word-wrap" => "overflow-wrap",
+        name => without_prefix(name).unwrap_or(name),
     }
 }
 

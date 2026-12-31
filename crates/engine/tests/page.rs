@@ -7752,6 +7752,30 @@ fn appearance_keeps_its_word_and_has_an_old_name() {
 }
 
 #[test]
+fn properties_with_two_names_are_one_property() {
+    let mut page = Page::new(200.0, 100.0);
+    page.load_html("<div id=n style='word-wrap:break-word;overflow-wrap:break-word'></div>", None);
+    let mut run = |script: &str| page.evaluate(script).unwrap();
+    assert_eq!(run("n.style.cssText"), "overflow-wrap: break-word;");
+    assert_eq!(run("n.style.wordWrap + getComputedStyle(n).wordWrap"), "break-wordbreak-word");
+    // What scripts set with one name, they can change and take away with the other.
+    let script = "n.style.cssText = ''; n.style.transform = 'scale(2)'; n.style.webkitTransform = 'none';";
+    assert_eq!(run(&format!("{script} n.style.cssText")), "transform: none;");
+    assert_eq!(run("n.style.webkitTransform = ''; n.style.length + n.style.transform"), "0");
+    for name in ["flex", "order", "transition", "filter", "user-select", "mask", "columns", "border-radius"] {
+        let script = format!(
+            "n.style.setProperty('-webkit-{name}', 'inherit'); \
+             n.style.getPropertyValue('{name}') + n.style.getPropertyValue('-webkit-{name}')"
+        );
+        assert_eq!(run(&script), "inheritinherit", "{name}");
+    }
+    // These are not the same with and without a prefix.
+    let script =
+        "n.style.cssText = '-webkit-mask-composite: xor; -webkit-text-stroke-width: 2px'; n.style[0]";
+    assert_eq!(run(script), "-webkit-mask-composite");
+}
+
+#[test]
 fn blocks_in_inline_boxes_fill_the_line() {
     let mut page = Page::new(800.0, 600.0);
     let html = "<!doctype html><div style='width: 200px; justify-items: right'><span id=around

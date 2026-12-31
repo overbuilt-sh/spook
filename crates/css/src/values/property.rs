@@ -625,6 +625,30 @@ const SAME_WITH_PREFIX: [&str; 13] = [
     "transform",
 ];
 
+/// Others that only have another name with `-webkit-`.
+const ALSO_WITH_PREFIX: [&str; 9] = [
+    "filter",
+    "backdrop-filter",
+    "backface-visibility",
+    "box-decoration-break",
+    "clip-path",
+    "column",
+    "hyphenate-character",
+    "shape-",
+    "user-select",
+];
+
+/// The name of a property without `-webkit-`, if both are the same property.
+pub(crate) fn without_prefix(name: &str) -> Option<&str> {
+    // These take other values, or set more.
+    if matches!(name, "-webkit-mask-composite" | "-webkit-border-image") {
+        return None;
+    }
+    let own = name.strip_prefix("-webkit-")?;
+    let is_same = SAME_WITH_PREFIX.iter().chain(&ALSO_WITH_PREFIX).any(|start| own.starts_with(start));
+    (is_same && longhands(own).is_some()).then_some(own)
+}
+
 const GRID_TEMPLATE: [Longhand; 3] =
     [Longhand::GridTemplateRows, Longhand::GridTemplateColumns, Longhand::GridTemplateAreas];
 const GRID_AUTO: [Longhand; 3] = [Longhand::GridAutoRows, Longhand::GridAutoColumns, Longhand::GridAutoFlow];
