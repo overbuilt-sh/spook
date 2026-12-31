@@ -421,7 +421,7 @@ impl Layout<'_> {
                         && order.as_ref().is_none_or(|order| order.level(range.start) % 2 == 0);
                     if is_beside {
                         let by = |piece: &Piece, _: bool| match piece {
-                            Piece::Atomic(atomic) => atomic.reach.next_to(style.font_size),
+                            Piece::Atomic(atomic) => atomic.reach.next_to(&style),
                             _ => 0.0,
                         };
                         if !chunk.overlap(basis, by)
@@ -500,7 +500,7 @@ impl Layout<'_> {
                         let by = |piece: &Piece, is_closed: bool| match piece {
                             Piece::Text { shaped, style, level, .. } if !is_closed && *level % 2 == 0 => {
                                 let size = style.font_size;
-                                reach.next_to(size).min((shaped.width - size / 4.0).max(0.0))
+                                reach.next_to(style).min((shaped.width - size / 4.0).max(0.0))
                             }
                             _ => 0.0,
                         };

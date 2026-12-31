@@ -793,10 +793,11 @@ pub(crate) fn speaks(language: &str, range: &str) -> bool {
 }
 
 /// Counts the steps that matching takes, in tests of this crate.
-mod work {
+pub(crate) mod work {
     #[cfg(test)]
     thread_local! {
         pub static STEPS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+        pub static EXTRAS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
     }
 
     #[inline(always)]
@@ -804,11 +805,18 @@ mod work {
         #[cfg(test)]
         STEPS.set(STEPS.get() + 1);
     }
+
+    /// Counts work that plain pages should not cause.
+    #[inline(always)]
+    pub fn extra() {
+        #[cfg(test)]
+        EXTRAS.set(EXTRAS.get() + 1);
+    }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::work::STEPS;
+    use super::work::{EXTRAS, STEPS};
     use crate::{StyleEngine, StyleInput, Styles, Viewport, parse_stylesheet};
     use spook_dom::Interaction;
     use std::rc::Rc;
@@ -860,6 +868,7 @@ mod tests {
         for text in texts {
             document.set_interaction(Interaction { hovered: Some(text), ..Interaction::default() });
             STEPS.set(0);
+            EXTRAS.set(0);
             styles.update(&StyleInput {
                 engine: &engine,
                 document: &document,
@@ -880,5 +889,59 @@ mod tests {
         assert!(steps < 50, "{steps} steps");
         let steps = steps_of_a_move("div:hover .b{color:red}");
         assert!(steps >= 1000, "{steps} steps");
+    }
+
+    /// How much a document takes that plain ones do not.
+    fn extras(css: &str, html: &str) -> u64 {
+        EXTRAS.set(0);
+        steps(css, html);
+        EXTRAS.get()
+    }
+
+    #[test]
+    fn properties_only_look_for_cycles_if_there_are_any() {
+        let html = "<div><p>a</div>";
+        assert_eq!(extras("p{--a:1px;--b:var(--a);--c:var(--b);top:var(--c)}", html), 0);
+        // The last one is on its own, and gets its fallback.
+        let css = "p{--a:var(--b);--b:var(--a);--c:var(--a,1px)}";
+        assert!(extras(css, html) > 0);
+    }
+
+    #[test]
+    fn pictures_are_only_copied_to_pass_something_on() {
+        let html = "<div><p>a</div>";
+        assert_eq!(extras("p{background:url(a.png)}", html), 0);
+        for css in
+            ["background:url(a.svg);link-parameters:param(color)", "background:url('a.svg' param(color))"]
+        {
+            assert!(extras(&format!("p{{{css}}}"), html) > 0, "{css}");
+        }
+    }
+
+    #[test]
+    fn pseudo_elements_without_content_take_nothing() {
+        let html = "<div><p>a</div>";
+        assert_eq!(extras("*,::before,::after{box-sizing:border-box}", html), 0);
+        assert!(extras("*,::before,::after{content:'x'}", html) > 0);
+    }
+
+    #[test]
+    fn only_parts_look_for_their_hosts() {
+        let html = |inside| format!("<x-a><template shadowrootmode=open><b>{inside}</b></template></x-a>");
+        let css = "x-a::part(p){color:red}";
+        assert_eq!(extras(css, &html("<i>x</i>")), 0);
+        assert!(extras(css, &html("<i part=p>x</i>")) > 0);
+    }
+
+    #[test]
+    fn our_rules_for_lists_do_not_matter_when_the_mouse_moves() {
+        let extras = |css| {
+            steps_of_a_move(css);
+            EXTRAS.get()
+        };
+        assert_eq!(extras("select:hover{color:red}"), 0);
+        for css in ["p:hover{color:red}", ":hover{color:red}", "div:has(:hover){color:red}"] {
+            assert!(extras(css) > 0, "{css}");
+        }
     }
 }

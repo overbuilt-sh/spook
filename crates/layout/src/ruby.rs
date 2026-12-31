@@ -5,12 +5,13 @@
 //!
 //! Known gaps: lines never end inside of a base, notes with the text of their
 //! base are not hidden, notes hang over nothing with `ruby-overhang: spaces` or
-//! in text from right to left, the marks of `text-emphasis` are below notes
-//! instead of above them, and `inter-character` is the same as `over`.
+//! in text from right to left, marks of `text-emphasis` only go beyond the notes
+//! of the innermost ruby, and `inter-character` is the same as `over`.
 
 use crate::block::{Contents, Intrinsic, LaidOut, Layout, Sizing, Space};
 use crate::boxes::{BoxContent, BoxNode, InlineItem, Item, contents};
 use crate::turn::change;
+use crate::{Fragment, FragmentContent};
 use spook_css::ruby::{Align, Merge, Overhang, Role};
 use spook_css::text::{Justify, TextIndent};
 use spook_css::{
@@ -240,7 +241,10 @@ impl Builder<'_> {
     }
 
     fn column(&mut self, base: Option<Base>, notes: Vec<Note>) {
-        let (part, items) = base.map_or_else(Default::default, |base| (base.part, base.items));
+        let (part, mut items) = base.map_or_else(Default::default, |base| (base.part, base.items));
+        if !notes.is_empty() {
+            items.iter_mut().for_each(lift_marks);
+        }
         let ends = ends(&items);
         let base = match part {
             Some((node, style)) => self.boxed(Some(node), &style, items),
@@ -313,6 +317,43 @@ fn tight(item: Item) -> Item {
     }
 }
 
+/// Has the column place the marks of some text.
+fn lift_marks(item: &mut Item) {
+    if let Item::Inline(InlineItem::Text { style, .. }) = item
+        && style.text.emphasis_style.mark().is_some()
+    {
+        *style = change(style, |style| style.text.ruby.lifts_marks = true);
+    }
+}
+
+/// Moves marks from the letters of a base to what is this far above and below
+/// their baseline. Returns how much room these need there.
+fn place_marks(fragment: &mut Fragment, beyond: [f32; 2]) -> [f32; 2] {
+    let height = fragment.rect.height;
+    if let FragmentContent::Text { lines: Some(lines), ascent, .. } = &mut fragment.content {
+        if !fragment.style.text.ruby.lifts_marks || lines.emphasis.is_none() {
+            return [0.0; 2];
+        }
+        let Some(mark) = &mut Rc::make_mut(lines).emphasis else { return [0.0; 2] };
+        let room = mark.extent[0] + mark.extent[1];
+        if mark.y < 0.0 {
+            mark.y -= beyond[0] - *ascent;
+            return [room, 0.0];
+        }
+        mark.y += beyond[1] - (height - *ascent);
+        return [0.0, room];
+    }
+    if fragment.children.is_empty() {
+        return [0.0; 2];
+    }
+    fragment.children.edit(|children| {
+        children.iter_mut().fold([0.0; 2], |room: [f32; 2], child| {
+            let own = place_marks(child, beyond);
+            [room[0].max(own[0]), room[1].max(own[1])]
+        })
+    })
+}
+
 fn is_aside(item: &Item) -> bool {
     matches!(item, Item::Inline(InlineItem::OutOfFlow(_) | InlineItem::Float(_)))
 }
@@ -353,11 +394,14 @@ pub struct Reach {
 }
 
 impl Reach {
-    /// The same next to letters of some size. Two columns with a letter between
+    /// The same next to other text. Two columns with a letter between
     /// them each get a quarter of its size, which their notes cannot share.
-    /// Letters that are larger than those of the column would be in the way.
-    pub fn next_to(self, size: f32) -> f32 {
-        if size > self.size + 0.01 { 0.0 } else { self.by.min(size / 4.0) }
+    /// Letters that are larger than those of the column would be in the way, and
+    /// so would marks.
+    pub fn next_to(self, style: &ComputedStyle) -> f32 {
+        let size = style.font_size;
+        let is_marked = style.text.emphasis_style.mark().is_some();
+        if is_marked || size > self.size + 0.01 { 0.0 } else { self.by.min(size / 4.0) }
     }
 }
 
@@ -488,6 +532,16 @@ impl Layout<'_> {
                 margin[0] - above
             };
             placed.push((laid, top));
+        }
+        let lifts_marks = |item: &InlineItem| match item {
+            InlineItem::Text { style, .. } => style.text.ruby.lifts_marks,
+            _ => false,
+        };
+        if let BoxContent::Inlines(items) = &column.base.content
+            && items.iter().any(lifts_marks)
+        {
+            let room = place_marks(&mut placed[0].0.fragment, [above, below]);
+            (above, below) = (above + room[0], below + room[1]);
         }
         let (above, below) = (above.max(line[0]), below.max(line[1]));
         let height = above + below;

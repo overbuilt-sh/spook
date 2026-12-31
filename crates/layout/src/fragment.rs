@@ -54,6 +54,8 @@ pub struct Emphasis {
     pub size: f32,
     /// The mark's baseline relative to that of the text, in line coordinates.
     pub y: f32,
+    /// How far it goes above and below that baseline.
+    pub extent: [f32; 2],
 }
 
 #[derive(Clone, Copy, Debug)]
