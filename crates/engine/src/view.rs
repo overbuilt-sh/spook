@@ -372,6 +372,12 @@ pub struct View {
     nested: RefCell<nested::History>,
 }
 
+impl Drop for View {
+    fn drop(&mut self) {
+        self.network.end();
+    }
+}
+
 /// The boxes of a page, and all they depend on.
 pub struct Aside {
     basis: Basis,
@@ -5782,6 +5788,24 @@ mod tests {
         assert_eq!(WOKEN.get() - before, 3);
         assert!(frame.is_at_rest());
         assert_eq!(page.due(), Some(later));
+    }
+
+    #[test]
+    fn nothing_waits_in_the_network_of_a_document_that_is_gone() {
+        use super::{Network, Url};
+        use spook_net::Request;
+        use spook_net::policies::ReferrerPolicy;
+
+        let mut page = Page::new(100.0, 100.0);
+        let url = Url::parse("https://example.org/").unwrap();
+        page.load_html("some text", Some(url.clone()));
+        // A service worker of the site would have this for as long as it is there.
+        let network: Network = page.view().network.clone();
+        network.mentioned("https://example.org/a.png", &url, ReferrerPolicy::default());
+        network.start_early(Request::get(Url::parse("data:,some").unwrap(), None));
+        assert_eq!(network.count(), 2);
+        drop(page);
+        assert_eq!(network.count(), 0);
     }
 
     /// How often that is to draw this many frames in each other, and to draw

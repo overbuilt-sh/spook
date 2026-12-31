@@ -1,5 +1,7 @@
 mod asks;
 mod find;
+#[cfg(test)]
+mod gone;
 mod host;
 mod kept;
 mod print;

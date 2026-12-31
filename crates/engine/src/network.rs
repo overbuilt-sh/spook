@@ -371,6 +371,15 @@ impl Network {
         std::mem::take(&mut lock(&self.loads))
     }
 
+    /// How much of all that is there.
+    #[cfg(test)]
+    pub fn count(&self) -> usize {
+        lock(&self.late).iter().flatten().count()
+            + lock(&self.early).len()
+            + lock(&self.sheets).len()
+            + lock(&self.loads).len()
+    }
+
     fn key(&self, request: &Request) -> Key {
         let policies = request.policies.as_ref().unwrap_or(&self.policies);
         let cors = (request.mode == Mode::Cors).then_some(request.credentials);
@@ -537,6 +546,17 @@ impl Network {
         for request in late.into_iter().flatten() {
             self.start_early(request);
         }
+    }
+
+    /// Forgets what is only for the document, as that is gone. Service workers
+    /// may go on with this for as long as the browser runs.
+    pub fn end(&self) {
+        lock(&self.late).take();
+        // These can stop requests, which may have something to say.
+        let early = std::mem::take(&mut *lock(&self.early));
+        drop(early);
+        lock(&self.sheets).clear();
+        lock(&self.loads).clear();
     }
 
     /// Starts to load something that the page will ask for soon. Returns whether
