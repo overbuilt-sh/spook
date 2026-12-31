@@ -1296,6 +1296,64 @@ fn the_prototype_of_the_console_is_empty() {
 }
 
 #[test]
+fn only_pointer_events_are_between_pixels() {
+    let mut page = Page::new(
+        "<!doctype html><p id=a></p><script>const log = [];
+         for (const type of ['pointermove', 'mousemove', 'pointerdown', 'mousedown', 'gotpointercapture', 'click'])
+             a.addEventListener(type, e => log.push(type + e.clientX + (e.pressure ? '!' : '')));
+         a.onpointerdown = e => a.setPointerCapture(e.pointerId)</script>",
+        &[],
+    );
+    let world = page.world.clone();
+    let a = {
+        let document = page.world.document.borrow();
+        document.element_by_id(document.root(), "a")
+    };
+    page.host.under_mouse.set(a);
+    let mouse = Mouse { x: 7.5, y: 3.5, ..Mouse::default() };
+    input::mouse_moved(&mut page.vm, &world, mouse);
+    input::mouse_pressed(&mut page.vm, &world, mouse, None);
+    let mouse = Mouse { x: 8.5, ..mouse };
+    input::mouse_moved(&mut page.vm, &world, mouse);
+    input::mouse_released(&mut page.vm, &world, mouse);
+    assert_eq!(
+        page.eval("log.join()"),
+        "pointermove7.5,mousemove7,pointerdown7.5!,mousedown7,gotpointercapture8.5!,pointermove8.5!,mousemove8,click8"
+    );
+}
+
+#[test]
+fn the_mouse_is_over_what_was_around_a_removed_element() {
+    let mut page = Page::new(
+        "<!doctype html><div id=a><div id=b><p id=c></p></div></div><div id=d></div><script>const log = [];
+         for (const kind of ['over', 'out', 'enter', 'leave'])
+             for (const e of [a, b, c, d]) e.addEventListener('mouse' + kind, event =>
+                 event.target === e && log.push(kind + ':' + e.id + (event.relatedTarget?.id ?? '')))</script>",
+        &[],
+    );
+    let world = page.world.clone();
+    let find = |page: &Page, id: &str| {
+        let document = page.world.document.borrow();
+        document.element_by_id(document.root(), id)
+    };
+    let (b, c, d) = (find(&page, "b"), find(&page, "c"), find(&page, "d"));
+    let go = |page: &mut Page, to, x: f64| {
+        page.host.under_mouse.set(to);
+        input::mouse_moved(&mut page.vm, &world, Mouse { x, ..Mouse::default() });
+        page.eval("log.splice(0).join()")
+    };
+    assert_eq!(go(&mut page, c, 1.0), "over:c,enter:a,enter:b,enter:c");
+    page.run("c.remove()");
+    assert_eq!(go(&mut page, d, 2.0), "over:b,out:bd,leave:bd,leave:ad,over:db,enter:db");
+    // Nothing is left out or said twice if it stays there.
+    assert_eq!(go(&mut page, b, 3.0), "out:db,leave:db,over:bd,enter:ad,enter:bd");
+    page.run("b.append(c)");
+    go(&mut page, c, 4.0);
+    page.run("c.remove()");
+    assert_eq!(go(&mut page, b, 5.0), "over:b");
+}
+
+#[test]
 fn an_element_that_locks_the_pointer_gets_clicks_and_the_wheel() {
     let mut page = Page::new(
         "<!doctype html><div id=a></div><div id=b></div><script>const log = [];

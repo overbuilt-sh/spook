@@ -20,6 +20,13 @@ pub struct Capture {
     current: Cell<Option<NodeId>>,
 }
 
+impl Capture {
+    /// Whether an element has the mouse wherever that is.
+    pub fn is_on(&self) -> bool {
+        self.current.get().is_some()
+    }
+}
+
 /// Tells elements that they have the mouse now, or do not anymore. Returns
 /// which one has it. The mouse leaves and enters elements in between:
 /// <https://w3c.github.io/pointerevents/#process-pending-pointer-capture>
