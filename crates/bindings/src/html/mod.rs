@@ -265,6 +265,7 @@ pub fn disconnected(cx: &mut Cx, node: NodeId) {
         "base" => loads::base_changed(cx, node),
         "iframe" | "frame" | "object" | "embed" => navigable::disconnected(cx, node),
         "dialog" => overlays::dialog::removed(cx, node),
+        "script" => speculation::removed(cx, node),
         "audio" | "video" => media::disconnected(cx, node),
         _ => {}
     }

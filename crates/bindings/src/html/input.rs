@@ -1287,13 +1287,10 @@ fn send_key_to(cx: &mut Cx, target: NodeId, kind: &str, key: &Key) -> bool {
 /// A native video control or the window asked to change fullscreen.
 pub fn fullscreen(vm: &mut Vm, world: &Rc<World>, target: Option<NodeId>) {
     world.task(vm, |cx| {
-        let document = cx.window().document.get();
         if let Some(node) = target {
-            if cx.world.info_document(node) == document {
-                let _ = super::overlays::fullscreen::enter(cx, node);
-            }
+            super::overlays::fullscreen::enter(cx, node);
         } else {
-            super::overlays::fullscreen::leave(cx, document, true);
+            super::overlays::fullscreen::leave(cx, cx.window().document.get());
         }
     });
 }
@@ -1320,7 +1317,7 @@ pub fn key_pressed(vm: &mut Vm, world: &Rc<World>, key: &Key) -> bool {
         let window = window_in_use(cx);
         if key.key != "Escape" {
             user_activation::notify(cx, &window);
-        } else if super::overlays::fullscreen::leave(cx, cx.window().document.get(), true) {
+        } else if super::overlays::fullscreen::leave(cx, cx.window().document.get()) {
             return false;
         }
         let before = cx.world.document.borrow().interaction().focused;

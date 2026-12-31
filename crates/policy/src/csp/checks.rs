@@ -77,7 +77,8 @@ fn directive(destination: Destination) -> Option<&'static str> {
         Destination::Script | Destination::AudioWorklet => "script-src-elem",
         Destination::ServiceWorker | Destination::SharedWorker | Destination::Worker => "worker-src",
         Destination::Empty | Destination::Json | Destination::Text => "connect-src",
-        Destination::Document | Destination::Report => return None,
+        // Only the server itself can ask for rules.
+        Destination::Document | Destination::Report | Destination::SpeculationRules => return None,
     })
 }
 
@@ -285,6 +286,7 @@ mod tests {
         assert!(blocks("child-src 'none'; script-src 'self'", Destination::Worker, own, same));
         assert!(blocks("child-src 'none'", Destination::Iframe, own, same));
         assert!(!blocks("child-src 'none'", Destination::Document, own, same));
+        assert!(!blocks("default-src 'none'", Destination::SpeculationRules, own, same));
         assert!(blocks("img-src 'none'; img-src *", Destination::Image, own, same));
         assert!(blocks("connect-src 'none'", Destination::Empty, own, same));
         assert!(!blocks("script-src 'none'", Destination::Empty, own, same));

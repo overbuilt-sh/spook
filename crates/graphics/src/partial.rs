@@ -39,11 +39,18 @@ pub fn read(bytes: &[u8], most: usize) -> Option<RgbaImage> {
     if count == 0 {
         return None;
     }
+    let mut pixels = rgba(samples, color, depth)?;
+    pixels.chunks_exact_mut(width as usize * 4).skip(count).for_each(|row| row.fill(0));
+    RgbaImage::from_raw(width, height, pixels)
+}
+
+/// Turns rows of samples that were made whole bytes into pixels.
+pub fn rgba(mut samples: Vec<u8>, color: ColorType, depth: BitDepth) -> Option<Vec<u8>> {
     if depth == BitDepth::Sixteen {
         let narrow = |sample: &[u8; 2]| ((u32::from(u16::from_be_bytes(*sample)) + 128) / 257) as u8;
         samples = samples.as_chunks::<2>().0.iter().map(narrow).collect();
     }
-    let mut pixels: Vec<u8> = match color {
+    Some(match color {
         ColorType::Grayscale => samples.iter().flat_map(|&gray| [gray, gray, gray, 255]).collect(),
         ColorType::GrayscaleAlpha => {
             samples.as_chunks::<2>().0.iter().flat_map(|&[gray, alpha]| [gray, gray, gray, alpha]).collect()
@@ -56,7 +63,5 @@ pub fn read(bytes: &[u8], most: usize) -> Option<RgbaImage> {
             .collect(),
         ColorType::Rgba => samples,
         ColorType::Indexed => return None,
-    };
-    pixels.chunks_exact_mut(width as usize * 4).skip(count).for_each(|row| row.fill(0));
-    RgbaImage::from_raw(width, height, pixels)
+    })
 }

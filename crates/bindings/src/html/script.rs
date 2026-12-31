@@ -490,19 +490,20 @@ fn prepare_here(cx: &mut Cx, node: NodeId) {
     if for_other_event && !is_module && !is_map {
         return;
     }
-    if is_speculation {
-        if source.is_none() {
-            super::speculation::add(cx, node, &text);
+    if source.is_some() && (is_map || is_speculation) {
+        // Nobody can do this yet, which pages have to know.
+        if let Ok(target) = cx.wrap(node) {
+            cx.queue(vec![target], |cx, values| _ = events::fire(cx, values[0], "error", false, false));
         }
         return;
+    }
+    if is_speculation {
+        return super::speculation::add(cx, node, &text);
     }
     let base = cx.world.base_url(node);
     let mut options = Options::of(cx, node, parser_inserted);
     if is_map {
-        if source.is_none() {
-            add_import_map(cx, &text, &base);
-        }
-        return;
+        return add_import_map(cx, &text, &base);
     }
     let is_waited_for = parser_inserted && !is_module && !is_async && !has_defer && source.is_some();
     options.blocks_rendering = rendering::script_blocks(cx, node, is_waited_for);

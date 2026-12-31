@@ -249,6 +249,9 @@ pub struct Extra {
     pub fullscreen: bool,
     /// How a film or sound is, once that is not as at first.
     pub media: Option<MediaState>,
+    /// Whether this is a frame that is fullscreen by itself, and not only as
+    /// something in it is.
+    pub fullscreen_frame: bool,
     /// Whether this `<object>` shows a document in a window of its own, and
     /// not what is inside of it.
     pub holds_document: bool,

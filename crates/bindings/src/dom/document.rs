@@ -38,6 +38,10 @@ fn doctype(cx: &mut Cx, part: usize) -> JsResult {
     cx.new_string(&text)
 }
 
+/// It only tells that addresses can name text to go to:
+/// <https://wicg.github.io/scroll-to-text-fragment/#feature-detectability>
+pub const FRAGMENT_DIRECTIVE: Interface = interface("FragmentDirective");
+
 pub const DOM_IMPLEMENTATION: Interface = interface("DOMImplementation").members(&[
     Method("createDocumentType", 3, |cx| {
         let (name, public_id, system_id) = (cx.string(0)?, cx.string(1)?, cx.string(2)?);
@@ -198,6 +202,9 @@ pub const DOCUMENT: Interface = interface("Document")
             })
         }),
         Get("permissionsPolicy", crate::html::permissions::of_document),
+        Get("fragmentDirective", |cx| {
+            cx.cached("fragmentDirective", |cx| cx.create("FragmentDirective", ()))
+        }),
         Get("URL", address),
         Get("documentURI", address),
         Get("compatMode", |cx| {
@@ -569,15 +576,24 @@ pub const DOCUMENT: Interface = interface("Document")
         Method("elementsFromPoint", 2, crate::cssom::view::elements_from_point),
         Method("caretPositionFromPoint", 2, crate::cssom::caret::position_from_point),
         Method("caretRangeFromPoint", 0, crate::cssom::caret::range_from_point),
-        Get("fullscreenElement", crate::html::overlays::fullscreen::element),
-        Get("fullscreenEnabled", |cx| {
-            let document = cx.this_node()?;
-            Ok(crate::html::overlays::fullscreen::enabled(cx, document).into())
-        }),
-        Get("fullscreen", |cx| {
-            let document = cx.this_node()?;
-            Ok(cx.world.document.borrow().fullscreen_element(document).is_some().into())
-        }),
+        // Setting these does nothing, even in strict mode.
+        Attr("fullscreenElement", crate::html::overlays::fullscreen::element, |_| Ok(Value::Undefined)),
+        Attr(
+            "fullscreenEnabled",
+            |cx| {
+                let document = cx.this_node()?;
+                Ok(crate::html::overlays::fullscreen::enabled(cx, document).into())
+            },
+            |_| Ok(Value::Undefined),
+        ),
+        Attr(
+            "fullscreen",
+            |cx| {
+                let document = cx.this_node()?;
+                Ok(cx.world.document.borrow().fullscreen_element(document).is_some().into())
+            },
+            |_| Ok(Value::Undefined),
+        ),
         crate::webidl::Member::Async("exitFullscreen", 0, crate::html::overlays::fullscreen::exit),
         Handler("onfullscreenchange"),
         Handler("onfullscreenerror"),

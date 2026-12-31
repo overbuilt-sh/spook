@@ -6,6 +6,7 @@ use super::form_data;
 use super::loads::{self, Lazy};
 use super::markup::{self, Markup};
 use super::navigation::{self, Cause as Reason, Going};
+use super::overlays::fullscreen;
 use super::script::{AnyParser, ReadyState};
 use super::session::{self, Coming, Entries};
 use super::storage::SessionAreas;
@@ -14,7 +15,7 @@ use super::{history, location, policy, reveal, script, trusted_types, user_activ
 use crate::dom::{events, mutation};
 use crate::embedder::{
     CacheMode, Destination, Kind, Mode, Navigation, NewTab, Policies, ReferrerPolicy, Request, Response,
-    Revisit, Sight, State,
+    Revisit, Sight, State, TextRequest,
 };
 use crate::jobs;
 use crate::performance::Step;
@@ -56,8 +57,11 @@ pub struct Navigable {
     pub entries: Entries,
     /// The request for the next document.
     navigation: Cell<Option<u64>>,
-    /// What the address of that says about text to go to.
+    /// Text that the document goes to once it is loaded.
     text: RefCell<Option<String>>,
+    /// Whether the user asked for the document, and its address named no text to
+    /// go to, so that one that it goes on to by itself still may, once.
+    carries_text: Cell<bool>,
     /// A submission that is about to start, and its form.
     planned: Cell<Option<(u64, NodeId)>>,
     /// Whether a form navigates it right now, in a task of its own. What needs
@@ -112,10 +116,8 @@ pub struct Trip {
     pub reason: Reason,
     /// What a form sends.
     pub form: Option<Rc<form_data::Entries>>,
-    /// Whether the address may name text to go to. Only the user may ask for
-    /// that, and only for a window that no other page knows, or pages could find
-    /// out what others say:
-    /// <https://wicg.github.io/scroll-to-text-fragment/#restricting-the-text-fragment>
+    /// Whether the user asked for this, even if a new window used that up. See
+    /// [`TextRequest`].
     pub finds_text: bool,
 }
 
@@ -127,6 +129,11 @@ impl Trip {
 }
 
 impl Navigable {
+    /// Has the document go to text that its address names now once it is loaded.
+    pub fn wait_for_text(&self, directives: String) {
+        self.text.replace(Some(directives));
+    }
+
     /// Whether it is on its way to somewhere else.
     pub fn is_leaving(&self) -> bool {
         self.navigation.get().is_some()
@@ -171,6 +178,7 @@ impl Navigable {
             entries: Entries::default(),
             navigation: Cell::new(None),
             text: RefCell::default(),
+            carries_text: Cell::default(),
             planned: Cell::new(None),
             is_due: Cell::default(),
             is_unstarted: Cell::new(false),
@@ -538,7 +546,7 @@ fn load_attributes(cx: &mut Cx, navigable: &Rc<Navigable>, node: NodeId, is_new:
             && let Some(window) = navigable.window()
         {
             cx.in_realm(window.realm, |cx| {
-                history::update(cx, blank.clone(), &Kind::Replace, None, None, false);
+                history::update(cx, blank.clone(), &Kind::Replace, None, None, history::Change::Address);
             });
         }
         return loaded(cx, navigable, navigable.is_leaving());
@@ -816,6 +824,7 @@ fn leave(cx: &mut Cx, window: &Rc<Window>) -> (Instant, Instant) {
     for child in children {
         close(cx, &child);
     }
+    fullscreen::unloading(cx, window);
     cx.world.close_window(window);
     (before, after)
 }
@@ -841,6 +850,7 @@ impl Source {
             encoding: markup.encoding,
             last_modified: None,
             refresh: None,
+            speculation: None,
             language: None,
             serial: session::next_serial(),
             coming: Coming::default(),
@@ -981,10 +991,14 @@ pub fn loaded(cx: &mut Cx, navigable: &Rc<Navigable>, was_leaving: bool) {
         return;
     }
     if let Some(window) = navigable.window() {
-        let url = cx.world.info(window.document.get()).url.borrow().clone();
-        let text = if was_leaving { None } else { navigable.text.take() };
-        let has_text = text.is_some_and(|text| go_to_text(cx, &window, &text));
-        if !has_text && let Some(fragment) = url.fragment() {
+        let info = cx.world.info(window.document.get());
+        let (url, stays) = (info.url.borrow().clone(), info.policies().starts_at_top());
+        let text = navigable.text.take().filter(|_| !was_leaving && window.view.awaits_fragment());
+        let has_text = text.is_some_and(|text| go_to_text(cx, &window, &text) != Sight::Missing);
+        if !has_text
+            && !stays
+            && let Some(fragment) = url.fragment()
+        {
             let manual = window.navigation.was_traversal()
                 && navigable.entries.current().is_some_and(|entry| entry.manual_scroll.get());
             if !manual {
@@ -1013,15 +1027,27 @@ pub fn loaded(cx: &mut Cx, navigable: &Rc<Navigable>, was_leaving: bool) {
     }
 }
 
-/// Scrolls to text that an address names, after opening what hides it. Returns
-/// whether there is any.
-fn go_to_text(cx: &mut Cx, window: &Window, directives: &str) -> bool {
+/// Scrolls to text that an address names, after opening what hides it.
+pub fn go_to_text(cx: &mut Cx, window: &Window, directives: &str) -> Sight {
     let sight = window.view.go_to_text(directives);
-    if let Sight::Hidden(node) = sight {
-        cx.in_realm(window.realm, |cx| reveal::uncover(cx, node));
-        window.view.go_to_text(directives);
+    let Sight::Hidden(node) = sight else { return sight };
+    cx.in_realm(window.realm, |cx| reveal::uncover(cx, node));
+    match window.view.go_to_text(directives) {
+        // A listener took it away, or keeps it closed.
+        Sight::Missing => sight,
+        sight => sight,
     }
-    sight != Sight::Missing
+}
+
+/// Whether no other page can reach a window, or tell when it scrolls.
+fn is_alone(cx: &Cx, navigable: &Rc<Navigable>) -> bool {
+    let is_near = |other: &Rc<Navigable>| {
+        other.is_top()
+            && !Rc::ptr_eq(other, navigable)
+            && !other.is_closed.get()
+            && other.group.get() == navigable.group.get()
+    };
+    !is_near(&cx.world.main()) && !cx.world.navigables.borrow().iter().any(is_near)
 }
 
 /// Whether a window has something to do with another: it is a page, one inside
@@ -1137,7 +1163,11 @@ pub fn send_form(cx: &mut Cx, navigable: &Rc<Navigable>, request: Request, trip:
 pub fn send(cx: &mut Cx, navigable: &Rc<Navigable>, mut request: Request, trip: Trip) {
     request.place = navigable.parent.as_ref().and_then(|parent| parent.window()).map(|w| w.view.place());
     let source = cx.window();
-    let text = if trip.finds_text { location::take_directives(&mut request.url) } else { None };
+    let mut text = TextRequest {
+        directives: location::take_directives(&mut request.url),
+        is_by_user: trip.finds_text || source.user.is_active(),
+        asker: Some(source.origin.clone()),
+    };
     if let Some(tab) = &navigable.tab {
         if source.sandbox.is_open() || source.sandbox.allows(Sandbox::POPUPS_ESCAPE) {
             request.mode = Mode::Navigate;
@@ -1194,7 +1224,8 @@ pub fn send(cx: &mut Cx, navigable: &Rc<Navigable>, mut request: Request, trip: 
         Some(_) => Destination::Iframe,
     };
     if navigable.is_top() && Rc::ptr_eq(navigable, &cx.world.main()) {
-        target.view.navigate(Navigation::To { request, replace: kind == Kind::Replace, own: trip.own });
+        let replace = kind == Kind::Replace;
+        target.view.navigate(Navigation::To { request, replace, own: trip.own, text });
         return;
     }
     // Those that traverse were asked before.
@@ -1203,7 +1234,9 @@ pub fn send(cx: &mut Cx, navigable: &Rc<Navigable>, mut request: Request, trip: 
     }
     cancel(cx, navigable);
     forget_lazy(cx, navigable);
-    navigable.text.replace(text);
+    navigable.text.take();
+    text.is_by_user |= source.navigable.carries_text.take();
+    navigable.carries_text.set(false);
     let coming = Coming { kind, own: trip.own, past: None };
     let is_markup = request.url.as_str() == "about:srcdoc";
     // Only the page around a frame can ask for the text that it has for it.
@@ -1273,6 +1306,8 @@ pub fn send(cx: &mut Cx, navigable: &Rc<Navigable>, mut request: Request, trip: 
     request.controller = reserved.clone().map_or(Control::Nobody, |reserved| Control::By(reserved));
     let known = Rc::new(Cell::new(None));
     let expected = known.clone();
+    let was_ahead = Rc::new(Cell::new(false));
+    let came_ahead = was_ahead.clone();
     let arrived =
         move |cx: &mut Cx, result: Result<Response, String>, mut stream: Option<&mut FrameStream>| {
             let mut navigable = answered;
@@ -1329,8 +1364,23 @@ pub fn send(cx: &mut Cx, navigable: &Rc<Navigable>, mut request: Request, trip: 
                 policy::report_unshown(cx, &policies, &response.url);
                 return fail(cx, &navigable);
             }
-            if response.url.fragment().is_none() {
+            // A redirect can name something else to go to.
+            let named = location::take_directives(&mut response.url);
+            response.before.iter_mut().for_each(|(url, _)| _ = location::take_directives(url));
+            let goes_elsewhere = response.url.fragment().is_some_and(|own| Some(own) != fragment.as_deref());
+            if named.is_some() || goes_elsewhere {
+                text.directives = named;
+            } else if response.url.fragment().is_none() {
                 response.url.set_fragment(fragment.as_deref());
+            }
+            if navigable.is_top() && text.is_by_user {
+                let may = response.is_ok()
+                    && matches!(response.mime_type().as_str(), "text/html" | "text/plain")
+                    && !policies.starts_at_top()
+                    && policies.sandbox().allows(Sandbox::SAME_ORIGIN)
+                    && (text.asker == Some(response.url.origin()) || is_alone(cx, &navigable));
+                navigable.carries_text.set(text.directives.is_none());
+                navigable.text.replace(text.directives.filter(|_| may));
             }
             let around = encoding_around(cx, &navigable, &response.url, &policies);
             let mut feed = None;
@@ -1349,12 +1399,14 @@ pub fn send(cx: &mut Cx, navigable: &Rc<Navigable>, mut request: Request, trip: 
             new.origin.client = reserved;
             new.origin.last_modified = response.header("last-modified").map(str::to_owned);
             new.origin.refresh = response.header("refresh").map(str::to_owned);
+            new.origin.speculation = response.list("speculation-rules");
             new.origin.language = response.header("content-language").map(str::to_owned);
             if let Some((id, input, load)) = feed {
                 new.feed = Some((id, input));
                 new.origin.load = Some(load.into());
             } else if matches!(response.url.scheme(), "http" | "https") {
-                let load = Navigated::new(&asked, started, &response);
+                let new_load = Navigated::new(&asked, started, &response);
+                let load = Navigated { was_ahead: came_ahead.get(), ..new_load };
                 load.ended(response.body.len());
                 new.origin.load = Some(load.into());
             }
@@ -1369,15 +1421,37 @@ pub fn send(cx: &mut Cx, navigable: &Rc<Navigable>, mut request: Request, trip: 
         navigable.navigation.set(Some(id));
         return;
     }
-    let id = cx.world.request_for(None, request, Vec::new(), false, move |cx, _, result| {
-        // It takes the way of other news, so that what came before is told before.
-        let tell = jobs::expect(cx, Vec::new(), |cx, _, result| {
-            cx.world.clone().queue_for(None, Vec::new(), move |cx, _| arrived(cx, result, None));
+    let ahead = if navigable.is_top() { target.view.take_prefetched(&request) } else { None };
+    let (own_known, waiting) = (known.clone(), navigable.clone());
+    let go_on = move |cx: &mut Cx, ahead: Option<Response>| {
+        if let Some(response) = ahead {
+            was_ahead.set(true);
+            return arrived(cx, Ok(response), None);
+        }
+        let id = cx.world.request_for(None, request, Vec::new(), false, move |cx, _, result| {
+            // It takes the way of other news, so that what came before is told before.
+            let tell = jobs::expect(cx, Vec::new(), |cx, _, result| {
+                cx.world.clone().queue_for(None, Vec::new(), move |cx, _| arrived(cx, result, None));
+            });
+            tell(result);
         });
-        tell(result);
-    });
+        own_known.set(Some(id));
+        waiting.navigation.set(Some(id));
+    };
+    let Some(ahead) = ahead else { return go_on(cx, None) };
+    let id = cx.world.next_id();
     known.set(Some(id));
-    navigable.navigation.set(known.get());
+    navigable.navigation.set(Some(id));
+    let navigable = navigable.clone();
+    let tell = jobs::expect(cx, Vec::new(), move |cx, _, response| {
+        cx.world.clone().queue_for(None, Vec::new(), move |cx, _| {
+            // It may have been stopped by now.
+            if navigable.navigation.get() == Some(id) && !navigable.is_closed.get() {
+                go_on(cx, response);
+            }
+        });
+    });
+    std::thread::spawn(move || tell(ahead()));
 }
 
 /// The encoding of the document around, if it may be the one of what is inside:
@@ -1753,12 +1827,11 @@ pub fn open(cx: &mut Cx) -> JsResult {
     match url {
         Some(url) if !(is_new && is_blank(&url)) => {
             let policy = if has("noreferrer") { ReferrerPolicy::NoReferrer } else { ReferrerPolicy::Unset };
-            let finds_text = is_new && is_by_user && !has_opener;
             navigate_with(
                 cx,
                 &target,
                 url,
-                Trip { referrer_policy: policy, finds_text, ..Trip::new(is_new) },
+                Trip { referrer_policy: policy, finds_text: is_by_user, ..Trip::new(is_new) },
             );
         }
         _ => {}

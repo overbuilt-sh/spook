@@ -61,6 +61,9 @@ pub(crate) struct State {
     /// Its own address, if it is a picture. The document that shows it is
     /// ours, so that may load it and lay it out.
     picture: Option<Url>,
+    /// Whether it wants to start at the top, whatever its address names.
+    #[serde(skip)]
+    starts_at_top: bool,
     /// Names of places to send reports to.
     endpoints: Vec<(String, String)>,
 }
@@ -90,6 +93,15 @@ fn all<'a>(headers: &'a [(String, String)], name: &'a str) -> impl Iterator<Item
 fn one(headers: &[(String, String)], name: &str) -> Option<String> {
     let values: Vec<&str> = all(headers, name).collect();
     (!values.is_empty()).then(|| values.join(", "))
+}
+
+/// Whether a `Document-Policy` header says that a document is not to scroll by
+/// itself when it comes: <https://wicg.github.io/document-policy/>
+fn starts_at_top(header: Option<&str>) -> bool {
+    let fields = header.and_then(crate::fields::dictionary).unwrap_or_default();
+    fields
+        .iter()
+        .any(|(name, field)| name == "force-load-at-top" && matches!(field.item, Item::Boolean(true)))
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -125,6 +137,7 @@ impl State {
                 .unwrap_or_default(),
             opener: isolation::opener(opener.as_deref(), asked.0),
             embedder: asked,
+            starts_at_top: starts_at_top(one(headers, "document-policy").as_deref()),
             is_apart: apart.is_some_and(|field| matches!(field.item, Item::Boolean(true))),
             embedder_reported: embedder("cross-origin-embedder-policy-report-only"),
             permissions: permissions("permissions-policy"),
@@ -168,7 +181,14 @@ impl Policies {
         // These depend on where a document is, and not on who made it.
         state.permissions = Permissions::default();
         state.permissions_reported = Permissions::default();
+        state.starts_at_top = false;
         Self { state: Mutex::new(state), ..Self::default() }
+    }
+
+    /// Whether the document wants to start at the top, and neither at what its
+    /// address names nor where the user was before.
+    pub fn starts_at_top(&self) -> bool {
+        self.state().starts_at_top
     }
 
     /// A copy that leaves violations in the same place, to try something with.

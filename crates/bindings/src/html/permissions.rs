@@ -40,7 +40,11 @@ pub fn enter(
         return policies.enter(own.unwrap_or(&Origin::new_opaque()), None);
     };
     let target = declared_origin(cx, node, around);
-    let allow = mutation::attr(cx, node, "allow").unwrap_or_default();
+    let mut allow = mutation::attr(cx, node, "allow").unwrap_or_default();
+    // The older attribute only counts if the other one does not say anything.
+    if mutation::attr(cx, node, "allowfullscreen").is_some() && super::html_name(cx, node) == "iframe" {
+        allow.push_str(";fullscreen *");
+    }
     let outer = cx.world.info(around.document.get()).policies();
     let frame = Frame { around: &outer, allow: &allow, target: &target };
     policies.enter(own.unwrap_or(&target), Some(frame));

@@ -504,6 +504,13 @@ impl Response {
         self.headers.iter().find(|(n, _)| n.eq_ignore_ascii_case(name)).map(|(_, v)| v.as_str())
     }
 
+    /// All that a header with a list says, which can come in parts.
+    pub fn list(&self, name: &str) -> Option<String> {
+        let own = self.headers.iter().filter(|(n, _)| n.eq_ignore_ascii_case(name));
+        let parts: Vec<&str> = own.map(|(_, value)| value.as_str()).collect();
+        (!parts.is_empty()).then(|| parts.join(", "))
+    }
+
     /// The essence of the MIME type in lowercase, or nothing if it is unknown.
     pub fn mime_type(&self) -> String {
         MimeType::of(&self.headers).map(|kind| kind.essence).unwrap_or_default()

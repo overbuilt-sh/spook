@@ -46,7 +46,7 @@ impl Article {
         let mut budget = ARTICLE_BYTES;
         let mut nodes = HashMap::new();
         for run in &laid.texts().runs {
-            let Some(part) = found.matched.get(&run.address) else { continue };
+            let Some(found) = found.matched.get(&run.address) else { continue };
             left = left.checked_sub(1)?;
             let node = run.origin.node;
             let Some(text) = document.text(node) else { continue };
@@ -61,10 +61,8 @@ impl Article {
                 let index = places.partition_point(|&(shown, _)| shown < byte);
                 run.origin.at as usize + places[index].1
             };
-            let span = at(part.start)..at(part.end);
-            if !span.is_empty() {
-                nodes.get_mut(&node)?.1.push(span);
-            }
+            let spans = found.iter().map(|part| at(part.start)..at(part.end));
+            nodes.get_mut(&node)?.1.extend(spans.filter(|span| !span.is_empty()));
         }
         for (_, parts) in nodes.values_mut() {
             parts.sort_unstable_by_key(|part| part.start);
@@ -83,6 +81,9 @@ impl Article {
         let document = view.document.borrow();
         let texts = laid.texts();
         let mut marks = Vec::new();
+        let styles = view.styles.borrow();
+        let units = |font: &_, unit| view.fonts.unit(font, unit);
+        let mut paints: HashMap<Option<NodeId>, Option<HighlightPaint>> = HashMap::new();
         let mut budget = ARTICLE_BYTES;
         for (&node, (original, parts)) in &self.nodes {
             if document.text(node)? != original.as_str() {
@@ -99,14 +100,20 @@ impl Article {
                 let places = sources(&run.text, run.source(&document));
                 budget = budget.checked_sub(places.last()?.1)?;
                 let last = first + places.last()?.1;
+                let paint = paints
+                    .entry(run.element)
+                    .or_insert_with(|| styles.target_text_paint(&document, run.element?, &units));
+                let look = ArticleLook::new(view, run, paint.as_ref(), selected);
                 for part in parts[start..].iter().take_while(|part| part.start < last) {
                     let shown = run.shown_in(&places, part);
                     if !shown.is_empty() {
                         if marks.len() == crate::find::MAX_ARTICLE_MARKS {
                             return None;
                         }
-                        let mark = run.mark(&view.fonts, shown, crate::find::MARK, Some(crate::find::INK));
-                        marks.push((run.address, mark));
+                        marks.push((
+                            run.address,
+                            look.on(run.mark(&view.fonts, shown, look.background, look.ink)),
+                        ));
                     }
                 }
             }
@@ -115,6 +122,71 @@ impl Article {
             selected.custom.entry(address).or_default().push(mark);
         }
         Some(())
+    }
+}
+
+/// How text that an address names looks in a run, which the page can change
+/// with `::target-text`.
+struct ArticleLook {
+    background: Color,
+    background_follows: bool,
+    ink: Option<Color>,
+    own_lines: OwnLines,
+    decoration: Option<usize>,
+    follows_ink: bool,
+    shadow: Option<usize>,
+    shadow_follows: bool,
+}
+
+impl ArticleLook {
+    fn new(view: &View, run: &Run, paint: Option<&HighlightPaint>, selected: &mut Selected) -> Self {
+        use crate::find::{INK, MARK};
+
+        let usual = Self {
+            background: MARK,
+            background_follows: false,
+            ink: Some(INK),
+            own_lines: OwnLines::Original,
+            decoration: None,
+            follows_ink: false,
+            shadow: None,
+            shadow_follows: false,
+        };
+        let Some(paint) = paint else { return usual };
+        // The usual colors only go together: one of the page replaces both.
+        let is_colored = paint.background_follows || paint.background.is_some() || paint.ink.is_some();
+        let ink = if is_colored { paint.ink.filter(|_| !paint.follows) } else { Some(INK) };
+        let decoration = added_lines(paint);
+        let shadows = paint.shadows.as_ref();
+        Self {
+            background: if is_colored { background_of(paint, ink.unwrap_or(run.style.color)) } else { MARK },
+            background_follows: paint.background_follows && ink.is_none(),
+            ink,
+            own_lines: ink.map_or(OwnLines::Below, OwnLines::Ink),
+            decoration: decoration.map(|own| {
+                let lines = spook_layout::highlight_lines(&run.style, own, ink, &*view.fonts);
+                selected.decorations.push(lines);
+                selected.decorations.len() - 1
+            }),
+            follows_ink: ink.is_none() && decoration.is_some_and(|own| own.color.is_none()),
+            shadow: shadows.map(|list| {
+                selected.shadows.push((list.clone(), ink.unwrap_or(run.style.color)));
+                selected.shadows.len() - 1
+            }),
+            shadow_follows: ink.is_none() && shadows.is_some_and(|own| has_ink(own)),
+        }
+    }
+
+    fn on(&self, mark: Mark) -> Mark {
+        Mark {
+            background_follows: self.background_follows,
+            own_lines: self.own_lines,
+            decoration: self.decoration,
+            follows_ink: self.follows_ink,
+            shadow: self.shadow,
+            shadow_follows: self.shadow_follows,
+            ..mark
+        }
     }
 }
 

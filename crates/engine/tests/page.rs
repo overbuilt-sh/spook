@@ -6394,6 +6394,22 @@ fn tab_uses_slot_order_without_stopping_on_the_insertion_points() {
 }
 
 #[test]
+fn what_shows_on_top_always_has_a_box() {
+    let mut page = Page::new(500.0, 400.0);
+    page.load_html(
+        "<style>#d,#d::backdrop {display:contents} #d {width:90px;height:40px;padding:0;border:0}</style>
+         <dialog id=d></dialog>",
+        None,
+    );
+    let displays = "[getComputedStyle(d), getComputedStyle(d, '::backdrop')].map(s => s.display).join()";
+    page.evaluate("d.showModal()").unwrap();
+    assert_eq!(page.evaluate(displays).unwrap(), "block,block");
+    assert_eq!(page.evaluate("[d.offsetWidth, d.offsetHeight].join()").unwrap(), "90,40");
+    page.evaluate("d.close()").unwrap();
+    assert_eq!(page.evaluate("getComputedStyle(d).display").unwrap(), "contents");
+}
+
+#[test]
 fn a_custom_field_can_find_a_form_parsed_after_its_upgrade() {
     let mut page = Page::new(500.0, 400.0);
     page.load_html(

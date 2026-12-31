@@ -34,8 +34,8 @@ use spook_bindings::media_controls::Act;
 use spook_bindings::user_activation;
 use spook_bindings::{
     Behavior, Clip, Coming, Connect, Embedder, Entry as Place, Home, Input, Kind, MAX_STEPS,
-    Navigation as Wanted, Origin, Past, Region, Rest, SessionAreas, Sight, State, World, left, may_traverse,
-    next_serial, open, reactivated_with_bounds, speculation, traversed,
+    Navigation as Wanted, Origin, Past, Region, Rest, SessionAreas, Sight, State, TextRequest, World, left,
+    may_traverse, next_serial, open, reactivated_with_bounds, speculation, traversed,
 };
 use spook_css::{MouseCursor, Needs, Viewport};
 use spook_dom::{Document, Interaction, NodeId};
@@ -218,8 +218,33 @@ impl Drop for Scripts {
     }
 }
 
+/// Text that the address of a document names.
+struct NamedText {
+    text: Search,
+    /// What else it names, if there is no such text.
+    fallback: Option<String>,
+    /// Whether only its own site asks for this.
+    is_own: bool,
+    /// Once it was not there, when to look again.
+    again: Option<Again>,
+}
+
+/// Many pages only make their content once they are loaded. Then it is looked
+/// for a little longer, if the page changes and did not scroll since.
+struct Again {
+    until: Instant,
+    next: Instant,
+    version: u64,
+    request: u64,
+}
+
+/// How long text may take to come once a page is loaded.
+const TEXT_GRACE: Duration = Duration::from_secs(3);
+/// How long to wait at least before it is looked for again.
+const TEXT_PAUSE: Duration = Duration::from_millis(250);
+
 enum Goal {
-    Text(Search, Option<String>),
+    Text(NamedText),
     Fragment(String),
     Position { target: [f32; 2], request: u64, until: Option<Instant> },
 }
@@ -237,7 +262,7 @@ struct Entry {
 }
 
 struct Navigation {
-    text: Option<Search>,
+    text: TextRequest,
     url: Url,
     kind: NavigationKind,
     started: Instant,
@@ -455,11 +480,11 @@ impl Page {
     /// Whether anyone can see the page. Films in hidden ones go on, but decode no
     /// pictures, and nothing waits for frames.
     pub fn set_hidden(&mut self, is_hidden: bool) {
-        if self.tabs.is_hidden.replace(is_hidden) != is_hidden
-            && let Some(Scripts { world, .. }) = &self.shown.scripts
-        {
-            world.players.watch(!is_hidden);
-            world.visibility_changed();
+        if self.tabs.is_hidden.replace(is_hidden) != is_hidden {
+            if let Some(Scripts { world, .. }) = &self.shown.scripts {
+                world.players.watch(!is_hidden);
+                world.visibility_changed();
+            }
             self.signal.wake();
         }
     }
@@ -518,7 +543,8 @@ impl Page {
     /// Starts loading `url` on behalf of the user. The current document stays
     /// until [`Self::poll`] picks up the new one.
     pub fn navigate(&mut self, mut url: Url) {
-        let text = take_directive(&mut url);
+        let directives = loader::take_directives(&mut url);
+        let text = TextRequest { directives, is_by_user: true, asker: None };
         // The same address again takes the place of what is there, so that the way
         // back does not lead to the same page: https://html.spec.whatwg.org/#navigate
         let is_same = self.history.get(self.current).is_some_and(|entry| entry.place.url == url);
@@ -654,12 +680,12 @@ impl Page {
     }
 
     fn start(&mut self, mut request: Request, kind: NavigationKind) {
-        // Content-initiated loads and traversals get no text search capability.
-        loader::strip_directive(&mut request.url);
-        self.start_with_text(request, kind, None);
+        // Traversals go to where the user was, and not to text again.
+        loader::take_directives(&mut request.url);
+        self.start_with_text(request, kind, TextRequest::default());
     }
 
-    fn start_with_text(&mut self, mut request: Request, kind: NavigationKind, text: Option<Search>) {
+    fn start_with_text(&mut self, mut request: Request, kind: NavigationKind, text: TextRequest) {
         if !self.may_leave() {
             return;
         }
@@ -856,14 +882,18 @@ impl Page {
     fn follow(&mut self) {
         for wanted in self.shown.view.navigations() {
             match wanted {
-                Wanted::To { request, replace, own } => {
+                Wanted::To { request, replace, own, mut text } => {
                     // Pages may not make up others that look as if they had an address.
                     if matches!(request.url.scheme(), "http" | "https" | "file" | "about") {
                         let kind = match replace {
                             true => NavigationKind::Replace(own),
                             false => NavigationKind::New(own),
                         };
-                        self.start(request, kind);
+                        let here = self.shown.url.as_ref().map(Url::origin);
+                        if text.asker == here {
+                            text.is_by_user |= self.shown.view.carries_text.take();
+                        }
+                        self.start_with_text(request, kind, text);
                     }
                 }
                 Wanted::Reload { own } => {
@@ -920,8 +950,17 @@ impl Page {
                         self.traverse(target);
                     }
                 }
-                Wanted::SameDocument { entry: place, replace, previous_scroll, scrolls } => {
-                    let fragment = scrolls.then(|| place.url.fragment().unwrap_or("").to_owned());
+                Wanted::SameDocument { entry: place, replace, previous_scroll, scrolls, text } => {
+                    let fragment = place.url.fragment().map(str::to_owned);
+                    let goal = match text {
+                        Some(text) => match (Search::directives(&text), fragment) {
+                            (Some(text), fallback) => {
+                                Some(Goal::Text(NamedText { text, fallback, is_own: true, again: None }))
+                            }
+                            (None, fragment) => fragment.map(Goal::Fragment),
+                        },
+                        None => scrolls.then(|| Goal::Fragment(fragment.unwrap_or_default())),
+                    };
                     if let Some(entry) = self.history.get_mut(self.current) {
                         entry.scroll = previous_scroll;
                     }
@@ -933,7 +972,7 @@ impl Page {
                         self.push_history(Entry { place, step, scroll: [0.0; 2], remains });
                     }
                     self.update_history();
-                    self.shown.goal = fragment.map(Goal::Fragment);
+                    self.shown.goal = goal;
                 }
             }
         }
@@ -944,6 +983,54 @@ impl Page {
         view.set_scroll(target);
         let request = view.viewport_requests.get();
         self.shown.goal = (view.page_scroll() != target).then_some(Goal::Position { target, request, until });
+    }
+
+    /// Goes to text that the address names once the page is complete, or else to
+    /// what its fragment names.
+    fn go_to_text(&mut self, mut named: NamedText, is_complete: bool) {
+        let view = self.shown.view.clone();
+        let is_here = self.history.get(self.current).is_some_and(|entry| {
+            entry.place.document == self.shown.id && view.is_current_entry(&entry.place.id)
+        });
+        if !is_here {
+            return;
+        }
+        let (now, version) = (Instant::now(), view.document.borrow().version());
+        if let Some(again) = &mut named.again {
+            if view.viewport_requests.get() != again.request || now >= again.until {
+                return;
+            }
+            if version != again.version {
+                if now < again.next {
+                    view.wake_at(again.next);
+                } else {
+                    (again.version, again.next) = (version, now + TEXT_PAUSE);
+                    if self.shown.show_text(&named.text) {
+                        return;
+                    }
+                }
+            }
+            self.shown.goal = Some(Goal::Text(named));
+            return;
+        }
+        if !view.fragment_pending.get() {
+            return;
+        }
+        if !is_complete {
+            self.shown.goal = Some(Goal::Text(named));
+            return;
+        }
+        let may = named.is_own || self.tabs.is_alone();
+        let is_found = may && self.shown.show_text(&named.text);
+        if !is_found && let Some(name) = named.fallback.take() {
+            self.shown.show_fragment(&name, Behavior::Instant, true);
+        }
+        view.fragment_pending.set(false);
+        if may && !is_found {
+            let request = view.viewport_requests.get();
+            named.again = Some(Again { until: now + TEXT_GRACE, next: now + TEXT_PAUSE, version, request });
+            self.shown.goal = Some(Goal::Text(named));
+        }
     }
 
     /// Brings what depends on the document up to date after it changed.
@@ -973,28 +1060,7 @@ impl Page {
             }
         }
         match self.shown.goal.take() {
-            Some(Goal::Text(text, fallback)) => {
-                let view = &self.shown.view;
-                let Some(entry) = self.history.get(self.current) else { return };
-                if !view.fragment_pending.get()
-                    || entry.place.document != self.shown.id
-                    || !view.is_current_entry(&entry.place.id)
-                {
-                    return;
-                }
-                if !is_complete {
-                    self.shown.goal = Some(Goal::Text(text, fallback));
-                    return;
-                }
-                if view.scrolls.get() == 0 {
-                    let (opener, opened) = self.tabs.known();
-                    let is_found = opener.is_none() && opened.is_empty() && self.shown.show_text(&text);
-                    if !is_found && let Some(name) = fallback {
-                        self.shown.show_fragment(&name, Behavior::Instant, true);
-                    }
-                }
-                self.shown.view.fragment_pending.set(false);
-            }
+            Some(Goal::Text(named)) => self.go_to_text(named, is_complete),
             // Nobody has seen where a new page starts.
             Some(Goal::Fragment(name)) => {
                 if !self.shown.view.fragment_pending.get() {
@@ -1160,16 +1226,27 @@ impl Page {
             }
         };
         let coming = Coming { kind, own: None, past: Some(self.past(from)) };
-        let text = navigation.text.filter(|_| {
-            loaded.allows_text
-                && loaded.failure.is_none()
-                && matches!(url.scheme(), "http" | "https")
-                && url == navigation.url
-                && loaded.network.policies.sandbox().allows(spook_net::policies::Sandbox::SAME_ORIGIN)
-        });
+        let TextRequest { directives, is_by_user, asker } = navigation.text;
+        let directives = loaded.text.clone().or(directives);
+        let carries_text = is_by_user && directives.is_none();
+        let may = is_by_user
+            && loaded.allows_text
+            && loaded.failure.is_none()
+            && matches!(url.scheme(), "http" | "https")
+            && loaded.network.policies.sandbox().allows(spook_net::policies::Sandbox::SAME_ORIGIN);
+        let text = directives.filter(|_| may).and_then(|text| Search::directives(&text));
+        let starts_at_top = loaded.network.policies.starts_at_top();
         self.show(loaded, id, coming);
+        self.shown.view.carries_text.set(carries_text);
         if let Some(text) = text {
-            self.shown.goal = Some(Goal::Text(text, url.fragment().map(str::to_owned)));
+            let is_own = asker == Some(url.origin());
+            let fallback = url.fragment().map(str::to_owned);
+            self.shown.goal = Some(Goal::Text(NamedText { text, fallback, is_own, again: None }));
+        }
+        if starts_at_top {
+            self.shown.goal = None;
+            self.shown.view.fragment_pending.set(false);
+            restored = None;
         }
         self.shown.remains = remains;
         self.shown.watch_old_boxes();
@@ -1276,13 +1353,14 @@ impl Page {
     fn show(&mut self, loaded: Loaded, id: u64, coming: Coming) {
         let Loaded {
             allows_text: _,
+            text: _,
             url,
             content,
             content_type,
             encoding,
             referrer,
             last_modified,
-            refresh,
+            wishes,
             language,
             network,
             before,
@@ -1334,7 +1412,8 @@ impl Page {
                     content_type,
                     encoding,
                     last_modified,
-                    refresh,
+                    refresh: wishes.refresh,
+                    speculation: wishes.speculation,
                     language,
                     load: navigated.map(Box::new),
                     ..origin(url.as_ref(), policies)
@@ -1893,6 +1972,9 @@ impl Page {
         self.after_scripts();
     }
 
+    /// What the page asks to show on the whole screen. Here, it only fills the
+    /// page. The host decides whether the window takes over the screen, and
+    /// refuses that or ends it with [`Self::exit_fullscreen`].
     pub fn fullscreen_element(&self) -> Option<NodeId> {
         let document = self.shown.view.document.borrow();
         document.fullscreen_element(document.root())
@@ -1929,7 +2011,11 @@ impl Page {
 
     /// A click on the fullscreen button of a video.
     pub fn toggle_fullscreen(&mut self, node: NodeId) {
-        let target = (self.fullscreen_element() != Some(node)).then_some(node);
+        let is_shown = {
+            let document = self.shown.view.document.borrow();
+            document.fullscreen_element(document.owner(node)) == Some(node)
+        };
+        let target = (!is_shown).then_some(node);
         let Scripts { vm, world } = self.shown.scripts();
         input::fullscreen(vm, world, target);
         self.after_scripts();
@@ -2180,6 +2266,44 @@ impl Page {
 }
 
 #[test]
+fn what_nobody_observes_costs_nothing() {
+    let mut page = Page::new(200.0, 100.0);
+    page.load_html("<!doctype html><p id=p>text</p><script></script>", None);
+    let show = |page: &mut Page| {
+        for step in 0..3 {
+            page.evaluate(&format!("p.style.transform = 'translate({step}px)'")).unwrap();
+            page.wait();
+            page.scene(1.0);
+        }
+        page.wait();
+    };
+    show(&mut page);
+    // Nobody looked for its largest content.
+    assert_eq!(page.shown.view.searched.get(), [0; 3]);
+    page.shown.view.wants_frame.set(false);
+    page.key_pressed(&Key { key: "a".into(), ..Default::default() });
+    assert!(!page.shown.view.wants_frame.get(), "an event asked for a frame");
+    assert_eq!(page.evaluate("performance.eventCounts.get('keydown')").unwrap(), "1");
+
+    // Whoever comes late hears of what is there.
+    let mut page = Page::new(200.0, 100.0);
+    page.load_html("<!doctype html><p id=p>text</p><script></script>", None);
+    show(&mut page);
+    page.evaluate(
+        "all = []; watch = new PerformanceObserver(list => all.push(...list.getEntries()));
+        watch.observe({ type: 'largest-contentful-paint', buffered: true })",
+    )
+    .unwrap();
+    show(&mut page);
+    let known = "[all.length, all[0]?.element === p, all[0]?.startTime < performance.now()].join()";
+    assert_eq!(page.evaluate(known).unwrap(), "1,true,true");
+    let before = page.shown.view.searched.get();
+    page.evaluate("watch.disconnect(); p.textContent = 'another text'").unwrap();
+    show(&mut page);
+    assert_eq!(page.shown.view.searched.get(), before);
+}
+
+#[test]
 fn expired_history_scroll_leaves_late_content_alone() {
     let mut page = Page::new(200.0, 100.0);
     let url = Url::parse("https://example.org/list").unwrap();
@@ -2247,7 +2371,8 @@ fn ended_transitions_keep_no_pictures() {
 impl Shown {
     /// What scripts wait for, here and in workers.
     fn rest(&self) -> Rest {
-        let timer = self.view.due().map_or(Rest::Forever, Rest::Until);
+        let due = self.view.is_making_frames().then(Instant::now).or_else(|| self.view.due());
+        let timer = due.map_or(Rest::Forever, Rest::Until);
         let Some(Scripts { world, .. }) = &self.scripts else { return timer };
         // Scripts still have to hear about these.
         let has_news = self.view.wants_frame.get() || self.view.has_news();
@@ -2368,6 +2493,7 @@ fn origin(url: Option<&Url>, policies: Arc<Policies>) -> Origin {
         encoding: Encoding::Utf8,
         last_modified: None,
         refresh: None,
+        speculation: None,
         language: None,
         serial: 0,
         coming: Coming::default(),
@@ -2375,14 +2501,6 @@ fn origin(url: Option<&Url>, policies: Arc<Policies>) -> Origin {
         client: None,
         load: None,
     }
-}
-
-// Split before decoding: an escaped delimiter belongs to the anchor or phrase.
-fn take_directive(url: &mut Url) -> Option<Search> {
-    let (_, directives) = url.fragment()?.split_once(":~:")?;
-    let text = Search::directives(directives);
-    loader::strip_directive(url);
-    text
 }
 
 /// A request by the user.

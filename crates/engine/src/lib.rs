@@ -49,6 +49,7 @@ mod parsed;
 mod playing;
 mod prefetch;
 mod profile;
+mod reel;
 mod responsive;
 mod scroll;
 mod selecting;

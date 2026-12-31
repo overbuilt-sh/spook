@@ -27,6 +27,8 @@ pub struct Overlays {
     count: Cell<u64>,
     /// Open `<details>` that were added to a document and wait for their turn.
     pub arriving: RefCell<Vec<NodeId>>,
+    /// Fullscreen events that wait for the next frame.
+    fullscreen: RefCell<Vec<fullscreen::Pending>>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -164,9 +166,15 @@ pub fn queue_toggle(cx: &mut Cx, node: NodeId, kind: Kind, opens: bool, source: 
 }
 
 impl Overlays {
+    /// Whether something waits for the next frame.
+    pub fn has_events(&self) -> bool {
+        !self.fullscreen.borrow().is_empty()
+    }
+
     /// A window goes away, and what was on top of its document with it.
     pub fn forget(&self, tree: &RefCell<Document>, document: NodeId) {
         self.documents.borrow_mut().remove(&document);
+        self.fullscreen.borrow_mut().retain(|event| event.document != document);
         let mut tree = tree.borrow_mut();
         let is_own = |tree: &Document, n: NodeId| tree.data(n).is_none() || tree.owner(n) == document;
         let gone: Vec<NodeId> = tree.top_layer().iter().copied().filter(|n| is_own(&tree, *n)).collect();

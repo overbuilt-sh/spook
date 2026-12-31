@@ -3049,8 +3049,8 @@ fn deleting_a_selection_takes_the_mentions_in_it() {
             (format!("<p>a[b</p><p>c{chip}</p><p>d]e</p>"), "ae"),
             (format!("<p>a[b</p><p>c{chip}d]e</p>"), "ae"),
             (format!("{{<p>{chip}</p><p>b</p>}}"), ""),
-            // What only moves up could not be deleted by the user.
-            (format!("<p>a[b</p><p>c]d{chip}</p>"), "abcd@x"),
+            // What only moves up comes along with its line.
+            (format!("<p>a[b</p><p>c]d{chip}</p>"), "ad@x"),
         ] {
             let mut page = list_editor(&html);
             keys(&mut page, key);

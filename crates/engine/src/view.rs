@@ -204,6 +204,9 @@ pub struct View {
     pub deferred_traversal: Cell<bool>,
     /// A fragment may wait for parser input, including across a script turn.
     pub fragment_pending: Cell<bool>,
+    /// Whether the user asked for this document, and its address named no text
+    /// to go to, so that one that it goes on to by itself still may, once.
+    pub carries_text: Cell<bool>,
     /// How far the boxes in the page are scrolled.
     offsets: RefCell<Offsets>,
     /// How far anchors had scrolled when the boxes next to them first showed.
@@ -312,10 +315,11 @@ pub struct View {
     shown_images: Cell<u64>,
     /// When something was painted at first, and when text or a picture was.
     painted: Cell<[Option<Instant>; 2]>,
-    /// When the last frame was painted.
-    last_painted: Cell<Option<Instant>>,
-    /// The frame, layout and places that were last searched for content.
-    searched: RefCell<(std::rc::Weak<Frame>, [u64; 2])>,
+    /// When the last frame was painted, and how many there were.
+    last_painted: Cell<(Option<Instant>, u64)>,
+    /// The numbers of the frame, layout and places that were last searched for
+    /// content. Nothing else may refer to a frame, as [`Self::turn`] changes it.
+    pub searched: Cell<[u64; 3]>,
     pub frame: RefCell<Option<Rc<Frame>>>,
 
     /// Those of scripts that are on their way. Dropping them stops them.
@@ -534,7 +538,7 @@ impl View {
             shown_images: Cell::new(0),
             painted: Cell::default(),
             last_painted: Cell::default(),
-            searched: RefCell::default(),
+            searched: Cell::default(),
             frame: RefCell::default(),
             requests: RefCell::default(),
             sender,
@@ -545,6 +549,7 @@ impl View {
             messages: RefCell::default(),
             due: Cell::new(None),
             wants_frame: Cell::new(false),
+            carries_text: Cell::new(false),
             has_scripts: Cell::new(false),
             history: Cell::new((1, 0)),
             nested: RefCell::default(),
@@ -1262,11 +1267,24 @@ impl View {
         self.children().iter().for_each(|child| child.advance_alone());
     }
 
+    /// Whether pictures are about to move, though nothing has a time yet.
+    pub fn is_making_frames(&self) -> bool {
+        !self.tabs.is_hidden.get()
+            && (self.images.borrow().is_making_frames()
+                || self.children().iter().any(|child| child.is_making_frames()))
+    }
+
     /// Moves what is animated in pictures.
     pub fn advance_pictures(&self) {
         for child in self.children() {
             child.advance_pictures();
         }
+        // What nobody sees does not move.
+        if self.tabs.is_hidden.get() {
+            return;
+        }
+        let reels = self.images.borrow().shown_reels();
+        reels.iter().for_each(|reel| reel.look(|node| self.is_away(node)));
         let due = self.images.borrow_mut().advance();
         if let Some(due) = due {
             self.wake_at(due);
@@ -1608,13 +1626,17 @@ impl View {
         });
         *self.frame.borrow_mut() = Some(frame.clone());
         self.note_painting(&frame.painting);
+        let due = self.images.borrow().next_reel();
+        if let Some(due) = due {
+            self.wake_at(due);
+        }
         frame
     }
 
     /// Remembers when there was something to see for the first time.
     fn note_painting(&self, painting: &Painting) {
         let (known, now) = (self.painted.get(), Some(Instant::now()));
-        self.last_painted.set(now);
+        self.last_painted.set((now, self.last_painted.get().1 + 1));
         if known[1].is_some() {
             return;
         }
@@ -1690,7 +1712,8 @@ impl View {
     fn shown_selection(&self) -> Shown {
         let composing = self.composing.borrow();
         let composing = composing.as_ref().map(|range| (range.start.get(), range.end.get()));
-        let custom = self.highlight_stamp().map(|stamp| {
+        let stamp = self.highlight_stamp();
+        let custom = (stamp.is_some() || self.article.borrow().is_some()).then(|| {
             // Static ranges can become invalid even if the layout survives.
             // A change of selector can also affect only highlight rules.
             let document = self.document.borrow();
@@ -1778,7 +1801,7 @@ impl View {
         let rect = || frame.laid.on_window(place, self.scroll.get());
         let placement = Placement::Physical([Alignment::Center; 2]);
         self.bring(place.link, None, &rect, Edges::all(0.0), placement, Behavior::Instant);
-        Sight::Shown
+        Sight::Shown(found.first)
     }
 
     pub fn clear_article(&self) {
@@ -1883,7 +1906,11 @@ impl View {
             // Scripts ask for it once the user is near.
             let is_lazy = element.is_some_and(|(_, element)| responsive::is_lazy(element));
             let status = if is_lazy { images.known(&source) } else { Some(images.get(&source)) };
-            let image = match status.unwrap_or(Status::Loading) {
+            let status = status.unwrap_or(Status::Loading);
+            if let Status::Loaded(Image::Reel(reel), _) = &status {
+                reel.ask(element.map(|(node, _)| node));
+            }
+            let image = match status {
                 // How it is turned is not for sites to know that may not see it.
                 Status::Loaded(image @ Image::Bitmap(_), true)
                     if matches!(picture, Picture::Unturned(_) | Picture::Shared(_, false))
@@ -3555,6 +3582,21 @@ impl Embedder for View {
         self.prefetched.borrow_mut().add(request, &self.network);
     }
 
+    fn take_prefetched(&self, request: &Request) -> Option<Box<dyn FnOnce() -> Option<Response> + Send>> {
+        let arriving = self.prefetched.borrow_mut().take(request)?;
+        // Service workers did not see what came ahead.
+        if self.session.workers.would_answer(&request.url) {
+            return None;
+        }
+        let url = request.url.clone();
+        Some(Box::new(move || {
+            let mut response = arriving.finish()?;
+            // The way there may name another part of it.
+            response.url.set_fragment(url.fragment());
+            Some(response)
+        }))
+    }
+
     fn connect(&self, url: &Url, how: Connect) {
         self.network.connect(url, Some(&self.network.place), how);
     }
@@ -3709,8 +3751,12 @@ impl Embedder for View {
     }
 
     fn go_to_text(&self, directives: &str) -> Sight {
-        let search = Search::directives(directives).filter(|_| self.scrolls.get() == 0);
-        search.map_or(Sight::Missing, |search| self.show_text(&search))
+        let Some(search) = Search::directives(directives) else { return Sight::Missing };
+        let sight = self.show_text(&search);
+        if matches!(sight, Sight::Shown(_)) {
+            self.fragment_pending.set(false);
+        }
+        sight
     }
 
     fn awaits_fragment(&self) -> bool {
@@ -3905,12 +3951,13 @@ impl Embedder for View {
     }
 
     fn shown_content(&self, is_known: &dyn Fn(NodeId, u64) -> bool) -> Option<(Instant, Vec<ShownContent>)> {
-        let now = (Rc::downgrade(&self.frame()), self.layout_number());
-        let before = self.searched.replace(now.clone());
-        if before.0.ptr_eq(&now.0) && before.1 == now.1 {
+        self.frame();
+        let ([layout, places], (at, count)) = (self.layout_number(), self.last_painted.get());
+        let now = [count, layout, places];
+        if self.searched.replace(now) == now {
             return None;
         }
-        Some((self.last_painted.get()?, self.find_content(is_known)))
+        Some((at?, self.find_content(is_known)))
     }
 
     fn has_loads(&self) -> bool {
@@ -4857,7 +4904,10 @@ impl Embedder for View {
             image = image.unturned();
         }
         let (picture, size) = match &image {
-            Image::Bitmap(bitmap) => {
+            // Scripts get the picture that is there for others:
+            // <https://html.spec.whatwg.org/multipage/canvas.html#drawing-images>
+            Image::Bitmap(_) | Image::Reel(_) => {
+                let bitmap = image.still()?;
                 let picture = surface::Picture::of(bitmap);
                 let size = picture.size().map(f64::from);
                 (picture, size)

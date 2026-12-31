@@ -1,7 +1,8 @@
 //! Pages that are loaded before the user goes there.
 
+use crate::loader;
 use crate::network::Network;
-use spook_net::{Event, Loading, Request};
+use spook_net::{Event, Loading, Request, Response};
 use std::sync::mpsc::{Receiver, channel};
 use std::time::{Duration, Instant};
 
@@ -27,6 +28,17 @@ impl Arriving {
         let loading = network.stream(request.clone(), move |event| _ = sender.send(event));
         Self { events, loading }
     }
+
+    /// Waits for the rest of it. None if there is nothing to show, so that
+    /// asking again may help.
+    pub fn finish(self) -> Option<Response> {
+        match self.events.recv() {
+            Ok(Event::Start(response)) if response.is_ok() && response.rest.is_none() => {
+                loader::complete(*response, &self.events).ok()
+            }
+            _ => None,
+        }
+    }
 }
 
 impl Prefetched {
@@ -50,6 +62,7 @@ impl Prefetched {
     }
 }
 
+/// Who hears of the page around it was decided when it was asked for.
 fn is_same(a: &Request, b: &Request) -> bool {
     let without_fragment = |request: &Request| {
         let mut url = request.url.clone();
@@ -59,7 +72,6 @@ fn is_same(a: &Request, b: &Request) -> bool {
     a.method == b.method
         && b.body.is_none()
         && a.cache == b.cache
-        && a.referrer_policy == b.referrer_policy
         && a.client == b.client
         && without_fragment(a) == without_fragment(b)
 }

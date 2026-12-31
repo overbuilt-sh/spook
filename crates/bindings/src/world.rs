@@ -1341,6 +1341,9 @@ impl World {
         if self.document.borrow().has_animations() {
             crate::svg::smil::update(self);
         }
+        if self.overlays.has_events() {
+            self.task(vm, crate::html::overlays::fullscreen::run_steps);
+        }
         if !self.frames.borrow().is_empty() || self.wants_video_frame() {
             self.task(vm, crate::html::timers::run_frames);
         }
@@ -1359,6 +1362,11 @@ impl World {
         for window in &windows {
             if window.loads.has_lazy() {
                 self.run_for(vm, Some(&Rc::downgrade(window)), &[], crate::html::loads::look_around);
+            }
+        }
+        for window in &windows {
+            if window.speculation.wants_look(self, window.document.get()) {
+                self.run_for(vm, Some(&Rc::downgrade(window)), &[], crate::html::speculation::look);
             }
         }
         self.embedder.settle_places();
@@ -1389,7 +1397,7 @@ impl World {
                 self.run_for(vm, Some(&Rc::downgrade(window)), &[], crate::performance::painted);
             }
             // Nothing is larger before there is anything.
-            if !window.timeline.largest.is_over() && window.view.painted()[1].is_some() {
+            if window.timeline.largest.is_wanted() && window.view.painted()[1].is_some() {
                 self.run_for(vm, Some(&Rc::downgrade(window)), &[], crate::performance::largest::look);
             }
             if window.timeline.interactions.is_waiting() {
@@ -1451,10 +1459,15 @@ impl World {
         for window in self.open_windows() {
             let has_begun = window.rendering.has_begun();
             has_new |= !has_begun && !rendering::is_blocked(self, &window) || window.rendering.wants_reveal();
-            has_any |= window.rendering.has_frames();
+            let has_frames = window.rendering.has_frames();
+            has_any |= has_frames;
+            has_new |= has_frames && window.speculation.wants_look(self, window.document.get());
         }
         has_new
-            || has_any && (!self.frames.borrow().is_empty() || self.wants_video_frame())
+            || has_any
+                && (!self.frames.borrow().is_empty()
+                    || self.wants_video_frame()
+                    || self.overlays.has_events())
             || self.smil.is_due(self.precise_now())
     }
 

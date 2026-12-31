@@ -1,5 +1,10 @@
 //! The largest text or picture of a page, which tells when most of it was there:
 //! <https://w3c.github.io/largest-contentful-paint/>
+//!
+//! Pages are only searched while an observer asks for this.
+//!
+//! Known gap: observers that come late hear of what is the largest by then, with
+//! the time of the last frame, and of nothing once the user did something.
 
 use super::entries::Entry;
 use super::{add_largest, node_in_document, to_json};
@@ -22,12 +27,19 @@ pub struct Largest {
     /// What has been seen. Nothing counts again when it grows or changes.
     known: RefCell<HashSet<(NodeId, u64)>>,
     size: Cell<f64>,
+    is_observed: Cell<bool>,
     is_over: Cell<bool>,
 }
 
 impl Largest {
-    pub fn is_over(&self) -> bool {
-        self.is_over.get()
+    pub fn is_wanted(&self) -> bool {
+        self.is_observed.get() && !self.is_over.get()
+    }
+
+    /// Takes note of whether there are observers. Returns whether there are the
+    /// first ones, for whom to look at what is there already.
+    pub fn observe(&self, is_observed: bool) -> bool {
+        !self.is_observed.replace(is_observed) && self.is_wanted()
     }
 
     /// The user did something. What shows from now on may be because of that.

@@ -17,7 +17,7 @@ use crate::html::refresh::{self, Refresh};
 use crate::html::reporting::Reports;
 use crate::html::script::{self, AnyParser, ReadyState, Scripts};
 use crate::html::session::{self, Coming};
-use crate::html::speculation::Rule;
+use crate::html::speculation::{self, Speculation};
 use crate::html::trusted_types::{self, Types};
 use crate::html::user_activation::User;
 use crate::html::{canvas, event_source};
@@ -98,7 +98,7 @@ pub struct Window {
     /// Whether a script has asked for `document.fonts`.
     pub watches_fonts: Cell<bool>,
     /// Where the user may go next.
-    pub speculation: RefCell<Vec<Rule>>,
+    pub speculation: Speculation,
     pub loads: Loads,
     pub rendering: crate::html::rendering::Rendering,
     pub reports: Reports,
@@ -361,6 +361,8 @@ pub struct Origin {
     pub last_modified: Option<String>,
     /// What a header says about going elsewhere.
     pub refresh: Option<String>,
+    /// Where a header says that rules are for what to load ahead.
+    pub speculation: Option<String>,
     /// The language that a header names.
     pub language: Option<String>,
     /// See [`crate::next_serial`].
@@ -592,6 +594,9 @@ pub fn create(cx: &mut Cx, slot: Slot, origin: Origin) -> Rc<Window> {
     if let Some(refresh) = origin.refresh {
         refresh::plan(cx, document, &refresh);
     }
+    if let Some(list) = origin.speculation {
+        speculation::fetch(cx, &window, &list);
+    }
     window
 }
 
@@ -735,7 +740,7 @@ fn enter(vm: &mut Vm, world: &Rc<World>, parts: Parts, inside: Inside) -> Rc<Win
         reporting: Cell::new(false),
         scripts: Scripts::default(),
         watches_fonts: Cell::new(false),
-        speculation: RefCell::default(),
+        speculation: Speculation::default(),
         loads: Loads::default(),
         rendering: Default::default(),
         timeline: Timeline::default(),

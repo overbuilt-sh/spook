@@ -22,15 +22,17 @@ const PATIENCE: Duration = Duration::from_millis(50);
 const BATCH: usize = 64 * 1024;
 
 pub struct Loaded {
+    /// Whether it may go to text that its address names.
     pub allows_text: bool,
+    /// Text that a redirect named, in place of what was asked for.
+    pub text: Option<String>,
     pub url: Option<Url>,
     pub content: Content,
     pub content_type: String,
     pub encoding: Encoding,
     pub referrer: String,
     pub last_modified: Option<String>,
-    /// What a header says about going elsewhere.
-    pub refresh: Option<String>,
+    pub wishes: Wishes,
     /// The language that a header names.
     pub language: Option<String>,
     pub network: Network,
@@ -42,6 +44,26 @@ pub struct Loaded {
     pub realm: Option<String>,
     /// How it was loaded, if a server had it.
     pub navigated: Option<Navigated>,
+}
+
+/// What headers ask for that only a page with scripts can do.
+#[derive(Clone, Default)]
+pub struct Wishes {
+    /// Going elsewhere after a while.
+    pub refresh: Option<String>,
+    /// Where rules are for what to load ahead.
+    pub speculation: Option<String>,
+}
+
+impl Wishes {
+    fn of(response: &Response) -> Self {
+        let refresh = response.header("refresh").map(str::to_owned);
+        Self { refresh, speculation: response.list("speculation-rules") }
+    }
+
+    fn has_any(&self) -> bool {
+        self.refresh.is_some() || self.speculation.is_some()
+    }
 }
 
 /// Where a navigation led.
@@ -116,14 +138,21 @@ pub fn load(
         let arriving = Arriving::start(request, &network);
         (arriving.events.recv(), arriving)
     });
-    // A redirect can supply a new fragment. Keep its ordinary anchor, but
-    // never expose directives in timing, document or history URLs.
+    // A redirect can supply a new fragment, which then is all that counts.
+    // Never expose directives in timing, document or history URLs.
+    let (mut text, mut goes_elsewhere) = (None, false);
     if let Ok(Event::Start(response)) = &mut first {
-        strip_directive(&mut response.url);
+        text = take_directives(&mut response.url);
+        let own = response.url.fragment();
+        goes_elsewhere = text.is_none() && own.is_some() && own != url.fragment();
         for (url, _) in &mut response.before {
-            strip_directive(url);
+            take_directives(url);
         }
     }
+    let show = |loaded: Loaded| {
+        let allows_text = loaded.allows_text && !goes_elsewhere;
+        show(Loaded { allows_text, text: text.clone(), ..loaded })
+    };
     let result = match first {
         // <https://html.spec.whatwg.org/multipage/browsing-the-web.html#populating-a-session-history-entry>
         Ok(Event::Start(response)) if matches!(response.status, 204 | 205) => {
@@ -149,10 +178,10 @@ pub fn load(
         Ok(response) => {
             let Markup { text, content_type, encoding } = read_markup(&response);
             let network = network.with(Arc::new(response.policies()));
-            let refresh = response.header("refresh").map(str::to_owned);
+            let wishes = Wishes::of(&response);
             let url = Some(response.url.clone());
             let failure = says_nothing(&response, response.body.is_empty());
-            let loaded = parse_as(text, url, content_type, encoding, network, refresh);
+            let loaded = parse_as(text, url, content_type, encoding, network, wishes);
             let navigated = Navigated { was_ahead, ..Navigated::new(request, began, &response) };
             navigated.ended(response.body.len());
             show(describe(Loaded { failure, ..loaded }, &response, navigated));
@@ -161,11 +190,13 @@ pub fn load(
     }
 }
 
-pub(crate) fn strip_directive(url: &mut Url) {
-    if let Some((anchor, _)) = url.fragment().and_then(|name| name.split_once(":~:")) {
-        let anchor = (!anchor.is_empty()).then(|| anchor.to_owned());
-        url.set_fragment(anchor.as_deref());
-    }
+/// Takes out what an address says about text to go to. Split before decoding:
+/// an escaped delimiter belongs to the anchor or phrase.
+pub(crate) fn take_directives(url: &mut Url) -> Option<String> {
+    let (anchor, directives) = url.fragment()?.split_once(":~:")?;
+    let (anchor, directives) = (anchor.to_owned(), directives.to_owned());
+    url.set_fragment(Some(anchor.as_str()).filter(|anchor| !anchor.is_empty()));
+    Some(directives)
 }
 
 fn is_html(response: &Response) -> bool {
@@ -173,7 +204,7 @@ fn is_html(response: &Response) -> bool {
     matches!(response.mime_type().as_str(), "" | "text/html") && response.url.scheme() != "file"
 }
 
-fn complete(mut response: Response, events: &Receiver<Event>) -> Result<Response, Error> {
+pub(crate) fn complete(mut response: Response, events: &Receiver<Event>) -> Result<Response, Error> {
     loop {
         match events.recv() {
             Ok(Event::Data(bytes)) => response.body.extend_from_slice(&bytes),
@@ -198,10 +229,8 @@ fn describe(loaded: Loaded, response: &Response, navigated: Navigated) -> Loaded
     let has_server = matches!(response.url.scheme(), "http" | "https");
     Loaded {
         allows_text: response.is_ok()
-            && !response.redirected
             && matches!(response.mime_type().as_str(), "text/html" | "text/plain")
-            && response.header("document-policy").is_none()
-            && response.before.is_empty(),
+            && !loaded.network.policies.starts_at_top(),
         navigated: has_server.then_some(navigated),
         referrer: response.referrer.as_ref().map(ToString::to_string).unwrap_or_default(),
         last_modified: response.header("last-modified").map(str::to_owned),
@@ -281,7 +310,7 @@ fn stream(
     let mut loading = Some(loading);
     let network = network.with(Arc::new(response.policies())).at(Place::top(&response.url));
     network.set_document(Some(response.url.clone()));
-    let refresh = response.header("refresh").map(str::to_owned);
+    let wishes = Wishes::of(&response);
     let plain = response.mime_type() == "text/plain";
     let content_type = if plain { "text/plain" } else { "text/html" };
     let mut ahead = Lookahead::new(Some(response.url.clone()), Encoding::Utf8, network.clone());
@@ -348,18 +377,19 @@ fn stream(
             None => markup += &text,
         }
         let is_late = started.is_some_and(|start| start.elapsed() >= PATIENCE);
-        if feed.is_none() && end.is_none() && (ahead.needs_page() || refresh.is_some() || is_late) {
+        if feed.is_none() && end.is_none() && (ahead.needs_page() || wishes.has_any() || is_late) {
             let new = Feed::default();
             new.push(&std::mem::take(&mut markup));
             let loaded = Loaded {
                 allows_text: false,
+                text: None,
                 url: Some(response.url.clone()),
                 content: Content::Arriving(new.reader(loading.take().expect("first show"))),
                 content_type: content_type.to_owned(),
                 encoding: decoding.encoding,
                 referrer: String::new(),
                 last_modified: None,
-                refresh: refresh.clone(),
+                wishes: wishes.clone(),
                 language: None,
                 network: network.clone(),
                 before: Vec::new(),
@@ -383,7 +413,7 @@ fn stream(
             let encoding = decoding.map_or(Encoding::Utf8, |decoding| decoding.encoding);
             let url = Some(response.url.clone());
             let failure = says_nothing(&response, if plain { size == 0 } else { markup.is_empty() });
-            let loaded = finish(ahead, markup, url, content_type.to_owned(), encoding, network, refresh);
+            let loaded = finish(ahead, markup, url, content_type.to_owned(), encoding, network, wishes);
             show(describe(Loaded { failure, ..loaded }, &response, navigated));
         }
     }
@@ -405,7 +435,7 @@ const ERROR_STYLE: &str = "body{font-family:system-ui;max-width:32em;margin:15vh
     color:#333}h1{font-size:22px}.detail{color:#888;font-size:14px}";
 
 pub fn parse(html: String, url: Option<Url>, encoding: Encoding, network: Network) -> Loaded {
-    parse_as(html, url, "text/html".to_owned(), encoding, network, None)
+    parse_as(html, url, "text/html".to_owned(), encoding, network, Wishes::default())
 }
 
 fn parse_as(
@@ -414,7 +444,7 @@ fn parse_as(
     content_type: String,
     encoding: Encoding,
     network: Network,
-    refresh: Option<String>,
+    wishes: Wishes,
 ) -> Loaded {
     let network = network.at(url.as_ref().map(Place::top).unwrap_or_default());
     network.set_document(url.clone());
@@ -425,7 +455,7 @@ fn parse_as(
     } else {
         Lookahead::of_xml(spook_html::parse_xml(&markup), url.clone(), encoding, network.clone())
     };
-    finish(ahead, markup, url, content_type, encoding, network, refresh)
+    finish(ahead, markup, url, content_type, encoding, network, wishes)
 }
 
 /// What to show of a document that is all there.
@@ -436,10 +466,10 @@ fn finish(
     content_type: String,
     encoding: Encoding,
     network: Network,
-    refresh: Option<String>,
+    wishes: Wishes,
 ) -> Loaded {
     let (document, base, policies, needs_page) = ahead.finish();
-    let content = if needs_page || refresh.is_some() {
+    let content = if needs_page || wishes.has_any() {
         Content::Scripted(markup)
     } else {
         network.policies.replace(&policies);
@@ -455,7 +485,7 @@ fn finish(
         encoding,
         referrer,
         last_modified,
-        refresh,
+        wishes,
         language: None,
         network,
         before,
@@ -463,6 +493,7 @@ fn finish(
         realm: None,
         navigated: None,
         allows_text: false,
+        text: None,
     }
 }
 

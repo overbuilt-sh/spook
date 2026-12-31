@@ -2,8 +2,6 @@
 
 use super::asks::Asks;
 use super::{NavigationKind, Page};
-use crate::find::Search;
-use crate::loader;
 use crate::network::Signal;
 use spook_bindings::{Errand, NewTab, Post, Tab};
 use spook_net::policies::isolation::{Opener, separates};
@@ -25,6 +23,8 @@ pub struct Tabs {
     is_used: Cell<bool>,
     signal: RefCell<Option<Arc<Signal>>>,
     opened: RefCell<Vec<Arc<Tab>>>,
+    /// Those of them that know this one too.
+    knowing: RefCell<Vec<Arc<Tab>>>,
     /// Those that the host did not open yet.
     new: RefCell<Vec<NewTab>>,
     /// Whether the host opens any.
@@ -43,11 +43,22 @@ impl Tabs {
         (self.opener.borrow().clone(), self.opened.borrow().clone())
     }
 
+    /// Whether no other page can reach this one, or tell what it does.
+    pub fn is_alone(&self) -> bool {
+        self.opener.borrow().as_ref().is_none_or(|tab| tab.is_closed())
+            && self.knowing.borrow().iter().all(|tab| tab.is_closed())
+    }
+
     pub fn open(&self, new: NewTab) {
         if new.is_wanted {
             let mut opened = self.opened.borrow_mut();
             opened.retain(|tab| !tab.is_closed());
             opened.push(new.tab.clone());
+            if new.has_opener {
+                let mut knowing = self.knowing.borrow_mut();
+                knowing.retain(|tab| !tab.is_closed());
+                knowing.push(new.tab.clone());
+            }
         }
         self.new.borrow_mut().push(new);
     }
@@ -83,6 +94,7 @@ impl Tabs {
         self.own.replace(Arc::default()).set_closed();
         self.opener.take();
         self.opened.take();
+        self.knowing.take();
         let signal = self.signal.borrow().clone();
         if let Some(signal) = signal {
             self.listen(signal);
@@ -130,6 +142,7 @@ impl Page {
             is_used: Cell::default(),
             signal: RefCell::default(),
             opened: RefCell::default(),
+            knowing: RefCell::default(),
             new: RefCell::default(),
             is_hidden: Cell::default(),
             is_on: Cell::default(),
@@ -163,14 +176,12 @@ impl Page {
         let errands = self.tabs.own.borrow().errands();
         for errand in errands {
             match errand {
-                Errand::Navigate { mut request, replace, text } => {
+                Errand::Navigate { request, replace, text } => {
                     let kind = match replace {
                         true => NavigationKind::Replace(None),
                         false => NavigationKind::New(None),
                     };
                     if matches!(request.url.scheme(), "http" | "https" | "file") {
-                        loader::strip_directive(&mut request.url);
-                        let text = text.and_then(|text| Search::directives(&text));
                         self.start_with_text(request, kind, text);
                     }
                 }

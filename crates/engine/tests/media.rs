@@ -1877,6 +1877,7 @@ fn paused_captions_follow_the_contained_picture_through_fullscreen_and_resize() 
     check(&mut page, 400, 80, 320, 180);
     page.evaluate("v.style.objectPosition = 'center'").unwrap();
     page.click(160.0, 60.0);
+    page.run_until(Duration::from_secs(10), &mut |page| page.fullscreen_element().is_some());
     assert!(page.fullscreen_element().is_some());
     check(&mut page, 400, 0, 320, 320);
     // The bar fits below the picture, then overlaps its last 20 pixels.

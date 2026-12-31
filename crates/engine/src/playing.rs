@@ -316,12 +316,18 @@ mod tests {
             ("", ""),
             ("<style>li { position: static !important }</style>", ""),
             ("", "<p style='overflow: hidden; width: 5px; height: 5px'>text"),
+            // Nor if the page wants to know when its largest content showed.
+            (
+                "",
+                "<script>new PerformanceObserver(() => 0).observe({ type: 'largest-contentful-paint' })</script>",
+            ),
         ] {
             let html = format!("{rules}{holder}<script></script><ul><li>{label}</ul><div class=far></div>");
             let mut page = open(&html);
             // Long enough for a whole round.
             let (scene, count) = show(&mut page, 7000);
-            assert_eq!([Stage::Layout, Stage::Paint].map(|stage| count[stage as usize]), [0; 2]);
+            let work = [Stage::Layout, Stage::Paint].map(|stage| count[stage as usize]);
+            assert_eq!(work, [0; 2], "{holder}{label}");
             assert!(count[Stage::Style as usize] < 6, "{count:?}");
             assert_eq!(scene.tracks.len(), 1);
         }

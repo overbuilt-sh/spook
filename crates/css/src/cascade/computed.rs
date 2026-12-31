@@ -2064,9 +2064,11 @@ impl ComputedStyle {
             self.position = Position::Absolute;
         }
         self.float = Float::None;
-        if self.display != Display::Contents {
-            self.display = self.display.blockify();
+        // Without a box, there would be nothing to show on top.
+        if self.display == Display::Contents {
+            (self.display, self.blockifies) = (Display::Block, false);
         }
+        self.display = self.display.blockify();
     }
 
     pub fn is_transformed(&self) -> bool {

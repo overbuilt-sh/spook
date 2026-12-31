@@ -268,7 +268,7 @@ fn look(item: &DisplayItem, hasher: &mut impl Hasher) {
             }
         }
         DisplayItem::Image { bitmap, rect, tiling: it } => {
-            Arc::as_ptr(bitmap).hash(hasher);
+            bitmap.id.hash(hasher);
             numbers(rect, hasher);
             tiling(it, hasher);
         }

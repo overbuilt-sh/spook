@@ -296,9 +296,15 @@ fn parse_compound(cursor: &mut Cursor, place: Place, highlight: &mut Option<Rc<s
                                 | PseudoElement::Marker
                                 | PseudoElement::FirstLetter
                                 | PseudoElement::FirstLine
+                                | PseudoElement::TargetText
                                 | PseudoElement::Other
                         );
-                        if !nests || compound.nested.replace(element).is_some() {
+                        // This does not show there yet.
+                        let nested = match element {
+                            PseudoElement::TargetText => PseudoElement::Other,
+                            element => element,
+                        };
+                        if !nests || compound.nested.replace(nested).is_some() {
                             return None;
                         }
                         continue;
@@ -510,10 +516,9 @@ fn parse_pseudo_element(
             "details-content" if double => PseudoElement::DetailsContent,
             "placeholder" | "-webkit-input-placeholder" if double => PseudoElement::Placeholder,
             "selection" if double => PseudoElement::Selection,
+            "target-text" if double => PseudoElement::TargetText,
             "cue" if double => PseudoElement::Cue,
-            "backdrop" | "file-selector-button" | "target-text" | "spelling-error" | "grammar-error"
-                if double =>
-            {
+            "backdrop" | "file-selector-button" | "spelling-error" | "grammar-error" if double => {
                 PseudoElement::Other
             }
             name if double && name.starts_with("-webkit-") => PseudoElement::Other,

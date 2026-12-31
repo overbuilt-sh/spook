@@ -15,7 +15,8 @@ use unicode_segmentation::UnicodeSegmentation;
 /// What to look for in a document.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Search {
-    pub(crate) directive: Option<Context>,
+    /// What an address names instead of words, in its order.
+    pub(crate) directives: Vec<Context>,
     /// As [`fold`] makes them.
     pub words: String,
     /// The place that the user is at, if it is in this document.
@@ -27,7 +28,12 @@ impl Search {
     pub fn new(text: &str) -> Option<Self> {
         let mut words = Folded::default();
         words.add(text, 0);
-        (!words.text.is_empty()).then_some(Self { words: words.text, active: None, directive: None })
+        (!words.text.is_empty()).then_some(Self { words: words.text, active: None, directives: Vec::new() })
+    }
+
+    /// Whether an address names what to look for, and not the user.
+    fn is_by_address(&self) -> bool {
+        !self.directives.is_empty()
     }
 
     pub fn has_same_words(&self, other: &Self) -> bool {
@@ -35,24 +41,36 @@ impl Search {
     }
 }
 
+/// <https://wicg.github.io/scroll-to-text-fragment/#text-directives>
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Context {
     prefix: Option<String>,
+    start: String,
     end: Option<String>,
     suffix: Option<String>,
 }
 
+/// How many texts an address may name.
+const MAX_DIRECTIVES: usize = 32;
+/// How many bytes of these are compared with a page in all, which matters for
+/// long ones on pages that say the same over and over.
+const MAX_COMPARED: usize = 8 * 1024 * 1024;
+
 impl Search {
-    /// The first text that the directives of an address name.
+    /// The texts that the directives of an address name.
     pub fn directives(all: &str) -> Option<Self> {
         if all.len() > 16384 {
             return None;
         }
-        all.split('&').find_map(|part| Self::directive(part.strip_prefix("text=")?))
+        let known = all.split('&').filter_map(|part| Context::parse(part.strip_prefix("text=")?));
+        let directives: Vec<Context> = known.take(MAX_DIRECTIVES).collect();
+        (!directives.is_empty()).then_some(Self { words: String::new(), active: None, directives })
     }
+}
 
+impl Context {
     /// Parse separators while they are still distinct from escaped punctuation.
-    pub fn directive(value: &str) -> Option<Self> {
+    fn parse(value: &str) -> Option<Self> {
         if value.len() > 4096 {
             return None;
         }
@@ -61,7 +79,7 @@ impl Search {
                 return None;
             }
             let decoded = String::from_utf8(crate::view::url_decode(raw.as_bytes())).ok()?;
-            let words = Self::new(decoded.trim())?.words;
+            let words = Search::new(decoded.trim())?.words;
             (!words.trim().is_empty()).then_some(words)
         };
         let (prefix, rest) = match value.split_once("-,") {
@@ -76,53 +94,77 @@ impl Search {
             Some((start, end)) => (start, Some(term(end)?)),
             None => (rest, None),
         };
-        let directive = Some(Context { prefix, end, suffix });
-        Some(Self { words: term(start)?, active: None, directive })
+        Some(Self { prefix, start: term(start)?, end, suffix })
     }
-}
 
-impl Context {
-    fn locate(&self, text: &str, start: &str) -> Option<Range<usize>> {
-        let mut boundaries = vec![false; text.len() + 1];
-        for (at, _) in text.split_word_bound_indices() {
-            boundaries[at] = true;
-        }
-        boundaries[text.len()] = true;
-        // Avoid repeatedly comparing a long context on highly repetitive pages.
-        let mut budget = 8 * 1024 * 1024usize;
+    /// The first part of a text that this names. `boundaries` says where its
+    /// words start and end, and `budget` how much may still be compared.
+    /// <https://wicg.github.io/scroll-to-text-fragment/#find-a-range-from-a-text-directive>
+    fn locate(&self, text: &str, boundaries: &[bool], budget: &mut usize) -> Option<Range<usize>> {
+        let mut spend = |bytes: usize| {
+            *budget = budget.checked_sub(bytes)?;
+            Some(())
+        };
+        let length = |term: &Option<String>| term.as_ref().map_or(0, String::len);
         let follows = |end: usize| {
             self.suffix.as_ref().map_or(boundaries[end], |suffix| {
                 let after = text[end..].trim_start();
                 after.starts_with(suffix) && boundaries[text.len() - after.len() + suffix.len()]
             })
         };
-        // A later start cannot rescue a missing end. Search the tail only once.
-        for (at, _) in text.match_indices(start) {
-            budget = budget.checked_sub(self.prefix.as_ref().map_or(1, String::len))?;
+        for at in occurrences(text, &self.start, 0) {
+            spend(self.start.len() + length(&self.prefix))?;
             let before = text[..at].trim_end();
             let preceded = self.prefix.as_ref().map_or(boundaries[at], |prefix| {
                 before.ends_with(prefix) && boundaries[before.len() - prefix.len()]
             });
+            let from = at + self.start.len();
             if !preceded {
                 continue;
             }
-            let from = at + start.len();
-            if let Some(end) = &self.end {
-                for (offset, _) in text[from..].match_indices(end.as_str()) {
-                    budget = budget.checked_sub(self.suffix.as_ref().map_or(1, String::len))?;
-                    if follows(from + offset + end.len()) {
-                        return Some(at..from + offset + end.len());
-                    }
+            let Some(end) = &self.end else {
+                spend(length(&self.suffix))?;
+                if follows(from) {
+                    return Some(at..from);
                 }
-                return None;
+                continue;
+            };
+            // The suffix belongs to the end, so this has to be a whole word.
+            if !boundaries[from] {
+                continue;
             }
-            budget = budget.checked_sub(self.suffix.as_ref().map_or(1, String::len))?;
-            if follows(from) {
-                return Some(at..from);
+            for last in occurrences(text, end, from) {
+                spend(end.len() + length(&self.suffix))?;
+                if boundaries[last] && follows(last + end.len()) {
+                    return Some(at..last + end.len());
+                }
             }
+            // A later start cannot rescue a missing end. Search the tail only once.
+            return None;
         }
         None
     }
+}
+
+/// Where a text has these words from a place on, even if they overlap.
+fn occurrences<'a>(text: &'a str, words: &'a str, from: usize) -> impl Iterator<Item = usize> + 'a {
+    let mut next = Some(from);
+    std::iter::from_fn(move || {
+        let from = next.take()?;
+        let at = from + text[from..].find(words)?;
+        next = text[at..].chars().next().map(|first| at + first.len_utf8());
+        Some(at)
+    })
+}
+
+/// Where the words of a text start and end, for each byte and its end.
+fn boundaries(text: &str) -> Vec<bool> {
+    let mut boundaries = vec![false; text.len() + 1];
+    for (at, _) in text.split_word_bound_indices() {
+        boundaries[at] = true;
+    }
+    boundaries[text.len()] = true;
+    boundaries
 }
 
 /// Part of a text that was found, along its line.
@@ -138,7 +180,9 @@ pub struct Mark {
 pub struct Finds {
     /// Only for a navigation match, and only while converting this layout
     /// to source offsets. These addresses must never survive a reflow.
-    pub matched: HashMap<*const Fragment, Range<usize>>,
+    pub matched: HashMap<*const Fragment, Vec<Range<usize>>>,
+    /// The text that a match of a navigation starts in.
+    pub first: Option<NodeId>,
     /// The first piece of each find, in the order of the text.
     pub places: Vec<Placed>,
     /// The text of those that only show once something around them opens.
@@ -200,13 +244,18 @@ impl Folded {
 
     /// The parts of the whole that have these words.
     fn find(&self, search: &Search) -> impl Iterator<Item = Range<usize>> {
-        let directive = search.directive.as_ref().and_then(|c| c.locate(&self.text, &search.words));
+        let mut named = Vec::new();
+        if search.is_by_address() {
+            let (boundaries, mut budget) = (boundaries(&self.text), MAX_COMPARED);
+            let texts = search.directives.iter();
+            named.extend(texts.filter_map(|text| text.locate(&self.text, &boundaries, &mut budget)));
+        }
         let ordinary = self
             .text
             .match_indices(search.words.as_str())
-            .take(if search.directive.is_some() { 0 } else { usize::MAX })
+            .take(if search.is_by_address() { 0 } else { usize::MAX })
             .map(|(at, found)| at..at + found.len());
-        directive
+        named
             .into_iter()
             .chain(ordinary)
             .map(|range| self.sources[range.start].start..self.sources[range.end - 1].end)
@@ -239,6 +288,8 @@ struct Finder<'a> {
     runs: Vec<Run<'a>>,
     folded: Folded,
     end: usize,
+    /// Pieces of what an address names, if these are few enough to be marked.
+    pieces: usize,
     finds: Finds,
 }
 
@@ -253,7 +304,7 @@ pub struct Place<'a> {
 pub fn find(place: &Place, fonts: &Fonts, search: &Search) -> Finds {
     let Place { document, styles, root, movers } = *place;
     let (runs, folded, finds) = Default::default();
-    let remaining = if search.directive.is_some() { 1024 * 1024 } else { usize::MAX };
+    let remaining = if search.is_by_address() { 1024 * 1024 } else { usize::MAX };
     let mut finder = Finder {
         document,
         styles,
@@ -263,6 +314,7 @@ pub fn find(place: &Place, fonts: &Fonts, search: &Search) -> Finds {
         runs,
         folded,
         end: 0,
+        pieces: 0,
         finds,
         remaining,
         holder: None,
@@ -303,7 +355,7 @@ fn is_ideograph(char: char) -> bool {
 
 impl<'a> Finder<'a> {
     fn walk(&mut self, fragment: &'a Fragment, mut around: Around) {
-        if self.search.directive.is_some() {
+        if self.search.is_by_address() {
             // Charge for empty boxes too. Never match against an artificial EOF.
             self.remaining = self.remaining.saturating_sub(16);
             if self.remaining == 0 {
@@ -312,12 +364,12 @@ impl<'a> Finder<'a> {
         }
         let link = around.enter(self.movers, fragment);
         if let FragmentContent::Text { text, origin, .. } = &fragment.content {
-            if self.search.directive.is_some() && origin.is_none() {
+            if self.search.is_by_address() && origin.is_none() {
                 self.block_edge();
                 return;
             }
             if fragment.style.visible {
-                if self.search.directive.is_some() {
+                if self.search.is_by_address() {
                     self.remaining = self.remaining.saturating_sub(text.len());
                     if self.remaining == 0 {
                         return;
@@ -377,7 +429,7 @@ impl<'a> Finder<'a> {
                 continue;
             };
             let text = document.text(node);
-            if self.search.directive.is_some() {
+            if self.search.is_by_address() {
                 self.remaining = self.remaining.saturating_sub(16 + text.map_or(0, str::len));
                 if self.remaining == 0 {
                     return;
@@ -429,7 +481,7 @@ impl<'a> Finder<'a> {
     }
 
     fn block_edge(&mut self) {
-        if self.search.directive.is_none() {
+        if !self.search.is_by_address() {
             self.finish_block();
         } else if !self.folded.text.is_empty() && !self.folded.text.ends_with('\n') {
             // Terms fold all whitespace to spaces. Only context and ranges can
@@ -469,14 +521,23 @@ impl<'a> Finder<'a> {
                     }
                     continue;
                 }
-                if self.search.directive.is_some() {
-                    if self.finds.matched.len() == MAX_ARTICLE_MARKS {
+                if self.search.is_by_address() {
+                    self.pieces += 1;
+                    if self.pieces > MAX_ARTICLE_MARKS {
                         // Still scroll to the start, without painting a partial range.
                         self.finds.matched.clear();
-                        break;
+                        if place.is_some() {
+                            break;
+                        }
+                    } else {
+                        self.finds.matched.entry(run.fragment).or_default().push(part.clone());
                     }
-                    self.finds.matched.insert(run.fragment, part.clone());
                     if place.is_none() {
+                        if index == 0
+                            && let FragmentContent::Text { origin, .. } = &run.fragment.content
+                        {
+                            self.finds.first = origin.as_ref().map(|origin| origin.node);
+                        }
                         let (from, to) = self.extent(run, part);
                         place = Some(run.around.place(run.fragment, [from, to], run.link));
                     }
@@ -523,8 +584,7 @@ mod tests {
     #[test]
     fn directive_context_and_range_boundaries() {
         let locate = |text: &str, raw: &str| {
-            let search = Search::directive(raw)?;
-            search.directive.as_ref()?.locate(text, &search.words)
+            Context::parse(raw)?.locate(text, &boundaries(text), &mut { MAX_COMPARED })
         };
         assert_eq!(locate("a cat no a cat yes", "a-,cat,-yes"), Some(11..14));
         assert_eq!(locate("a,b\nend no end yes", "a%2Cb,end,-yes"), Some(0..14));
@@ -534,13 +594,46 @@ mod tests {
         assert_eq!(locate("a\nb", "a%20b"), None);
         assert_eq!(locate("a-b", "a%2Db"), Some(0..3));
         for invalid in ["-,cat", "cat,-", "cat,", "a,b,c", "cat,,end", "cat,%FF"] {
-            assert!(Search::directive(invalid).is_none(), "{invalid}");
+            assert!(Context::parse(invalid).is_none(), "{invalid}");
         }
-        assert!(Search::directive(&"x".repeat(4097)).is_none());
+        assert!(Context::parse(&"x".repeat(4097)).is_none());
         let repeated = "a".repeat(4090);
         let selector = format!("{repeated}-,x");
         assert_eq!(locate(&format!("{repeated} x"), &selector), Some(4091..4092));
         assert_eq!(locate(&format!("{}{repeated} x", "x ".repeat(3000)), &selector), None);
+    }
+
+    #[test]
+    fn directives_match_what_overlaps_and_only_whole_words() {
+        let locate = |text: &str, raw: &str| {
+            Context::parse(raw)?.locate(text, &boundaries(text), &mut { MAX_COMPARED })
+        };
+        // The first of these is rejected, and the next one starts inside of it.
+        assert_eq!(locate("a a b b b c", "b%20b,-c"), Some(6..9));
+        assert_eq!(locate("foo foo foo bar bar", "foo%20foo-,bar"), Some(12..15));
+        assert_eq!(locate("hand and a net", "hand,and%20a"), Some(0..10));
+        assert_eq!(locate("caught hand and a net", "caught,and%20a"), Some(0..17));
+        // Only a prefix or suffix lets the word next to it go on.
+        assert_eq!(locate("fox jumped over", "jum,-ped"), Some(4..7));
+        assert_eq!(locate("fox jumped over", "jum-,ped"), Some(7..10));
+        assert_eq!(locate("fox jumped over", "jum,over"), None);
+        assert_eq!(locate("the quick brown", "quick,ro,-wn"), None);
+        assert_eq!(locate("the quick brown", "bro,wn"), None);
+        assert_eq!(locate("the quick brown", "quick,bro,-wn"), Some(4..13));
+        // What is no escape stands for itself.
+        assert_eq!(locate("100 %f", "%F"), Some(4..6));
+        assert_eq!(locate("a %", "%"), Some(2..3));
+    }
+
+    #[test]
+    fn several_directives_are_found_in_the_order_of_the_address() {
+        let mut folded = Folded::default();
+        folded.add("One two three", 0);
+        let found = |all: &str| -> Vec<_> {
+            Search::directives(all).map(|search| folded.find(&search).collect()).unwrap_or_default()
+        };
+        assert_eq!(found("text=three&text=missing&other=1&text=,,&text=one,two"), [8..13, 0..7]);
+        assert!(found("text=,,,&other").is_empty());
     }
 
     fn found(text: &str, words: &str) -> Vec<(usize, usize)> {
