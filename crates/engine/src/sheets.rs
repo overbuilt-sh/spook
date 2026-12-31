@@ -450,6 +450,9 @@ pub struct Sheets {
     preferred: String,
     /// Whether one of those was there. Until then others can take their place.
     is_settled: bool,
+    /// Whether sheets that do not apply can be missing, which only matter to
+    /// scripts.
+    is_partial: bool,
     loading: Loading,
     signal: Arc<Signal>,
     parsed: Rc<ParsedSheets>,
@@ -484,6 +487,7 @@ impl Sheets {
             registrations: Vec::new(),
             preferred,
             is_settled: false,
+            is_partial: true,
             loading: loading(network, encoding),
             signal,
             parsed,
@@ -491,6 +495,11 @@ impl Sheets {
             is_current: false,
             generation: 0,
         }
+    }
+
+    /// A script looks at the sheets. Returns whether some can be missing.
+    pub fn complete(&mut self) -> bool {
+        std::mem::take(&mut self.is_partial)
     }
 
     /// The document has another encoding than it seemed to.

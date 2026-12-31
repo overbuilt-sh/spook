@@ -961,6 +961,29 @@ fn titled(html: &'static str, script: &str) -> String {
     page.evaluate(look).unwrap()
 }
 
+/// Pages without scripts leave out what does not apply, until one looks.
+#[test]
+fn sheets_that_are_off_are_there_for_a_script_that_comes_late() {
+    let mut page = load(serve(&[
+        (
+            "/",
+            HTML,
+            "<!doctype html><style title=a>p { color: rgb(1, 1, 1) }</style>
+             <style title=b>p { color: rgb(2, 2, 2) }</style>
+             <link rel='alternate stylesheet' title=c href=c.css><p id=p>a</p>",
+        ),
+        ("/c.css", "text/css", "p { color: rgb(3, 3, 3) }"),
+    ]));
+    let first = "all = document.styleSheets; [all.length > 1, all[0].disabled, all[1].disabled].join()";
+    assert_eq!(page.evaluate(first).as_deref(), Ok("true,false,true"));
+    page.run_until(Duration::from_secs(10), &mut |page| {
+        page.evaluate("all.length == 3").is_ok_and(|done| done == "true")
+    });
+    let look = "color = () => getComputedStyle(p).color.slice(4, -1);
+        [color(), all[2].disabled, (all[2].disabled = false, color())].join('; ')";
+    assert_eq!(page.evaluate(look).as_deref(), Ok("1, 1, 1; true; 3, 3, 3"));
+}
+
 #[test]
 fn sheets_with_titles_apply_like_pages_expect() {
     let add = "const add = (name, attributes, before) => {

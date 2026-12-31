@@ -924,6 +924,15 @@ impl View {
         self.sheets.try_borrow().map_or(true, |sheets| sheets.is_registered(name))
     }
 
+    /// Brings the sheets up to date for a script, which also sees those that do
+    /// not apply.
+    fn complete_sheets(&self) {
+        if self.sheets.borrow_mut().complete() {
+            self.sheets_changed.set(true);
+        }
+        self.update_sheets();
+    }
+
     fn update_sheets(&self) {
         let document = self.document.borrow();
         let is_new = self.is_parsing.get() && self.sheets_seen.get() != document.version();
@@ -4171,12 +4180,12 @@ impl Embedder for View {
     }
 
     fn sheet(&self, node: NodeId) -> Option<Rc<ScriptSheet>> {
-        self.update_sheets();
+        self.complete_sheets();
         self.sheets.borrow_mut().script(node)
     }
 
     fn sheets(&self, root: NodeId) -> Vec<NodeId> {
-        self.update_sheets();
+        self.complete_sheets();
         self.sheets.borrow().nodes(Some(root).filter(|root| *root != self.root))
     }
 
