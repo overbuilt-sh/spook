@@ -660,6 +660,19 @@ fn an_observer_can_replace_the_document_before_a_script_runs() {
 }
 
 #[test]
+fn observers_hear_of_the_last_elements_before_the_page_is_ready() {
+    let markup = "<body><script>
+        customElements.define('x-a', class extends HTMLElement {
+            constructor() { super(); console.log('made') }
+        });
+        new MutationObserver(records => console.log(records.map(r => r.addedNodes[0].localName).join('+')))
+            .observe(document.body, { childList: true, subtree: true });
+        document.addEventListener('DOMContentLoaded', () => console.log('ready'));
+        </script><b><x-a></x-a></b><i></i>";
+    assert_eq!(output(markup, &[]), "b\nmade\nx-a+i\nready");
+}
+
+#[test]
 fn rejections_can_be_handled_late() {
     let mut page = Page::new("<body>", &[]);
     let log = page.run(

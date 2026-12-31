@@ -1290,6 +1290,13 @@ fn finish(cx: &mut Cx) {
             }
             scripts.deferred.borrow_mut().pop_front();
         }
+        // The event has a task of its own, so observers hear of the last
+        // elements before.
+        let stream = scripts.rewrites.get();
+        cx.checkpoint_if_done();
+        if scripts.rewrites.get() != stream || info.ready.get() == ReadyState::Complete {
+            return;
+        }
         scripts.content_loaded.set(true);
         window.timeline.reached(performance::Step::ContentLoadedStart, window.now());
         events::fire_at(cx, document, "DOMContentLoaded", true, false);
