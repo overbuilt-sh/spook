@@ -39,8 +39,9 @@ impl Vm {
             site.cache.set(Cache { slot: index, epoch: LEXICAL, ..Cache::EMPTY });
             return Ok(Some(value));
         }
-        if self.heap[global].has_only_usual_names()
-            && let Some((slot, flags)) = self.heap.find_property(global, name)
+        // Only its indexes can be special, see `Vm::set_global_class`.
+        debug_assert!(self.heap[global].has_only_usual_names());
+        if let Some((slot, flags)) = self.heap.find_property(global, name)
             && !flags.is_accessor()
         {
             site.cache.set(Cache { shape: self.heap[global].shape, slot: slot as u32, ..Cache::EMPTY });
@@ -67,8 +68,8 @@ impl Vm {
             return Ok(());
         }
         let global = realm.global;
-        if self.heap[global].has_only_usual_names()
-            && let Some((slot, flags)) = self.heap.find_property(global, name)
+        debug_assert!(self.heap[global].has_only_usual_names());
+        if let Some((slot, flags)) = self.heap.find_property(global, name)
             && flags.writable()
         {
             self.heap[global].slots[slot] = value.into();

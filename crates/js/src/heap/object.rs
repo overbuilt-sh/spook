@@ -4,7 +4,7 @@ use std::rc::Rc;
 use super::map::MapData;
 use super::memory::Memory;
 use super::shape::{Flags, ShapeId};
-use super::{Atom, BigIntId, EnvironmentId, ObjectId, Slots, StringId};
+use super::{Atom, BigIntId, EnvironmentId, ObjectId, PropertyKey, Slots, StringId};
 use crate::compiler::LazyCode;
 use crate::hash::FastMap;
 use crate::host::{HostClass, HostData};
@@ -308,12 +308,7 @@ impl Kind {
     pub fn rules(&self) -> Rules {
         match self {
             Self::Proxy(_) | Self::Namespace(_) | Self::TypedArray(_) => Rules::Own,
-            Self::Host(host) => match &host.class {
-                None => Rules::Usual,
-                Some(class) if class.only_indexes() => Rules::OwnIndexes,
-                Some(class) if class.only_missing() => Rules::OwnMissing,
-                Some(_) => Rules::Own,
-            },
+            Self::Host(host) => host.rules,
             _ => Rules::Usual,
         }
     }
@@ -735,9 +730,29 @@ pub struct Resource {
 pub struct Host {
     /// Without one, properties work as they do for any object, and as fast.
     pub class: Option<Rc<dyn HostClass>>,
+    /// What the class says about its properties, which never changes.
+    pub rules: Rules,
     /// Whatever the host needs to find its side of the object.
     pub id: u64,
     pub data: Option<Rc<dyn HostData>>,
+}
+
+impl Host {
+    pub fn new(class: Option<Rc<dyn HostClass>>, id: u64, data: Option<Rc<dyn HostData>>) -> Self {
+        let rules = match &class {
+            None => Rules::Usual,
+            Some(class) if class.only_indexes() => Rules::OwnIndexes,
+            Some(class) if class.only_missing() => Rules::OwnMissing,
+            Some(_) => Rules::Own,
+        };
+        Self { class, rules, id, data }
+    }
+
+    /// The class, if it has a say in properties with this key.
+    pub fn class_for(&self, key: PropertyKey) -> Option<&Rc<dyn HostClass>> {
+        let is_asked = self.rules != Rules::OwnIndexes || matches!(key, PropertyKey::Index(_));
+        self.class.as_ref().filter(|_| is_asked)
+    }
 }
 
 impl std::fmt::Debug for Host {
