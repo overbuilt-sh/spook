@@ -931,6 +931,29 @@ fn the_page_before_stays_until_the_next_one_comes() {
     assert!(!browser.is_held() && shown != [255, 0, 0], "{shown:?}");
 }
 
+#[test]
+fn older_frames_do_not_replace_newer_ones() {
+    let mut browser = browser();
+    go(&mut browser, &page("early.html", "<title>early</title>"), "early");
+    let (pane, tab, area) = (browser.id, browser.tabs.active().id, browser.area());
+    // Another window waited for its own frame when these came.
+    let frame = |area: Area, color: u8| {
+        let count = area.pixels().0 as usize * area.pixels().1 as usize;
+        let pixels = [color, color, color, 255].repeat(count);
+        News::Frame(pane, Frame { tab, area, pixels, changed: None, asked: None })
+    };
+    let shared = browser.shared.clone();
+    shared.early.borrow_mut().push_back(frame(Area { width: 30.0, ..area }, 10));
+    shared.early.borrow_mut().push_back(News::Cursor(pane, MouseCursor::Default));
+    shared.early.borrow_mut().push_back(frame(area, 20));
+    (browser.frame, browser.awaited) = (None, None);
+    assert_eq!(color(&mut browser), [20; 3]);
+    // What is no frame still waits for its turn.
+    let left: Vec<News> = shared.early.borrow_mut().drain(..).collect();
+    assert!(!left.iter().any(|news| matches!(news, News::Frame(..))));
+    assert!(left.iter().any(|news| matches!(news, News::Cursor(..))));
+}
+
 /// Draws the window in a few sizes, as files.
 fn save(directory: &std::path::Path, browser: &mut Browser, name: &str, sizes: &[(f32, f32, f32)]) {
     for (width, height, scale) in sizes {

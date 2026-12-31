@@ -245,6 +245,13 @@ impl Shared {
         early.or_else(|| self.pages.next())
     }
 
+    /// The first frame for a pane that came while another window waited for its own.
+    fn early_frame(&self, id: PaneId) -> Option<News> {
+        let mut early = self.early.borrow_mut();
+        let index = early.iter().position(|news| matches!(news, News::Frame(pane, _) if *pane == id))?;
+        early.remove(index)
+    }
+
     pub fn has_early_news(&self) -> bool {
         !self.early.borrow().is_empty()
     }
@@ -1672,7 +1679,13 @@ impl Browser {
             return;
         }
         let end = now + PATIENCE;
-        while let Some(news) = self.shared.pages.wait(end.saturating_duration_since(Instant::now())) {
+        // Older ones come first, or else they would replace those that are newer later.
+        let (shared, id) = (self.shared.clone(), self.id);
+        let next = || {
+            let left = end.saturating_duration_since(Instant::now());
+            shared.early_frame(id).or_else(|| shared.pages.wait(left))
+        };
+        while let Some(news) = next() {
             match news {
                 News::Frame(pane, frame) if pane == self.id => {
                     let is_it = fits(&frame);
