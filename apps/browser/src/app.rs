@@ -6,6 +6,7 @@ use crate::accessible::{self, Ask, Link, SurfaceId, Tell};
 use crate::browser::{Browser, Effect, Exit, Grip, Shared};
 use crate::commands::Command;
 use crate::downloads::Status;
+use crate::files::Dropped;
 use crate::frames::{Frames, Next};
 use crate::instance::HandOver;
 use crate::output::{Output, Outputs};
@@ -54,6 +55,8 @@ pub enum Wake {
     Chosen(Purpose, PathBuf),
     /// The same for a page, which gets what is in them.
     Files(TabId, Result<Vec<ChosenFile>, String>),
+    /// What is in files that the user dropped on a page.
+    Dropped(TabId, Dropped, Result<Vec<ChosenFile>, String>),
     /// A screen reader wants something.
     Ask(Ask),
 }
@@ -122,6 +125,8 @@ struct Window {
     seen: Instant,
     /// The input method has no text any more, unless its final text comes next.
     gives_up: bool,
+    /// Files that were just dropped, of which the system tells one after the other.
+    dropped: Vec<PathBuf>,
     /// What screen readers know of it.
     told: Option<accessible::Window>,
 }
@@ -272,6 +277,7 @@ impl App {
             gamepads: None,
             seen: Instant::now(),
             gives_up: false,
+            dropped: Vec::new(),
             told: None,
         };
         window.resize();
@@ -425,6 +431,11 @@ impl App {
                     let dialog = AsyncFileDialog::new().set_parent(&**window);
                     self.choose(Purpose::Directory, dialog.pick_folder());
                 }
+                Effect::ReadDropped(tab, dropped) => self.read_dropped(tab, dropped),
+                Effect::OpenFiles(paths) => {
+                    self.waiting.extend(paths.iter().map(|path| path.to_string_lossy().into_owned()));
+                    self.open_waiting(index);
+                }
                 Effect::OpenFile(path) => {
                     if let Err(error) = platform::open(&path) {
                         browser.say(format!("This could not be opened: {error}"));
@@ -499,6 +510,18 @@ impl App {
         };
         if let Err(error) = std::thread::Builder::new().name("choose".into()).spawn(wait) {
             eprintln!("could not ask for files: {error}");
+        }
+    }
+
+    fn read_dropped(&self, tab: TabId, dropped: Dropped) {
+        let proxy = self.proxy.clone();
+        let read = move || {
+            let files = files::read(&dropped.paths);
+            // This only fails once the event loop is gone.
+            let _ = proxy.send_event(Wake::Dropped(tab, dropped, files));
+        };
+        if let Err(error) = std::thread::Builder::new().name("drop".into()).spawn(read) {
+            eprintln!("could not read files: {error}");
         }
     }
 
@@ -931,6 +954,15 @@ impl ApplicationHandler<Wake> for App {
                 }
             }
             Wake::Files(tab, Ok(files)) => self.shared.pages.send(Order::Files(tab, files)),
+            Wake::Dropped(tab, dropped, files) => {
+                let files = files.unwrap_or_else(|error| {
+                    if let Some(front) = self.front() {
+                        self.windows[front].browser.say(error);
+                    }
+                    Vec::new()
+                });
+                self.shared.pages.send(Order::Drop(tab, dropped, files));
+            }
             Wake::Files(_, Err(error)) => {
                 if let Some(front) = self.front() {
                     self.windows[front].browser.say(error);
@@ -998,6 +1030,15 @@ impl ApplicationHandler<Wake> for App {
     /// Takes in what pages did, draws what changed, keeps what moves going, and
     /// otherwise sleeps.
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
+        let modifiers = self.held_modifiers();
+        for index in (0..self.windows.len()).rev() {
+            let Window { window, browser, dropped, .. } = &mut self.windows[index];
+            if !dropped.is_empty() {
+                let at = title_bar::pointer_in(window).unwrap_or_else(|| browser.mouse());
+                browser.files_dropped(std::mem::take(dropped), at, modifiers);
+                self.act(index, event_loop);
+            }
+        }
         if self.has_news.swap(false, Ordering::AcqRel) | self.shared.has_early_news() {
             let paste = self.take_news();
             for index in (0..self.windows.len()).rev() {
@@ -1208,8 +1249,8 @@ impl ApplicationHandler<Wake> for App {
                 browser.commit(&text);
             }
             WindowEvent::DroppedFile(path) => {
-                self.waiting.push(path.to_string_lossy().into_owned());
-                return self.open_waiting(index);
+                window.dropped.push(path);
+                return;
             }
             _ => return,
         }

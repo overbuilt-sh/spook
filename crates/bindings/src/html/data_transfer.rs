@@ -2,7 +2,8 @@
 //! <https://html.spec.whatwg.org/multipage/dnd.html#the-datatransfer-interface>
 
 use super::files;
-use crate::fetch::blob::Blob;
+use super::input::Carried;
+use crate::fetch::blob::{self, Blob};
 use crate::webidl::Member::{ArrayLike, Attr, Get, Method};
 use crate::webidl::{Cx, Interface, State, interface, world_of};
 use spook_dom::NodeId;
@@ -143,12 +144,19 @@ pub fn new(cx: &mut Cx, can_change: bool, items: &[(String, String)]) -> Value {
 pub fn for_drag(
     cx: &mut Cx,
     access: Access,
-    items: &[(String, String)],
-    allowed: &str,
+    Carried { items, files, allowed }: Carried,
     effect: &str,
 ) -> Value {
     let object = new(cx, false, items);
+    cx.hold(&[object]);
     if let Some(transfer) = cx.state_of::<Transfer>(object) {
+        for file in files {
+            // Nobody can open it yet, and what is in it can be large.
+            let bytes = if access == Access::Read { file.bytes.clone() } else { Blob::default().bytes };
+            if let Ok(file) = blob::object(cx, Blob { bytes, ..file.clone() }) {
+                transfer.entries.borrow_mut().push(Stored::new(Entry::File(file)));
+            }
+        }
         transfer.access.set(access);
         transfer.effect_allowed.replace(allowed.to_owned());
         transfer.drop_effect.replace(effect.to_owned());
@@ -510,8 +518,10 @@ pub const DATA_TRANSFER_ITEM: Interface = interface("DataTransferItem").members(
     }),
     Method("getAsFile", 0, |cx| {
         let item = cx.state::<Item>()?;
+        let is_readable =
+            cx.state_of::<Transfer>(item.transfer).is_some_and(|t| t.access.get() != Access::Kinds);
         Ok(match item.entry.upgrade().as_deref().map(|entry| &entry.data) {
-            Some(Entry::File(file)) => *file,
+            Some(Entry::File(file)) if is_readable => *file,
             _ => Value::Null,
         })
     }),

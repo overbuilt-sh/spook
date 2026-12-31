@@ -4,6 +4,7 @@ use crate::bookmarks::BookmarkId;
 use crate::commands::{Command, Shortcut};
 use crate::downloads::{Downloads, Status};
 use crate::edit::Edit;
+use crate::files::Dropped;
 use crate::history::History;
 use crate::pages::{
     Answer, Area, ClipboardKey, Frame, LINE, News, Order, Pages, PaneId, SpaceId, State, TabId, Wheel, Whose,
@@ -272,6 +273,10 @@ pub enum Effect {
     },
     Close,
     Quit,
+    /// Gives a page what is in files that the user dropped there.
+    ReadDropped(TabId, Dropped),
+    /// Opens files that no page wanted.
+    OpenFiles(Vec<PathBuf>),
     /// The mouse pulls a tab out of the window.
     PullTab(Grip),
     /// Gives a tab a window of its own.
@@ -795,6 +800,12 @@ impl Browser {
                 self.take_notice(id, &site, order);
             }
             News::WantsChoice(id, request) if self.tabs.get(id).is_some() => self.open_choices(id, request),
+            News::WantsDropped(id, dropped) if self.tabs.get(id).is_some() => {
+                self.effects.push(Effect::ReadDropped(id, dropped));
+            }
+            News::LeavesDropped(id, paths) if self.tabs.get(id).is_some() => {
+                self.effects.push(Effect::OpenFiles(paths));
+            }
             News::Download(id, download) if self.tabs.get(id).is_some() => self.save_file(id, download),
             News::Found(id, finding) if self.tabs.get(id).is_some() => {
                 if self.tabs.active().id == id {
@@ -1340,6 +1351,18 @@ impl Browser {
             let is_over = !is_over_page && !is_covered && panel.contains(x, y);
             panel.point(is_over.then_some((x, y)));
             self.is_stale |= panel.needs_drawing();
+        }
+    }
+
+    /// Files are dropped in the window. A page there may want them, and gets some
+    /// time to say so.
+    pub fn files_dropped(&mut self, paths: Vec<PathBuf>, (x, y): (f32, f32), modifiers: Modifiers) {
+        let is_covered = self.menu.is_some() || self.overlays.iter().any(|(_, panel)| panel.contains(x, y));
+        if !is_covered && self.is_in_page(x, y) && self.shows_page() && self.sheet().is_none() {
+            let at = self.to_page(x, y).into();
+            self.send(Order::Dropping(self.id, Dropped { paths, at, modifiers }));
+        } else {
+            self.effects.push(Effect::OpenFiles(paths));
         }
     }
 

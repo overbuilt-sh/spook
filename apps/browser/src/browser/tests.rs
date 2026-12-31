@@ -1495,6 +1495,32 @@ fn pages_object_to_being_closed_once() {
 }
 
 #[test]
+fn files_go_to_the_page_they_are_dropped_on() {
+    let mut browser = browser();
+    let html = "<input type=file style='position:fixed;left:0;top:0;width:200px;height:100px'
+        onchange=\"this.files[0].text().then(text => document.title = text)\">";
+    open_page(&mut browser, "drop.html", html);
+    let dropped = PathBuf::from(page("dropped.txt", "from a file"));
+    let [x, y, _, height] = browser.page_rect();
+    let mut land = |at| {
+        browser.files_dropped(vec![dropped.clone()], at, Modifiers::default());
+        until(&mut browser, |browser| {
+            let is_it = |effect: &Effect| matches!(effect, Effect::ReadDropped(..) | Effect::OpenFiles(_));
+            browser.effects.iter().any(is_it)
+        });
+        browser.effects.pop()
+    };
+    // What nobody wants there is opened as before.
+    for at in [(x + 30.0, y + height - 30.0), (1.0, 1.0)] {
+        assert_eq!(land(at), Some(Effect::OpenFiles(vec![dropped.clone()])));
+    }
+    let Some(Effect::ReadDropped(tab, wanted)) = land((x + 30.0, y + 30.0)) else { panic!("it is wanted") };
+    let files = crate::files::read(&wanted.paths).unwrap();
+    browser.send(Order::Drop(tab, wanted, files));
+    until(&mut browser, |browser| browser.tabs.active().title() == "from a file");
+}
+
+#[test]
 fn files_are_downloaded_and_shown() {
     let directory = std::env::temp_dir().join(format!("spook-browser-downloads-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&directory);

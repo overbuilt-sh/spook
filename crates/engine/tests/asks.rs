@@ -1,8 +1,8 @@
 //! What pages want from the user: dialogs, files, and names with passwords.
 
 use spook_engine::{
-    Choice, ChosenFile, ClipItem, Dialog, FileRequest, Key, Modifiers, NoPlace, NodeId, NoticeOrder, Noticed,
-    Page, Permission, Permit, Place, Url, parse_address,
+    Choice, ChosenFile, ClipItem, Dialog, FileRequest, Key, Landing, Modifiers, NoPlace, NodeId, NoticeOrder,
+    Noticed, Page, Permission, Permit, Place, Url, parse_address,
 };
 use std::cell::{Cell, RefCell};
 use std::io::{BufRead, BufReader, Read, Write};
@@ -210,6 +210,66 @@ fn chosen_files_are_read_and_sent() {
     page.give_files(vec![file("c.txt", "")]);
     assert_eq!(page.evaluate("input.files.length").unwrap(), "2");
     assert_eq!(page.evaluate("input.value = ''; input.files.length").unwrap(), "0");
+}
+
+#[test]
+fn pages_get_the_files_that_are_dropped_on_them() {
+    const SOURCE: &str = "<style>body { margin: 0 } input, div { display: block; width: 200px; height: 40px }
+            iframe { display: block; border: 0; width: 200px; height: 40px }</style>
+        <div id=zone></div><input type=file id=one><input type=file id=many multiple>
+        <input type=file id=locked disabled><div id=plain></div><div id=no></div><iframe id=inner srcdoc='
+            <body style=margin:0><input type=file style=width:200px;height:40px>'></iframe><script>
+        const log = [];
+        const note = event => log.push([event.type, event.dataTransfer.types.join(),
+            event.dataTransfer.items.length, event.dataTransfer.items[0]?.type,
+            event.dataTransfer.items[0]?.getAsFile()?.name, event.dataTransfer.files.length].join(' '));
+        for (const kind of ['dragenter', 'dragover', 'dragleave', 'drop']) zone.addEventListener(kind, event => {
+            note(event);
+            event.preventDefault();
+            if (event.type == 'drop') event.dataTransfer.files[0].text().then(text => log.push(text));
+        });
+        no.ondragover = event => { event.preventDefault(); event.dataTransfer.dropEffect = 'none' };
+        for (const input of [one, many]) input.onchange = () => log.push(input.id + input.files.length);
+        </script>";
+    let (mut page, _) = page(None);
+    page.load_html(SOURCE, None);
+    page.wait();
+    let file = |name: &str| ChosenFile {
+        name: name.into(),
+        kind: "text/plain".into(),
+        bytes: b"inside".to_vec(),
+        modified: 5.0,
+    };
+    let none = Modifiers::default();
+    let kinds = ["text/plain".to_owned(), String::new()];
+    let log = |page: &mut Page| {
+        page.wait();
+        page.evaluate("log.splice(0).join('|')").unwrap()
+    };
+    assert_eq!(page.files_over(10.0, 20.0, none, &kinds), Landing::Taken);
+    assert_eq!(log(&mut page), "dragenter Files 2 text/plain  0|dragover Files 2 text/plain  0");
+    page.files_left();
+    assert_eq!(log(&mut page), "dragleave  0   0");
+    assert_eq!(page.drop_files(10.0, 20.0, none, vec![file("a.txt"), file("b.txt")]), Landing::Taken);
+    assert_eq!(
+        log(&mut page),
+        "dragenter Files 2 text/plain  0|dragover Files 2 text/plain  0|drop Files 2 text/plain a.txt 2|inside"
+    );
+    // Controls take them by themselves, as many as they can have.
+    for (y, landing, expected) in [
+        (60.0, Landing::Taken, "one1"),
+        (100.0, Landing::Taken, "many2"),
+        (140.0, Landing::Unwanted, ""),
+        (180.0, Landing::Unwanted, ""),
+        (220.0, Landing::Refused, ""),
+        (260.0, Landing::Taken, ""),
+    ] {
+        assert_eq!(page.files_over(10.0, y, none, &kinds), landing, "{y}");
+        assert_eq!(page.drop_files(10.0, y, none, vec![file("a.txt"), file("b.txt")]), landing, "{y}");
+        assert_eq!(log(&mut page), expected, "{y}");
+    }
+    let inner = "inner.contentDocument.querySelector('input').files.length";
+    assert_eq!(page.evaluate(inner).unwrap(), "1");
 }
 
 fn wait_for_download(page: &mut Page) -> spook_engine::Download {
