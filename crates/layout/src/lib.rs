@@ -241,6 +241,9 @@ fn start<'a>(root: &boxes::BoxNode, window: [f32; 2], input: &Input<'a>) -> bloc
         quirks: mode == Mode::Quirks,
         skips_textless: mode != Mode::NoQuirks,
         borrows: Default::default(),
+        readied: Default::default(),
+        ready: Default::default(),
+        ready_words: Default::default(),
     }
 }
 

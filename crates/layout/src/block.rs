@@ -11,7 +11,7 @@ use crate::flex::is_collapsed;
 use crate::flex_lines::balanced;
 use crate::floats::{Flow, Seen, room_beside};
 use crate::fragment::{Cut, OverBorder, Scrolling};
-use crate::inline::Extent;
+use crate::inline::{Extent, ReadyText};
 use crate::math::{Metrics, Stretch};
 use crate::position::{Hold, Surroundings, placeholder, relative_offset};
 use crate::replaced::{Proportion, stretched, transferred};
@@ -26,7 +26,7 @@ use spook_css::{
 use spook_dom::Document;
 use spook_text::{FontUnit, TextShaper};
 use std::cell::{Cell, RefCell};
-use std::rc::Rc;
+use std::rc::{Rc, Weak};
 
 /// A set of adjoining margins. They collapse to the largest positive one plus
 /// the most negative one.
@@ -222,6 +222,8 @@ pub struct Cache {
     pub sought: [Cell<Option<bool>>; 5],
     /// See [`BoxNode::turns`].
     pub turns: Cell<Option<u8>>,
+    /// Its text, from when its width was measured. The layout that did so has it.
+    pub ready: RefCell<Weak<ReadyText>>,
 }
 
 impl Cache {
@@ -358,6 +360,13 @@ pub struct Layout<'a> {
     /// Whether only boxes with text make lines higher, as in old documents.
     pub skips_textless: bool,
     pub borrows: Cell<bool>,
+    /// All text that was measured and maybe not laid out yet. It takes much more
+    /// memory than the boxes, so it goes away with this.
+    pub readied: RefCell<Vec<Rc<ReadyText>>>,
+    /// That of the box whose lines are laid out next, if there is any.
+    pub ready: Cell<Option<Rc<ReadyText>>>,
+    /// How many words there are in all of these.
+    pub ready_words: Cell<usize>,
 }
 
 /// Lays out one box's contents: fragments relative to its content box, plus
@@ -714,7 +723,10 @@ impl Layout<'_> {
                     false => all,
                 }
             }
-            BoxContent::Inlines(items) => self.inline((items, first_line), width, height_basis, style, flow),
+            BoxContent::Inlines(items) => {
+                self.ready.set(node.cache.ready.take().upgrade());
+                self.inline((items, first_line), width, height_basis, style, flow)
+            }
             BoxContent::Flex(items) => self.flex(items, style, width, item_height, limits),
             BoxContent::Grid(items) => self.grid(items, style, width, item_height, limits),
             BoxContent::Foreign(nodes) => self.strangers(nodes, [width, fixed_height.unwrap_or(min_height)]),
@@ -1827,7 +1839,13 @@ impl Layout<'_> {
                 natural.used_width(&node.style, (None, height), &inset(&node.style, 0.0), None)
             }
             (BoxContent::Inlines(items), _) => {
-                self.intrinsic_inline((items, node.first_line.as_deref()), &node.style, intrinsic)
+                let content = (&items[..], node.first_line.as_deref());
+                let (width, ready) = self.measure_inline(content, &node.style, intrinsic);
+                if let Some(ready) = ready {
+                    node.cache.ready.replace(Rc::downgrade(&ready));
+                    self.readied.borrow_mut().push(ready);
+                }
+                width
             }
             (BoxContent::Blocks(blocks), _) => match intrinsic {
                 Intrinsic::Min if self.glues_pictures(&node.style) => {

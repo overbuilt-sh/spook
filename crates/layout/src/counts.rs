@@ -32,6 +32,8 @@ pub enum Work {
     Join,
     /// Finding the place of an absolutely positioned box.
     Place,
+    /// Cutting the text of a box into words and shaping these.
+    Text,
 }
 
 #[cfg(not(test))]
@@ -40,7 +42,7 @@ pub fn count(_: Work) {}
 
 #[cfg(test)]
 thread_local! {
-    static COUNTS: [std::cell::Cell<usize>; 12] = Default::default();
+    static COUNTS: [std::cell::Cell<usize>; 13] = Default::default();
 }
 
 #[cfg(test)]
@@ -115,6 +117,22 @@ mod tests {
             format!("<section>{start}").repeat(depth),
             "</section>".repeat(depth)
         )
+    }
+
+    #[test]
+    fn text_is_not_cut_again_after_it_was_measured() {
+        let page =
+            |text: &str| format!("<main><section>{}</section></main>", format!("<p>{text}</p>").repeat(9));
+        let cut = |css: &str, text: &str| {
+            let css = format!("main{{display:flex}} section{{flex:1;white-space:break-spaces}} {css}");
+            count(Work::Text, &css, &page(text))
+        };
+        assert_eq!(cut("", "some text and <b>more</b> of it<br>here"), 9);
+        assert_eq!(cut("p{overflow-wrap:break-word} b{padding:3px}", "some <b>text</b>"), 9);
+        // These are not the same in a box of another width, or cut elsewhere.
+        assert_eq!(cut("b{padding:3%}", "some <b>text</b>"), 18);
+        assert_eq!(cut("p{overflow-wrap:anywhere}", "some text"), 18);
+        assert_eq!(cut("", "some\ttext"), 18);
     }
 
     #[test]

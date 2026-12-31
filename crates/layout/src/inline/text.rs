@@ -474,6 +474,12 @@ pub fn cuts_words(style: &ComputedStyle) -> bool {
     style.white_space.wraps && (*overflow_wrap != OverflowWrap::Normal || *word_break == WordBreak::BreakWord)
 }
 
+/// Whether words count as cut for the smallest width, though they are only cut
+/// where they have to be.
+pub fn cuts_smallest(style: &ComputedStyle) -> bool {
+    style.text.overflow_wrap == OverflowWrap::Anywhere || style.text.word_break == WordBreak::BreakWord
+}
+
 /// For each text and each box in the line, whether the innermost element around
 /// both that and what follows lets lines end between them. Only set if one of
 /// the two is a box: <https://drafts.csswg.org/css-text/#line-break-details>
@@ -614,8 +620,7 @@ impl Rules {
     /// `smallest` asks for the smallest width, for which some words count as
     /// cut that otherwise would only be if they had to.
     fn of(style: &ComputedStyle, smallest: bool) -> Self {
-        let TextStyle { overflow_wrap, word_break, line_break, .. } = &style.text;
-        let cut = *overflow_wrap == OverflowWrap::Anywhere || *word_break == WordBreak::BreakWord;
+        let TextStyle { word_break, line_break, .. } = &style.text;
         let WhiteSpace { spaces, wraps } = style.white_space;
         Self {
             letter: match word_break {
@@ -624,7 +629,7 @@ impl Rules {
                 WordBreak::KeepAll => Some('a'),
                 WordBreak::Normal | WordBreak::Manual | WordBreak::BreakWord => None,
             },
-            every_letter: wraps && (*line_break == LineBreak::Anywhere || (smallest && cut)),
+            every_letter: wraps && (*line_break == LineBreak::Anywhere || (smallest && cuts_smallest(style))),
             every_space: wraps && spaces == Spaces::BreakSpaces,
             line_break: *line_break,
             language: style.text.language,

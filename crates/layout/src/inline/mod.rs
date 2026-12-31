@@ -29,6 +29,7 @@ use spook_css::{
 };
 use spook_dom::NodeId;
 use spook_text::{Contact, FontMetrics, ShapedText};
+use std::cell::Cell;
 use std::ops::Range;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -173,6 +174,13 @@ struct Chunk {
     /// Floats to place before this goes on a line.
     floats: Vec<Rc<BoxNode>>,
 }
+
+/// What is on the lines of a box in the order of its text, and whether it was
+/// taken by now.
+pub struct ReadyText(Cell<Vec<Chunk>>);
+
+/// How many words are kept until they are laid out.
+const MAX_READY: usize = 1 << 16;
 
 impl Chunk {
     /// Adds space after the last text, which is not there at the end of a line.
@@ -347,6 +355,7 @@ impl Layout<'_> {
         if events.is_empty() {
             return (Vec::new(), None);
         }
+        count(Work::Text);
         let mut atomics = Vec::new();
         for event in &events {
             if let Event::Atomic { node, .. } = event {
@@ -1060,6 +1069,51 @@ impl Layout<'_> {
         intrinsic: Intrinsic,
         glues: bool,
     ) -> f32 {
+        self.intrinsic_chunks(content, block, intrinsic, glues).0
+    }
+
+    /// The same, and all that is needed to lay out the lines if that does not
+    /// depend on how wide the box gets.
+    pub fn measure_inline(
+        &self,
+        (items, first): Content,
+        block: &ComputedStyle,
+        intrinsic: Intrinsic,
+    ) -> (f32, Option<Rc<ReadyText>>) {
+        let glues = self.glues_pictures(block);
+        let (width, chunks) = self.intrinsic_chunks((items, first), block, intrinsic, glues);
+        let stays = |item: &InlineItem| match item {
+            InlineItem::Text { style, .. } | InlineItem::LineBreak { style, .. } => {
+                intrinsic == Intrinsic::Max || !text::cuts_smallest(style)
+            }
+            InlineItem::Open { style, .. } => {
+                let (margin, padding) = (&style.margin, &style.padding);
+                ![&margin.left, &margin.right].iter().any(|side| side.has_percentage())
+                    && ![&padding.left, &padding.right].iter().any(|side| side.has_percentage())
+            }
+            InlineItem::Close { .. } | InlineItem::OutOfFlow(_) => true,
+            InlineItem::Atomic(_) | InlineItem::Float(_) => false,
+        };
+        let is_ready = !chunks.is_empty()
+            && !glues
+            && first.is_none()
+            && self.ready_words.get() + chunks.len() <= MAX_READY
+            && items.iter().all(stays)
+            && !chunks.iter().any(|chunk| chunk.tabs);
+        if !is_ready {
+            return (width, None);
+        }
+        self.ready_words.set(self.ready_words.get() + chunks.len());
+        (width, Some(ReadyText(Cell::new(chunks)).into()))
+    }
+
+    fn intrinsic_chunks(
+        &self,
+        content: Content,
+        block: &ComputedStyle,
+        intrinsic: Intrinsic,
+        glues: bool,
+    ) -> (f32, Vec<Chunk>) {
         let [first, forced, soft] = block.text_indent.starts(0.0);
         let measure = |node: &BoxNode| Atomic {
             reach: Reach::default(),
@@ -1079,13 +1133,13 @@ impl Layout<'_> {
             Intrinsic::Min => Wrapping::Smallest,
             Intrinsic::Max => Wrapping::Normal,
         };
-        let (chunks, on_line) = self.chunks(content, block, 0.0, wrapping, &measure);
+        let (mut chunks, on_line) = self.chunks(content, block, 0.0, wrapping, &measure);
         let mut on_line = on_line.map(Vec::into_iter);
-        for mut chunk in chunks {
+        for chunk in &mut chunks {
             if let Some(own) = on_line.as_mut().and_then(Iterator::next) {
-                chunk = own;
+                *chunk = own;
             }
-            self.tabs(&mut chunk, line, 0.0, None);
+            self.tabs(chunk, line, 0.0, None);
             for float in &chunk.floats {
                 let width = self.outer_intrinsic(float, intrinsic);
                 match intrinsic {
@@ -1114,7 +1168,7 @@ impl Layout<'_> {
         if preserved && intrinsic == Intrinsic::Max {
             trailing = 0.0;
         }
-        if is_there { widest.max(line - trailing).max(0.0) } else { widest }
+        (if is_there { widest.max(line - trailing).max(0.0) } else { widest }, chunks)
     }
 
     pub fn inline(
@@ -1125,6 +1179,7 @@ impl Layout<'_> {
         block: &Style,
         flow: &mut Flow,
     ) -> Contents {
+        let ready = self.ready.take().map(|ready| ready.0.take()).filter(|chunks| !chunks.is_empty());
         let is_borrowed = self.borrows.take();
         let atomic = |node: &BoxNode| {
             let own = &node.style.height;
@@ -1147,7 +1202,13 @@ impl Layout<'_> {
         }
         let trims = self.trims.take();
         let keeps_long_lines = self.keeps_long_lines.take();
-        let (chunks, on_line) = self.chunks((items, first), block, width, Wrapping::Normal, &atomic);
+        let (chunks, on_line) = match ready {
+            Some(chunks) => {
+                self.ready_words.set(self.ready_words.get().saturating_sub(chunks.len()));
+                (chunks, None)
+            }
+            None => self.chunks((items, first), block, width, Wrapping::Normal, &atomic),
+        };
         let first = on_line.zip(first.map(|first| &first.style));
         let first_style = first.as_ref().map(|first| first.1);
         self.trims.set(trims);
