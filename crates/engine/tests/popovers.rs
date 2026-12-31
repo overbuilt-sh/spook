@@ -225,6 +225,8 @@ fn middle_when_open(page: &mut Page, id: &str) -> (f32, f32) {
 #[test]
 fn open_pickers_close_like_popovers() {
     let mut page = page_with_picker(PICKER);
+    // Its ID names it only while it is on the page.
+    page.evaluate("var s=document.getElementById('s')").unwrap();
     let open = |page: &mut Page| {
         click(page, "s");
         is(page, "s.matches(':open')", "true");
