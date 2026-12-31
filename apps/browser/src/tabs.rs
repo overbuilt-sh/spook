@@ -1,6 +1,6 @@
 //! The tabs of a window: their order, and which one is shown.
 
-use crate::pages::{State, TabId};
+use crate::pages::{Order, State, TabId, next_id};
 use crate::powers::{Power, Want};
 use crate::ui::Screen;
 use spook_engine::{Tell, Url, Visit};
@@ -18,6 +18,9 @@ pub struct Tab {
     /// Where it was sent, and the number of that order, until the page is there.
     /// Pages can be too busy to say so themselves.
     pub sent: Option<(Url, u64)>,
+    /// The number of the last order to leave fullscreen. What the page said
+    /// before it knew of that does not count.
+    pub left: u64,
     /// One of the browser's own screens, instead of the page.
     pub screen: Option<Screen>,
     /// Whether the page is there. Restored tabs load once someone looks.
@@ -57,6 +60,7 @@ impl Tab {
             is_pinned: false,
             state: State::default(),
             sent: None,
+            left: 0,
             screen,
             is_loaded: true,
             is_broken: false,
@@ -82,6 +86,8 @@ impl Tab {
         let saved = self.saved();
         (self.state.visits, self.state.current) = (saved.visits, saved.current);
         (self.state.target, self.sent) = (None, None);
+        // The page that takes its place knows of no orders.
+        (self.state.fullscreen, self.left) = (false, 0);
     }
 
     /// Takes in what the page wanted to open without being asked.
@@ -107,9 +113,16 @@ impl Tab {
         sent.map(|(url, _)| url).or(self.state.target.as_ref())
     }
 
+    /// Takes the page out of fullscreen, whether it answers or not.
+    pub fn leave_fullscreen(&mut self) -> Order {
+        (self.state.fullscreen, self.left) = (false, next_id());
+        Order::ExitFullscreen(self.id, self.left)
+    }
+
     /// Takes in what the page says about itself.
     pub fn update(&mut self, state: State) {
         self.state = state;
+        self.state.fullscreen &= self.state.left >= self.left;
         if self.state.target.is_none() {
             self.sent.take_if(|(_, order)| *order <= self.state.followed);
         }

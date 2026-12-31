@@ -160,6 +160,27 @@ fn escape_restores_the_browser_without_a_reply_from_fullscreen() {
 }
 
 #[test]
+fn old_news_does_not_bring_fullscreen_back() {
+    let mut browser = browser();
+    let html = format!("<button {BUTTON} onclick='document.body.requestFullscreen()'>Fill</button>");
+    open_page(&mut browser, "fullscreen.html", &html);
+    click_page(&mut browser);
+    until(&mut browser, |browser| browser.tabs.active().state.fullscreen);
+    let id = browser.tabs.active().id;
+    let old = browser.tabs.active().state.clone();
+    browser.key_pressed(&key("Escape"), None);
+    assert!(!browser.tabs.active().state.fullscreen);
+    // The page said this before it heard of the key.
+    browser.receive(News::State(id, old.clone().into()));
+    assert!(!browser.tabs.active().state.fullscreen);
+    until(&mut browser, |browser| browser.tabs.active().state.left > old.left);
+    assert!(!browser.tabs.active().state.fullscreen);
+    // The user can still ask for it again.
+    click_page(&mut browser);
+    until(&mut browser, |browser| browser.tabs.active().state.fullscreen);
+}
+
+#[test]
 fn typed_addresses_navigate() {
     let address = page("typed.html", "<title>Typed</title>");
     let mut browser = browser();

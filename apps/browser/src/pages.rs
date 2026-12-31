@@ -125,7 +125,8 @@ pub enum Order {
     Navigate(TabId, Url, u64),
     Reload(TabId),
     Stop(TabId),
-    ExitFullscreen(TabId),
+    /// The number is higher than that of orders before it, see [`State::left`].
+    ExitFullscreen(TabId, u64),
     PointerLock(TabId, bool),
     Gamepad(TabId, usize, Option<spook_engine::Gamepad>),
     RelativeMotion(TabId, (f64, f64), Modifiers),
@@ -369,6 +370,8 @@ pub struct State {
     /// Whether the page may not want to be closed.
     pub may_object: bool,
     pub fullscreen: bool,
+    /// The number of the last order to leave fullscreen that this comes after.
+    pub left: u64,
     pub pointer_lock: bool,
     pub gamepads: bool,
 }
@@ -598,6 +601,8 @@ struct Tab {
     told: Option<State>,
     /// The number of the last order to go somewhere.
     followed: u64,
+    /// The number of the last order to leave fullscreen.
+    left: u64,
     /// Whether it may have changed since.
     is_touched: bool,
     /// When it last had its turn, and whether it wants another one.
@@ -652,6 +657,7 @@ impl Tab {
             zoom: 1.0,
             told: None,
             followed: 0,
+            left: 0,
             is_touched,
             turn,
             is_waiting,
@@ -844,7 +850,12 @@ impl Host {
             }
             Order::Reload(tab) => _ = self.with(tab, |tab| tab.page.reload()),
             Order::Stop(tab) => _ = self.with(tab, |tab| tab.page.stop()),
-            Order::ExitFullscreen(tab) => _ = self.with(tab, |tab| tab.page.exit_fullscreen()),
+            Order::ExitFullscreen(tab, order) => {
+                self.with(tab, |tab| {
+                    tab.left = order;
+                    tab.page.exit_fullscreen();
+                });
+            }
             Order::PointerLock(tab, grant) => _ = self.with(tab, |tab| tab.page.set_pointer_lock(grant)),
             Order::Gamepad(tab, index, sample) => _ = self.with(tab, |tab| tab.page.gamepad(index, sample)),
             Order::RelativeMotion(tab, delta, modifiers) => {
@@ -1438,7 +1449,7 @@ impl Host {
         for id in touched {
             let state = self.with(id, |tab| {
                 (tab.is_touched, tab.is_news) = (false, true);
-                state(&mut tab.page, tab.followed, tab.told.as_ref())
+                state(&mut tab.page, (tab.followed, tab.left), tab.told.as_ref())
             });
             if let (Some(Some(state)), Some(tab)) = (state, self.tabs.get_mut(&id)) {
                 tab.told = Some(state.clone());
@@ -1627,7 +1638,7 @@ fn replaces(next: &Order, order: &Order) -> bool {
 }
 
 /// What to tell about a page, or nothing if that did not change.
-fn state(page: &mut Page, followed: u64, told: Option<&State>) -> Option<State> {
+fn state(page: &mut Page, (followed, left): (u64, u64), told: Option<&State>) -> Option<State> {
     let may_object = page.may_object();
     let fullscreen = page.fullscreen_element().is_some();
     let pointer_lock = page.wants_pointer_lock();
@@ -1636,7 +1647,7 @@ fn state(page: &mut Page, followed: u64, told: Option<&State>) -> Option<State> 
     let target = page.loading().map(|(url, _)| url);
     // The history only changes along with one of these.
     if let Some(told) = told
-        && told.followed == followed
+        && (told.followed, told.left) == (followed, left)
         && told.url.as_ref() == page.url()
         && told.title == page.title()
         && told.is_loading == page.is_loading()
@@ -1666,6 +1677,7 @@ fn state(page: &mut Page, followed: u64, told: Option<&State>) -> Option<State> 
         sign_in: page.sign_in().cloned(),
         may_object,
         fullscreen,
+        left,
         pointer_lock,
         gamepads,
     })

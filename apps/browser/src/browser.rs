@@ -640,10 +640,11 @@ impl Browser {
 
     pub fn exit_fullscreen(&mut self, id: TabId) {
         if let Some(tab) = self.any_tab_mut(id)
-            && std::mem::take(&mut tab.state.fullscreen)
+            && tab.state.fullscreen
         {
+            let order = tab.leave_fullscreen();
             self.is_stale = true;
-            self.send(Order::ExitFullscreen(id));
+            self.send(order);
         }
     }
 
@@ -703,9 +704,13 @@ impl Browser {
                     state.pointer_lock = false;
                     self.send(Order::PointerLock(id, false));
                 }
-                if state.fullscreen && (!is_active || !shown) {
+                if state.fullscreen
+                    && (!is_active || !shown)
+                    && let Some(tab) = self.tabs.get_mut(id)
+                {
                     state.fullscreen = false;
-                    self.send(Order::ExitFullscreen(id));
+                    let order = tab.leave_fullscreen();
+                    self.send(order);
                 }
                 let mut wants_name = false;
                 if let Some(tab) = self.tabs.get_mut(id) {

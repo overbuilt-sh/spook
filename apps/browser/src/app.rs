@@ -115,8 +115,7 @@ struct Window {
     /// Where it was before it filled the screen.
     place: Place,
     is_focused: bool,
-    /// The requesting tab and whether the window was already fullscreen.
-    page_fullscreen: Option<(TabId, bool)>,
+    page_fullscreen: Option<PageFullscreen>,
     pointer_lock: Option<TabId>,
     gamepads: Option<Box<crate::gamepads::Devices>>,
     /// When it had the focus last.
@@ -125,6 +124,24 @@ struct Window {
     gives_up: bool,
     /// What screen readers know of it.
     told: Option<accessible::Window>,
+}
+
+/// A page that fills the screen along with its window.
+struct PageFullscreen {
+    tab: TabId,
+    /// Whether the user had the window in full screen before.
+    was_full: bool,
+    /// Whether the window got there. Systems take a while.
+    is_full: bool,
+}
+
+impl PageFullscreen {
+    /// Whether the window is out of full screen again, as the user can take it
+    /// out in ways that no page and no key of ours has a part in.
+    fn is_over(&mut self, is_full: bool) -> bool {
+        self.is_full |= is_full;
+        self.is_full && !is_full
+    }
 }
 
 impl App {
@@ -769,10 +786,10 @@ impl Window {
         if tab.state.fullscreen && requested.is_none() {
             self.browser.exit_fullscreen(tab.id);
         }
-        if self.page_fullscreen.map(|(id, _)| id) != requested {
-            if let Some((old, was_full)) = self.page_fullscreen.take() {
-                self.browser.exit_fullscreen(old);
-                if !was_full {
+        if self.page_fullscreen.as_ref().map(|page| page.tab) != requested {
+            if let Some(old) = self.page_fullscreen.take() {
+                self.browser.exit_fullscreen(old.tab);
+                if !old.was_full {
                     self.window.set_fullscreen(None);
                 }
             }
@@ -782,7 +799,7 @@ impl Window {
                 let origin = tab.state.url.as_ref().map(|url| url.origin().ascii_serialization());
                 let origin = origin.filter(|s| s != "null").unwrap_or_else(|| "This page".into());
                 self.browser.say(format!("{origin} is fullscreen. Press Esc to exit."));
-                self.page_fullscreen = Some((id, was_full));
+                self.page_fullscreen = Some(PageFullscreen { tab: id, was_full, is_full: was_full });
                 if !was_full {
                     self.window.set_fullscreen(Some(Fullscreen::Borderless(None)));
                 }
@@ -799,6 +816,15 @@ impl Window {
             self.cursor = Some(cursor);
             self.window.set_cursor_visible(cursor != MouseCursor::None);
             self.window.set_cursor(icon(cursor));
+        }
+    }
+
+    /// Takes the page out of fullscreen if the window left it. No event says so.
+    fn follow_fullscreen(&mut self) {
+        let is_full = self.window.fullscreen().is_some();
+        if let Some(page) = self.page_fullscreen.take_if(|page| page.is_over(is_full)) {
+            self.browser.exit_fullscreen(page.tab);
+            self.refresh();
         }
     }
 
@@ -987,6 +1013,9 @@ impl ApplicationHandler<Wake> for App {
         }
         let mut next = self.save_at;
         for window in &mut self.windows {
+            if window.page_fullscreen.is_some() {
+                window.follow_fullscreen();
+            }
             let tab = window.browser.tabs.active();
             let wants = tab.state.gamepads && window.is_focused && window.browser.allow_fullscreen();
             if window.gamepads.as_ref().is_some_and(|devices| !wants || devices.tab != tab.id)
@@ -1229,7 +1258,18 @@ fn clipboard() -> Result<Clip, arboard::Error> {
 
 #[cfg(test)]
 mod tests {
-    use super::for_links;
+    use super::{PageFullscreen, for_links};
+
+    #[test]
+    fn pages_leave_fullscreen_with_their_window() {
+        let mut page = PageFullscreen { tab: 1, was_full: false, is_full: false };
+        // The system did not get to it yet.
+        assert!(!page.is_over(false));
+        assert!(!page.is_over(true));
+        assert!(page.is_over(false));
+        let mut page = PageFullscreen { tab: 1, was_full: true, is_full: true };
+        assert!(page.is_over(false));
+    }
 
     #[test]
     fn links_from_elsewhere_stay_out_of_private_windows() {

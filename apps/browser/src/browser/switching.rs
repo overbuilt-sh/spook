@@ -206,7 +206,7 @@ impl Browser {
                     self.shared.pages.send(Order::PointerLock(id, false));
                 }
                 if std::mem::take(&mut state.fullscreen) {
-                    self.shared.pages.send(Order::ExitFullscreen(id));
+                    self.shared.pages.send(tab.leave_fullscreen());
                 }
                 self.shared.take_state(tab, *state);
                 note(tab, &mut space.history.borrow_mut());
