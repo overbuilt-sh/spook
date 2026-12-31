@@ -445,6 +445,7 @@ const MAIN: &[&Interface] = &[
     &cssom::sheets::CONTAINER_RULE,
     &cssom::sheets::LAYER_BLOCK_RULE,
     &cssom::sheets::LAYER_STATEMENT_RULE,
+    &cssom::sheets::NAMESPACE_RULE,
     &cssom::sheets::IMPORT_RULE,
     &cssom::sheets::FONT_FACE_RULE,
     &cssom::sheets::NESTED_DECLARATIONS,

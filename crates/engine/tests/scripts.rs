@@ -949,6 +949,37 @@ fn sheets_stay_the_same_for_other_media() {
     assert_eq!(after("s.textContent = 'p { color: rgb(2, 2, 2) }'"), "2, 2, 2 false");
 }
 
+#[test]
+fn scripts_see_and_change_the_namespaces_of_sheets() {
+    let mut page = Page::new(200.0, 100.0);
+    page.load_html(
+        "<style id=s media=all>@namespace url(http://www.w3.org/1999/xhtml); @namespace v 'http://www.w3.org/2000/svg';
+         v|a { color: rgb(1, 1, 1) }</style><svg><a id=t></a></svg>",
+        None,
+    );
+    let start =
+        "sheet = s.sheet; rules = sheet.cssRules; look = () => getComputedStyle(t).color.slice(4, -1);
+        fails = f => { try { f(); return 'no' } catch (e) { return e.name } };
+        [first, second, third] = rules;
+        [look(), rules.length, first.type, second instanceof CSSNamespaceRule, first.prefix, second.prefix,
+            second.namespaceURI, second.cssText, third.selectorText].join('|')";
+    let right = "1, 1, 1|3|10|true||v|http://www.w3.org/2000/svg|@namespace v url(\"http://www.w3.org/2000/svg\");|v|a";
+    assert_eq!(page.evaluate(start).as_deref(), Ok(right));
+    let change = "const log = [];
+        third.selectorText = '*|*#t'; log.push(third.selectorText, look());
+        third.selectorText = 'a'; log.push(third.selectorText, look());
+        third.selectorText = 'w|a'; log.push(third.selectorText);
+        sheet.insertRule('v|a { color: rgb(2, 2, 2) }', 3); log.push(look());
+        log.push(fails(() => sheet.insertRule('w|a {}', 3)), fails(() => sheet.insertRule('b {}', 1)),
+            fails(() => sheet.insertRule('@namespace w \"w\"', 2)), fails(() => sheet.deleteRule(0)));
+        sheet.deleteRule(3); sheet.deleteRule(2); sheet.deleteRule(0);
+        sheet.insertRule('@namespace w \"http://www.w3.org/2000/svg\"', 1);
+        sheet.insertRule('w|a { color: rgb(3, 3, 3) }', 2); log.push(rules.length, look()); log.join('|')";
+    let right = "*|*#t|1, 1, 1|a|0, 0, 0|a|2, 2, 2|SyntaxError|HierarchyRequestError|InvalidStateError|\
+        InvalidStateError|3|3, 3, 3";
+    assert_eq!(page.evaluate(change).as_deref(), Ok(right));
+}
+
 /// Google makes sure of its rules like this before it uses them.
 #[test]
 fn documents_without_a_window_have_style_sheets() {

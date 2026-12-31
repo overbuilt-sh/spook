@@ -7,7 +7,8 @@ use crate::webidl::Member::{ArrayLike, Attr, Const, Get, Method};
 use crate::webidl::{Cx, Interface, State, interface};
 use spook_css::{
     DeclarationText, RuleKind, container_text, counter_descriptor, counter_style_name, import_text,
-    keyframe_selector_text, media_text, page_selector_text, position_try, scope_text, selector_text,
+    keyframe_selector_text, media_text, namespace_text, page_selector_text, position_try, scope_text,
+    selector_text,
 };
 use spook_js::{JsResult, Tracer, Value};
 use std::cell::Cell;
@@ -30,6 +31,7 @@ pub fn interface_name(kind: RuleKind) -> &'static str {
     match kind {
         RuleKind::Style => "CSSStyleRule",
         RuleKind::Import => "CSSImportRule",
+        RuleKind::Namespace => "CSSNamespaceRule",
         RuleKind::Media => "CSSMediaRule",
         RuleKind::Supports => "CSSSupportsRule",
         RuleKind::Container => "CSSContainerRule",
@@ -63,6 +65,7 @@ fn type_number(kind: RuleKind) -> i32 {
         RuleKind::Keyframes => 7,
         RuleKind::Keyframe => 8,
         RuleKind::Margin => 9,
+        RuleKind::Namespace => 10,
         RuleKind::CounterStyle => 11,
         RuleKind::Supports => 12,
         RuleKind::FontFeatureValues => 14,
@@ -197,7 +200,8 @@ pub const STYLE_RULE: Interface = interface("CSSStyleRule").extends("CSSRule").m
         let text = cx.string(0)?;
         let state = cx.state::<RuleObject>()?;
         let parent = state.rule.parent().and_then(|rule| rule.selectors());
-        match selector_text(&text, parent.as_deref()) {
+        let namespaces = sheet_of(cx, &state)?.sheet.namespaces();
+        match selector_text(&text, parent.as_deref(), &namespaces) {
             Some(text) => set_prelude(cx, text),
             None => Ok(Value::Undefined),
         }
@@ -308,6 +312,20 @@ pub const IMPORT_RULE: Interface = interface("CSSImportRule").extends("CSSRule")
         let state = cx.state::<RuleObject>()?;
         let condition = import_text(&state.rule.prelude.borrow()).unwrap_or_default().supports;
         cx.nullable(condition.as_deref())
+    }),
+]);
+
+/// <https://drafts.csswg.org/cssom/#the-cssnamespacerule-interface>
+pub const NAMESPACE_RULE: Interface = interface("CSSNamespaceRule").extends("CSSRule").members(&[
+    Get("namespaceURI", |cx| {
+        let state = cx.state::<RuleObject>()?;
+        let (_, address) = namespace_text(&state.rule.prelude.borrow()).unwrap_or_default();
+        cx.new_string(&address)
+    }),
+    Get("prefix", |cx| {
+        let state = cx.state::<RuleObject>()?;
+        let (prefix, _) = namespace_text(&state.rule.prelude.borrow()).unwrap_or_default();
+        cx.new_string(&prefix.unwrap_or_default())
     }),
 ]);
 

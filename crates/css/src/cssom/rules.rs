@@ -7,7 +7,7 @@ use super::{
 };
 use crate::cascade::CounterStyles;
 use crate::selectors::{
-    SelectorList, parse_nested_selectors, parse_scoped_selectors, parse_selectors, uses_has,
+    Namespaces, SelectorList, parse_nested_selectors, parse_scoped_selectors, parse_selectors, uses_has,
 };
 use crate::syntax::{
     ContainerQueries, Cursor, Token, scope_parts, scope_selectors, tokenize, tokenize_with_starts,
@@ -18,6 +18,7 @@ use crate::values::font::{self, FontFeatureValues, NamedValues, font_feature_val
 use crate::values::page::{MarginBox, PageSelector, page_orientation, page_selectors, page_size};
 use crate::values::registered::{PropertyRule, short_property};
 use crate::values::{FontFamily, position_try};
+use spook_dom::Namespace;
 use std::fmt::Write;
 use std::rc::Rc;
 
@@ -28,6 +29,7 @@ const MAX_DEPTH: usize = 128;
 pub enum RuleKind {
     Style,
     Import,
+    Namespace,
     Media,
     Supports,
     Container,
@@ -85,6 +87,8 @@ struct Around {
     /// Whether it is in an `@page`.
     is_paged: bool,
     depth: usize,
+    /// Those of the style sheet.
+    namespaces: Rc<Namespaces>,
 }
 
 impl Around {
@@ -94,10 +98,28 @@ impl Around {
 
     fn selectors(&self, prelude: Cursor) -> Option<SelectorList> {
         match &self.parent {
-            Some(parent) => parse_nested_selectors(prelude, parent, self.has),
-            None if self.is_scoped => parse_scoped_selectors(prelude),
-            None => parse_selectors(prelude),
+            Some(parent) => parse_nested_selectors(prelude, parent, self.has, &self.namespaces),
+            None if self.is_scoped => parse_scoped_selectors(prelude, &self.namespaces),
+            None => parse_selectors(prelude, &self.namespaces),
         }
+    }
+
+    /// Takes in what a rule declares. Returns whether others can still declare
+    /// namespaces after it.
+    fn declare(&mut self, rule: &RuleText) -> bool {
+        if rule.kind == RuleKind::Namespace
+            && let Some((prefix, address)) = namespace_text(&rule.prelude)
+        {
+            Rc::make_mut(&mut self.namespaces).declare(prefix, &address);
+        }
+        matches!(rule.kind, RuleKind::Import | RuleKind::LayerStatement | RuleKind::Namespace)
+    }
+
+    /// A rule of a style sheet that starts with these declarations, as
+    /// [`namespace_rules`] gives them.
+    fn with(namespaces: &str) -> Self {
+        let namespaces = declared_namespaces(&tokenize(namespaces)).into();
+        Self { namespaces, ..Self::default() }
     }
 }
 
@@ -120,6 +142,7 @@ pub fn rule_texts(css: &str) -> Vec<RuleText> {
     let (tokens, starts) = tokenize_with_starts(css);
     let mut cursor = Cursor::new(&tokens);
     let mut rules = Vec::new();
+    let (mut around, mut is_early) = (Around::default(), true);
     let place = |cursor: &Cursor| {
         let index = tokens.len() - cursor.tokens().len();
         starts.get(index).copied().unwrap_or(css.len())
@@ -132,11 +155,55 @@ pub fn rule_texts(css: &str) -> Vec<RuleText> {
             return rules;
         }
         let start = place(&cursor);
-        if let Some(mut rule) = read_rule(&mut cursor, &Around::default()) {
+        if let Some(mut rule) = read_rule(&mut cursor, &around) {
+            if rule.kind == RuleKind::Namespace && !is_early {
+                continue;
+            }
+            is_early &= around.declare(&rule);
             rule.source = css.get(start..place(&cursor)).unwrap_or_default().to_owned();
             rules.push(rule);
         }
     }
+}
+
+/// The namespaces that a style sheet declares. Only rules that are not valid,
+/// imports and names of layers can be before that:
+/// <https://drafts.csswg.org/css-namespaces/#syntax>
+pub(crate) fn declared_namespaces(tokens: &[Token]) -> Namespaces {
+    let mut around = Around::default();
+    if tokens.iter().any(|token| matches!(token, Token::AtKeyword(name) if name == "namespace")) {
+        let mut cursor = Cursor::new(tokens);
+        loop {
+            while matches!(cursor.peek(), Some(Token::Whitespace | Token::HtmlComment)) {
+                cursor.next();
+            }
+            if cursor.is_empty() {
+                break;
+            }
+            if let Some(rule) = read_rule(&mut cursor, &around)
+                && !around.declare(&rule)
+            {
+                break;
+            }
+        }
+    }
+    Rc::unwrap_or_clone(around.namespaces)
+}
+
+/// Rules that declare the namespaces of a style sheet again, for what is taken
+/// out of it or put into another rule.
+pub fn namespace_rules(css: &str) -> String {
+    // Most style sheets have none, and need not be read twice for it.
+    let may_have_any = |pair: &[u8]| matches!(pair, [b'@', b'n' | b'N' | b'\\']);
+    if !css.as_bytes().windows(2).any(may_have_any) {
+        return String::new();
+    }
+    let namespaces = declared_namespaces(&tokenize(css));
+    let one = |(prefix, namespace): (Option<&str>, &Namespace)| {
+        let prelude = write_namespace(prefix, namespace.uri().unwrap_or_default());
+        write_rule(RuleKind::Namespace, &prelude, &[], &[])
+    };
+    namespaces.all().map(one).collect()
 }
 
 /// The rule that is all of a text, if it is one:
@@ -145,12 +212,18 @@ pub fn rule_text(css: &str) -> Option<RuleText> {
     whole_rule(css, &Around::default())
 }
 
+/// The same for a rule of a style sheet with these [`namespace_rules`].
+pub fn rule_text_with(css: &str, namespaces: &str) -> Option<RuleText> {
+    whole_rule(css, &Around::with(namespaces))
+}
+
 /// The same for a rule inside of another one. `parent` has the selectors of
 /// the style rule around it, if there is one. Then the text can also be only
 /// declarations.
-pub fn inner_rule_text(css: &str, parent: Option<&str>) -> Option<RuleText> {
-    let Some(parent) = parent else { return whole_rule(css, &Around { depth: 1, ..Around::default() }) };
-    let around = Around { depth: 1, ..inside(parent)? };
+pub fn inner_rule_text(css: &str, parent: Option<&str>, namespaces: &str) -> Option<RuleText> {
+    let around = Around { depth: 1, ..Around::with(namespaces) };
+    let Some(parent) = parent else { return whole_rule(css, &around) };
+    let around = inside(parent, around)?;
     if around.is_paged {
         return whole_rule(css, &around);
     }
@@ -161,16 +234,16 @@ pub fn inner_rule_text(css: &str, parent: Option<&str>) -> Option<RuleText> {
     })
 }
 
-fn inside(parent: &str) -> Option<Around> {
+fn inside(parent: &str, around: Around) -> Option<Around> {
     if parent == SCOPED {
-        return Some(Around { is_scoped: true, ..Around::default() });
+        return Some(Around { is_scoped: true, ..around });
     }
     if parent == PAGED {
-        return Some(Around { is_paged: true, ..Around::default() });
+        return Some(Around { is_paged: true, ..around });
     }
     let tokens = tokenize(parent);
-    let parent = parse_selectors(Cursor::new(&tokens))?;
-    Some(Around { parent: Some(parent.into()), has: uses_has(Cursor::new(&tokens)), ..Around::default() })
+    let parent = parse_selectors(Cursor::new(&tokens), &around.namespaces)?;
+    Some(Around { parent: Some(parent.into()), has: uses_has(Cursor::new(&tokens)), ..around })
 }
 
 fn whole_rule(css: &str, around: &Around) -> Option<RuleText> {
@@ -185,13 +258,16 @@ fn whole_rule(css: &str, around: &Around) -> Option<RuleText> {
 
 /// The selectors of a style rule as scripts see them, or `None` if they are
 /// not valid.
-/// `parent` is as in [`inner_rule_text`].
-pub fn selector_text(selectors: &str, parent: Option<&str>) -> Option<String> {
+/// `parent` and `namespaces` are as in [`inner_rule_text`].
+pub fn selector_text(selectors: &str, parent: Option<&str>, namespaces: &str) -> Option<String> {
     let tokens = tokenize(selectors);
     let cursor = Cursor::new(&tokens);
-    let around = parent.map_or_else(|| Some(Around::default()), inside)?;
+    let mut around = Around::with(namespaces);
+    if let Some(parent) = parent {
+        around = inside(parent, around)?;
+    }
     around.selectors(cursor)?;
-    Some(write_selectors(cursor, around.parent.is_some()))
+    Some(write_selectors(cursor, around.parent.is_some(), Types::Outer(&around.namespaces)))
 }
 
 /// A selector of a rule in `@keyframes`, such as `from, 50%`.
@@ -218,6 +294,10 @@ fn read_rule(cursor: &mut Cursor, around: &Around) -> Option<RuleText> {
                 "layer" if !prelude.is_empty() => (RuleKind::LayerStatement, write_tokens(prelude.tokens())),
                 "import" if !is_nested && around.depth == 0 => {
                     (RuleKind::Import, write_import(&import_parts(prelude)?))
+                }
+                "namespace" if !is_nested && around.depth == 0 => {
+                    let (prefix, address) = namespace_parts(prelude)?;
+                    (RuleKind::Namespace, write_namespace(prefix.as_deref(), &address))
                 }
                 _ => return None,
             };
@@ -295,7 +375,8 @@ fn read_rule(cursor: &mut Cursor, around: &Around) -> Option<RuleText> {
                 found.rules.extend(rules);
             }
             RuleKind::Scope => {
-                let inner = Around { is_scoped: true, depth, ..Around::default() };
+                let namespaces = around.namespaces.clone();
+                let inner = Around { is_scoped: true, depth, namespaces, ..Around::default() };
                 let (declarations, rules) = read_block(block, &inner);
                 if !declarations.is_empty() {
                     found.rules.push(nested(declarations));
@@ -321,10 +402,12 @@ fn read_rule(cursor: &mut Cursor, around: &Around) -> Option<RuleText> {
     }
     let selectors = around.selectors(prelude)?;
     let has = around.has || uses_has(prelude);
-    let mut found = rule(RuleKind::Style, write_selectors(prelude, around.parent.is_some()));
+    let namespaces = around.namespaces.clone();
+    let text = write_selectors(prelude, around.parent.is_some(), Types::Outer(&namespaces));
+    let mut found = rule(RuleKind::Style, text);
     (found.declarations, found.rules) = read_block(
         block,
-        &Around { parent: Some(selectors.into()), has, is_scoped: false, is_paged: false, depth },
+        &Around { parent: Some(selectors.into()), has, is_scoped: false, is_paged: false, depth, namespaces },
     );
     Some(found)
 }
@@ -470,8 +553,10 @@ pub fn container_text(prelude: &str) -> Vec<[Option<String>; 2]> {
 
 fn write_scope(prelude: Cursor, around: &Around) -> Option<String> {
     let parent = around.parent.as_ref().map(|parent| (parent, around.has));
-    scope_selectors(prelude, parent, around.is_scoped)?;
-    let [start, end] = scope_parts(prelude)?.map(|part| Some(format!("({})", write_selectors(part?, false))));
+    scope_selectors(prelude, parent, around.is_scoped, &around.namespaces)?;
+    let types = Types::Outer(&around.namespaces);
+    let [start, end] =
+        scope_parts(prelude)?.map(|part| Some(format!("({})", write_selectors(part?, false, types))));
     Some(start.into_iter().chain(end.map(|end| format!("to {end}"))).collect::<Vec<_>>().join(" "))
 }
 
@@ -479,7 +564,7 @@ fn write_scope(prelude: Cursor, around: &Around) -> Option<String> {
 pub fn scope_text(prelude: &str) -> [Option<String>; 2] {
     let tokens = tokenize(prelude);
     let parts = scope_parts(Cursor::new(&tokens)).unwrap_or_default();
-    parts.map(|part| part.map(|part| write_selectors(part, false)))
+    parts.map(|part| part.map(|part| write_selectors(part, false, Types::Written)))
 }
 
 fn rule(kind: RuleKind, prelude: String) -> RuleText {
@@ -666,28 +751,78 @@ fn read_descriptors(kind: RuleKind, mut cursor: Cursor) -> Vec<DeclarationText> 
     found
 }
 
+/// How the types in selectors are written.
+#[derive(Clone, Copy)]
+enum Types<'a> {
+    /// As they are, also for what only looks like a selector.
+    Written,
+    /// Without what goes without saying in a style sheet with these.
+    Outer(&'a Namespaces),
+    /// The same in a pseudo-class, where a `*` can matter.
+    Inner(&'a Namespaces),
+}
+
 /// <https://drafts.csswg.org/cssom/#serializing-selectors>
-fn write_selectors(cursor: Cursor, is_nested: bool) -> String {
+fn write_selectors(cursor: Cursor, is_nested: bool, types: Types) -> String {
     let one = |mut part: Cursor| {
         part.trim();
         let is_relative = matches!(part.peek(), Some(Token::Delim('>' | '+' | '~')));
         let mut out = if is_nested && is_relative { "&".to_owned() } else { String::new() };
-        write_selector(part, &mut out);
+        write_selector(part, types, &mut out);
         out
     };
     cursor.split_commas().into_iter().map(one).collect::<Vec<_>>().join(", ")
 }
 
-fn write_selector(mut cursor: Cursor, out: &mut String) {
-    while let Some(token) = cursor.next() {
+/// The prefix and the type at the start of a compound, if there are any.
+fn write_type(cursor: &mut Cursor, types: Types, out: &mut String) {
+    let (Types::Outer(namespaces) | Types::Inner(namespaces)) = types else { return };
+    let (length, prefix) = match cursor.tokens() {
+        [Token::Delim('|'), Token::Ident(_) | Token::Delim('*'), ..] => (1, "|".to_owned()),
+        [Token::Delim('*'), Token::Delim('|'), Token::Ident(_) | Token::Delim('*'), ..] => {
+            (2, if namespaces.default.is_some() { "*|" } else { "" }.to_owned())
+        }
+        [Token::Ident(name), Token::Delim('|'), Token::Ident(_) | Token::Delim('*'), ..] => {
+            let prefix = match namespaces.find(name) {
+                Some(Namespace::None) => "|".to_owned(),
+                Some(found) if namespaces.default.as_ref() == Some(found) => String::new(),
+                _ => write_tokens(&[Token::Ident(name.clone())]) + "|",
+            };
+            (2, prefix)
+        }
+        _ => (0, String::new()),
+    };
+    for _ in 0..length {
+        cursor.next();
+    }
+    out.push_str(&prefix);
+    if cursor.eat(&Token::Delim('*')) {
+        let is_alone =
+            matches!(cursor.peek(), None | Some(Token::Whitespace | Token::Delim('>' | '+' | '~')));
+        let matters = matches!(types, Types::Inner(namespaces) if namespaces.default.is_some());
+        if is_alone || matters || !prefix.is_empty() {
+            out.push('*');
+        }
+    }
+}
+
+fn write_selector(mut cursor: Cursor, types: Types, out: &mut String) {
+    let mut is_start = true;
+    loop {
+        if std::mem::take(&mut is_start) {
+            write_type(&mut cursor, types, out);
+        }
+        let Some(token) = cursor.next() else { return };
         match token {
             Token::Whitespace => {
+                is_start = true;
                 cursor.skip_whitespace();
                 if !cursor.is_empty() && !out.is_empty() && !out.ends_with(' ') {
                     out.push(' ');
                 }
             }
             Token::Delim(c @ ('>' | '+' | '~')) => {
+                is_start = true;
                 out.truncate(out.trim_end().len());
                 if !out.is_empty() {
                     out.push(' ');
@@ -712,7 +847,17 @@ fn write_selector(mut cursor: Cursor, out: &mut String) {
                         if name.to_ascii_lowercase().starts_with("nth-") {
                             out.push_str(&write_tokens(inside.tokens()));
                         } else {
-                            out.push_str(&write_selectors(inside, false));
+                            let has_selectors =
+                                ["is", "where", "not", "has", "host", "host-context", "slotted"]
+                                    .iter()
+                                    .any(|own| name.eq_ignore_ascii_case(own));
+                            let types = match types {
+                                Types::Outer(names) | Types::Inner(names) if has_selectors => {
+                                    Types::Inner(names)
+                                }
+                                _ => Types::Written,
+                            };
+                            out.push_str(&write_selectors(inside, false, types));
                         }
                         out.push(')');
                         continue;
@@ -753,6 +898,42 @@ fn write_attribute(mut inside: Cursor, out: &mut String) {
         }
     }
     out.push(']');
+}
+
+/// The prefix and the address of a namespace, from what [`RuleText::prelude`]
+/// has.
+pub fn namespace_text(prelude: &str) -> Option<(Option<String>, String)> {
+    namespace_parts(Cursor::new(&tokenize(prelude)))
+}
+
+fn namespace_parts(mut cursor: Cursor) -> Option<(Option<String>, String)> {
+    cursor.trim();
+    let mut prefix = None;
+    if let Some(Token::Ident(name)) = cursor.peek() {
+        prefix = Some(name.clone());
+        cursor.next();
+        cursor.skip_whitespace();
+    }
+    let address = match cursor.next()? {
+        Token::String(address) | Token::Url(address) => address.clone(),
+        Token::Function(name) if name.eq_ignore_ascii_case("url") => {
+            let mut inside = cursor.block(&Token::CloseParen);
+            inside.trim();
+            let [Token::String(address)] = inside.tokens() else { return None };
+            address.clone()
+        }
+        _ => return None,
+    };
+    cursor.is_empty().then_some((prefix, address))
+}
+
+fn write_namespace(prefix: Option<&str>, address: &str) -> String {
+    let mut out =
+        prefix.map_or_else(String::new, |prefix| write_tokens(&[Token::Ident(prefix.to_owned())]) + " ");
+    out.push_str("url(");
+    write_string(address, &mut out);
+    out.push(')');
+    out
 }
 
 /// The parts of an import, from what [`RuleText::prelude`] has.
@@ -840,6 +1021,7 @@ pub fn write_rule(
     };
     let name = match kind {
         RuleKind::Import => return format!("@import {prelude};"),
+        RuleKind::Namespace => return format!("@namespace {prelude};"),
         RuleKind::LayerStatement => return format!("@layer {prelude};"),
         RuleKind::NestedDeclarations => return declarations,
         RuleKind::Style | RuleKind::Keyframe => "",
@@ -916,7 +1098,7 @@ mod tests {
     #[test]
     fn names_in_selectors_are_escaped() {
         for selector in ["a:not(#\\#)", "#\\31 x", ".b\\:c", "#plain"] {
-            assert_eq!(selector_text(selector, None).as_deref(), Some(selector));
+            assert_eq!(selector_text(selector, None, "").as_deref(), Some(selector));
         }
     }
 
@@ -948,10 +1130,10 @@ mod tests {
         for css in ["@page --a{}", "@page a,{}", "@page a :first{}", "@page :hover{}", "@top-left{}"] {
             assert!(rule_text(css).is_none(), "{css}");
         }
-        assert!(inner_rule_text("@top-left {}", Some(PAGED)).is_some());
+        assert!(inner_rule_text("@top-left {}", Some(PAGED), "").is_some());
         // These once took forever.
         for css in ["div {}", "@page {}", "@media print {}", "color: red", "}", "{"] {
-            assert!(inner_rule_text(css, Some(PAGED)).is_none(), "{css}");
+            assert!(inner_rule_text(css, Some(PAGED), "").is_none(), "{css}");
         }
     }
 
@@ -987,6 +1169,53 @@ mod tests {
         }
         assert_eq!(rule_text("a{} b{}"), None);
         assert_eq!(rule_text("a::{}"), None);
+    }
+
+    #[test]
+    fn namespaces_are_declared_before_other_rules() {
+        let css = "@layer a; @unknown {} @namespace a 'x'; @import 'y'; @namespace url( 'z' ); @namespace;
+            @namespace b c; @namespace c url('d' e); @namespace f 'g' {} b|p {} a|p {} @namespace b 'x';
+            @media print { @namespace b 'x'; } b|p {} @scope (*|p) { a|b *|* > *.c {} }";
+        let texts: Vec<String> = rule_texts(css).iter().map(write).collect();
+        let right = [
+            "@layer a;",
+            "@namespace a url(\"x\");",
+            "@import url(\"y\");",
+            "@namespace url(\"z\");",
+            "a|p { }",
+            "@media print {\n}",
+            "@scope (*|p) {\n  a|b *|* > .c { }\n}",
+        ];
+        assert_eq!(texts, right);
+        let rules = namespace_rules(css);
+        assert_eq!(rules, "@namespace url(\"z\");@namespace a url(\"x\");");
+        assert!(rule_text_with("a|p {}", &rules).is_some() && rule_text("a|p {}").is_none());
+        assert!(inner_rule_text("a|p {}", Some("a|b"), &rules).is_some());
+        assert!(inner_rule_text("@namespace a 'x';", None, "").is_none());
+    }
+
+    #[test]
+    fn types_have_the_prefixes_that_they_need() {
+        let named = "@namespace n url(n);";
+        let default = "@namespace url(d); @namespace d url(d); @namespace n url(n); @namespace o '';";
+        for (selector, with_named, with_default) in [
+            ("|e", "|e", "|e"),
+            ("*|e", "e", "*|e"),
+            ("*|*", "*", "*|*"),
+            ("*|*.c", ".c", "*|*.c"),
+            ("|*#i", "|*#i", "|*#i"),
+            ("n|*:hover", "n|*:hover", "n|*:hover"),
+            ("*[a] > *", "[a] > *", "[a] > *"),
+            (":is(*.c, e *)", ":is(.c, e *)", ":is(*.c, e *)"),
+            ("::part(a):lang('*-b')", "::part(a):lang(\"*-b\")", "::part(a):lang(\"*-b\")"),
+            ("::view-transition-old(*.c)", "::view-transition-old(*.c)", "::view-transition-old(*.c)"),
+        ] {
+            assert_eq!(selector_text(selector, None, named).as_deref(), Some(with_named), "{selector}");
+            assert_eq!(selector_text(selector, None, default).as_deref(), Some(with_default), "{selector}");
+        }
+        assert_eq!(selector_text("d|e d|*.c, o|e", None, default).as_deref(), Some("e .c, |e"));
+        assert_eq!(selector_text("d|e", None, named), None);
+        assert_eq!(selector_text("[d|e] [*|e]", None, default).as_deref(), Some("[d|e] [*|e]"));
     }
 
     #[test]

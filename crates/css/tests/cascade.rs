@@ -27,6 +27,45 @@ const RED: Color = Color::rgb(255, 0, 0);
 const GREEN: Color = Color::rgb(0, 128, 0);
 
 #[test]
+fn selectors_know_the_namespaces_of_their_sheet() {
+    const HTML: &str = "http://www.w3.org/1999/xhtml";
+    const SVG: &str = "http://www.w3.org/2000/svg";
+    let is_red = |rules: &str, selector: &str| {
+        let css = format!("{rules} {selector} {{ color: red }}");
+        style_of(&css, "<div class=o><svg><a id=t class=c xlink:href=x></a></svg></div>").color == RED
+    };
+    let named = format!(
+        "@namespace h '{HTML}'; @NAMESPACE s url({SVG}); @namespace x url('http://www.w3.org/1999/xlink');"
+    );
+    for selector in
+        ["s|a", "s|*", "h|div s|a", "a", ".c", "[x|href]", "[x|href=x]", ":not(h|a)#t", "[*|href]"]
+    {
+        assert!(is_red(&named, selector), "{selector}");
+    }
+    for selector in ["h|a", "|a", "S|a", "n|a", "a, n|a", "[s|href]", "[href]", "s|div a"] {
+        assert!(!is_red(&named, selector), "{selector}");
+    }
+    let html = format!("@namespace '{HTML}'; @namespace s '{SVG}';");
+    // The default is also for what has no type, but for alternatives.
+    for selector in ["*|a", "s|a", "*|*.c", ".o s|a", "*|*:is(.c)", "*|*:not(a)", "*|*:where(.o .c)"] {
+        assert!(is_red(&html, selector), "{selector}");
+    }
+    for selector in ["a", ".c", "#t", "*|*:is(a)", "*|*:is(*.c)", ":is(.c)", "svg .c"] {
+        assert!(!is_red(&html, selector), "{selector}");
+    }
+    // Other rules come after them, but what is not valid is no rule.
+    let with = |before: &str| is_red(&format!("{before} @namespace s '{SVG}';"), "s|a");
+    for before in ["@import 'x';", "@layer a;", "@nothing {}", "s|a {}", "@namespace s 'x';"] {
+        assert!(with(before), "{before}");
+    }
+    for before in ["p {}", "@media print {}", "@supports (color: red) {}", "@media print {"] {
+        assert!(!with(before), "{before}");
+    }
+    let asks = |selector: &str| is_red(&format!("{named} @supports selector({selector}) {{"), "a");
+    assert!(asks("s|a") && !asks("n|a"));
+}
+
+#[test]
 fn angles_retain_their_dimension_in_calculated_values() {
     for invalid in [
         "abs(0deg)",

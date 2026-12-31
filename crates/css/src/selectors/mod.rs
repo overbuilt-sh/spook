@@ -28,6 +28,38 @@ impl Specificity {
     }
 }
 
+/// The names that a style sheet has for namespaces:
+/// <https://drafts.csswg.org/css-namespaces/>
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Namespaces {
+    /// The one that types without a prefix are in.
+    pub default: Option<Namespace>,
+    named: Vec<(String, Namespace)>,
+}
+
+impl Namespaces {
+    /// Without a prefix this is the default from now on.
+    pub fn declare(&mut self, prefix: Option<String>, address: &str) {
+        let namespace = Namespace::from_uri(address);
+        let Some(prefix) = prefix else {
+            self.default = Some(namespace);
+            return;
+        };
+        self.named.retain(|(name, _)| *name != prefix);
+        self.named.push((prefix, namespace));
+    }
+
+    pub fn find(&self, prefix: &str) -> Option<&Namespace> {
+        self.named.iter().find(|(name, _)| name == prefix).map(|(_, namespace)| namespace)
+    }
+
+    /// All of them, with their prefixes.
+    pub fn all(&self) -> impl Iterator<Item = (Option<&str>, &Namespace)> {
+        let named = self.named.iter().map(|(name, namespace)| (Some(name.as_str()), namespace));
+        self.default.iter().map(|namespace| (None, namespace)).chain(named)
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Combinator {
     Descendant,
@@ -51,8 +83,8 @@ pub enum AttributeMatch {
 pub struct AttributeSelector {
     /// The local name.
     pub name: String,
-    /// Whether it may be in any namespace, as `*|` says. Others are in none.
-    pub any_namespace: bool,
+    /// The one that it has to be in, unless `*|` allows any.
+    pub namespace: Option<Namespace>,
     pub operator: AttributeMatch,
     pub value: String,
     pub ignore_case: bool,
@@ -203,8 +235,8 @@ pub struct Compound {
     /// The most selective comes first.
     pub names: Option<Box<[names::Name]>>,
     pub tag: Option<String>,
-    /// Whether `|` stands before the tag, for elements in no namespace.
-    pub no_namespace: bool,
+    /// The one that an element has to be in, if that matters.
+    pub namespace: Option<Namespace>,
     pub ids: Vec<String>,
     pub classes: Vec<String>,
     pub attributes: Vec<AttributeSelector>,
@@ -304,7 +336,7 @@ impl SelectorList {
     pub fn plain(&self) -> Option<Plain<'_>> {
         let [Selector { subject, ancestry, .. }] = self.0.as_slice() else { return None };
         let is_plain = ancestry.is_empty()
-            && !subject.no_namespace
+            && subject.namespace.is_none()
             && subject.ids.is_empty()
             && subject.attributes.is_empty()
             && subject.pseudo_classes.is_empty()

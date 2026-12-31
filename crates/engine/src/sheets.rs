@@ -6,7 +6,9 @@ use crate::parsed::ParsedSheets;
 use spook_bindings::ScriptSheet;
 use spook_css::font::FontFace;
 use spook_css::registered::Registration;
-use spook_css::{Owned, StyleEngine, Stylesheet, Viewport, imports, media_matches, parse_stylesheet};
+use spook_css::{
+    Owned, StyleEngine, Stylesheet, Viewport, imports, media_matches, namespace_rules, parse_stylesheet,
+};
 use spook_dom::{Document, Namespace, NodeData, NodeId};
 use spook_encoding::Encoding;
 use spook_net::policies::{Destination, Inline, ReferrerPolicy};
@@ -832,7 +834,8 @@ fn media_rule(media: &str) -> String {
 fn wrap(mut sheets: Vec<StyleText>, rules: &[String]) -> Vec<StyleText> {
     for rule in rules.iter().filter(|rule| !rule.is_empty()) {
         for StyleText { css, .. } in &mut sheets {
-            *css = format!("@{rule} {{\n{css}\n}}");
+            // Namespaces can only be declared outside.
+            *css = format!("{}@{rule} {{\n{css}\n}}", namespace_rules(css));
         }
     }
     sheets

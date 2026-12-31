@@ -1,8 +1,8 @@
 //! What scripts and the engine share.
 
 use spook_css::{
-    DeclarationText, PAGED, RuleKind, RuleText, SCOPED, Stylesheet, parse_stylesheet_at, rule_texts,
-    write_rule,
+    DeclarationText, PAGED, RuleKind, RuleText, SCOPED, Stylesheet, namespace_rules, parse_stylesheet_at,
+    rule_texts, write_rule,
 };
 use spook_dom::NodeId;
 use std::cell::{Cell, Ref, RefCell, RefMut};
@@ -168,12 +168,22 @@ impl ScriptSheet {
         let media = self.media.borrow();
         let media = media.trim();
         let absolute = |address: &str| Some(self.base.as_ref()?.join(address).ok()?.to_string());
+        let rules = self.rules.borrow();
+        // Each rule is on its own here, and does not see those that declare them.
+        let namespaces = match rules.as_ref() {
+            Some(rules) => Self::namespaces_in(rules),
+            None if media.is_empty() => String::new(),
+            None => namespace_rules(&self.text.borrow()),
+        };
         let parse = |text: &str| match media {
-            "" => Rc::new(parse_stylesheet_at(text, &absolute)),
-            media => Rc::new(parse_stylesheet_at(&format!("@media {media} {{\n{text}\n}}"), &absolute)),
+            "" if namespaces.is_empty() => Rc::new(parse_stylesheet_at(text, &absolute)),
+            "" => Rc::new(parse_stylesheet_at(&format!("{namespaces}{text}"), &absolute)),
+            media => {
+                let text = format!("{namespaces}@media {media} {{\n{text}\n}}");
+                Rc::new(parse_stylesheet_at(&text, &absolute))
+            }
         };
         let imported = self.imported.iter().cloned();
-        let rules = self.rules.borrow();
         let Some(rules) = rules.as_ref() else {
             return imported.chain([parse(&self.text.borrow())]).collect();
         };
@@ -186,6 +196,24 @@ impl ScriptSheet {
             parsed.get_or_insert_with(parse).clone()
         });
         imported.chain(own).collect()
+    }
+
+    fn namespaces_in(rules: &[Rc<Rule>]) -> String {
+        let is_early = |rule: &&Rc<Rule>| {
+            matches!(rule.kind, RuleKind::Import | RuleKind::LayerStatement | RuleKind::Namespace)
+        };
+        let early = rules.iter().take_while(is_early);
+        early.filter(|rule| rule.kind == RuleKind::Namespace).map(|rule| rule.text()).collect()
+    }
+
+    /// The rules that declare its namespaces.
+    pub(super) fn namespaces(&self) -> String {
+        Self::namespaces_in(&self.rules())
+    }
+
+    /// Whether nothing is there that could use them.
+    pub(super) fn can_change_namespaces(&self) -> bool {
+        self.rules().iter().all(|rule| matches!(rule.kind, RuleKind::Import | RuleKind::Namespace))
     }
 
     pub fn rules(&self) -> Ref<'_, Vec<Rc<Rule>>> {

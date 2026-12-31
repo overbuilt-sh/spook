@@ -5,7 +5,7 @@ use super::computed::{CueClasses, CueStyle};
 use super::engine::{Key, UNLAYERED, rank, track_key};
 use crate::Viewport;
 use crate::background::{Shadow, ShadowValue};
-use crate::selectors::{CueSelector, PseudoElement, parse_selectors};
+use crate::selectors::{CueSelector, Namespaces, PseudoElement, parse_selectors};
 use crate::syntax::{Cursor, MediaQueryList, Token, layer_name, read_declaration, tokenize_bounded};
 use crate::values::{Color, Declaration, Length, Longhand, Value};
 use std::rc::Rc;
@@ -230,7 +230,7 @@ impl CueClasses {
                 if !head.tokens().starts_with(&[Token::Colon, Token::Colon]) {
                     continue;
                 }
-                let Some(list) = parse_selectors(head) else { continue };
+                let Some(list) = parse_selectors(head, &Namespaces::default()) else { continue };
                 let values = declarations(body);
                 for selector in list.0.into_iter().take(selectors) {
                     selectors -= 1;
