@@ -733,6 +733,42 @@ fn processing_instructions_have_their_style_sheets() {
     assert_eq!(page.evaluate(script).as_deref(), Ok("2,true,true,null"));
 }
 
+#[test]
+fn style_sheets_tell_of_missing_imports_and_alternates() {
+    let mut page = load(serve(&[
+        ("/", HTML, "<!doctype html><p>a</p>"),
+        ("/broken.css", "text/css", "@import 'missing.css'; p { color: rgb(1, 1, 1) }"),
+        ("/other.css", "text/css", "p { color: rgb(2, 2, 2) }"),
+    ]));
+    let script = "log = [];
+        add = (name, attributes) => {
+            const element = Object.assign(document.createElement(name), attributes);
+            element.onload = element.onerror = e => log.push((element.title || name) + ' ' + e.type);
+            document.head.append(element);
+            return element;
+        };
+        broken = add('link', { rel: 'stylesheet', href: 'broken.css' });
+        other = add('link', { rel: 'alternate stylesheet', href: 'other.css', title: 'other' });
+        add('link', { rel: 'alternate stylesheet', href: 'missing.css', title: 'none' });
+        add('link', { rel: 'stylesheet', href: '', title: 'empty' });
+        add('style', { textContent: '@import \"missing.css\"' });
+        add('style', { title: 'changed' }).textContent = '@import \"missing.css\"';
+        color = () => getComputedStyle(document.querySelector('p')).color.slice(4, -1); 0";
+    page.evaluate(script).unwrap();
+    page.run_until(Duration::from_secs(10), &mut |page| {
+        page.evaluate("log.length == 6").is_ok_and(|done| done == "true")
+    });
+    let expected = "changed error,changed load,link error,none error,other load,style error";
+    assert_eq!(page.evaluate("log.sort().join()").as_deref(), Ok(expected));
+    let choose = "[color(), other.sheet.disabled, document.styleSheets.length,
+        (other.sheet.disabled = false, color())].join('; ')";
+    assert_eq!(page.evaluate(choose).as_deref(), Ok("1, 1, 1; true; 4; 2, 2, 2"));
+    // The same address again is no reason to load it again.
+    page.evaluate("broken.href = broken.href; broken.type = ''; broken.type = ''; 0").unwrap();
+    page.run_until(Duration::from_millis(200), &mut |_| false);
+    assert_eq!(page.evaluate("log.length").as_deref(), Ok("7"));
+}
+
 /// Many pages have most of their style from scripts, and change their address
 /// without loading anything.
 #[test]

@@ -8,6 +8,7 @@ use crate::embedder::{Picture, PictureChoice, PictureSource, Request};
 use crate::streams::queue_microtask;
 use crate::webidl::Cx;
 use crate::window::Window;
+use spook_css::imports;
 use spook_dom::{Document, Element, Namespace, NodeId};
 use spook_js::{JsResult, ObjectId, Tracer, Value};
 use spook_net::policies::{Cause, Inline};
@@ -32,6 +33,8 @@ enum What {
     /// One that an image shows as soon as it is there, instead of another.
     Next(PictureSource),
     Sheet,
+    /// A `<style>` that imports nothing, so that nothing can fail.
+    Style,
     Module(Url),
     /// An address that is never used here.
     Refused,
@@ -132,7 +135,7 @@ impl Loads {
         self.waiting.borrow().iter().any(|(_, what)| match what {
             What::Planned(_, plan) => *plan == Plan::Eager,
             What::Picture(_, is_needed) => *is_needed,
-            What::Sheet => true,
+            What::Sheet | What::Style => true,
             What::Preload(_) | What::Module(_) | What::Next(_) | What::Refused => false,
         })
     }
@@ -156,6 +159,11 @@ impl Loads {
             What::Planned(cause, plan) => Some((cause, plan)),
             _ => None,
         }
+    }
+
+    /// Whether a `<style>` is about to hear that it is there.
+    fn has_style(&self, node: NodeId) -> bool {
+        self.waiting.borrow().iter().any(|(known, what)| *known == node && matches!(what, What::Style))
     }
 
     fn wait(&self, node: NodeId, what: What) {
@@ -788,7 +796,16 @@ pub fn style_changed(cx: &mut Cx, node: NodeId) {
         }
         cx.view_of(node).sheets_changed();
         super::rendering::sheet_added(cx, node, false);
-        loads_of(cx, node).loads.wait(node, What::Sheet);
+        let has_imports = !imports(&text).is_empty();
+        let window = loads_of(cx, node);
+        if has_imports
+            && window.loads.has_style(node)
+            && let Ok(target) = cx.wrap(node)
+        {
+            // What it said before is there, whatever becomes of the imports.
+            cx.queue(vec![target], |cx, values| _ = events::fire(cx, values[0], "load", false, false));
+        }
+        window.loads.wait(node, if has_imports { What::Sheet } else { What::Style });
         cx.world.embedder.wake_after(std::time::Duration::ZERO);
     }
 }
@@ -934,6 +951,7 @@ pub fn progress(cx: &mut Cx) {
             What::Module(url) => super::script::module_state(cx, url),
             What::Preload(request) => cx.view_of(node).preload_state(request),
             What::Sheet => cx.view_of(node).sheet_state(node),
+            What::Style => Some(true),
         };
         match result {
             Some(ok) => {

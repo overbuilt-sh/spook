@@ -403,6 +403,7 @@ fn special_changed(cx: &mut Cx, node: NodeId, name: &str, old: Option<&str>, new
         }
         // Neither loads anything anew, so there is no event, which could do this again.
         ("link", "rel") if old == new => {}
+        ("link", "as" | "href" | "disabled" | "type") if old == new && loads::is_stylesheet(cx, node) => {}
         ("link", "media") if old == new || loads::is_stylesheet(cx, node) => {
             cx.view_of(node).sheets_changed()
         }
