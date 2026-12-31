@@ -254,9 +254,14 @@ pub fn is_same_document(a: &Url, b: &Url) -> bool {
 ///
 /// `is_own` says whether a document of the same origin asks for that. Others must
 /// not find out from the length of the history that they guessed the address.
-pub fn go_to_fragment(cx: &mut Cx, url: Url, trip: Trip, is_own: bool) {
+pub fn go_to_fragment(cx: &mut Cx, mut url: Url, trip: Trip, is_own: bool) {
     let Trip { kind, own, .. } = trip.clone();
     let window = cx.window();
+    let text = take_directives(&mut url).filter(|_| {
+        let info = cx.world.info(window.document.get());
+        let kind = info.content_type.borrow();
+        is_own && matches!(kind.split(';').next().map(str::trim), Some("text/html" | "text/plain"))
+    });
     // Loading what is shown already gets no entry of its own.
     let is_same = (is_own && url == self::url(cx)) || window.navigable.is_initial.get();
     let kind = kind.unwrap_or(if is_same { Kind::Replace } else { Kind::New });
@@ -265,7 +270,7 @@ pub fn go_to_fragment(cx: &mut Cx, url: Url, trip: Trip, is_own: bool) {
     let own = own.or_else(|| window.navigable.entries.current()?.own);
     let going = Going { own: own.clone(), ..Going::to(url.clone(), kind.clone(), true) }.by(&trip);
     if navigation::may_go(cx, &window, going) {
-        history::update(cx, url, &kind, None, own, true);
+        history::update(cx, url, &kind, None, own, history::Change::Fragment(text));
     }
 }
 

@@ -534,6 +534,11 @@ impl Start {
         self.0.set(node.map(Position::At));
     }
 
+    pub(super) fn after(&self, document: &Document, node: NodeId) {
+        let parent = document.flat_parent(node);
+        self.0.set(parent.map(|parent| Position::Gap { parent, previous: Some(node) }));
+    }
+
     fn before(&self, document: &Document, node: NodeId) {
         self.0.set(document.flat_parent(node).map(|parent| {
             let previous = if document.slot_of(node).is_some() {

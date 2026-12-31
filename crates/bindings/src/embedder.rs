@@ -191,6 +191,18 @@ pub struct Past {
     pub from: Option<Entry>,
 }
 
+/// What the address of a document says about text to go to, and who asks. Only
+/// the user may, and only for a document that no other page of another site
+/// knows, or pages could find out what others say:
+/// <https://wicg.github.io/scroll-to-text-fragment/#restricting-the-text-fragment>
+#[derive(Clone, Debug, Default)]
+pub struct TextRequest {
+    pub directives: Option<String>,
+    pub is_by_user: bool,
+    /// Where it comes from, if that is a page.
+    pub asker: Option<url::Origin>,
+}
+
 /// A change to what the window shows, asked for by a script.
 #[derive(Clone, Debug)]
 #[expect(clippy::large_enum_variant, reason = "there is hardly ever more than one")]
@@ -201,6 +213,7 @@ pub enum Navigation {
         replace: bool,
         /// What `navigation` stores with the entry.
         own: Option<State>,
+        text: TextRequest,
     },
     Reload {
         own: Option<State>,
@@ -222,6 +235,8 @@ pub enum Navigation {
         previous_scroll: [f32; 2],
         /// Whether to show what the fragment names.
         scrolls: bool,
+        /// What the address said about text to show instead.
+        text: Option<String>,
     },
     /// Something in the page has a new entry.
     Inside {
@@ -275,7 +290,8 @@ pub enum Sight {
     Missing,
     /// This has it, but something around that hides it until it is looked for.
     Hidden(NodeId),
-    Shown,
+    /// It is where the user sees it. This is the text that it starts in.
+    Shown(Option<NodeId>),
 }
 
 /// Answers requests for `blob:` addresses.
@@ -1115,8 +1131,7 @@ pub trait Embedder {
 
     fn restore_traversal_scroll(&self, _id: &str) {}
 
-    /// Shows the text that the directives of an address name, unless something
-    /// has scrolled before.
+    /// Shows the text that the directives of an address name.
     fn go_to_text(&self, _directives: &str) -> Sight {
         Sight::Missing
     }

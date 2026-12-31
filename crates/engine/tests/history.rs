@@ -951,12 +951,18 @@ fn explicit_scroll_to_the_current_offset_cancels_a_pending_article_match() {
 }
 
 #[test]
-fn same_origin_redirect_keeps_only_its_anchor_and_never_matches_text() {
+fn a_redirect_names_text_in_place_of_what_the_user_asked_for() {
     let url = serve(|path| {
-        if path == "/from" {
-            return "HTTP/1.1 302 Found\r\nLocation: /to#intro:~:text=Destination\r\n\
-                Content-Length: 0\r\nConnection: close\r\n\r\n"
-                .to_owned();
+        let to = match path {
+            "/from" => Some("/to#intro:~:text=Destination"),
+            "/anchor" => Some("/to#intro"),
+            "/plain" => Some("/to"),
+            _ => None,
+        };
+        if let Some(to) = to {
+            return format!(
+                "HTTP/1.1 302 Found\r\nLocation: {to}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+            );
         }
         html(
             path,
@@ -964,10 +970,17 @@ fn same_origin_redirect_keeps_only_its_anchor_and_never_matches_text() {
             <div style='height:150px'></div><div id=intro style='height:900px'></div>Destination",
         )
     });
-    let mut page = at(url.join("from#:~:text=Destination").unwrap());
-    expect(&mut page, "[log[0],location.hash,scrollY].join()", "#intro,#intro,150");
-    page.scroll_to(1050.0);
-    assert_eq!(article_rows(&mut page), [false; 5]);
+    for (from, hash, is_text) in [
+        ("from#:~:text=other", "#intro", true),
+        ("anchor#:~:text=Destination", "#intro", false),
+        ("plain#:~:text=Destination", "", true),
+    ] {
+        let mut page = at(url.join(from).unwrap());
+        expect(&mut page, "[log[0],location.hash].join()", &format!("{hash},{hash}"));
+        expect(&mut page, if is_text { "scrollY > 700" } else { "scrollY === 150" }, "true");
+        page.scroll_to(1050.0);
+        assert_eq!(article_rows(&mut page).contains(&true), is_text, "{from}");
+    }
 }
 
 #[test]
@@ -1026,16 +1039,19 @@ fn article_text_does_not_open_what_hides_for_good() {
 }
 
 #[test]
-fn links_go_to_article_text_in_a_tab_that_no_page_knows() {
-    let url = serve(|path| {
-        let link = "<style>body{margin:0}a{display:block;height:50px}</style>\
-                    <a href='/to#:~:text=destination' target=_blank>Alone</a>\
-                    <a href='/to#:~:text=destination' target=_blank rel=opener>Known</a>";
-        html(path, if path == "/" { link } else { HIDDEN })
+fn links_go_to_article_text_in_a_tab_that_no_other_site_knows() {
+    let other = serve(|path| html(path, HIDDEN));
+    let url = serve(move |path| {
+        let link = format!(
+            "<style>body{{margin:0}}a{{display:block;height:50px}}</style>\
+             <a href='{other}to#:~:text=destination' target=_blank>Alone</a>\
+             <a href='{other}to#:~:text=destination' target=_blank rel=opener>Known</a>\
+             <a href='/to#:~:text=destination' target=_blank rel=opener>Own</a>"
+        );
+        html(path, if path == "/" { &link } else { HIDDEN })
     });
-    for (y, expected) in
-        [(20.0, "true,false,false,true,true"), (70.0, "false,until-found,until-found,false,false")]
-    {
+    let (shown, hidden) = ("true,false,false,true,true", "false,until-found,until-found,false,false");
+    for (y, expected) in [(20.0, shown), (70.0, hidden), (120.0, shown)] {
         let mut page = Page::new(200.0, 100.0);
         page.set_opens_tabs(true);
         page.navigate(url.clone());
@@ -1096,7 +1112,7 @@ fn article_text_falls_back_to_the_anchor_and_requires_user_navigation() {
 }
 
 #[test]
-fn article_text_does_not_follow_a_cross_origin_redirect() {
+fn article_text_follows_a_redirect_to_another_site() {
     let other = serve(|path| html(path, "<div style='height:900px'></div>The Destination ends here"));
     let target = other.clone();
     let url = serve(move |_| {
@@ -1104,9 +1120,152 @@ fn article_text_does_not_follow_a_cross_origin_redirect() {
     });
     let mut page = at(url.join("#:~:text=the-,Destination,ends,-here").unwrap());
     expect(&mut page, "location.href", other.as_str());
-    expect(&mut page, "scrollY", "0");
-    page.scroll_to(900.0);
-    assert_eq!(article_rows(&mut page), [false; 5]);
+    expect(&mut page, "scrollY > 700", "true");
+    assert!(article_rows(&mut page).contains(&true));
+}
+
+#[test]
+fn a_click_in_search_results_goes_to_the_text_in_the_same_tab_once() {
+    let other = serve(|path| match path {
+        // It goes on by itself, which only counts for the first text.
+        "/hop" => html(path, "<script>location.replace('/to#:~:text=destination')</script>"),
+        "/to" => html(path, "<div style='height:900px'></div>The Destination<script>log.push('to')</script>"),
+        _ => html(path, "<div style='height:900px'></div>The Destination"),
+    });
+    let target = other.clone();
+    let url = serve(move |path| {
+        let link = format!(
+            "<style>body{{margin:0}}a{{display:block;height:50px}}</style>\
+             <a href='{target}found#:~:text=missing&text=the-,destination'>Result</a>\
+             <a href='{target}hop'>Through another page</a>"
+        );
+        html(path, &link)
+    });
+    for (y, path) in [(20.0, "/found"), (70.0, "/to")] {
+        let mut page = at(url.clone());
+        page.click(20.0, y);
+        expect(
+            &mut page,
+            "document.readyState + location.pathname + location.hash",
+            &format!("complete{path}"),
+        );
+        expect(&mut page, "scrollY > 700", "true");
+        assert!(article_rows(&mut page).contains(&true), "{path}");
+        // Without the user, no other text is told to be there.
+        page.evaluate("location.href = '/again#:~:text=destination'; 0").unwrap();
+        expect(&mut page, "document.readyState + location.pathname", "complete/again");
+        page.wait();
+        expect(&mut page, "scrollY", "0");
+    }
+}
+
+#[test]
+fn text_directives_work_within_a_document() {
+    use spook_engine::{Key, Modifiers};
+
+    let url = serve(|path| {
+        html(
+            path,
+            "<div id=intro style='height:900px'></div><p>First match <a id=link href='#'>here</a></p>\
+             <button id=next>Next</button><div id=end style='height:900px'></div>\
+             <p>Second match</p><div style='height:900px'></div>",
+        )
+    });
+    let mut page = at(url);
+    expect(&mut page, "String(document.fragmentDirective)", "[object FragmentDirective]");
+    let state = "[location.href.includes(':~:'), location.hash, scrollY > 700, scrollY > 1700].join()";
+    for (change, expected) in [
+        ("location.hash = 'x:~:text=second%20match'", "false,#x,true,true"),
+        ("location.hash = ':~:text=missing&text=first%20match&text=second'", "false,,true,false"),
+        ("location.replace('#end:~:text=,,,')", "false,#end,true,false"),
+        ("location.href = '#intro:~:text=missing'", "false,#intro,false,false"),
+        // There is nowhere to go to.
+        ("scrollTo(0, 2000); location.href = '#:~:text=missing'", "false,,true,true"),
+    ] {
+        page.evaluate(&format!("{change}; 0")).unwrap();
+        page.wait();
+        assert_eq!(page.evaluate(state).unwrap(), expected, "{change}");
+    }
+    // The keyboard goes on from there, without a focus on the link.
+    page.evaluate("location.hash = 'tab:~:text=here'; 0").unwrap();
+    page.wait();
+    expect(&mut page, "document.activeElement === document.body", "true");
+    let tab = Key { key: "Tab".into(), modifiers: Modifiers::default(), ..Key::default() };
+    page.key_pressed(&tab);
+    page.key_released(&tab);
+    expect(&mut page, "document.activeElement.id", "next");
+}
+
+#[test]
+fn article_text_that_scripts_make_after_loading_is_found_unless_the_page_scrolled() {
+    let url = serve(|path| {
+        html(
+            path,
+            "<div style='height:900px'></div><div id=app></div><div style='height:900px'></div>\
+             <script>
+                 const add = () => app.textContent = 'The Destination';
+                 onload = () => setTimeout(() => {
+                     if (location.pathname === '/moved') scrollTo(0, 30);
+                     add();
+                 }, 50);
+             </script>",
+        )
+    });
+    let mut page = at(url.join("late#:~:text=destination").unwrap());
+    expect(&mut page, "scrollY > 700", "true");
+    assert!(article_rows(&mut page).contains(&true));
+    let mut page = at(url.join("moved#:~:text=destination").unwrap());
+    expect(&mut page, "app.textContent + scrollY", "The Destination30");
+    page.wait();
+    expect(&mut page, "scrollY", "30");
+}
+
+#[test]
+fn a_document_can_ask_to_start_at_the_top() {
+    let content = "<div style='height:900px'></div><p id=end>Destination</p><div style='height:900px'></div>";
+    let url = serve(move |path| {
+        let policy = if path == "/top" { "force-load-at-top" } else { "force-load-at-top=?0, other" };
+        response(&format!("200 OK\r\nDocument-Policy: {policy}"), path, content)
+    });
+    for (path, is_moved) in [("top", "false"), ("free", "true")] {
+        for fragment in ["#:~:text=destination", "#end:~:text=destination", "#end"] {
+            let mut page = at(url.join(&format!("{path}{fragment}")).unwrap());
+            page.wait();
+            assert_eq!(page.evaluate("scrollY > 700").unwrap(), is_moved, "{path}{fragment}");
+            // The user and scripts still go anywhere.
+            page.evaluate("scrollTo(0, 0); location.hash = 'x:~:text=destination'; 0").unwrap();
+            page.wait();
+            expect(&mut page, "scrollY > 700", "true");
+        }
+    }
+}
+
+#[test]
+fn pages_choose_how_the_text_of_an_address_looks() {
+    let url = serve(|path| {
+        html(
+            path,
+            "<style>body{margin:0;font:12px/20px monospace;color:transparent}p{margin:0}
+             .a::target-text{background:#0a0}.b::target-text{background:#00f}
+             .c::target-text{color:#f00}</style>\
+             <p id=one class=a>First</p><p>Second</p><p class=c>Third</p>",
+        )
+    });
+    let mut page = at(url.join("#:~:text=first&text=second&text=third").unwrap());
+    let rows = |page: &mut Page, color: [u8; 3]| {
+        let mut pixels = vec![0; 200 * 100 * 4];
+        assert!(page.render(&mut pixels, 200, 100, 1.0));
+        let bands = pixels.as_chunks::<{ 200 * 20 * 4 }>().0.iter();
+        bands.map(|band| band.as_chunks::<4>().0.iter().any(|p| p[..3] == color)).collect::<Vec<_>>()
+    };
+    let usual = [255, 224, 102];
+    assert_eq!(rows(&mut page, usual), [false, true, false, false, false]);
+    assert_eq!(rows(&mut page, [0, 170, 0]), [true, false, false, false, false]);
+    // Only the rule for the highlight is another one now.
+    page.evaluate("one.className = 'b'; 0").unwrap();
+    page.wait();
+    assert_eq!(rows(&mut page, [0, 170, 0]), [false; 5]);
+    assert_eq!(rows(&mut page, [0, 0, 255]), [true, false, false, false, false]);
 }
 
 fn with_form(markup: &'static str) -> Url {

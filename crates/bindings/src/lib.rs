@@ -45,7 +45,7 @@ pub use embedder::{
     ResponseKind, Scrolling, Side, State, SvgLetter, credentials,
 };
 pub use embedder::{Clip, ClipItem, Dialog, NewTab, TextPlace, TextStep, TextUnit};
-pub use embedder::{FontState, ShownContent, Sight, SnapChange};
+pub use embedder::{FontState, ShownContent, Sight, SnapChange, TextRequest};
 pub use html::assist::{Assist, assist};
 pub use html::canvas::SharedSurface;
 pub use html::choices::{Choice, ChoiceRequest, pick as pick_choice};
@@ -168,6 +168,7 @@ const MAIN: &[&Interface] = &[
     &dom::document::DOCUMENT,
     &dom::document::XML_DOCUMENT,
     &dom::document::DOM_IMPLEMENTATION,
+    &dom::document::FRAGMENT_DIRECTIVE,
     &dom::element::ELEMENT,
     &dom::token_list::DOM_TOKEN_LIST,
     &dom::collection::NODE_LIST,

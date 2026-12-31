@@ -4,7 +4,7 @@
 
 use super::messaging::{self, Message};
 use super::navigable::Navigable;
-use crate::embedder::Request;
+use crate::embedder::{Request, TextRequest};
 use crate::post::{Post, lock};
 use crate::webidl::Cx;
 use crate::window::Window;
@@ -18,12 +18,7 @@ use std::sync::{Arc, Mutex};
 #[derive(Debug)]
 #[expect(clippy::large_enum_variant, reason = "there is hardly ever more than one")]
 pub enum Errand {
-    Navigate {
-        request: Request,
-        replace: bool,
-        /// The directives that its address had, if it may go to text.
-        text: Option<String>,
-    },
+    Navigate { request: Request, replace: bool, text: TextRequest },
     Close,
     Focus,
 }

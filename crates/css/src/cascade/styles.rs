@@ -36,6 +36,23 @@ pub struct HighlightPaint {
     pub shadows: Option<Rc<[Shadow]>>,
 }
 
+/// Which highlighted text a rule is about.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum HighlightLayer<'a> {
+    /// `::selection`
+    Selection,
+    /// `::target-text`
+    TargetText,
+    /// `::highlight()`
+    Named(&'a str),
+}
+
+impl<'a> HighlightLayer<'a> {
+    fn of(name: Option<&'a str>) -> Self {
+        name.map_or(Self::Selection, Self::Named)
+    }
+}
+
 /// The computed style of every element that shows somewhere.
 #[derive(Clone, Default)]
 pub struct StyleMap {
@@ -819,7 +836,17 @@ impl Styles {
         name: Option<&str>,
         units: FontUnits,
     ) -> Option<HighlightPaint> {
-        self.highlight_colors(document, node, name, units, false)
+        self.highlight_colors(document, node, HighlightLayer::of(name), units, false)
+    }
+
+    /// The same for `::target-text`.
+    pub fn target_text_paint(
+        &self,
+        document: &Document,
+        node: NodeId,
+        units: FontUnits,
+    ) -> Option<HighlightPaint> {
+        self.highlight_colors(document, node, HighlightLayer::TargetText, units, false)
     }
 
     /// SVG text can specify fill independently of color. Leave an absent
@@ -831,14 +858,15 @@ impl Styles {
         name: Option<&str>,
         units: FontUnits,
     ) -> Option<[Option<Color>; 2]> {
-        self.highlight_colors(document, node, name, units, true).map(|paint| [paint.background, paint.ink])
+        self.highlight_colors(document, node, HighlightLayer::of(name), units, true)
+            .map(|paint| [paint.background, paint.ink])
     }
 
     fn highlight_colors(
         &self,
         document: &Document,
         node: NodeId,
-        name: Option<&str>,
+        layer: HighlightLayer,
         units: FontUnits,
         svg: bool,
     ) -> Option<HighlightPaint> {
@@ -864,7 +892,7 @@ impl Styles {
             let Some(entry) = self.map.entry(node) else { continue };
             let lookup = Lookup { context: &context, styles: &self.map, node, own: Some(&entry.style) };
             let (own, own_follows, line) =
-                engine.highlight(&entry.matches, lookup, &entry.style, top.map(|top| &**top), name, svg);
+                engine.highlight(&entry.matches, lookup, &entry.style, top.map(|top| &**top), layer, svg);
             follows = [0, 1].map(|i| if found[i].is_none() { own_follows[i] } else { follows[i] });
             found = [found[0].or(own[0]), found[1].or(own[1])];
             decoration.lines = decoration.lines.or(line.lines);

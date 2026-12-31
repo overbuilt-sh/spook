@@ -203,6 +203,9 @@ pub struct View {
     pub deferred_traversal: Cell<bool>,
     /// A fragment may wait for parser input, including across a script turn.
     pub fragment_pending: Cell<bool>,
+    /// Whether the user asked for this document, and its address named no text
+    /// to go to, so that one that it goes on to by itself still may, once.
+    pub carries_text: Cell<bool>,
     /// How far the boxes in the page are scrolled.
     offsets: RefCell<Offsets>,
     /// How far anchors had scrolled when the boxes next to them first showed.
@@ -542,6 +545,7 @@ impl View {
             messages: RefCell::default(),
             due: Cell::new(None),
             wants_frame: Cell::new(false),
+            carries_text: Cell::new(false),
             has_scripts: Cell::new(false),
             history: Cell::new((1, 0)),
             nested: RefCell::default(),
@@ -1704,7 +1708,8 @@ impl View {
     fn shown_selection(&self) -> Shown {
         let composing = self.composing.borrow();
         let composing = composing.as_ref().map(|range| (range.start.get(), range.end.get()));
-        let custom = self.highlight_stamp().map(|stamp| {
+        let stamp = self.highlight_stamp();
+        let custom = (stamp.is_some() || self.article.borrow().is_some()).then(|| {
             // Static ranges can become invalid even if the layout survives.
             // A change of selector can also affect only highlight rules.
             let document = self.document.borrow();
@@ -1792,7 +1797,7 @@ impl View {
         let rect = || frame.laid.on_window(place, self.scroll.get());
         let placement = Placement::Physical([Alignment::Center; 2]);
         self.bring(place.link, None, &rect, Edges::all(0.0), placement, Behavior::Instant);
-        Sight::Shown
+        Sight::Shown(found.first)
     }
 
     pub fn clear_article(&self) {
@@ -3718,8 +3723,12 @@ impl Embedder for View {
     }
 
     fn go_to_text(&self, directives: &str) -> Sight {
-        let search = Search::directives(directives).filter(|_| self.scrolls.get() == 0);
-        search.map_or(Sight::Missing, |search| self.show_text(&search))
+        let Some(search) = Search::directives(directives) else { return Sight::Missing };
+        let sight = self.show_text(&search);
+        if matches!(sight, Sight::Shown(_)) {
+            self.fragment_pending.set(false);
+        }
+        sight
     }
 
     fn awaits_fragment(&self) -> bool {

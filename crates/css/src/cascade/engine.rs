@@ -14,6 +14,7 @@ use super::effects::{Effect, Effects, Keyframe, Overlay};
 use super::functions::Facts as OwnFacts;
 use super::registry::Registry;
 use super::rollback::{self, Cascaded, Whole};
+use super::styles::HighlightLayer;
 use crate::decoration::{LineStyle, Lines, Thickness};
 use crate::hash::{FastHasher, FastMap, FastSet};
 use crate::selectors::dependencies::Dependencies;
@@ -484,10 +485,10 @@ impl StyleEngine {
     /// Whether any of these rules is about highlighted text.
     pub(super) fn selects(&self, matches: &Matches) -> bool {
         let part = |rule: &Match| self.rules[rule.0 as usize].selector.subject.pseudo_element;
-        matches
-            .parts
-            .iter()
-            .any(|rule| matches!(part(rule), Some(PseudoElement::Selection | PseudoElement::Highlight)))
+        matches.parts.iter().any(|rule| {
+            use PseudoElement::{Highlight, Selection, TargetText};
+            matches!(part(rule), Some(Selection | TargetText | Highlight))
+        })
     }
 
     /// Whether any of these rules that are from the page sets a property.
@@ -1373,21 +1374,26 @@ impl StyleEngine {
         (style, base.map(Rc::new))
     }
 
-    /// The background, ink and lines of `::selection` or a named
-    /// `::highlight()`, keeping absent declarations separate for highlight
-    /// inheritance. The flags are whether the first two are `currentColor`.
+    /// The background, ink and lines of a layer of highlights, keeping absent
+    /// declarations separate for highlight inheritance. The flags are whether
+    /// the first two are `currentColor`.
     pub(super) fn highlight(
         &self,
         matches: &Matches,
         lookup: Lookup,
         style: &ComputedStyle,
         root: Option<&ComputedStyle>,
-        name: Option<&str>,
+        layer: HighlightLayer,
         svg: bool,
     ) -> ([Option<Color>; 2], [bool; 2], HighlightDecoration) {
         let Context { viewport, substitutions, units, .. } = *lookup.context;
         let mut matched = Vec::new();
-        let part = if name.is_some() { PseudoElement::Highlight } else { PseudoElement::Selection };
+        let (part, name) = match layer {
+            HighlightLayer::Selection => (PseudoElement::Selection, None),
+            HighlightLayer::TargetText => (PseudoElement::TargetText, None),
+            HighlightLayer::Named(name) => (PseudoElement::Highlight, Some(name)),
+        };
+        let is_selection = layer == HighlightLayer::Selection;
         for rule in &matches.parts {
             let IndexedRule { selector, containers, .. } = &self.rules[rule.0 as usize];
             if selector.subject.pseudo_element == Some(part)
@@ -1401,7 +1407,7 @@ impl StyleEngine {
         let last = |property: Longhand| declarations.iter().rev().find(|d| d.property == property);
         let inherits = |d: &Declaration| matches!(d.value, Value::Inherit | Value::Unset);
         let is_set = |property: Longhand| {
-            last(property).is_some_and(|d| !rollback::is_special(d) && (name.is_none() || !inherits(d)))
+            last(property).is_some_and(|d| !rollback::is_special(d) && (is_selection || !inherits(d)))
         };
         let fill = crate::svg::SvgProperty::Fill;
         let has_fill = svg && is_set(Longhand::Svg(fill));

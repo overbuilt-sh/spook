@@ -170,6 +170,9 @@ pub enum PseudoElement {
     DetailsContent,
     /// This is not among the parts of a style, but made for what is selected.
     Selection,
+    /// The same for the text that an address names:
+    /// <https://drafts.csswg.org/css-pseudo-4/#selectordef-target-text>
+    TargetText,
     /// Named by `Selector::highlight`, styled only when painting text.
     Highlight,
     ViewTransition,

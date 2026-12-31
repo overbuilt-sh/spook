@@ -2,9 +2,9 @@
 
 use super::navigation::{self, Going};
 use super::script::ReadyState;
-use super::{location, session, structured_clone};
+use super::{location, navigable, session, structured_clone};
 use crate::dom::events;
-use crate::embedder::{self, Entry, Kind, Navigation};
+use crate::embedder::{self, Entry, Kind, Navigation, Sight};
 use crate::webidl::Member::{Attr, Get, Method};
 use crate::webidl::{Cx, Interface, State, interface};
 use crate::window::Window;
@@ -136,23 +136,34 @@ fn change(cx: &mut Cx, replace: bool) -> JsResult {
     let kind = if replace || window.navigable.is_initial.get() { Kind::Replace } else { Kind::New };
     let going = Going { classic: Some(state.clone()), ..Going::to(url.clone(), kind.clone(), true) };
     if navigation::may_go(cx, &window, going) {
-        update(cx, url, &kind, Some(state), None, false);
+        update(cx, url, &kind, Some(state), None, Change::Address);
     }
     Ok(Value::Undefined)
 }
 
+/// Why the document of a window gets another entry.
+pub enum Change {
+    /// Only its address is another one.
+    Address,
+    /// It goes to another part, which `hashchange` tells of, or to the text that
+    /// these directives name.
+    Fragment(Option<String>),
+}
+
 /// Gives the document of this window another entry:
 /// <https://html.spec.whatwg.org/multipage/browsing-the-web.html#url-and-history-update-steps>
-///
-/// `is_fragment` says that it goes to another part, which `hashchange` tells of.
 pub fn update(
     cx: &mut Cx,
     url: Url,
     kind: &Kind,
     state: Option<embedder::State>,
     own: Option<embedder::State>,
-    is_fragment: bool,
+    change: Change,
 ) {
+    let (is_fragment, text) = match change {
+        Change::Address => (false, None),
+        Change::Fragment(text) => (true, text),
+    };
     let window = cx.window();
     let (document, entries) = (window.document.get(), &window.navigable.entries);
     let (before, from) = (entries.all.borrow().clone(), entries.current());
@@ -184,7 +195,13 @@ pub fn update(
         *info.url.borrow_mut() = url;
         None
     };
-    cx.view().navigate(Navigation::SameDocument { entry, replace, previous_scroll, scrolls: is_fragment });
+    cx.view().navigate(Navigation::SameDocument {
+        entry,
+        replace,
+        previous_scroll,
+        scrolls: is_fragment,
+        text: text.clone(),
+    });
     let stream = window.scripts.rewrites.get();
     navigation::entry_changed(cx, &window, &before, from.as_ref(), kind);
     if window.scripts.rewrites.get() != stream {
@@ -198,6 +215,28 @@ pub fn update(
         // return. A nested navigation owns its own fragment and focus.
         let current = || entries.current().filter(|entry| entry.id == id && !window.is_closed.get());
         let Some(entry) = current() else { return };
+        if let Some(text) = text.filter(|_| window.view.awaits_fragment()) {
+            let is_loading = cx.world.info(document).ready.get() != ReadyState::Complete;
+            match navigable::go_to_text(cx, &window, &text) {
+                Sight::Shown(Some(node)) if current().is_some() => {
+                    // The keyboard goes on from there, but what the text is in
+                    // does not get the focus.
+                    cx.world.input.start.after(&cx.world.document.borrow(), node);
+                    return;
+                }
+                Sight::Shown(_) | Sight::Hidden(_) => return,
+                // It may be in what is still to come. The host does the same
+                // for the page itself.
+                Sight::Missing if is_loading => {
+                    if !Rc::ptr_eq(&window.navigable, &cx.world.main()) {
+                        window.navigable.wait_for_text(text);
+                    }
+                    return;
+                }
+                Sight::Missing if entry.url.fragment().is_none() || current().is_none() => return,
+                Sight::Missing => {}
+            }
+        }
         let fragment = entry.url.fragment().unwrap_or("");
         if window.view.awaits_fragment()
             && !location::reveal_target(cx, &window, fragment)

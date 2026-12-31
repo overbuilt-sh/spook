@@ -307,7 +307,9 @@ fn change_entry(cx: &mut Cx, window: &Rc<Window>, ongoing: &Rc<Ongoing>) {
         // state without a tracker.
         let own = window.navigation.tracker.borrow().as_ref().and_then(|_| ongoing.own.borrow().clone());
         let classic = ongoing.classic.clone();
-        cx.in_realm(window.realm, |cx| history::update(cx, url, &kind, classic, own, false));
+        cx.in_realm(window.realm, |cx| {
+            history::update(cx, url, &kind, classic, own, history::Change::Address)
+        });
     }
 }
 

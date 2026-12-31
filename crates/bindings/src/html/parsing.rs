@@ -552,7 +552,7 @@ fn open(cx: &mut Cx, node: NodeId, writer: &Rc<crate::window::Window>) -> bool {
         *cx.world.info(node).base.borrow_mut() = None;
     }
     cx.in_realm(window.realm, |cx| {
-        history::update(cx, url, &embedder::Kind::Replace, None, None, false);
+        history::update(cx, url, &embedder::Kind::Replace, None, None, history::Change::Address);
     });
     if !active() || window.scripts.rewrites.get() != stream {
         return false;

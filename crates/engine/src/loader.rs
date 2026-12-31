@@ -22,7 +22,10 @@ const PATIENCE: Duration = Duration::from_millis(50);
 const BATCH: usize = 64 * 1024;
 
 pub struct Loaded {
+    /// Whether it may go to text that its address names.
     pub allows_text: bool,
+    /// Text that a redirect named, in place of what was asked for.
+    pub text: Option<String>,
     pub url: Option<Url>,
     pub content: Content,
     pub content_type: String,
@@ -116,14 +119,21 @@ pub fn load(
         let arriving = Arriving::start(request, &network);
         (arriving.events.recv(), arriving)
     });
-    // A redirect can supply a new fragment. Keep its ordinary anchor, but
-    // never expose directives in timing, document or history URLs.
+    // A redirect can supply a new fragment, which then is all that counts.
+    // Never expose directives in timing, document or history URLs.
+    let (mut text, mut goes_elsewhere) = (None, false);
     if let Ok(Event::Start(response)) = &mut first {
-        strip_directive(&mut response.url);
+        text = take_directives(&mut response.url);
+        let own = response.url.fragment();
+        goes_elsewhere = text.is_none() && own.is_some() && own != url.fragment();
         for (url, _) in &mut response.before {
-            strip_directive(url);
+            take_directives(url);
         }
     }
+    let show = |loaded: Loaded| {
+        let allows_text = loaded.allows_text && !goes_elsewhere;
+        show(Loaded { allows_text, text: text.clone(), ..loaded })
+    };
     let result = match first {
         // <https://html.spec.whatwg.org/multipage/browsing-the-web.html#populating-a-session-history-entry>
         Ok(Event::Start(response)) if matches!(response.status, 204 | 205) => {
@@ -161,11 +171,13 @@ pub fn load(
     }
 }
 
-pub(crate) fn strip_directive(url: &mut Url) {
-    if let Some((anchor, _)) = url.fragment().and_then(|name| name.split_once(":~:")) {
-        let anchor = (!anchor.is_empty()).then(|| anchor.to_owned());
-        url.set_fragment(anchor.as_deref());
-    }
+/// Takes out what an address says about text to go to. Split before decoding:
+/// an escaped delimiter belongs to the anchor or phrase.
+pub(crate) fn take_directives(url: &mut Url) -> Option<String> {
+    let (anchor, directives) = url.fragment()?.split_once(":~:")?;
+    let (anchor, directives) = (anchor.to_owned(), directives.to_owned());
+    url.set_fragment(Some(anchor.as_str()).filter(|anchor| !anchor.is_empty()));
+    Some(directives)
 }
 
 fn is_html(response: &Response) -> bool {
@@ -198,10 +210,8 @@ fn describe(loaded: Loaded, response: &Response, navigated: Navigated) -> Loaded
     let has_server = matches!(response.url.scheme(), "http" | "https");
     Loaded {
         allows_text: response.is_ok()
-            && !response.redirected
             && matches!(response.mime_type().as_str(), "text/html" | "text/plain")
-            && response.header("document-policy").is_none()
-            && response.before.is_empty(),
+            && !loaded.network.policies.starts_at_top(),
         navigated: has_server.then_some(navigated),
         referrer: response.referrer.as_ref().map(ToString::to_string).unwrap_or_default(),
         last_modified: response.header("last-modified").map(str::to_owned),
@@ -353,6 +363,7 @@ fn stream(
             new.push(&std::mem::take(&mut markup));
             let loaded = Loaded {
                 allows_text: false,
+                text: None,
                 url: Some(response.url.clone()),
                 content: Content::Arriving(new.reader(loading.take().expect("first show"))),
                 content_type: content_type.to_owned(),
@@ -463,6 +474,7 @@ fn finish(
         realm: None,
         navigated: None,
         allows_text: false,
+        text: None,
     }
 }
 
