@@ -2825,6 +2825,9 @@ fn no_picture_for_light_or_dark_is_one_that_shows_nothing() {
     assert_eq!(of("background-image: light-dark(none, url(a))", "background-image"), clear);
     assert_eq!(of("background-image: none", "background-image"), "none");
     assert_eq!(of("list-style-type: Mark", "list-style-type"), "Mark");
+    let picture = of("content: url(b)", "content");
+    assert_ne!(picture, "normal");
+    assert_eq!(of("color-scheme: dark; content: light-dark(url(a), url(b))", "content"), picture);
     assert_eq!(of("color: red; color: light-dark(none, none)", "color"), "rgb(255, 0, 0)");
 }
 
