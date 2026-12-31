@@ -28,6 +28,8 @@ pub enum Work {
     Piece,
     /// Laying out what is in a turned box.
     Turn,
+    /// Shaping text of several elements as a whole.
+    Join,
 }
 
 #[cfg(not(test))]
@@ -36,7 +38,7 @@ pub fn count(_: Work) {}
 
 #[cfg(test)]
 thread_local! {
-    static COUNTS: [std::cell::Cell<usize>; 10] = Default::default();
+    static COUNTS: [std::cell::Cell<usize>; 11] = Default::default();
 }
 
 #[cfg(test)]
@@ -50,10 +52,32 @@ mod tests {
     use super::{COUNTS, Work};
     use crate::{Input, Sources, layout};
     use spook_css::{StyleEngine, Viewport, parse_stylesheet};
-    use spook_text::TextShaper;
+    use spook_text::{Contact, FontMetrics, FontRequest, ShapedText, TextShaper};
+    use std::sync::Arc;
+
+    /// A font whose letters all move closer to the next one.
+    struct JoiningFont;
+
+    impl TextShaper for JoiningFont {
+        fn metrics(&self, font: &FontRequest) -> FontMetrics {
+            FixedFont.metrics(font)
+        }
+
+        fn shape_in(&self, font: &FontRequest, text: &str, rtl: Option<bool>) -> Arc<ShapedText> {
+            FixedFont.shape_in(font, text, rtl)
+        }
+
+        fn contact(&self, _: &FontRequest, _: [&str; 2], _: bool) -> Contact {
+            Contact::Near
+        }
+    }
 
     /// How much of this it takes to lay out a page.
     fn count(work: Work, css: &str, body: &str) -> usize {
+        count_with(&FixedFont, work, css, body)
+    }
+
+    fn count_with(shaper: &dyn TextShaper, work: Work, css: &str, body: &str) -> usize {
         let document = spook_html::parse(&format!("<!doctype html>{body}"));
         let viewport = Viewport::screen(200.0, 100.0);
         let reset = "body,p,div{margin:0} body{font-size:20px}";
@@ -68,12 +92,7 @@ mod tests {
             styles: &styles,
             counter_styles: &Default::default(),
             viewport,
-            sources: Sources {
-                shaper: &FixedFont,
-                pictures: &|_| None,
-                foreign: &|_, _| None,
-                draw: &|_| None,
-            },
+            sources: Sources { shaper, pictures: &|_| None, foreign: &|_, _| None, draw: &|_| None },
             scrolls: None,
         });
         COUNTS.with(|counts| counts[work as usize].get())
@@ -234,6 +253,18 @@ mod tests {
         let growth = growth(Work::Box, "", &body, [25, 100]);
         // It would be 16 times as much if each were compared with all.
         assert!(growth <= 8.0, "{growth} times as much");
+    }
+
+    #[test]
+    fn long_words_of_many_elements_are_not_shaped_again_for_each_line() {
+        let shaped = |count: usize| {
+            let body = format!("<p>{}</p>", "<b>ab</b>".repeat(count));
+            count_with(&JoiningFont, Work::Join, "p{overflow-wrap:break-word}", &body)
+        };
+        let [few, many] = [640, 2560].map(shaped);
+        assert!(few > 0, "nothing was counted");
+        // It would be more than 9 times as much if each line did all of the rest.
+        assert!(many <= few * 5, "{many} instead of {few}");
     }
 
     #[test]

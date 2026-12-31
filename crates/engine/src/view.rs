@@ -664,6 +664,13 @@ impl View {
         self.children.borrow().iter().filter_map(|(_, view)| view.upgrade()).collect()
     }
 
+    /// Sets how many device pixels there are per CSS pixel, also for the
+    /// documents inside, which choose pictures and places to scroll to by it.
+    pub fn set_scale(&self, scale: f32) {
+        self.scale.set(scale);
+        self.children().iter().for_each(|child| child.set_scale(scale));
+    }
+
     pub fn child(&self, container: NodeId) -> Option<Rc<Self>> {
         self.children.borrow().iter().find(|(node, _)| *node == Some(container))?.1.upgrade()
     }
@@ -914,6 +921,8 @@ impl View {
     pub fn receive(&self) {
         self.images.borrow_mut().poll();
         self.web_fonts.borrow_mut().poll();
+        // Something else may have woken this before the time of a font is over.
+        self.start_fonts();
         self.sheets.borrow_mut().poll();
         self.children.borrow_mut().retain(|(_, view)| view.strong_count() > 0);
         self.children().iter().for_each(|child| child.receive());
@@ -974,6 +983,19 @@ impl View {
             }
         }
         self.follow_bars();
+    }
+
+    /// Loads what text needed so far, and makes sure that none stays hidden for
+    /// a font that does not come.
+    fn start_fonts(&self) {
+        let due = {
+            let mut fonts = self.web_fonts.borrow_mut();
+            fonts.start();
+            fonts.due()
+        };
+        if let Some(due) = due {
+            self.wake_at(due);
+        }
     }
 
     // Style and layout.
@@ -1214,6 +1236,9 @@ impl View {
             pending.moves |= pending.all || before.is_none_or(|before| before.viewport != viewport);
         }
         web_fonts.start();
+        if let Some(due) = web_fonts.due() {
+            self.wake_at(due);
+        }
     }
 
     /// Calls `run` with the styles as they were last worked out.
@@ -1518,7 +1543,7 @@ impl View {
             }
             Ok(tree)
         });
-        self.web_fonts.borrow_mut().start();
+        self.start_fonts();
         let tree = match tree {
             Ok(tree) => tree,
             Err(same) => {
@@ -1872,7 +1897,7 @@ impl View {
         if document.has_animations() && !last.as_ref().is_some_and(is_like) {
             self.wake_for_frame();
         }
-        self.web_fonts.borrow_mut().start();
+        self.start_fonts();
         let frame = Rc::new(Frame {
             laid,
             animated,
@@ -5920,6 +5945,29 @@ mod tests {
         assert_eq!(network.count(), 2);
         drop(page);
         assert_eq!(network.count(), 0);
+    }
+
+    #[test]
+    fn style_sheets_take_the_fonts_that_links_with_a_nonce_ask_for() {
+        use super::Url;
+        use spook_net::policies::Destination;
+        use spook_net::{Credentials, Mode, Request};
+
+        let mut page = Page::new(100.0, 100.0);
+        page.load_html("some text", Url::parse("https://example.org/").ok());
+        let network = page.view().network.clone();
+        let is_known = |destination: Destination| {
+            let wanted = Request {
+                mode: Mode::Cors,
+                credentials: Credentials::SameOrigin,
+                destination,
+                ..Request::get(Url::parse("data:,some").unwrap(), None)
+            };
+            network.start_early(Request { nonce: "abc".into(), ..wanted.clone() });
+            network.has_early(&wanted)
+        };
+        assert!(is_known(Destination::Font));
+        assert!(!is_known(Destination::Style));
     }
 
     /// How often that is to draw this many frames in each other, and to draw

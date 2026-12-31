@@ -91,6 +91,9 @@ pub struct GlyphRun {
     pub upright: bool,
     /// Whether the first letters are on the right.
     pub reversed: bool,
+    /// Whether it only stands in for a font that is still on its way. It keeps
+    /// the room for that, but pages do not show it.
+    pub hidden: bool,
     pub glyphs: Vec<Glyph>,
 }
 
@@ -113,6 +116,18 @@ pub struct ShapedText {
     /// its letters alone do not tell.
     pub clusters: Option<Arc<[Cluster]>>,
     pub mark: Mark,
+}
+
+impl ShapedText {
+    /// The same without what is hidden.
+    pub fn shown(self: &Arc<Self>) -> Arc<Self> {
+        if !self.runs.iter().any(|run| run.hidden) {
+            return self.clone();
+        }
+        let mut shown = Self::clone(self);
+        shown.runs.retain(|run| !run.hidden);
+        shown.into()
+    }
 }
 
 /// A number that stands for how a text looks, for whoever compares many. It is

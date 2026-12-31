@@ -267,7 +267,7 @@ impl Candidate {
 
     /// Whether the font came after this was made.
     fn is_outdated(&self) -> bool {
-        matches!(self, Self::Web(web, None) if web.is_usable())
+        matches!(self, Self::Web(web, None) if web.is_usable() && !web.is_late())
     }
 }
 
@@ -280,6 +280,8 @@ pub(crate) struct Selection {
     pub faces: Vec<Candidate>,
     /// Those for characters that were looked up already.
     pub chosen: HashMap<char, Option<FaceId>>,
+    /// The numbers of the web fonts that some of its words are hidden for.
+    waits: Vec<usize>,
 }
 
 impl Default for Fonts {
@@ -329,7 +331,7 @@ impl Fonts {
             cache.palettes = palettes.to_vec();
             cache.web_done = usize::MAX;
         }
-        let done = faces.iter().filter(|face| face.is_done()).count();
+        let done = progress(faces);
         let ids = |faces: &[Rc<WebFace>]| faces.iter().map(|face| face.id).collect::<Vec<_>>();
         if done != cache.web_done || faces.len() != cache.web.len() || ids(faces) != ids(&cache.web) {
             cache.web = faces.to_vec();
@@ -431,7 +433,7 @@ impl Cache {
     }
 
     fn web_face_as(&mut self, web: &WebFace, key: FaceKey) -> Option<FaceId> {
-        let data = web.data()?;
+        let data = web.data().filter(|_| !web.is_late())?;
         let rule = &web.rule;
         self.face(key, |key, palettes| {
             let is_slanted = matches!(rule.style, Some(FaceStyle::Italic | FaceStyle::Oblique(_)));
@@ -526,9 +528,18 @@ impl Cache {
 
     /// Frees the words that were shaped without a font that is here now.
     fn forget_outdated(&mut self) {
-        let is_outdated = |selection: &Selection| selection.faces.iter().any(Candidate::is_outdated);
-        let outdated = self.selections.iter().filter(|(_, selection)| is_outdated(selection));
-        let outdated = outdated.map(|(number, _)| *number).collect();
+        let mut outdated = HashSet::new();
+        for (number, selection) in &mut self.selections {
+            let Selection { faces, waits, .. } = selection;
+            let is_over = |face: &Candidate| match face {
+                Candidate::Web(web, _) => waits.contains(&web.id) && !web.is_hiding(),
+                _ => false,
+            };
+            if faces.iter().any(|face| face.is_outdated() || is_over(face)) {
+                waits.clear();
+                outdated.insert(*number);
+            }
+        }
         self.forget_words_of(&outdated);
     }
 
@@ -547,7 +558,7 @@ impl Cache {
     /// numbers. It would keep their files.
     fn forget_selections(&mut self, gone: &HashSet<usize>) {
         self.web.retain(|web| !gone.contains(&web.id));
-        self.web_done = self.web.iter().filter(|web| web.is_done()).count();
+        self.web_done = progress(&self.web);
         let is_gone = |face: &Candidate| matches!(face, Candidate::Web(web, _) if gone.contains(&web.id));
         let old = self.selections.extract_if(|_, selection| selection.faces.iter().any(is_gone));
         let old: HashSet<usize> = old.map(|(number, _)| number).collect();
@@ -610,6 +621,7 @@ impl Cache {
                 let found: Vec<_> = web::select(&self.web, name, look).cloned().collect();
                 if !found.is_empty() {
                     for web in found {
+                        web.find_installed();
                         let face = self.web_face(&web, look, options);
                         faces.push(Candidate::Web(web, face));
                     }
@@ -643,7 +655,15 @@ impl Cache {
                 let index = self.next_selection;
                 self.next_selection += 1;
                 let options = options.clone();
-                let new = Selection { look, options, language, kind, faces, chosen: HashMap::new() };
+                let new = Selection {
+                    look,
+                    options,
+                    language,
+                    kind,
+                    faces,
+                    chosen: HashMap::new(),
+                    waits: Vec::new(),
+                };
                 self.selections.insert(index, new);
                 self.known.insert(known, index);
                 index
@@ -678,10 +698,47 @@ impl Cache {
                 if !web.rule.is_for(' ') {
                     return None;
                 }
-                web.want();
+                web.need();
                 *face
             }
         })
+    }
+
+    /// Which runs of a text only stand in for a font that would come first and
+    /// still has time to arrive. The list is empty if none does.
+    fn hidden(&mut self, database: &FontDatabase, selection: usize, runs: &[Run], text: &str) -> Vec<bool> {
+        let Some(Selection { faces, waits, .. }) = self.selections.get_mut(&selection) else {
+            return Vec::new();
+        };
+        let is_hiding = |face: &Candidate| matches!(face, Candidate::Web(web, None) if web.is_hiding());
+        if !faces.iter().any(is_hiding) {
+            return Vec::new();
+        }
+        let is_hidden = |(index, run): (usize, &Run)| {
+            let end = runs.get(index + 1).map_or(text.len(), |next| next.start);
+            let letters = || text[run.start..end].chars().filter(|c| !c.is_whitespace());
+            for face in &*faces {
+                match face {
+                    Candidate::Ready(face) | Candidate::Web(_, Some(face)) if *face == run.face => {
+                        return false;
+                    }
+                    Candidate::System(index) if letters().all(|c| database.covers(*index, c)) => {
+                        return false;
+                    }
+                    Candidate::Web(web, None) if web.is_hiding() && letters().any(|c| web.rule.is_for(c)) => {
+                        // Its time has to run, or this would never end.
+                        web.need();
+                        if !waits.contains(&web.id) {
+                            waits.push(web.id);
+                        }
+                        return true;
+                    }
+                    _ => {}
+                }
+            }
+            false
+        };
+        runs.iter().enumerate().map(is_hidden).collect()
     }
 
     fn shape(
@@ -696,6 +753,7 @@ impl Cache {
         let Some(primary) = self.primary(selection) else { return ShapedText::default() };
         let mut substituted = None;
         let mut runs = self.runs(database, (selection, primary), request.vertical, text, &mut substituted);
+        let hidden = self.hidden(database, selection, &runs, substituted.as_deref().unwrap_or(text));
         for run in &mut runs {
             run.face = self.sized(database, run.face, request.size);
         }
@@ -765,6 +823,9 @@ impl Cache {
                         out.move_starts(first, |start| start + before);
                     }
                 }
+            }
+            if hidden.get(index) == Some(&true) {
+                shaped.runs[first..].iter_mut().for_each(|run| run.hidden = true);
             }
             if request.vertical.is_some() {
                 let sink = if upright { 0.0 } else { sink(self.get(primary), request) };
@@ -845,6 +906,11 @@ fn face_key(source: Source, look: Look, options: &Options) -> FaceKey {
         optical: None,
         same_at_sizes: options.is_some_and(|options| options.same_at_sizes),
     }
+}
+
+/// Changes whenever a font arrives, or no longer keeps text from showing.
+fn progress(faces: &[Rc<WebFace>]) -> usize {
+    faces.iter().map(|face| usize::from(face.is_done()) + usize::from(!face.is_hiding())).sum()
 }
 
 pub(crate) fn look_of(request: &FontRequest) -> Look {
@@ -1133,6 +1199,7 @@ fn shape_run(
         scale: run_scale,
         upright,
         reversed: is_reversed,
+        hidden: false,
         glyphs,
     });
 }

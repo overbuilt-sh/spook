@@ -417,7 +417,10 @@ impl Network {
         let referrer_policy = request.referrer_policy.or(policies.referrer()).or(usual);
         // These wait for nobody, so nobody takes them.
         let is_prefetch = request.is_prefetch();
-        let proof = [request.nonce.clone(), request.integrity.clone()];
+        // Pages put a nonce on all of their links, but style sheets have none for
+        // a font, and nothing goes by it there.
+        let nonce = if request.destination == Destination::Font { "" } else { request.nonce.as_str() };
+        let proof = [nonce.to_owned(), request.integrity.clone()];
         // What one origin may read is not for others.
         let origin = request.client.as_ref().map(|client| client.origin().ascii_serialization());
         (request.url.clone(), origin, cors, request.destination, referrer_policy, proof, is_prefetch)

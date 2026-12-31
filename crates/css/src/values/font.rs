@@ -584,6 +584,18 @@ fn face_style(cursor: &mut Cursor) -> Option<Option<FaceStyle>> {
     }))
 }
 
+/// How text looks until its font is there:
+/// <https://drafts.csswg.org/css-fonts/#font-display-desc>
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum FontDisplay {
+    #[default]
+    Auto,
+    Block,
+    Swap,
+    Fallback,
+    Optional,
+}
+
 /// A `@font-face` rule.
 #[derive(Clone, Debug, PartialEq)]
 pub struct FontFace {
@@ -606,6 +618,7 @@ pub struct FontFace {
     pub ascent: Option<f32>,
     pub descent: Option<f32>,
     pub line_gap: Option<f32>,
+    pub display: FontDisplay,
     pub features: Vec<Setting<u32>>,
     pub variations: Vec<Setting<u32>>,
     /// The descriptors that are valid, as text.
@@ -626,6 +639,7 @@ impl FontFace {
             ascent: None,
             descent: None,
             line_gap: None,
+            display: FontDisplay::Auto,
             features: Vec::new(),
             variations: Vec::new(),
             written: Vec::new(),
@@ -694,6 +708,18 @@ impl FontFace {
             "ascent-override" => self.ascent = metric(&mut value)?,
             "descent-override" => self.descent = metric(&mut value)?,
             "line-gap-override" => self.line_gap = metric(&mut value)?,
+            "font-display" => {
+                let known = [
+                    ("auto", FontDisplay::Auto),
+                    ("block", FontDisplay::Block),
+                    ("swap", FontDisplay::Swap),
+                    ("fallback", FontDisplay::Fallback),
+                    ("optional", FontDisplay::Optional),
+                ];
+                let display = keyword(&mut value, &known)?;
+                whole(value)?;
+                self.display = display;
+            }
             "font-feature-settings" => self.features = features(&mut value, FeatureGroup::Settings)?,
             "font-variation-settings" => self.variations = variations(&mut value)?,
             _ => {}
@@ -827,6 +853,26 @@ pub fn is_known_tech(cursor: Cursor) -> bool {
         keyword(&mut part, &known).is_some() && part.is_empty()
     })
 }
+
+/// What scripts can set in a `@font-face` rule.
+pub(crate) const DESCRIPTORS: [&str; 16] = [
+    "ascent-override",
+    "descent-override",
+    "font-display",
+    "font-family",
+    "font-feature-settings",
+    "font-language-override",
+    "font-named-instance",
+    "font-stretch",
+    "font-style",
+    "font-variation-settings",
+    "font-weight",
+    "font-width",
+    "line-gap-override",
+    "size-adjust",
+    "src",
+    "unicode-range",
+];
 
 /// Whether a `@font-face` rule can have a descriptor with this value. Those
 /// that nobody knows count, too.

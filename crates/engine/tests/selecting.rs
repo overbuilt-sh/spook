@@ -496,6 +496,34 @@ fn explicit_breaks_and_block_boundaries_do_not_duplicate_each_other() {
 }
 
 #[test]
+fn copied_cells_stay_in_their_columns() {
+    let mut page = load("<table id=q></table>");
+    page.evaluate("const s=getSelection()").unwrap();
+    for (rows, text) in [
+        // Without anything in them.
+        ("<tr><td>a<td>b<td>c<tr><td>d<td><td>f<tr><td><td>h<td>i", "a\tb\tc\nd\t\tf\n\th\ti"),
+        ("<tr><th></th><th>x</th></tr><tr><td>1</td><td>2</td></tr>", "\tx\n1\t2"),
+        // As source text is usually written.
+        ("<tr>\\n <td>\\n a\\n </td>\\n <td>\\n b\\n </td>\\n</tr>", "a\tb"),
+        ("<tr><td>a<br></td><td>b</td></tr>", "a\n\tb"),
+        // Blocks have lines of their own.
+        ("<tr><td><div>a</div></td><td><div>b</div></td></tr>", "a\n\t\nb"),
+        // The numbers of lines of source text are not part of it.
+        ("<tr><td style=\"user-select:none\">1<td>a<tr><td style=\"user-select:none\"><td>b", "a\nb"),
+    ] {
+        let all = format!("q.innerHTML='{rows}';s.selectAllChildren(q);String(s)");
+        assert_eq!(page.evaluate(&all).as_deref(), Ok(text), "{rows}");
+        assert_eq!(page.copy(false).unwrap().text, text, "{rows}");
+    }
+    let part = "q.innerHTML='<tr><td>a<td>b<td>c';const [x,y,z]=q.querySelectorAll('td');\
+                s.setBaseAndExtent(y.firstChild,0,z.firstChild,1);String(s)";
+    assert_eq!(page.evaluate(part).as_deref(), Ok("b\tc"));
+    // Nothing of the first cell is selected.
+    let after = "s.setBaseAndExtent(x.firstChild,1,y.firstChild,1);String(s)";
+    assert_eq!(page.evaluate(after).as_deref(), Ok("b"));
+}
+
+#[test]
 fn selecting_a_field_between_anchor_clicks_starts_a_new_sequence() {
     let mut page = load("<p><a id=jump>Open here</a></p><input id=q value=draft>");
     let setup = "const seen = []; jump.onclick = e => {

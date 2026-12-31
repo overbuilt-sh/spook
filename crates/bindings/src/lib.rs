@@ -378,6 +378,7 @@ const MAIN: &[&Interface] = &[
     &cssom::declaration::STYLE_DECLARATION,
     &cssom::declaration::POSITION_TRY_DESCRIPTORS,
     &cssom::declaration::FUNCTION_DESCRIPTORS,
+    &cssom::declaration::FONT_FACE_DESCRIPTORS,
     &cssom::typed::CSS_STYLE_VALUE,
     &cssom::typed::CSSKEYWORD_VALUE,
     &cssom::typed::CSSNUMERIC_VALUE,

@@ -746,6 +746,22 @@ pub fn function_value_text(name: &str, value: &str) -> Option<String> {
     cursor.is_empty().then(|| write_tokens(value.tokens()))
 }
 
+/// The descriptors of a `@font-face` rule in a text without anything else.
+pub fn font_face_declaration_texts(css: &str) -> Vec<DeclarationText> {
+    read_descriptors(RuleKind::FontFace, Cursor::new(&tokenize(css)))
+}
+
+/// The value of such a descriptor as scripts see it, or `None` if it is not
+/// valid.
+pub fn font_face_value_text(name: &str, value: &str) -> Option<String> {
+    if !font::DESCRIPTORS.contains(&name) {
+        return None;
+    }
+    // How ranges of characters are read depends on the name before them.
+    let mut all = font_face_declaration_texts(&format!("{name}: {value}")).into_iter();
+    all.next().filter(|own| own.name == name && all.next().is_none()).map(|own| own.value)
+}
+
 /// Reads the declarations at the start of a block, and the rules after them.
 fn read_block(mut cursor: Cursor, around: &Around) -> (Vec<DeclarationText>, Vec<RuleText>) {
     if around.is_function {
@@ -1446,6 +1462,8 @@ mod tests {
             ("@font-face{src:url('a' b(c));size-adjust:1%}", "@font-face { size-adjust: 1%; }"),
             ("@font-face{src:local(inherit), url(a) format(), x;size-adjust:-1%}", "@font-face { }"),
             ("@font-face{src:local(a) format(woff);font-feature-settings:liga}", "@font-face { }"),
+            ("@font-face{font-display:SWAP;font-display:none}", "@font-face { font-display: SWAP; }"),
+            ("@font-face{font-display:swap block}", "@font-face { }"),
             (
                 "@font-face{src:local(), url(a) format(x), url(b);src:x y;font-weight:2 1}",
                 "@font-face { src: local(), url(\"a\") format(x), url(\"b\"); font-weight: 2 1; }",

@@ -1893,6 +1893,13 @@ impl View {
             std::iter::successors(previous, |node| document.previous_sibling(*node)).find(shown)
         });
         let mut leading = false;
+        // Cells that cannot be selected, as with the numbers of lines, are no
+        // columns of what is copied.
+        let is_column = |node: &NodeId| {
+            let style = styles.map().get(node);
+            style.is_some_and(|s| s.display == Display::Cell && s.used_user_select != UserSelect::None)
+        };
+        let mut column = None;
         visit(document, start, end, &mut |visit| match visit {
             Visit::Text(node, part) => {
                 let of_svg = || {
@@ -1974,10 +1981,27 @@ impl View {
                 if !style.visible || document.element(node).is_some_and(|e| e.is_text_control()) {
                     separated = true;
                 }
-                let is_cell = style.display == Display::Cell;
-                if is_cell && breaks == 0 && !out.is_empty() && !out.ends_with(['\n', '\t']) {
-                    out.push('\t');
-                    trim_space = false;
+                if is_column(&node) {
+                    let mut siblings = std::iter::successors(document.previous_sibling(node), |node| {
+                        document.previous_sibling(*node)
+                    });
+                    let previous = siblings.find(is_column);
+                    // Empty cells count, or others would end up in their
+                    // columns. What is before the selection does not.
+                    if previous.is_some() && (!out.is_empty() || previous == column) {
+                        if trim_space {
+                            out.pop();
+                            trim_space = false;
+                        }
+                        if !out.is_empty() {
+                            let present = usize::from(out.ends_with('\n'));
+                            out.extend(std::iter::repeat_n('\n', breaks.max(present) - present));
+                        }
+                        breaks = 0;
+                        out.push('\t');
+                        separated = false;
+                    }
+                    column = Some(node);
                 }
                 // A range starting between two whole blocks starts on the
                 // second line. An inline prefix ends on the previous one.

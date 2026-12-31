@@ -11,6 +11,7 @@ use std::collections::{BTreeSet, HashMap};
 use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, Sender, channel};
+use std::time::Instant;
 
 /// Fonts loaded per page. More are left out.
 const MAX_FONTS: usize = 128;
@@ -33,7 +34,7 @@ pub struct WebFonts {
     workers: Workers,
     sender: Sender<(usize, Option<FontData>)>,
     finished: Receiver<(usize, Option<FontData>)>,
-    /// Counts fonts that can be used.
+    /// Counts fonts that can be used, and those that text no longer waits for.
     pub generation: u64,
     /// Whether scripts made other fonts since the last selection.
     is_stale: bool,
@@ -43,7 +44,7 @@ pub struct WebFonts {
 /// What is different about fonts.
 #[derive(Default)]
 pub struct News {
-    /// Fonts that text can use from now on.
+    /// Fonts that text can use from now on, or no longer waits for.
     faces: Vec<Rc<WebFace>>,
     /// Those for which there are other fonts to choose from.
     families: Vec<String>,
@@ -165,9 +166,13 @@ impl WebFonts {
 
     pub fn change(&mut self, old: &Rc<FontFace>, new: &Rc<FontFace>) {
         self.give(new);
-        let data = self.face(old).filter(|face| face.is_usable()).and_then(|face| face.data());
-        if let (Some(data), Some(face)) = (data, self.face(new)) {
+        let (Some(from), Some(face)) = (self.face(old), self.face(new)) else { return };
+        if let Some(data) = from.data() {
             face.finish(Some(data));
+        } else if from.is_loading() {
+            // Scripts wait for the font, whatever they change about it meanwhile.
+            face.want();
+            self.start();
         }
     }
 
@@ -230,12 +235,24 @@ impl WebFonts {
     pub fn poll(&mut self) {
         while let Ok((index, data)) = self.finished.try_recv() {
             self.pending -= 1;
-            if data.is_some() {
+            let face = &self.faces[index];
+            // Text shows in another font at once if this one does not come.
+            if face.is_hiding() || data.is_some() && !face.is_late() {
                 self.generation += 1;
-                self.news.faces.push(self.faces[index].clone());
+                self.news.faces.push(face.clone());
             }
-            self.faces[index].finish(data);
+            face.finish(data);
         }
+        let now = Instant::now();
+        for face in self.faces.iter().filter(|face| face.turn(now)) {
+            self.generation += 1;
+            self.news.faces.push(face.clone());
+        }
+    }
+
+    /// When text stops to wait for a font, or to accept it.
+    pub fn due(&self) -> Option<Instant> {
+        self.faces.iter().filter_map(|face| face.due()).min()
     }
 }
 

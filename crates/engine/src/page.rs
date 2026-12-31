@@ -696,7 +696,7 @@ impl Page {
             self.tabs.enter(&shown.view.policies(), shown.url.as_ref());
             self.replace(shown, Some((url.clone(), Kind::Traverse(place.id.clone()))), false);
             self.shown.view.viewport.set(self.viewport);
-            self.shown.view.scale.set(self.scale);
+            self.shown.view.set_scale(self.scale);
             self.previous = None;
         }
         self.update_history();
@@ -1666,7 +1666,7 @@ impl Page {
     pub fn set_scale(&mut self, scale: f32) {
         if self.scale != scale {
             self.scale = scale;
-            self.shown.view.scale.set(scale);
+            self.shown.view.set_scale(scale);
             self.shown.last_frame = None;
             self.signal.wake();
         }

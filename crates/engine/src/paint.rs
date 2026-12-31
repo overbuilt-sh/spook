@@ -370,6 +370,7 @@ pub fn paint(
         selected,
         canvas: source,
         canvas_area: paper.map_or(EVERYTHING, |paper| paper.area),
+        shows_all: paper.is_some(),
         list,
         hits,
         parts,
@@ -591,6 +592,8 @@ struct Painter<'a, 's> {
     /// The element whose background covers the whole canvas instead.
     canvas: Option<&'a Fragment>,
     canvas_area: Rect,
+    /// Whether text shows that would wait for its font, as paper stays as it is.
+    shows_all: bool,
     viewport: Viewport,
     list: DisplayList,
     hits: HitMap,
@@ -1346,7 +1349,7 @@ impl<'a> Painter<'a, '_> {
         // A box that is cut has its text in the pieces.
         let piece = self.piece.filter(|(whole, _)| std::ptr::eq(*whole, placed.fragment));
         let Placed { fragment, x, y, .. } = piece.map_or(placed, |(_, piece)| piece);
-        gather_text(fragment, x, y, &mut runs);
+        gather_text(fragment, x, y, self.shows_all, &mut runs);
         runs.into()
     }
 
@@ -1895,8 +1898,11 @@ impl<'a> Painter<'a, '_> {
                 };
                 self.list.items.extend(turn.map(DisplayItem::PushTransform));
                 let baseline = rect.y + ascent;
-                let run =
-                    TextRun { shaped: shaped.clone(), origin: [rect.x, baseline], size: style.font_size };
+                // What is known about its letters stays that of all of them.
+                let seen = |shaped: &Arc<ShapedText>| {
+                    if self.shows_all { shaped.clone() } else { shaped.shown() }
+                };
+                let run = TextRun { shaped: seen(shaped), origin: [rect.x, baseline], size: style.font_size };
                 let across = Across { text: fragment, x: rect.x, width: rect.width };
                 let whole = [0.0, rect.width];
                 let (below, overlines, above) = match lines.as_deref() {
@@ -1904,6 +1910,7 @@ impl<'a> Painter<'a, '_> {
                     None => Default::default(),
                 };
                 let mark = lines.as_ref().and_then(|lines| lines.emphasis.as_ref());
+                let shaped_mark = mark.map(|mark| seen(&mark.shaped)).unwrap_or_default();
                 let centers = mark
                     .map(|_| emphasis_centers(self.fonts, style, (shaped, &**text), *rtl, rect.width))
                     .unwrap_or_default();
@@ -1925,7 +1932,7 @@ impl<'a> Painter<'a, '_> {
                     };
                     let centers = centers.iter().filter(|center| (from..to).contains(*center));
                     items.extend(centers.map(|center| DisplayItem::Text {
-                        shaped: mark.shaped.clone(),
+                        shaped: shaped_mark.clone(),
                         origin: [rect.x + center - mark.shaped.width / 2.0 + dx, baseline + mark.y + dy],
                         size: mark.size,
                         color: ink(*center).or(color).unwrap_or(style.color),
@@ -1940,7 +1947,7 @@ impl<'a> Painter<'a, '_> {
                     self.text_lines(above, across, whole, &run, Some(shadow));
                     draw_marks(&mut self.list.items, Some(shadow), &[], everywhere);
                     self.list.items.push(DisplayItem::Text {
-                        shaped: shaped.clone(),
+                        shaped: run.shaped.clone(),
                         origin: [rect.x + shadow.offset[0], baseline + shadow.offset[1]],
                         size: style.font_size,
                         color: shadow.color.unwrap_or(style.color),
@@ -2108,7 +2115,7 @@ impl<'a> Painter<'a, '_> {
                     self.list.items.extend([
                         DisplayItem::PushClip { rect: marked(mark), radii },
                         DisplayItem::Text {
-                            shaped: shaped.clone(),
+                            shaped: run.shaped.clone(),
                             origin: [rect.x, baseline],
                             size: style.font_size,
                             color: find::INK,
@@ -2121,7 +2128,7 @@ impl<'a> Painter<'a, '_> {
                     self.list.items.extend([
                         DisplayItem::PushClip { rect, radii },
                         DisplayItem::Text {
-                            shaped: shaped.clone(),
+                            shaped: run.shaped.clone(),
                             origin: [run.origin[0], baseline],
                             size: style.font_size,
                             color,
@@ -2472,7 +2479,7 @@ fn letters_shadow(
         let begin = index;
         index += run.glyphs.len();
         let range = first.clamp(begin, index) - begin..last.clamp(begin, index) - begin;
-        let glyphs = run.glyphs.get(range)?.to_vec();
+        let glyphs = run.glyphs.get(range).filter(|_| !run.hidden)?.to_vec();
         (!glyphs.is_empty()).then_some(GlyphRun { glyphs, held: run.held.clone(), ..*run })
     });
     let runs: Vec<_> = runs.collect();
@@ -2525,18 +2532,19 @@ fn seen_from(writing: WritingMode, shadow: Shadow) -> Shadow {
 }
 
 /// All text in a box, other than that of positioned boxes in it.
-fn gather_text(fragment: &Fragment, x: f32, y: f32, out: &mut Vec<TextRun>) {
+fn gather_text(fragment: &Fragment, x: f32, y: f32, shows_all: bool, out: &mut Vec<TextRun>) {
     let Rect { x, y, .. } = fragment.rect.translate(x, y);
     if let FragmentContent::Text { shaped, ascent, .. } = &fragment.content
         && fragment.style.visible
     {
         let origin = [x, y + ascent];
-        out.push(TextRun { shaped: shaped.clone(), origin, size: fragment.style.font_size });
+        let shaped = if shows_all { shaped.clone() } else { shaped.shown() };
+        out.push(TextRun { shaped, origin, size: fragment.style.font_size });
     }
     for child in &fragment.children {
         let is_text = matches!(child.content, FragmentContent::Text { .. });
         if is_text || !child.style.position.leaves_flow() {
-            gather_text(child, x, y, out);
+            gather_text(child, x, y, shows_all, out);
         }
     }
 }

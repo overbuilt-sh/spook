@@ -300,6 +300,21 @@ fn device_scale_can_select_a_new_density_of_the_same_resource() {
 }
 
 #[test]
+fn pictures_in_frames_follow_the_density_of_the_screen() {
+    let (lime, blue) = (square("lime", 20), square("blue", 40));
+    let inner = format!("<img srcset=\"{lime} 1x, {blue} 2x\">");
+    let html = "<iframe id=f></iframe><script>f.srcdoc = INNER</script>";
+    let mut page = Page::new(200.0, 100.0);
+    page.load_html(&html.replace("INNER", &format!("`{inner}`")), None);
+    let shown = SHOWN.replace("document.", "f.contentDocument.");
+    wait_for(&mut page, &shown, "true lime 20 20");
+    page.set_scale(2.0);
+    wait_for(&mut page, &shown, "true blue 20 20");
+    page.set_scale(1.0);
+    wait_for(&mut page, &shown, "true lime 20 20");
+}
+
+#[test]
 fn style_sheets_follow_the_density_of_the_screen() {
     let mut page = Page::new(200.0, 100.0);
     page.load_html(
