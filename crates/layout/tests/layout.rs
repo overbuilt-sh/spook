@@ -4123,17 +4123,19 @@ fn lines_break_around_ruby_like_around_its_text() {
 
 #[test]
 fn text_emphasis_vertical_sides_are_physical() {
-    let x = |mode, side| {
-        let css = format!(
-            "#v{{writing-mode:{mode};width:100px;height:60px;text-emphasis:open;\
-             text-emphasis-position:over {side}}}"
-        );
-        texts(&css, "<div id=v>文</div>")[0][0]
-    };
-    assert_eq!(x("vertical-rl", "right"), 70.0);
-    assert_eq!(x("vertical-rl", "left"), 80.0);
-    assert_eq!(x("vertical-lr", "right"), 0.0);
-    assert_eq!(x("vertical-lr", "left"), 10.0);
+    for more in ["over", "under", "over;text-orientation:sideways", "under;text-orientation:sideways"] {
+        let x = |mode, side| {
+            let css = format!(
+                "#v{{writing-mode:{mode};width:100px;height:60px;text-emphasis:open;\
+                 text-emphasis-position:{side} {more}}}"
+            );
+            texts(&css, "<div id=v>文</div>")[0][0]
+        };
+        assert_eq!(x("vertical-rl", "right"), 70.0, "{more}");
+        assert_eq!(x("vertical-rl", "left"), 80.0, "{more}");
+        assert_eq!(x("vertical-lr", "right"), 0.0, "{more}");
+        assert_eq!(x("vertical-lr", "left"), 10.0, "{more}");
+    }
 }
 
 #[test]
