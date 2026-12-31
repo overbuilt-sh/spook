@@ -331,7 +331,7 @@ impl Layout<'_> {
         let strip = match &node.content {
             BoxContent::Inlines(items) => self.inline(items, columns.width, height, style, &mut flow),
             BoxContent::Blocks(blocks) => {
-                self.stack(blocks, style, (columns.width, height), false, None, &mut flow)
+                self.stack(blocks, style, (columns.width, height), [false; 2], None, &mut flow)
             }
             _ => Contents::default(),
         };

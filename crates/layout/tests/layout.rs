@@ -2049,6 +2049,55 @@ fn boxes_stretch_when_told_to() {
 }
 
 #[test]
+fn stretch_leaves_out_margins_that_touch_the_edge_of_the_parent() {
+    let height = |parent: &str, own: &str| {
+        let css = format!("#p{{height:50px;{parent}}} #t{{height:stretch;margin:5px 0 10px;{own}}}");
+        boxes(&css, "<div id=p><div id=t></div></div>", "t")[0][3]
+    };
+    assert_eq!(height("", ""), 50.0);
+    assert_eq!(height("", "display:flow-root;border:1px solid"), 50.0);
+    assert_eq!(height("border-top:1px solid", ""), 45.0);
+    assert_eq!(height("padding-bottom:1px", ""), 40.0);
+    assert_eq!(height("display:flow-root", ""), 35.0);
+    assert_eq!(height("", "height:0;min-height:stretch"), 50.0);
+    assert_eq!(height("", "height:90px;max-height:stretch"), 50.0);
+    assert_eq!(height("border-top:1px solid", "writing-mode:vertical-rl;width:20px"), 45.0);
+}
+
+#[test]
+fn stretch_takes_what_is_left_next_to_floats_and_from_static_places() {
+    let css = "b{float:left;width:150px;height:10px} #t{display:flow-root;height:10px}";
+    let own = |style: &str| boxes(css, &format!("<b></b><div id=t style='{style}'></div>"), "t")[0];
+    for style in ["width:stretch", "width:0;min-width:stretch", "width:999px;max-width:stretch"] {
+        assert_eq!(own(style), [150.0, 0.0, 50.0, 10.0], "{style}");
+    }
+    assert_eq!(own("width:60px;min-width:stretch"), [0.0, 10.0, 200.0, 10.0]);
+    let css = "#c{position:relative;height:80px} p{margin:30px 0 0 50px} \
+               #t{position:absolute;width:stretch;height:stretch;margin:0 4px 6px 0}";
+    let body = "<div id=c style='display:flow-root'><p><i id=t></i></p></div>";
+    assert_eq!(boxes(css, body, "t"), [[50.0, 30.0, 146.0, 44.0]]);
+    // Vertical text does not lose its margins twice.
+    let css = format!("{css} #t{{writing-mode:vertical-rl;inset:0 auto auto 0}}");
+    assert_eq!(boxes(&css, body, "t"), [[0.0, 0.0, 196.0, 74.0]]);
+}
+
+#[test]
+fn stretch_fills_the_line_of_a_flex_container() {
+    let css = "#f{display:flex;flex-wrap:wrap;align-content:start;width:100px} b{height:70px;width:10px}";
+    let html = "<div id=f><p id=t>a</p><b></b><p id=u style='width:80px'>b</p></div>";
+    let own = |style: &str, id: &str| {
+        let css = format!("{css} p{{width:60px;border:1px solid;margin-top:5px;{style}}}");
+        boxes(&css, html, id)[0][3]
+    };
+    assert_eq!((own("height:stretch", "t"), own("height:stretch", "u")), (65.0, 22.0));
+    assert_eq!(own("align-self:start;min-height:stretch", "t"), 65.0);
+    assert_eq!(own("height:90px;max-height:stretch", "t"), 92.0);
+    // Stretched items give what is in them a height.
+    let css = "#f{display:flex;height:80px} #t{height:stretch}";
+    assert_eq!(boxes(css, "<div id=f><div><div id=t></div></div></div>", "t")[0][3], 80.0);
+}
+
+#[test]
 fn contained_boxes_are_sized_as_if_empty() {
     let html = "<div id=t><p style=width:90px;height:70px></p></div>";
     let size = |css: &str| {

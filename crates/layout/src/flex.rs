@@ -66,7 +66,20 @@ struct Item<'a> {
     tight: Align,
     /// Whether the item takes the height or width of its line.
     stretch: bool,
+    /// What `stretch` as its size or limit across the lines takes, too.
+    keyword: Option<Keyword>,
     baseline: Option<Baseline>,
+}
+
+/// The use of `stretch` in one axis of an item.
+#[derive(Clone, Copy)]
+struct Keyword {
+    /// Whether that is the size, the least size and the greatest size.
+    parts: [bool; 3],
+    /// The size without limits, if it does not depend on the content.
+    size: Option<f32>,
+    /// Border and padding, which never shrink.
+    inset: f32,
 }
 
 /// An item shares a baseline with others facing the same edge. In opposite
@@ -232,7 +245,9 @@ fn static_alignment(node: &BoxNode, container: &ComputedStyle) -> [f32; 2] {
 pub fn height_matters(node: &BoxNode) -> bool {
     let is_relative = |node: &BoxNode| {
         let style = &node.style;
-        [&style.height, &style.min_height, &style.max_height].iter().any(|size| size.has_percentage())
+        [&style.height, &style.min_height, &style.max_height]
+            .iter()
+            .any(|size| size.has_percentage() || **size == Size::Stretch)
             || match &node.content {
                 BoxContent::Captioned(captioned) => captioned.table.style.height.has_percentage(),
                 // Anonymous boxes let percentages through.
@@ -512,7 +527,9 @@ impl Layout<'_> {
             size => content_size(size, Some(width), horizontal, style).map(|size| size + horizontal),
         };
         let down = |size: &Size| match (size, height) {
-            (Size::Stretch, Some(height)) => Some(stretched(style, width, height, &edges) + vertical),
+            (Size::Stretch, Some(height)) => {
+                Some(stretched(style, width, height, &edges, [false; 2]) + vertical)
+            }
             _ => content_size(size, height, vertical, style).map(|size| size + vertical),
         };
         let border_size = |size: &Size, row: bool| if row { across(size) } else { down(size) };
@@ -538,11 +555,18 @@ impl Layout<'_> {
         let sides = axis(&style.min_width, &style.max_width, true, left, right);
         let ends = axis(&style.min_height, &style.max_height, false, top, bottom);
         let (mut main, mut cross) = if row { (sides, ends) } else { (ends, sides) };
-        let (inset, size, min_size, cross_size) = if row {
-            (horizontal, &style.width, &style.min_width, &style.height)
+        let (inset, size, min_size, [cross_size, cross_min, cross_max]) = if row {
+            let cross = [&style.height, &style.min_height, &style.max_height];
+            (horizontal, &style.width, &style.min_width, cross)
         } else {
-            (vertical, &style.height, &style.min_height, &style.width)
+            (vertical, &style.height, &style.min_height, [&style.width, &style.min_width, &style.max_width])
         };
+        let parts = [cross_size, cross_min, cross_max].map(|size| *size == Size::Stretch);
+        let keyword = parts.contains(&true).then(|| Keyword {
+            parts,
+            size: border_size(cross_size, !row),
+            inset: if row { vertical } else { horizontal },
+        });
         let alignment = container.style.flex.align_of(&style.flex);
         let [_, across_lines] = axes(container.style, style);
         let align = alignment.item(across_lines, 0.0);
@@ -621,7 +645,7 @@ impl Layout<'_> {
         let last = alignment.place == Place::LastBaseline;
         let baseline = (alignment.is_baseline() && cross.auto == [false; 2])
             .then(|| Baseline::new(container, style, last));
-        Item { index, node, main, cross, base, inset, align, tight, stretch, baseline }
+        Item { index, node, main, cross, base, inset, align, tight, stretch, keyword, baseline }
     }
 
     /// Finds the cross size an item would like, given its main size.
@@ -685,10 +709,10 @@ impl Layout<'_> {
             return self.block(item.node, space);
         }
         let space = row_space(item, container);
-        if !item.stretch {
+        if !item.stretch && item.keyword.is_none() {
             return self.block(item.node, space);
         }
-        if height_matters(item.node) {
+        if item.keyword.is_some() || height_matters(item.node) {
             return self.block(item.node, Space { exact_height: Some(item.cross.size), ..space });
         }
         let mut laid = self.block(item.node, space);
@@ -817,6 +841,18 @@ fn place_main(line: &mut Line, inner: f32, gap: f32, style: &ComputedStyle) {
 }
 
 fn align_cross(item: &mut Item, line: f32, baselines: [Option<f32>; 2], reverse: bool) {
+    if let Some(Keyword { parts, size, inset }) = item.keyword {
+        // Until now that was about the whole container.
+        let room = (line - item.cross.margins()).max(inset);
+        if parts[1] {
+            item.cross.min = room;
+        }
+        if parts[2] {
+            item.cross.max = room;
+        }
+        let size = if parts[0] { room } else { size.unwrap_or(item.cross.size) };
+        item.cross.size = item.cross.clamp(size);
+    }
     if let Some(baseline) = item.baseline
         && let Some(at) = baselines[baseline.group()]
     {

@@ -8,7 +8,7 @@
 
 use crate::block::{Contents, Intrinsic, LaidOut, Layout, Sizing, Space, content_size, inset};
 use crate::boxes::{BoxContent, BoxNode, InlineItem, Item};
-use crate::replaced::Proportion;
+use crate::replaced::{Proportion, stretched};
 use crate::{Cut, Fragment, FragmentContent, Origin, Rect, Segment};
 use spook_css::text::TextIndent;
 use spook_css::transform::TransformStyle;
@@ -220,7 +220,8 @@ impl Layout<'_> {
         let style = &node.style;
         let edges = inset(style, basis.0);
         let mut space = Space::new(basis.0, basis.1, sizing, true);
-        space.available = Some(available + edges.left + edges.right);
+        let margins = [&style.margin.left, &style.margin.right].map(|m| m.resolve(basis.0).unwrap_or(0.0));
+        space.available = Some(available + edges.left + edges.right + margins[0] + margins[1]);
         let width = self.turned_space(node, inner, space).exact_width.unwrap_or(0.0);
         (width - edges.left - edges.right).max(0.0)
     }
@@ -274,7 +275,9 @@ impl Layout<'_> {
             Size::MinContent => Some(length(Intrinsic::Min)),
             Size::MaxContent => Some(length(Intrinsic::Max)),
             Size::FitContent => Some(fitting()),
-            Size::Stretch => space.height.map(|_| room),
+            Size::Stretch => {
+                space.height.map(|height| stretched(style, space.width, height, &edges, space.open))
+            }
             size => content_size(size, basis, vertical, style),
         };
         let height = match space.exact_height {

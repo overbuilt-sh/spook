@@ -116,7 +116,9 @@ pub fn transferred(
     let none = Transferred { width: None, min: 0.0, max: f32::INFINITY };
     let Some(proportion) = proportion else { return none };
     let down = |size: &Size| match (size, basis.1) {
-        (Size::Stretch, Some(height)) => Some(stretched(style, basis.0.unwrap_or(0.0), height, inset)),
+        (Size::Stretch, Some(height)) => {
+            Some(stretched(style, basis.0.unwrap_or(0.0), height, inset, [false; 2]))
+        }
         _ => content_size(size, basis.1, inset.top + inset.bottom, style),
     };
     let min = down(&style.min_height).unwrap_or(0.0);
@@ -131,9 +133,11 @@ pub fn transferred(
     Transferred { width, min: floor, max: ceiling }
 }
 
-/// The height of the content of a box whose margin box fills `height`.
-pub fn stretched(style: &ComputedStyle, width: f32, height: f32, inset: &Edges<f32>) -> f32 {
-    let margin = [&style.margin.top, &style.margin.bottom].map(|m| m.resolve(width).unwrap_or(0.0));
+/// The height of the content of a box whose margin box fills `height`. Margins
+/// at [open](crate::block::Space::open) edges do not count.
+pub fn stretched(style: &ComputedStyle, width: f32, height: f32, inset: &Edges<f32>, open: [bool; 2]) -> f32 {
+    let margin = [(&style.margin.top, open[0]), (&style.margin.bottom, open[1])];
+    let margin = margin.map(|(m, is_open)| if is_open { 0.0 } else { m.resolve(width).unwrap_or(0.0) });
     (height - margin[0] - margin[1] - inset.top - inset.bottom).max(0.0)
 }
 
