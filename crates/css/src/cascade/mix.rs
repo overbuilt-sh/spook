@@ -151,21 +151,31 @@ impl ComputedStyle {
         match property {
             L::Color => put(&mut self.color, &a.color, &b.color, how, color),
             // They follow the color of the text by themselves.
+            L::BackgroundColor | L::BorderColor(_)
+                if a.made(property).is_some() && a.made(property) == b.made(property) =>
+            {
+                self.copy(property, a);
+                Mixed::Same
+            }
             L::BackgroundColor if a.background_follows && b.background_follows => {
                 (self.background_color, self.background_follows) = (self.color, true);
+                self.set_made(property, None);
                 Mixed::Same
             }
             L::BorderColor(side) if *a.borders_follow.get(side) && *b.borders_follow.get(side) => {
                 *self.border_color.side(side) = self.color;
                 *self.borders_follow.side(side) = true;
+                self.set_made(property, None);
                 Mixed::Same
             }
             L::BackgroundColor => {
                 self.background_follows = false;
+                self.set_made(property, None);
                 put(&mut self.background_color, &a.background_color, &b.background_color, how, color)
             }
             L::BorderColor(side) => {
                 *self.borders_follow.side(side) = false;
+                self.set_made(property, None);
                 let ends = [a.border_color.get(side), b.border_color.get(side)];
                 put(self.border_color.side(side), ends[0], ends[1], how, color)
             }

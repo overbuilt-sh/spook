@@ -237,6 +237,28 @@ fn explicit_and_animated_initial_positions_compare_equal() {
 }
 
 #[test]
+fn inherited_colors_are_made_of_the_color_of_their_own_text() {
+    let text = |own: &str, name: &str| {
+        let css = format!("div {{ color: red; {own} }} #t {{ color: #0f0; {name}: inherit }}");
+        style_of(&css, "<div><p id=t></p></div>").value_text(name).unwrap()
+    };
+    for name in ["background-color", "border-left-color"] {
+        let is =
+            |value: &str, right: &str| assert_eq!(text(&format!("{name}: {value}"), name), right, "{value}");
+        is("currentcolor", "rgb(0, 255, 0)");
+        is("rgb(from currentcolor g r b)", "rgb(255, 0, 0)");
+        is("contrast-color(currentcolor)", "rgb(0, 0, 0)");
+        is("color-mix(in srgb, color-mix(in srgb, currentcolor, #0f0), #0f0)", "rgb(0, 255, 0)");
+        is("blue", "rgb(0, 0, 255)");
+    }
+    // All the way down, also past a box with a color of its own.
+    let css =
+        "main { color: red; background: currentcolor } div, p { background: inherit } #t { color: blue }";
+    let style = style_of(css, "<main><div><p id=t></p></div></main>");
+    assert_eq!(style.background_color, Color::rgb(0, 0, 255));
+}
+
+#[test]
 fn controls_lose_their_round_corners_with_a_border_or_background_of_the_page() {
     let styled = |css: &str, html: &str| style_of(&format!("#t {{ {css} }}"), html);
     let radius = |css: &str, html: &str| styled(css, html).value_text("border-top-left-radius").unwrap();

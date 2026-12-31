@@ -97,6 +97,14 @@ impl<T: Clone> Edges<T> {
     }
 }
 
+/// What the colors of the background and of the borders are made of, for those
+/// that are made of `currentcolor` and something else.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct MadeColors {
+    background: Option<Rc<[Token]>>,
+    borders: Edges<Option<Rc<[Token]>>>,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct ComputedStyle {
     // Inherited.
@@ -205,6 +213,7 @@ pub struct ComputedStyle {
     /// `currentcolor`.
     pub(super) background_follows: bool,
     pub(super) borders_follow: Edges<bool>,
+    pub(super) made_colors: Option<Rc<MadeColors>>,
     pub background: Rc<BackgroundStyle>,
     pub object_fit: ObjectFit,
     /// `None` is the center.
@@ -577,6 +586,7 @@ impl Default for ComputedStyle {
             background_color: Color::TRANSPARENT,
             background_follows: false,
             borders_follow: Edges::all(true),
+            made_colors: None,
             background,
             object_fit: ObjectFit::Fill,
             together: TogetherLines::default(),
@@ -1001,6 +1011,7 @@ impl ComputedStyle {
         like.border_color = other.border_color;
         like.background_follows = other.background_follows;
         like.borders_follow = other.borders_follow;
+        like.made_colors.clone_from(&other.made_colors);
         like.visible = other.visible;
         like.opacity = other.opacity;
         like.z_index = other.z_index;
@@ -1554,6 +1565,9 @@ impl ComputedStyle {
         style.border_style.turn(writing);
         style.border_color.turn(writing);
         style.borders_follow.turn(writing);
+        if let Some(made) = &mut style.made_colors {
+            Rc::make_mut(made).borders.turn(writing);
+        }
         style.inset.turn(writing);
         std::mem::swap(&mut style.width, &mut style.height);
         std::mem::swap(&mut style.min_width, &mut style.min_height);
@@ -1922,6 +1936,10 @@ impl ComputedStyle {
             Value::MixedColor(tokens) => mixed(tokens, self.color),
             _ => self.color,
         };
+        let made = || match value {
+            Value::MixedColor(tokens) => Some(tokens.clone()),
+            _ => None,
+        };
         match (property, value) {
             (Longhand::Color, _) => {
                 self.system_text = matches!(value, Value::SystemColor(_))
@@ -1936,10 +1954,12 @@ impl ComputedStyle {
                 self.background_color = color();
                 self.system_background = matches!(value, Value::SystemColor(_));
                 self.background_follows = *value == Value::CurrentColor;
+                self.set_made(property, made());
             }
             (Longhand::BorderColor(side), _) => {
                 *self.border_color.side(side) = color();
                 *self.borders_follow.side(side) = *value == Value::CurrentColor;
+                self.set_made(property, made());
             }
             (Longhand::FontSize, _) => {
                 let parent = context.parent.font_size;
@@ -2723,6 +2743,45 @@ impl ComputedStyle {
         Rc::make_mut(&mut self.grid)
     }
 
+    /// What the color of the background or of a border is made of, if that is
+    /// `currentcolor` and something else.
+    pub(super) fn made(&self, property: Longhand) -> Option<&Rc<[Token]>> {
+        let made = self.made_colors.as_deref()?;
+        match property {
+            Longhand::BackgroundColor => made.background.as_ref(),
+            Longhand::BorderColor(side) => made.borders.get(side).as_ref(),
+            _ => None,
+        }
+    }
+
+    pub(super) fn set_made(&mut self, property: Longhand, tokens: Option<Rc<[Token]>>) {
+        // Hardly any page has such colors.
+        if self.made(property) == tokens.as_ref() {
+            return;
+        }
+        let nothing = || Rc::new(MadeColors { background: None, borders: Edges::all(None) });
+        let made = Rc::make_mut(self.made_colors.get_or_insert_with(nothing));
+        match property {
+            Longhand::BackgroundColor => made.background = tokens,
+            Longhand::BorderColor(side) => *made.borders.side(side) = tokens,
+            _ => {}
+        }
+    }
+
+    /// The color of the background or of a border of another style, with the
+    /// color of this one's text in place of `currentcolor`.
+    fn color_like(&self, property: Longhand, from: &Self) -> Color {
+        let (color, follows) = match property {
+            Longhand::BorderColor(side) => (*from.border_color.get(side), *from.borders_follow.get(side)),
+            _ => (from.background_color, from.background_follows),
+        };
+        match from.made(property) {
+            Some(tokens) => mixed(tokens, self.color),
+            None if follows => self.color,
+            None => color,
+        }
+    }
+
     /// Takes the value of a property from another style.
     pub fn copy(&mut self, property: Longhand, from: &Self) {
         match property {
@@ -2750,9 +2809,10 @@ impl ComputedStyle {
                 self.system_text = from.system_text;
             }
             Longhand::BackgroundColor => {
-                self.background_color = from.background_color;
+                self.background_color = self.color_like(property, from);
                 self.system_background = from.system_background;
                 self.background_follows = from.background_follows;
+                self.set_made(property, from.made(property).cloned());
             }
             Longhand::FontSize => {
                 self.font_size = from.font_size;
@@ -2879,8 +2939,9 @@ impl ComputedStyle {
                 *self.border_style.side(side) = *from.border_style.get(side);
             }
             Longhand::BorderColor(side) => {
-                *self.border_color.side(side) = *from.border_color.get(side);
+                *self.border_color.side(side) = self.color_like(property, from);
                 *self.borders_follow.side(side) = *from.borders_follow.get(side);
+                self.set_made(property, from.made(property).cloned());
             }
             Longhand::BorderRadius(corner) => {
                 self.border_radius[usize::from(corner)] = from.border_radius[usize::from(corner)].clone();
