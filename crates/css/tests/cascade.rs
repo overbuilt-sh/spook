@@ -325,8 +325,13 @@ fn colors_in_newer_spaces_mix_in_oklab() {
             assert_eq!(style.mix(property, &from, &to, how), Mixed::Smooth, "{name}: {ends:?}");
             style.value_text(name).unwrap().replace(" 1px 1px 0px 0px", "")
         });
-        texts.sort();
-        assert_eq!(texts[0], texts[4], "{ends:?}");
+        if matches!(how, Add) {
+            // Shadows come after those that are there:
+            // <https://drafts.csswg.org/css-backgrounds/#box-shadow>
+            assert_eq!(texts[4], "color(srgb 0 0 0 / 0.5), rgba(255, 255, 255, 0.25)");
+            texts[4] = texts[0].clone();
+        }
+        assert!(texts.iter().all(|text| *text == texts[0]), "{ends:?}: {texts:?}");
         texts[0].clone()
     };
     use mix::How::{Add, Between};
