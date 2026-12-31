@@ -493,6 +493,36 @@ fn shorthand_text(name: &str, declarations: &[Declaration]) -> Option<String> {
     }
 }
 
+/// Values with the numbers that they leave out, and in the order of their
+/// grammar. Math stays as it is written.
+fn implied(tokens: &[Token], declarations: &[Declaration]) -> Option<String> {
+    let [Declaration { property, value, .. }] = declarations else { return None };
+    let is_math = |token: &Token| matches!(token, Token::Function(name) if name != "reversed");
+    if tokens.iter().any(is_math) {
+        return None;
+    }
+    match (property, value) {
+        (_, Value::AspectRatio(ratio)) => {
+            let [width, height] = ratio.written?;
+            let auto = if ratio.auto { "auto " } else { "" };
+            Some(format!("{auto}{} / {}", number(width), number(height)))
+        }
+        (_, Value::Counters(changes)) => Some(generated::changes(Some(changes))),
+        (_, Value::CounterResets(resets)) => Some(generated::resets(Some(resets))),
+        (Longhand::FontFeatures(FeatureGroup::Settings), Value::FontSettings(settings)) => {
+            let one = |(tag, value): &([u8; 4], u32)| {
+                let tag = quoted(&String::from_utf8_lossy(tag));
+                if *value == 1 { tag } else { format!("{tag} {value}") }
+            };
+            Some(if settings.is_empty() { "normal".to_owned() } else { list(settings, one) })
+        }
+        (Longhand::FontFeatures(group), Value::FontSettings(settings)) if *group != FeatureGroup::Kerning => {
+            Some(font::features_text(*group, settings))
+        }
+        _ => None,
+    }
+}
+
 fn checked(name: &str, mut value: Cursor) -> Option<String> {
     value.trim();
     let mut declarations = Vec::new();
@@ -582,6 +612,9 @@ fn checked(name: &str, mut value: Cursor) -> Option<String> {
     link::order_modifiers(&mut tokens);
     if !has_references {
         anchor::order_functions(&mut tokens);
+    }
+    if let Some(text) = implied(&tokens, &declarations) {
+        return Some(text);
     }
     let own = name.strip_prefix("-webkit-").unwrap_or(name);
     let axis = matches!(own, "background-position-x" | "background-position-y");
@@ -2317,6 +2350,29 @@ mod tests {
         assert_eq!(read(&list, "text-decoration-style"), "solid");
         list.extend(crate::declaration_texts("text-decoration-style: wavy"));
         assert_eq!(read(&list, "text-decoration"), "overline from-font wavy green");
+    }
+
+    #[test]
+    fn numbers_that_are_left_out_are_written() {
+        for (name, value, right) in [
+            ("aspect-ratio", "16", "16 / 1"),
+            ("aspect-ratio", "1.5 auto", "auto 1.5 / 1"),
+            ("aspect-ratio", "16/0", "16 / 0"),
+            ("aspect-ratio", "Auto", "auto"),
+            ("aspect-ratio", "inherit", "inherit"),
+            ("counter-increment", "First -1 second third 99", "First -1 second 1 third 99"),
+            ("counter-increment", "none", "none"),
+            ("counter-set", "a\\ 8", "a\\ 8 0"),
+            ("counter-reset", "a reversed(b) reversed(c) 3", "a 0 reversed(b) reversed(c) 3"),
+            ("counter-reset", "a calc(1)", "a calc(1)"),
+            ("font-feature-settings", "'dlig' 1, 'smcp' on, 'dlig' off", "\"dlig\", \"smcp\", \"dlig\" 0"),
+            ("font-feature-settings", "normal", "normal"),
+            ("font-variant-east-asian", "ruby full-width simplified", "simplified full-width ruby"),
+            ("font-variant-ligatures", "none", "none"),
+            ("font-kerning", "none", "none"),
+        ] {
+            assert_eq!(value_text(name, value).as_deref(), Some(right), "{name}: {value}");
+        }
     }
 
     #[test]
