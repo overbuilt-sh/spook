@@ -157,6 +157,7 @@ pub enum Longhand {
     AspectRatio,
     FlexDirection,
     FlexWrap,
+    FlexLineCount,
     FlexGrow,
     FlexShrink,
     FlexBasis,
@@ -299,6 +300,8 @@ pub enum Value {
     Stretch,
     AspectRatio(AspectRatio),
     MaxContent,
+    /// `content`, for `flex-basis`.
+    ContentSize,
     FitContent,
     FitContentLimit(Length),
     Length(Length),
@@ -382,7 +385,8 @@ pub enum Value {
         column: bool,
         reverse: bool,
     },
-    FlexWrap(FlexWrap),
+    /// Also whether lines are balanced.
+    FlexWrap(FlexWrap, bool),
     ReadingFlow(super::ReadingFlow),
     ScrollMarkerGroup(super::ScrollMarkerGroup),
     Align(Alignment),
@@ -1108,6 +1112,7 @@ pub fn longhands(name: &str) -> Option<Vec<Longhand>> {
         "box-sizing" => vec![Longhand::BoxSizing],
         "flex-direction" => vec![Longhand::FlexDirection],
         "flex-wrap" => vec![Longhand::FlexWrap],
+        "flex-line-count" => vec![Longhand::FlexLineCount],
         "flex-grow" => vec![Longhand::FlexGrow],
         "flex-shrink" => vec![Longhand::FlexShrink],
         "flex-basis" => vec![Longhand::FlexBasis],
@@ -1406,6 +1411,7 @@ pub(super) fn single(mut cursor: Cursor, property: Longhand) -> Option<Value> {
         | Longhand::BreakAfter
         | Longhand::BreakInside
         | Longhand::Page
+        | Longhand::FlexLineCount
         | Longhand::Orphans
         | Longhand::Widows => columns::parse(&mut cursor, property)?,
         Longhand::OutlineStyle => outline_style(&mut cursor)?,
@@ -2188,14 +2194,22 @@ fn flex_direction(cursor: &mut Cursor) -> Option<Value> {
 }
 
 fn flex_wrap(cursor: &mut Cursor) -> Option<Value> {
-    keyword(
-        cursor,
-        &[
-            ("nowrap", Value::FlexWrap(FlexWrap::NoWrap)),
-            ("wrap", Value::FlexWrap(FlexWrap::Wrap)),
-            ("wrap-reverse", Value::FlexWrap(FlexWrap::WrapReverse)),
-        ],
-    )
+    if keyword(cursor, &[("nowrap", ())]).is_some() {
+        return Some(Value::FlexWrap(FlexWrap::NoWrap, false));
+    }
+    let ways = [("wrap", FlexWrap::Wrap), ("wrap-reverse", FlexWrap::WrapReverse)];
+    let balance = |cursor: &mut Cursor| {
+        cursor.skip_whitespace();
+        keyword(cursor, &[("balance", ())]).is_some()
+    };
+    let is_first = balance(cursor);
+    cursor.skip_whitespace();
+    let wrap = keyword(cursor, &ways);
+    if !is_first && wrap.is_none() {
+        return None;
+    }
+    let is_balanced = is_first || balance(cursor);
+    Some(Value::FlexWrap(wrap.unwrap_or(FlexWrap::Wrap), is_balanced))
 }
 
 fn flex_flow(mut cursor: Cursor) -> Parsed {
@@ -2222,7 +2236,7 @@ fn flex_flow(mut cursor: Cursor) -> Parsed {
 
 fn flex_basis(cursor: &mut Cursor) -> Option<Value> {
     non_negative(cursor).or_else(|| {
-        keyword(cursor, &[("content", Value::MaxContent)]).or_else(|| size_keyword(cursor, "auto"))
+        keyword(cursor, &[("content", Value::ContentSize)]).or_else(|| size_keyword(cursor, "auto"))
     })
 }
 
@@ -2243,10 +2257,10 @@ fn flex(mut cursor: Cursor) -> Parsed {
     while !cursor.is_empty() {
         // A bare zero is only a basis after both factors.
         if factors.is_none()
-            && let Some(grow) = number(&mut cursor)
+            && let Some(grow) = non_negative_number(&mut cursor)
         {
             cursor.skip_whitespace();
-            factors = Some((grow, number(&mut cursor).unwrap_or(1.0)));
+            factors = Some((grow, non_negative_number(&mut cursor).unwrap_or(1.0)));
         } else if basis.is_none()
             && let Some(value) = flex_basis(&mut cursor)
         {
@@ -2260,9 +2274,6 @@ fn flex(mut cursor: Cursor) -> Parsed {
         return None;
     }
     let (grow, shrink) = factors.unwrap_or((1.0, 1.0));
-    if grow < 0.0 || shrink < 0.0 {
-        return None;
-    }
     expand(grow, shrink, basis.unwrap_or(Value::Length(Length::Percent(0.0))))
 }
 

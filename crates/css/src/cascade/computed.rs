@@ -1901,6 +1901,7 @@ impl ComputedStyle {
             Value::Length(length) => Size::Fixed(context.length(length, font_size)),
             Value::MinContent => Size::MinContent,
             Value::MaxContent => Size::MaxContent,
+            Value::ContentSize => Size::Content,
             Value::FitContent => Size::FitContent,
             Value::FitContentLimit(limit) => Size::FitContentLimit(context.length(limit, font_size)),
             Value::Stretch => Size::Stretch,
@@ -2453,7 +2454,10 @@ impl ComputedStyle {
             (Longhand::FlexDirection, Value::FlexDirection { column, reverse }) => {
                 (self.flex.column, self.flex.reverse) = (*column, *reverse);
             }
-            (Longhand::FlexWrap, Value::FlexWrap(wrap)) => self.flex.wrap = *wrap,
+            (Longhand::FlexWrap, Value::FlexWrap(wrap, balance)) => {
+                (self.flex.wrap, self.flex.balance) = (*wrap, *balance);
+            }
+            (Longhand::FlexLineCount, Value::Number(n)) => self.flex.line_count = *n as u32,
             (Longhand::FlexGrow, Value::Number(n)) => self.flex.grow = *n,
             (Longhand::FlexShrink, Value::Number(n)) => self.flex.shrink = *n,
             (Longhand::FlexBasis, _) => self.flex.basis = size(),
@@ -3063,7 +3067,10 @@ impl ComputedStyle {
             Longhand::ScrollMarkerGroup => {
                 Rc::make_mut(&mut self.scroll).marker_group = from.scroll.marker_group;
             }
-            Longhand::FlexWrap => self.flex.wrap = from.flex.wrap,
+            Longhand::FlexWrap => {
+                (self.flex.wrap, self.flex.balance) = (from.flex.wrap, from.flex.balance);
+            }
+            Longhand::FlexLineCount => self.flex.line_count = from.flex.line_count,
             Longhand::JustifyItems => self.flex.justify_items = from.flex.justify_items,
             Longhand::JustifySelf => self.flex.justify_self = from.flex.justify_self,
             Longhand::GridTemplateColumns => self.grid_mut().columns = from.grid.columns.clone(),

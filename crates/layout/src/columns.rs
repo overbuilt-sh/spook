@@ -9,7 +9,7 @@
 //! collapse, such boxes lose the opacity and the like of what they are in, and
 //! `contain: size` ignores columns.
 
-use crate::block::{Contents, Intrinsic, Layout};
+use crate::block::{Contents, Intrinsic, Layout, Settling};
 use crate::boxes::{BoxContent, BoxNode};
 use crate::breaks::{Breaking, Cuts, LineSpan, Planner, SLACK, apply, goes_on, hoist, is_solid};
 use crate::cut::Cutter;
@@ -368,9 +368,11 @@ impl Layout<'_> {
             ..Fragment::plain(anonymous(style).into(), area)
         };
         let around = Surroundings::unknown(style.writing);
+        let settling = self.settling.replace(Settling::Early);
         strip.children.edit(|children| {
             children.iter_mut().for_each(|child| self.settle(child, 0.0, 0.0, around));
         });
+        self.settling.set(settling);
 
         hoist(&mut strip, false, false);
         let mut spanners = Vec::new();
@@ -455,7 +457,7 @@ impl Layout<'_> {
         pieces: &mut Vec<(usize, Fragment)>,
     ) {
         let mut cutter = Cutter::new(starts, repeats, MAX_FRAGMENTS.saturating_sub(self.added.get()));
-        cutter.cut(strip, 0.0, None, pieces);
+        cutter.cut(strip, 0.0, None, None, pieces);
         self.add(cutter.pieces);
     }
 
@@ -545,6 +547,11 @@ impl Layout<'_> {
         if place.rows.is_some() {
             room = f32::INFINITY;
         }
+        // Without any height, all of it goes in the first column.
+        let fills = fills || own.fill == ColumnFill::Auto && is_last && place.outer.is_none();
+        if fills && !is_nested && room.is_infinite() {
+            room = lowest(&strip, 0.0).max(tall);
+        }
         let mut cuts = Cuts::new(own.height.unwrap_or(room).max(least), columns.count);
         // Where each row starts, and the one of the lattice it is in.
         let mut tops = vec![[filled.height, place.start]];
@@ -614,9 +621,11 @@ impl Layout<'_> {
         // What gets its place here can be cut like the rest.
         let (was_cutting, left) = (self.cutting.replace(true), self.fills.get());
         let around = Surroundings::unknown(style.writing);
+        let settling = self.settling.replace(Settling::Late);
         strip.children.edit(|children| {
             children.iter_mut().for_each(|child| self.settle(child, 0.0, 0.0, around));
         });
+        self.settling.set(settling);
         self.cutting.set(was_cutting);
         self.fills.set(left);
         if self.placed.get() != placed {

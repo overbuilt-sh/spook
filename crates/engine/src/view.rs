@@ -2972,7 +2972,7 @@ impl View {
             let laid = self.laid();
             let fragment = laid.find(&self.document.borrow(), node)?;
             let (sizes, before, repeats, inherited) = fragment.children.grid_tracks(rows)?;
-            return Some(style.used_template(rows, sizes, before, repeats, inherited));
+            return Some(style.used_template(rows, &sizes, before, repeats, inherited));
         }
         if property == "transform" {
             let transform = style.transform.as_ref()?;

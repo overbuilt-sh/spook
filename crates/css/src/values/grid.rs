@@ -3,12 +3,16 @@
 use super::property::{self, Value, non_negative_length};
 use super::{Length, LengthPercentage};
 use crate::syntax::{Cursor, Token};
+use std::collections::BTreeMap;
 use std::ops::Range;
 use std::rc::Rc;
 
 /// Tracks and lines per axis. The spec lets us limit them, but not to less:
 /// <https://drafts.csswg.org/css-grid/#overlarge-grids>
 pub const MAX_TRACKS: usize = 10_000;
+
+/// Repetitions with more tracks than this stay together.
+const FEW_TRACKS: usize = 32;
 
 /// How wide or high a track may get. `L` is a length, as written or computed.
 #[derive(Clone, Debug, PartialEq)]
@@ -48,7 +52,7 @@ impl<L> Track<L> {
     }
 }
 
-type Names = Vec<Rc<str>>;
+pub type Names = Vec<Rc<str>>;
 
 /// Consecutive tracks, and the names of the lines around them.
 #[derive(Clone, Debug, PartialEq)]
@@ -61,6 +65,12 @@ pub struct Section<L> {
 impl<L> Default for Section<L> {
     fn default() -> Self {
         Self { tracks: Vec::new(), names: vec![Names::new()] }
+    }
+}
+
+impl<L> Section<L> {
+    fn map<T>(&self, f: &impl Fn(&L) -> T) -> Section<T> {
+        Section { tracks: self.tracks.iter().map(|track| track.map(f)).collect(), names: self.names.clone() }
     }
 }
 
@@ -107,6 +117,225 @@ impl<L: Clone> Section<L> {
     }
 }
 
+/// Tracks that come several times in a row. The last line of each time is the
+/// first of the next.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Run<L> {
+    pub section: Section<L>,
+    pub times: usize,
+}
+
+impl<L> Run<L> {
+    pub fn len(&self) -> usize {
+        self.section.tracks.len() * self.times
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.section.tracks.is_empty()
+    }
+}
+
+/// Consecutive tracks of which many may be alike, so that a large grid does
+/// not take more than what was written. The last line of a run is the first of
+/// the next.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Sections<L> {
+    runs: Vec<Run<L>>,
+}
+
+impl<L> Default for Sections<L> {
+    fn default() -> Self {
+        Self { runs: Vec::new() }
+    }
+}
+
+impl<L> From<Section<L>> for Sections<L> {
+    fn from(section: Section<L>) -> Self {
+        Self { runs: vec![Run { section, times: 1 }] }
+    }
+}
+
+impl<L> Sections<L> {
+    pub fn from_runs(runs: Vec<Run<L>>) -> Self {
+        Self { runs }
+    }
+
+    pub fn runs(&self) -> &[Run<L>] {
+        &self.runs
+    }
+
+    pub fn len(&self) -> usize {
+        self.runs.iter().map(Run::len).sum()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.runs.iter().all(Run::is_empty)
+    }
+
+    /// Each track once, however often it comes, and how often that is.
+    pub fn kinds(&self) -> impl Iterator<Item = (&Track<L>, usize)> {
+        self.runs.iter().flat_map(|run| run.section.tracks.iter().map(move |track| (track, run.times)))
+    }
+
+    /// Every single track.
+    pub fn iter(&self) -> impl Iterator<Item = &Track<L>> {
+        self.runs.iter().flat_map(|run| (0..run.times).flat_map(move |_| &run.section.tracks))
+    }
+
+    /// Whether the same tracks are together as in `other`.
+    pub fn is_like(&self, other: &Self) -> bool {
+        let shape = |run: &Run<L>| (run.section.tracks.len(), run.times);
+        self.runs.iter().map(shape).eq(other.runs.iter().map(shape))
+    }
+
+    /// The lines that have a name, in order.
+    pub fn find(&self, name: &str) -> Vec<i32> {
+        let mut lines = Vec::new();
+        let mut start = 0;
+        for run in &self.runs {
+            let own = run.section.names.iter().enumerate();
+            let own: Vec<_> =
+                own.filter(|(_, names)| names.iter().any(|n| **n == *name)).map(|(line, _)| line).collect();
+            if !own.is_empty() {
+                let of = |time: usize| start + time * run.section.tracks.len();
+                lines.extend(
+                    (0..run.times).flat_map(|time| own.iter().map(move |line| (of(time) + line) as i32)),
+                );
+            }
+            start += run.len();
+        }
+        lines.dedup();
+        lines
+    }
+
+    /// The names of the lines in `range`, which includes both ends.
+    pub fn names(&self, [first, last]: [usize; 2]) -> Vec<(usize, Rc<str>)> {
+        let mut found = Vec::new();
+        let mut start = 0;
+        for run in &self.runs {
+            let (count, end) = (run.section.tracks.len(), start + run.len());
+            if start <= last && end >= first && run.section.names.iter().any(|names| !names.is_empty()) {
+                // The time before also ends at the first line.
+                let from = first.saturating_sub(start).checked_div(count).unwrap_or(0).saturating_sub(1);
+                let until = (last - start).checked_div(count).map_or(1, |time| time + 1).min(run.times);
+                for time in from..until {
+                    for (line, names) in run.section.names.iter().enumerate() {
+                        let line = start + time * count + line;
+                        if (first..=last).contains(&line) {
+                            found.extend(names.iter().map(|name| (line, name.clone())));
+                        }
+                    }
+                }
+            }
+            start = end;
+        }
+        found
+    }
+
+    fn map<T>(&self, f: &impl Fn(&L) -> T) -> Sections<T> {
+        let run = |run: &Run<L>| Run { section: run.section.map(f), times: run.times };
+        Sections { runs: self.runs.iter().map(run).collect() }
+    }
+}
+
+impl<L: Clone> Sections<L> {
+    /// The section at the end, for more tracks or names.
+    fn open(&mut self) -> &mut Section<L> {
+        if self.runs.last().is_none_or(|run| run.times != 1) {
+            self.runs.push(Run { section: Section::default(), times: 1 });
+        }
+        let last = self.runs.len() - 1;
+        &mut self.runs[last].section
+    }
+
+    fn name(&mut self, names: &[Rc<str>]) {
+        if !names.is_empty() {
+            self.open().name(names);
+        }
+    }
+
+    fn push(&mut self, track: Track<L>) {
+        if self.len() < MAX_TRACKS {
+            self.open().push(track);
+        }
+    }
+
+    /// Adds tracks at the end, as often as there is room for them.
+    pub fn append(&mut self, section: &Section<L>, times: usize) {
+        let count = section.tracks.len();
+        if count == 0 {
+            self.name(&section.names[0]);
+            return;
+        }
+        let times = times.min((MAX_TRACKS - self.len().min(MAX_TRACKS)) / count);
+        if times * count > FEW_TRACKS {
+            self.runs.push(Run { section: section.clone(), times });
+        } else {
+            (0..times).for_each(|_| self.open().append(section));
+        }
+    }
+
+    pub fn extend(&mut self, other: &Self) {
+        other.runs.iter().for_each(|run| self.append(&run.section, run.times));
+    }
+
+    /// The same with nothing together.
+    pub fn spread(&self) -> Self {
+        let mut all = Section::default();
+        for run in &self.runs {
+            (0..run.times).for_each(|_| all.append(&run.section));
+        }
+        all.into()
+    }
+
+    /// Tracks, how often they come, and names for some of the lines.
+    pub fn named(parts: Vec<(Vec<Track<L>>, usize)>, names: &BTreeMap<usize, Names>) -> Self {
+        let mut all = Self::default();
+        let name = |all: &mut Self, line: usize| {
+            if let Some(names) = names.get(&line) {
+                all.name(names);
+            }
+        };
+        name(&mut all, 0);
+        let mut start = 0;
+        for (tracks, times) in parts {
+            let count = tracks.len();
+            if count == 0 {
+                continue;
+            }
+            let section = Section { names: vec![Names::new(); count + 1], tracks };
+            let end = start + count * times;
+            while start < end {
+                // As many as there are before the next name.
+                let next = names.range(start + 1..=end).next().map(|(line, _)| (line - start - 1) / count);
+                let free = next.unwrap_or((end - start) / count);
+                if free > 0 {
+                    all.append(&section, free);
+                    start += free * count;
+                    continue;
+                }
+                for track in &section.tracks {
+                    all.push(track.clone());
+                    start += 1;
+                    name(&mut all, start);
+                }
+            }
+        }
+        all
+    }
+
+    pub fn written(&self) -> Vec<Written<L>> {
+        let mut parts = Vec::new();
+        for run in &self.runs {
+            match run.times {
+                1 => parts.extend(run.section.written()),
+                times => parts.push(Written::Repeat(Times::Count(times), run.section.written())),
+            }
+        }
+        parts
+    }
+}
+
 /// How often `repeat()` repeats something.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Times {
@@ -144,21 +373,31 @@ impl<L> Written<L> {
 /// Names of the lines that a subgrid shares with the grid around it.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Subgrid {
-    names: Vec<Names>,
+    names: Rc<[Names]>,
     /// Those that repeat as often as there are lines for them.
     fill: Range<usize>,
 }
 
 impl Subgrid {
-    /// The names of each of `count` lines.
-    pub fn lines(&self, count: usize) -> Vec<Names> {
-        let repeated = &self.names[self.fill.clone()];
+    /// The names of those of `count` lines that have any.
+    pub fn lines(&self, count: usize) -> BTreeMap<usize, Names> {
+        let (start, end) = (self.fill.start, self.fill.end);
+        let repeated = &self.names[start..end];
         let fixed = self.names.len() - repeated.len();
         let times = count.saturating_sub(fixed).checked_div(repeated.len()).unwrap_or(0);
-        let mut lines = self.names[..self.fill.start].to_vec();
-        (0..times).for_each(|_| lines.extend_from_slice(repeated));
-        lines.extend_from_slice(&self.names[self.fill.end..]);
-        lines.resize_with(count, Vec::new);
+        let mut lines = BTreeMap::new();
+        let mut add = |at: usize, names: &[Names]| {
+            for (index, names) in names.iter().enumerate() {
+                if !names.is_empty() && at + index < count {
+                    lines.insert(at + index, names.clone());
+                }
+            }
+        };
+        add(0, &self.names[..start]);
+        if repeated.iter().any(|names| !names.is_empty()) {
+            (0..times).for_each(|time| add(start + time * repeated.len(), repeated));
+        }
+        add(start + times * repeated.len(), &self.names[end..]);
         lines
     }
 }
@@ -170,9 +409,9 @@ pub struct Template<L> {
     pub written: Vec<Written<L>>,
     /// Additional line names on tracks inherited from the parent grid.
     pub subgrid: Option<Subgrid>,
-    pub before: Section<L>,
+    pub before: Sections<L>,
     pub repeated: Option<Repeated<L>>,
-    pub after: Section<L>,
+    pub after: Sections<L>,
 }
 
 /// Tracks repeated as often as they fit.
@@ -188,9 +427,9 @@ impl<L> Default for Template<L> {
         Self {
             written: Vec::new(),
             subgrid: None,
-            before: Section::default(),
+            before: Sections::default(),
             repeated: None,
-            after: Section::default(),
+            after: Sections::default(),
         }
     }
 }
@@ -201,19 +440,15 @@ impl<L> Template<L> {
     }
 
     pub fn map<T>(&self, f: &impl Fn(&L) -> T) -> Template<T> {
-        let section = |section: &Section<L>| Section {
-            tracks: section.tracks.iter().map(|track| track.map(f)).collect(),
-            names: section.names.clone(),
-        };
         Template {
             written: self.written.iter().map(|part| part.map(f)).collect(),
             subgrid: self.subgrid.clone(),
-            before: section(&self.before),
+            before: self.before.map(f),
             repeated: self
                 .repeated
                 .as_ref()
-                .map(|r| Repeated { section: section(&r.section), collapses: r.collapses }),
-            after: section(&self.after),
+                .map(|r| Repeated { section: r.section.map(f), collapses: r.collapses }),
+            after: self.after.map(f),
         }
     }
 }
@@ -396,14 +631,15 @@ fn lines(cursor: &mut Cursor) -> Option<Vec<Names>> {
 
 /// What follows `subgrid`.
 fn subgrid(cursor: &mut Cursor) -> Option<Template<Length>> {
-    let mut own = Subgrid::default();
+    let mut own: Vec<Names> = Vec::new();
+    let mut fill = 0..0;
     let mut written = Vec::new();
     let mut fills = false;
     let texts = |lines: &[Names]| lines.iter().cloned().map(Written::Names).collect::<Vec<_>>();
     loop {
         let found = lines(cursor)?;
         written.extend(texts(&found));
-        own.names.extend(found);
+        own.extend(found);
         let mut ahead = *cursor;
         let Some(Token::Function(name)) = ahead.next() else { break };
         if !name.eq_ignore_ascii_case("repeat") {
@@ -416,21 +652,22 @@ fn subgrid(cursor: &mut Cursor) -> Option<Template<Length>> {
         match times {
             Times::Count(count) => {
                 for _ in 0..count.min(MAX_TRACKS) {
-                    if own.names.len() <= MAX_TRACKS {
-                        own.names.extend_from_slice(&repeated);
+                    if own.len() <= MAX_TRACKS {
+                        own.extend_from_slice(&repeated);
                     }
                 }
             }
             Times::Fill if !fills => {
                 fills = true;
-                let start = own.names.len();
-                own.fill = start..start + repeated.len();
-                own.names.extend(repeated);
+                let start = own.len();
+                fill = start..start + repeated.len();
+                own.extend(repeated);
             }
             Times::Fill | Times::Fit => return None,
         }
     }
-    Some(Template { written, subgrid: Some(own), ..Template::default() })
+    let subgrid = Subgrid { names: own.into(), fill };
+    Some(Template { written, subgrid: Some(subgrid), ..Template::default() })
 }
 
 fn breadth(cursor: &mut Cursor) -> Option<Breadth<Length>> {
@@ -517,7 +754,7 @@ pub fn template(cursor: &mut Cursor) -> Option<Template<Length>> {
         let repeated = simple_tracks(&mut inner)?;
         template.written.push(Written::Repeat(times, repeated.written()));
         match times {
-            Times::Count(count) => (0..count.min(MAX_TRACKS)).for_each(|_| section.append(&repeated)),
+            Times::Count(count) => section.append(&repeated, count),
             Times::Fill | Times::Fit if template.repeated.is_some() => return None,
             Times::Fill | Times::Fit => {
                 template.repeated = Some(Repeated { section: repeated, collapses: times == Times::Fit });
@@ -526,7 +763,7 @@ pub fn template(cursor: &mut Cursor) -> Option<Template<Length>> {
     }
     if let Some(repeated) = &template.repeated {
         // Grid lanes can measure intrinsic tracks inside the repetition.
-        let mut outside = template.before.tracks.iter().chain(&template.after.tracks);
+        let mut outside = template.before.kinds().chain(template.after.kinds()).map(|(track, _)| track);
         let allowed = |t: &Track<Length>| t.is_fixed() || !matches!(t.max, Breadth::Fraction(_));
         if !outside.all(Track::is_fixed) || !repeated.section.tracks.iter().all(allowed) {
             return None;
@@ -657,21 +894,21 @@ pub fn whole(mut cursor: Cursor) -> Option<Whole> {
         let rows = template(&mut parts)?;
         return (slash && parts.is_empty()).then_some(Whole { rows, columns, areas: Areas::default() });
     }
-    if slash && (repeats || columns.before.tracks.is_empty()) {
+    if slash && (repeats || columns.before.is_empty()) {
         return None;
     }
     let mut reader = AreaReader { areas: Areas::default() };
-    let mut rows = Template::default();
+    let mut section = Section::default();
     while !parts.is_empty() {
-        rows.before.name(&line_names(&mut parts)?);
+        section.name(&line_names(&mut parts)?);
         let Some(Token::String(row)) = parts.next() else { return None };
         reader.row(row)?;
         parts.skip_whitespace();
-        rows.before.push(track(&mut parts).unwrap_or(Track::AUTO));
+        section.push(track(&mut parts).unwrap_or(Track::AUTO));
         // Two rows can both name the line between them.
-        rows.before.name(&line_names(&mut parts)?);
+        section.name(&line_names(&mut parts)?);
     }
-    rows.written = rows.before.written();
+    let rows = Template { written: section.written(), before: section.into(), ..Template::default() };
     Some(Whole { rows, columns, areas: reader.areas })
 }
 

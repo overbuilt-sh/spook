@@ -11,7 +11,9 @@
 use crate::snaps::{Area, Snaps};
 use spook_css::hash::FastMap;
 use spook_css::scroll::Overscroll;
-use spook_css::{ComputedStyle, Display, Edges, LengthPercentage, Overflow, Position, Viewport, WritingMode};
+use spook_css::{
+    ComputedStyle, Display, Edges, FlexWrap, LengthPercentage, Overflow, Position, Viewport, WritingMode,
+};
 use spook_dom::{Document, NodeId};
 use spook_graphics::Shift;
 use spook_layout::{Fragment, FragmentContent, LayoutTree, Rect, has_room};
@@ -1024,8 +1026,10 @@ fn is_scroller(document: &Document, fragment: &Fragment) -> bool {
 pub fn ends(style: &ComputedStyle) -> [bool; 2] {
     let is_flex = matches!(style.display, Display::Flex | Display::InlineFlex);
     let is_reversed = is_flex && style.flex.reverse;
-    let along_lines = style.rtl != (is_reversed && !style.flex.column);
-    let across_lines = is_reversed && style.flex.column;
+    let is_wrapped = is_flex && style.flex.wrap == FlexWrap::WrapReverse;
+    let (row, column) = (!style.flex.column, style.flex.column);
+    let along_lines = style.rtl != (is_reversed && row || is_wrapped && column);
+    let across_lines = is_reversed && column || is_wrapped && row;
     match style.writing {
         WritingMode::HorizontalTb => [along_lines, across_lines],
         WritingMode::VerticalRl | WritingMode::SidewaysRl => [!across_lines, along_lines],

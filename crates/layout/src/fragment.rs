@@ -1,6 +1,6 @@
 use crate::boxes::BoxNode;
 use crate::breaks::Breaking;
-use crate::grid::GridLines;
+use crate::grid::{GridLines, Stretch, stretch_sizes};
 use crate::route::{Around, place};
 use crate::table::Segment;
 use crate::turn::turn;
@@ -163,7 +163,9 @@ pub(crate) type PlacedLines = (Rc<GridLines>, [f32; 2]);
 
 #[derive(Clone, Debug, Default)]
 pub(crate) struct UsedTracks {
+    /// Of each entry in `stretches`, or of each track if there are none.
     pub sizes: Vec<f32>,
+    pub stretches: Rc<[Stretch]>,
     pub before: usize,
     pub repeats: usize,
     pub inherited: bool,
@@ -234,9 +236,9 @@ impl Fragments {
     }
 
     /// Used sizes, implicit tracks before the template, and auto-repeat count.
-    pub fn grid_tracks(&self, rows: bool) -> Option<(&[f32], usize, usize, bool)> {
+    pub fn grid_tracks(&self, rows: bool) -> Option<(Vec<f32>, usize, usize, bool)> {
         let axis = &self.0.as_ref()?.grid.as_ref()?[usize::from(!rows)];
-        Some((&axis.sizes, axis.before, axis.repeats, axis.inherited))
+        Some((stretch_sizes(&axis.sizes, &axis.stretches), axis.before, axis.repeats, axis.inherited))
     }
 
     pub fn summary(&self) -> &Summary {

@@ -211,12 +211,15 @@ impl Layout<'_> {
                     fragment.rect.x -= place.x;
                     fragment.rect.y -= place.y;
                     fragment.shift(relative_offset(&cell.node.style, area.width, Some(area.height), rtl));
+                    // Without any text, the bottom of the content stands in.
+                    let empty = area.height - inset(&cell.node.style, width).bottom;
+                    let above = if rows[index].above > 0.0 { rows[index].above } else { empty };
+                    let reach = |known: Option<f32>| Some(known.unwrap_or(0.0).max(area.y + above));
                     if index == 0 {
-                        // Without any text, the bottom of the content stands in.
-                        let empty = area.height - inset(&cell.node.style, width).bottom;
-                        let above = if rows[0].above > 0.0 { rows[0].above } else { empty };
-                        let baseline = contents.first_baseline.unwrap_or(0.0).max(area.y + above);
-                        contents.first_baseline = Some(baseline);
+                        contents.first_baseline = reach(contents.first_baseline);
+                    }
+                    if index + 1 == rows.len() {
+                        contents.last_baseline = reach(contents.last_baseline);
                     }
                     inside.push(fragment);
                 }
@@ -229,8 +232,6 @@ impl Layout<'_> {
             fragment.shift(relative_offset(&section.style, width, None, rtl));
             contents.fragments.push(fragment);
         }
-        let has_text = rows.first().is_some_and(|row| row.above > 0.0);
-        contents.last_baseline = contents.first_baseline.filter(|_| has_text);
         for (node, row) in &table.asides {
             let place = Rect { x: left, y: row_area(*row, *row).y, width: right - left, height: 0.0 };
             contents.fragments.push(placeholder(node, place, [f32::from(rtl), 0.0]));
@@ -298,6 +299,7 @@ impl Layout<'_> {
             let style = Rc::make_mut(&mut fragment.style);
             (style.overflow_x, style.overflow_y) = (Overflow::Hidden, Overflow::Hidden);
         }
+        crate::breaks::stretch(&mut fragment, area.height);
         fragment.rect = area;
         if offset != 0.0 {
             fragment
@@ -321,6 +323,7 @@ impl Layout<'_> {
             _ if !content.is_normal() && !content.is_baseline() => spare_before(content, free.max(0.0)),
             part => free.max(0.0) * part.unwrap_or(0.0),
         };
+        crate::breaks::stretch(&mut fragment, area.height);
         fragment.rect = area;
         if offset != 0.0 {
             fragment.children.edit(|list| list.iter_mut().for_each(|child| child.shift([0.0, offset])));
@@ -369,7 +372,14 @@ impl Layout<'_> {
         parts.top.iter().for_each(|node| caption(node, &mut contents));
         let mut space = Space::new(basis.0, basis.1, Sizing::ShrinkToFit, true);
         space.exact_width = Some(width);
-        space.exact_height = height.map(|height| (height - contents.height).max(0.0));
+        let below = |node: &Rc<BoxNode>| {
+            let mut space = Space::new(width, None, Sizing::Stretch, true);
+            space.rtl = node.style.rtl;
+            let laid = self.block(node, space);
+            laid.margin.top + laid.fragment.rect.height + laid.margin.bottom
+        };
+        let bottom: f32 = height.map_or(0.0, |_| parts.bottom.iter().map(below).sum());
+        space.exact_height = height.map(|height| (height - contents.height - bottom).max(0.0));
         let mut laid = self.block(&parts.table, space);
         laid.fragment.rect.y = contents.height;
         contents.first_baseline = laid.first_baseline.map(|baseline| baseline + contents.height);
@@ -486,7 +496,7 @@ fn row_heights(table: &Table, cells: &[Measured], height: f32) -> Vec<Row> {
     rows
 }
 
-/// Adds what is behind the cells of each column.
+/// Adds the columns, with what is behind the cells of each.
 fn column_backgrounds(
     table: &Table,
     column_area: &dyn Fn(usize, usize) -> Rect,
@@ -495,12 +505,13 @@ fn column_backgrounds(
 ) {
     let shows = |node: &BoxNode| node.style.background_color.a > 0 || node.style.background.is_visible();
     let mut add = |node: &Rc<BoxNode>, from: usize, to: usize| {
-        if from == to || !shows(node) {
+        if from == to {
             return;
         }
         let area = column_area(from, to);
         let inside = |cell: &&Cell| (from..to).contains(&cell.column) && !cell.hidden;
-        let cells = table.cells.iter().filter(inside);
+        // Scripts can ask where a column is, even if there is nothing to see.
+        let cells = table.cells.iter().filter(|cell| shows(node) && inside(cell));
         let rects = cells.map(|cell| cell_area(cell).translate(-area.x, -area.y)).collect();
         contents.fragments.push(track(node, area, rects, Vec::new()));
     };

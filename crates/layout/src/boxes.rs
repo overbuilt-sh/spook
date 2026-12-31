@@ -44,7 +44,7 @@ pub struct BoxNode {
     /// it.
     pub columns: Option<u32>,
     /// Range controls have intrinsic dimensions but can stretch on either axis.
-    pub is_slider: bool,
+    pub control: Option<[f32; 2]>,
     /// Buttons are never wider than what is in them by themselves.
     pub is_button: bool,
     /// Whether the content is centered vertically.
@@ -294,7 +294,7 @@ impl BoxNode {
             marker: None,
             legend: None,
             columns: None,
-            is_slider: false,
+            control: None,
             is_button: false,
             is_centered: false,
             is_combined: false,
@@ -320,7 +320,7 @@ impl BoxNode {
             marker: self.marker.clone(),
             legend: self.legend.clone(),
             columns: self.columns,
-            is_slider: self.is_slider,
+            control: self.control,
             is_button: self.is_button,
             is_centered: self.is_centered,
             is_combined: self.is_combined,
@@ -627,7 +627,10 @@ impl Builder<'_> {
         };
         let content = if flex {
             let mut items = wrap_inlines(self.document, items, style);
-            items.sort_by_key(|item| item.style.flex.order);
+            // What is not an item is in the place of one without an order.
+            items.sort_by_key(
+                |item| if item.style.position.leaves_flow() { 0 } else { item.style.flex.order },
+            );
             match style.display {
                 display if display.is_grid() => BoxContent::Grid(items),
                 _ => BoxContent::Flex(items),
@@ -647,8 +650,10 @@ impl Builder<'_> {
                 Source::Element(id) if !style.field_sizing_content => columns(self.document, id),
                 _ => None,
             },
-            is_slider: matches!(source, Source::Element(id) if self.document.element(id)
-                .is_some_and(|e| e.is_html("input") && e.input_type() == "range")),
+            control: match source {
+                Source::Element(id) => self.document.element(id).and_then(control_size),
+                _ => None,
+            },
             is_button: matches!(source, Source::Element(id) if self.document.element(id)
                 .is_some_and(|e| e.is_html("button") || is_button_input(e))),
             is_centered: !flex && matches!(source, Source::Element(id) if is_centered(self.document, id)),
@@ -1278,6 +1283,16 @@ fn used_display(element: &Element, style: &ComputedStyle) -> Option<Display> {
 /// Whether this is an `<input>` that is a button with text.
 fn is_button_input(element: &Element) -> bool {
     element.is_html("input") && matches!(element.input_type(), "submit" | "reset" | "button")
+}
+
+/// The natural size of a control that is drawn and has no content.
+fn control_size(element: &Element) -> Option<[f32; 2]> {
+    match element.input_type() {
+        _ if !element.is_html("input") => None,
+        "range" => Some([130.0, 16.0]),
+        "checkbox" | "radio" => Some([13.0, 13.0]),
+        _ => None,
+    }
 }
 
 /// Whether an element centers its content vertically: buttons and the controls

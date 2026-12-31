@@ -16,6 +16,7 @@ mod columns;
 mod controls;
 mod cut;
 mod flex;
+mod flex_lines;
 mod floats;
 mod fragment;
 mod gaps;
@@ -211,6 +212,7 @@ fn start<'a>(root: &boxes::BoxNode, window: [f32; 2], input: &Input<'a>) -> bloc
         room: Cell::new(f32::INFINITY),
         retries: Default::default(),
         cutting: Default::default(),
+        settling: Default::default(),
         added: Default::default(),
         fills: Default::default(),
         placed: Default::default(),

@@ -1,7 +1,7 @@
 //! Items that share a baseline in their row or column:
 //! <https://drafts.csswg.org/css-grid/#algo-baseline-shims>
 
-use super::{Grid, Item, all_tracks};
+use super::{Grid, Item};
 use crate::align::{Baseline, clamp_baseline, synthesized};
 use crate::block::{Intrinsic, Layout, Sizing, Space, inset};
 use spook_css::align::{Alignment, Place};
@@ -64,8 +64,7 @@ impl Grid<'_> {
         if self.items.iter().all(|item| item.baselines[axis].is_none()) {
             return;
         }
-        let explicit = if axis == 0 { &self.rows } else { &self.columns };
-        let tracks = all_tracks(explicit, auto, self.placement.before[axis], self.placement.count[axis]);
+        let tracks = self.axis(axis, auto, &[]);
         for item in &mut self.items {
             let style = &item.node.style;
             let sizes = match axis {
@@ -77,7 +76,7 @@ impl Grid<'_> {
             let is_made_up = is_made_up(item);
             if is_made_up
                 && sizes.iter().any(|size| size.has_percentage())
-                && !tracks[item.place[axis].clone()].iter().all(is_fixed)
+                && !tracks.tracks[tracks.entries(&item.place[axis])].iter().all(is_fixed)
             {
                 item.baselines[axis] = None;
             }

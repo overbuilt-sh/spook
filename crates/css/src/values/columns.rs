@@ -168,7 +168,7 @@ impl Default for TogetherLines {
 
 pub(super) fn parse(cursor: &mut Cursor, property: Longhand) -> Option<Value> {
     match property {
-        Longhand::ColumnCount | Longhand::Orphans | Longhand::Widows => {
+        Longhand::ColumnCount | Longhand::FlexLineCount | Longhand::Orphans | Longhand::Widows => {
             if property == Longhand::ColumnCount && keyword(cursor, &[("auto", ())]).is_some() {
                 return Some(Value::Auto);
             }

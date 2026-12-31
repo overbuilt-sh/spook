@@ -1651,6 +1651,294 @@ fn flex_justify_and_auto_margins() {
 }
 
 #[test]
+fn flex_columns_have_sides_only_if_blocks_go_sideways() {
+    let at = |css: &str| {
+        let css = format!(
+            "#f{{flex-direction:column;height:100px;width:100px;{css}}} #a{{width:20px;height:20px}}"
+        );
+        let [x, y, ..] = flex(&css, "<div id=a></div>")[0];
+        [x, y]
+    };
+    for side in ["left", "right"] {
+        assert_eq!(at(&format!("justify-content:{side}")), [0.0, 0.0]);
+        assert_eq!(at(&format!("flex-direction:column-reverse;justify-content:{side}")), [0.0, 0.0]);
+        let x = if side == "left" { 0.0 } else { 80.0 };
+        for writing in ["vertical-rl", "vertical-lr"] {
+            let css = format!("writing-mode:{writing};justify-content:{side}");
+            assert_eq!(at(&css), [x, 0.0], "{writing} {side}");
+        }
+    }
+}
+
+#[test]
+fn stretched_tables_have_room_for_their_captions() {
+    for side in ["top", "bottom"] {
+        let css = format!(
+            "#f{{height:100px}} table{{border-spacing:0}} caption{{caption-side:{side}}} td{{padding:0}}"
+        );
+        let html = "<div id=f><table><caption>b</caption><tr><td id=a>a</table></div>";
+        let css = format!("#f{{display:flex}} {css}");
+        assert_eq!(boxes(&css, html, "a")[0][3], 80.0, "{side}");
+    }
+}
+
+#[test]
+fn baseline_is_start_for_positioned_flex_children() {
+    let top = |css: &str| {
+        let css = format!("#f{{height:60px;{css}}} #a{{position:absolute}}");
+        flex(&css, "<div id=a>a</div>")[0][1]
+    };
+    assert_eq!(top("align-items:baseline"), 0.0);
+    assert_eq!(top("align-items:baseline;flex-wrap:wrap-reverse"), 0.0);
+    assert_eq!(top("align-items:flex-start;flex-wrap:wrap-reverse"), 40.0);
+}
+
+#[test]
+fn flex_items_export_the_baselines_of_tables_and_grids() {
+    let top = |align: &str, css: &str, inner: &str| {
+        let css = format!(
+            "#f{{align-items:{align}}} table{{border-spacing:0}} td{{padding:0;vertical-align:baseline}} {css}"
+        );
+        flex(&css, &format!("<div id=a>a</div>{inner}"))[0][1]
+    };
+    let table = "<table><tr><td>a<tr><td>b</table>";
+    assert_eq!(top("baseline", "", table), 0.0);
+    assert_eq!(top("last baseline", "", table), 20.0);
+    // The last of those with any baseline alignment decides.
+    let grid = "<section><p>a</p><p>a</p><p>a</p></section>";
+    let css = "section{display:grid;grid-template-columns:repeat(3,20px)}\
+               p:nth-child(2){align-self:first baseline;padding-top:10px} p:nth-child(3){align-self:start}";
+    assert_eq!(top("last baseline", css, grid), 10.0);
+}
+
+#[test]
+fn flex_base_sizes_do_not_know_the_limits_of_the_item() {
+    let css = "#f{flex-direction:column;height:100px} #f>*{flex:1 1 auto} #a{min-height:60px}";
+    let heights: Vec<_> = flex(css, "<div id=a>a</div><div id=b>b</div>").iter().map(|b| b[3]).collect();
+    assert_eq!(heights, [60.0, 40.0]);
+    // Without its limits, each picture is 40 wide.
+    let widths: Vec<_> = flex("#f>*{flex:1 1 auto} #a{min-width:100px}", "<img id=a><img id=b>")
+        .iter()
+        .map(|b| b[2])
+        .collect();
+    assert_eq!(widths, [100.0, 100.0]);
+}
+
+#[test]
+fn stretched_flex_items_move_their_children_by_percentages() {
+    let top = |css: &str| {
+        let html = "<div id=f><div><p id=a>a</div></div>";
+        boxes(&format!("#f{{display:flex;height:100px}} #a{{{css}}}"), html, "a")[0]
+    };
+    assert_eq!(top("position:relative;top:50%")[1], 50.0);
+    assert_eq!(top("position:relative;bottom:-10%")[1], 10.0);
+    assert_eq!(top("height:stretch")[3], 100.0);
+}
+
+#[test]
+fn stretched_pictures_fill_their_box() {
+    let (_, tree) = run("#f{display:flex;height:50px}", "<div id=f><img></div>");
+    let mut found = Vec::new();
+    let pick = |f: &Fragment| match &f.content {
+        FragmentContent::Replaced { area, .. } => area.height == 50.0,
+        _ => false,
+    };
+    collect(tree.root.as_ref().unwrap(), 0.0, 0.0, &pick, &mut found);
+    assert_eq!(found.len(), 1);
+}
+
+#[test]
+fn the_last_flex_item_and_line_end_where_the_container_does() {
+    let html = format!("{}<p id=a>", "<p>".repeat(7));
+    for step in 0..10 {
+        let size = 40.0 + step as f32 / 10.0;
+        let ends = |css: &str| {
+            let css = format!("#f{{display:flex}} p{{width:5px;height:5px}} {css}");
+            let (doc, tree) = run(&css, &format!("<div id=f>{html}</div>"));
+            let end = std::cell::Cell::new([0.0; 2]);
+            let pick = |f: &Fragment| {
+                if f.node.and_then(|n| doc.element(n)).is_some_and(|e| e.attr("id") == Some("a")) {
+                    end.set([f.rect.x + f.rect.width, f.rect.y + f.rect.height]);
+                }
+                false
+            };
+            collect(tree.root.as_ref().unwrap(), 0.0, 0.0, &pick, &mut Vec::new());
+            end.get()
+        };
+        let row = format!("#f{{width:{size}px;justify-content:space-between}}");
+        assert_eq!(ends(&row)[0], size);
+        assert_eq!(ends(&format!("#f{{width:{size}px}} p{{margin-left:auto}}"))[0], size);
+        let lines = format!("#f{{width:5px;height:{size}px;flex-wrap:wrap;align-content:space-between}}");
+        assert_eq!(ends(&lines)[1], size);
+    }
+}
+
+#[test]
+fn stretched_heights_give_flex_items_their_natural_width() {
+    let widths = |css: &str, html: &str| {
+        let html = format!("<div id=f>{html}</div>");
+        let css = format!("#f{{display:inline-flex;height:50px}} {css}");
+        ["f", "a"].map(|id| boxes(&css, &html, id)[0][2])
+    };
+    assert_eq!(widths("#a{aspect-ratio:1}", "<div id=a></div>"), [50.0, 50.0]);
+    assert_eq!(widths("#a{aspect-ratio:2;margin:5px 0}", "<div id=a></div>"), [80.0, 80.0]);
+    assert_eq!(widths("", "<img id=a>"), [100.0, 100.0]);
+    assert_eq!(widths("#a{align-self:start}", "<img id=a>"), [40.0, 40.0]);
+}
+
+#[test]
+fn content_limits_the_height_of_flex_items_in_columns() {
+    let height = |css: &str| {
+        let css = format!("#f{{flex-direction:column;height:10px}} #a{{overflow:hidden;{css}}}");
+        flex(&css, "<div id=a>aa aa</div>")[0][3]
+    };
+    assert_eq!(height(""), 10.0);
+    for size in ["min-content", "max-content", "fit-content"] {
+        assert_eq!(height(&format!("min-height:{size}")), 20.0);
+        assert_eq!(height(&format!("flex:none;height:90px;max-height:{size}")), 20.0);
+    }
+    assert_eq!(height("min-height:min-content;width:30px;padding:1px"), 42.0);
+}
+
+#[test]
+fn percentages_need_a_definite_height_in_flex_columns() {
+    let height = |css: &str| {
+        let css = format!(
+            "#f{{display:flex;flex-direction:column}} #t{{margin:0;height:50%}} i{{display:block;height:40px}} {css}"
+        );
+        boxes(&css, "<div id=f><div id=a><p id=t><i></i></div></div>", "t")[0][3]
+    };
+    assert_eq!(height(""), 40.0);
+    assert_eq!(height("#f{min-height:100px} #a{flex:1}"), 40.0);
+    assert_eq!(height("#a{height:60px}"), 30.0);
+    assert_eq!(height("#f{height:100px} #a{flex:1}"), 50.0);
+    // What is in a column still fills it.
+    let css = "#f{display:flex;flex-direction:column;min-height:100px} #a{flex:1;display:flex} p{margin:0}";
+    assert_eq!(boxes(css, "<div id=f><div id=a><p id=t></div></div>", "t")[0][3], 100.0);
+}
+
+#[test]
+fn checkboxes_and_radios_have_a_natural_size() {
+    for kind in ["checkbox", "radio"] {
+        let html = format!("<input id=a type={kind}><div id=b></div>");
+        let own = |css: &str| {
+            let css = format!("#f{{height:40px}} #a{{margin:0}} #b{{flex:none;width:600px}} {css}");
+            let [_, _, width, height] = flex(&css, &html)[0];
+            [width, height]
+        };
+        assert_eq!(own(""), [13.0, 40.0], "{kind}");
+        assert_eq!(own("#a{align-self:start}"), [13.0, 13.0], "{kind}");
+        assert_eq!(own("#a{width:20px;height:30px}"), [13.0, 30.0], "{kind}");
+        let block = "#f{display:block} #a{display:block}";
+        assert_eq!(own(block), [13.0, 13.0], "{kind}");
+    }
+}
+
+#[test]
+fn tables_do_not_shrink_below_their_content() {
+    let size = |css: &str| {
+        let css = format!("table{{border-spacing:0;min-width:0;min-height:0}} td{{padding:0}} {css}");
+        let [_, _, width, height] = flex(&css, "<table id=a><tr><td>aaaaa</table>")[0];
+        [width, height]
+    };
+    assert_eq!(size("#f{width:20px}")[0], 50.0);
+    assert_eq!(size("#a{flex:0 0 10px}")[0], 50.0);
+    assert_eq!(size("#f{flex-direction:column;height:10px}")[1], 20.0);
+}
+
+#[test]
+fn natural_widths_of_flex_containers_count_automatic_minimums() {
+    let width = |css: &str| {
+        let html = "<div id=f><div id=a>aaaa</div><div id=b>b</div></div>";
+        boxes(&format!("#f{{display:inline-flex}} {css}"), html, "f")[0][2]
+    };
+    assert_eq!(width("#a{flex:0 0 0px}"), 50.0);
+    assert_eq!(width("#a{flex:0 0 0px;min-width:0}"), 10.0);
+    assert_eq!(width("#a{flex:0 0 0px;width:20px}"), 30.0);
+    assert_eq!(width("#f{flex-wrap:wrap} #b{margin-left:-30px}"), 40.0);
+}
+
+#[test]
+fn huge_flex_factors_share_all_space() {
+    let widths: Vec<_> =
+        flex("#f>*{flex:1 1 0px} #a,#b{flex-grow:3e38}", THREE).iter().map(|b| b[2]).collect();
+    assert_eq!(widths, [95.0, 95.0, 10.0]);
+}
+
+#[test]
+fn buttons_are_as_wide_as_their_content() {
+    let width = |css: &str| {
+        let css = format!("button{{display:block;font-size:20px;border:0;padding:0;{css}}}");
+        boxes(&css, "<button id=t>aaa</button>", "t")[0][2]
+    };
+    assert_eq!(width(""), 30.0);
+    assert_eq!(width("width:100%"), 200.0);
+    assert_eq!(flex("button{display:block;flex:1}", "<button id=a>a</button>")[0][2], 200.0);
+}
+
+#[test]
+fn turned_flex_items_wrap_at_the_height_of_their_line() {
+    let css = "#f{height:40px} #a{writing-mode:vertical-lr}";
+    assert_eq!(flex(css, "<div id=a>aa aa aa</div>")[0], [0.0, 0.0, 60.0, 40.0]);
+}
+
+#[test]
+fn natural_widths_of_wrapping_columns_count_all_lines() {
+    let width = |css: &str| {
+        let css = format!(
+            "#f{{display:inline-flex;flex-flow:column wrap}} #f>*{{flex:none;width:30px;height:40px}} {css}"
+        );
+        boxes(&css, &format!("<div id=f>{THREE}</div>"), "f")[0][2]
+    };
+    assert_eq!(width(""), 30.0);
+    assert_eq!(width("#f{height:80px}"), 60.0);
+    assert_eq!(width("#f{height:80px;column-gap:7px}"), 67.0);
+    assert_eq!(width("#f{max-height:40px}"), 90.0);
+    assert_eq!(width("#f{height:40px;width:min-content}"), 30.0);
+    // Percentages count as nothing, and what has them as its content.
+    assert_eq!(width("#f{height:80px} #a{margin-left:50%}"), 60.0);
+    assert_eq!(width("#f{height:80px} #c{width:100%}"), 40.0);
+    assert_eq!(width("#f{align-items:baseline} #a{margin-left:20px} #b{margin-right:20px}"), 70.0);
+}
+
+#[test]
+fn flex_lines_are_balanced() {
+    let html = "<div id=f><p id=a></p><p></p><p></p><p id=d></p></div>";
+    let own = |css: &str, id: &str| {
+        let css = format!(
+            "#f{{display:flex;flex-wrap:balance;gap:10px;width:120px}} p{{margin:0;width:30px;height:10px;flex:none}} {css}"
+        );
+        boxes(&css, html, id)[0]
+    };
+    assert_eq!(own("", "d"), [40.0, 20.0, 30.0, 10.0]);
+    assert_eq!(own("#f{flex-wrap:wrap}", "d"), [0.0, 20.0, 30.0, 10.0]);
+    assert_eq!(own("#f{flex-line-count:4}", "d"), [0.0, 60.0, 30.0, 10.0]);
+    assert_eq!(own("#f{display:inline-flex;width:auto;flex-line-count:2}", "f")[2], 70.0);
+    let column = "#f{flex-flow:column balance;flex-line-count:2}";
+    assert_eq!(own(column, "d")[..2], [65.0, 20.0]);
+    assert_eq!(own(&format!("{column} p{{width:auto}}"), "a")[2], 55.0);
+    assert_eq!(own(&format!("{column} #f{{display:inline-flex;width:auto}}"), "f")[2], 70.0);
+}
+
+#[test]
+fn collapsed_flex_items_only_keep_their_line_high() {
+    let html = "<div id=f><div id=a></div><div id=b></div><div id=c></div></div>";
+    let own = |css: &str, id: &str| {
+        let css = format!(
+            "#f{{display:flex;gap:10px}} #f>*{{width:30px;height:10px}} #b{{visibility:collapse;height:40px}} {css}"
+        );
+        boxes(&css, html, id)[0]
+    };
+    assert_eq!(own("", "f")[3], 40.0);
+    assert_eq!(own("", "b")[2..], [0.0, 0.0]);
+    assert_eq!(own("", "c")[..2], [40.0, 0.0]);
+    assert_eq!(own("#f{display:inline-flex}", "f")[2], 70.0);
+    // The second line is stretched to 40, and the first one gets that.
+    let css = "#f{flex-wrap:wrap;width:25px;height:60px;gap:0} #a{width:25px} #b{height:auto;width:10px} #c{width:10px;height:30px}";
+    assert_eq!(own(css, "c"), [0.0, 40.0, 10.0, 30.0]);
+}
+
+#[test]
 fn flex_wraps_onto_lines() {
     let css = "#f{flex-wrap:wrap;gap:10px 0} #f>*{width:100px}";
     assert_eq!(flex(css, THREE)[1..], [[100.0, 0.0, 100.0, 20.0], [0.0, 30.0, 100.0, 20.0]]);
@@ -2628,6 +2916,428 @@ fn column_lanes_keep_start_margins_only_after_forced_breaks() {
 }
 
 #[test]
+fn gaps_after_full_columns_do_not_skip_one() {
+    let css = format!(
+        "{COLUMNS} #m{{columns:3;width:300px}} #f{{display:flex;flex-wrap:wrap;row-gap:100px}}\
+         #f>*{{width:100%;height:100px;contain:size}}"
+    );
+    let body = "<div id=m><div id=f><div></div><div id=t></div></div></div>";
+    assert_eq!(boxes(&css, body, "t"), [[100.0, 0.0, 100.0, 100.0]]);
+}
+
+#[test]
+fn pieces_with_overflow_are_from_a_taller_box() {
+    fn pieces(fragment: &Fragment, out: &mut Vec<[f32; 3]>) {
+        out.extend(fragment.cut.iter().map(|c| [c.whole.rect.height, c.at[1], fragment.rect.height]));
+        fragment.children.iter().for_each(|child| pieces(child, out));
+    }
+    let css = format!(
+        "{COLUMNS} #m{{height:60px}} #t{{height:200px}} b{{display:block;contain:size;height:100px}}"
+    );
+    let (_, tree) = run(&css, "<div id=m><div id=t><b></b><b></b></div></div>");
+    let mut out = Vec::new();
+    pieces(tree.root.as_ref().unwrap(), &mut out);
+    assert_eq!(out, [[200.0, 0.0, 100.0], [200.0, 100.0, 100.0]]);
+}
+
+#[test]
+fn every_cell_of_a_row_can_ask_for_a_break() {
+    let css = format!(
+        "{COLUMNS} #a,#c{{height:20px}} #f{{display:table}} u,b{{display:table-cell;height:20px;width:20px}}"
+    );
+    let body = "<div id=m><div id=a></div><div id=f><u></u><b id=t></b><u></u></div><div id=c></div></div>";
+    let first = |rule: &str, id: &str| boxes(&format!("{css}{rule}"), body, id)[0][..2].to_vec();
+    assert_eq!(first("", "t"), [20.0, 20.0]);
+    assert_eq!(first("b{break-before:column}", "t"), [120.0, 0.0]);
+    assert_eq!(first("b{break-after:column}", "t"), [20.0, 20.0]);
+    assert_eq!(first("b{break-after:column}", "c"), [100.0, 0.0]);
+}
+
+#[test]
+fn columns_without_a_height_fill_the_first_one() {
+    let own = |css: &str| {
+        let css = format!(
+            "#m{{columns:2;column-gap:0;column-fill:auto;width:200px;{css}}} b{{display:block;height:50px}}"
+        );
+        boxes(&css, "<div id=m><b></b><b id=t></b></div>", "t")[0]
+    };
+    assert_eq!(own(""), [0.0, 50.0, 100.0, 50.0]);
+    assert_eq!(own("max-height:60px")[..2], [0.0, 50.0]);
+    assert_eq!(own("max-height:50px")[..2], [100.0, 0.0]);
+    assert_eq!(own("column-fill:balance")[..2], [100.0, 0.0]);
+}
+
+#[test]
+fn large_first_margins_end_with_the_column() {
+    let css = format!("{COLUMNS} #m{{columns:4;width:400px}} #t{{margin-top:200px;height:150px}}");
+    let body = "<div id=m><div id=t></div></div>";
+    assert_eq!(boxes(&css, body, "t"), [[100.0, 0.0, 100.0, 100.0], [200.0, 0.0, 100.0, 50.0]]);
+}
+
+#[test]
+fn flex_items_as_high_as_their_content_grow_at_breaks() {
+    let css = format!(
+        "{COLUMNS} #f{{display:flex;flex-direction:column}} #t{{flex-basis:content;height:10px}}\
+         b{{display:block;contain:size}}"
+    );
+    let body =
+        "<div id=m><div id=f><div id=t><b style=height:50px></b><b style=height:100px></b></div></div></div>";
+    assert_eq!(boxes(&css, body, "t"), [[0.0, 0.0, 100.0, 100.0], [100.0, 0.0, 100.0, 100.0]]);
+}
+
+#[test]
+fn balanced_columns_are_high_enough_for_orphans() {
+    let css = "#m{columns:3;column-gap:0;width:300px;orphans:3;widows:1}\
+               b,i{display:inline-block;width:100%;height:20px;vertical-align:top} b{height:100px}";
+    let body = "<div id=m><b></b><i></i><i></i><b></b><i></i><i></i><b id=t></b></div>";
+    assert_eq!(boxes(css, body, "m")[0][3], 140.0);
+    assert_eq!(boxes(css, body, "t")[0][..2], [200.0, 0.0]);
+}
+
+#[test]
+fn rows_go_along_with_what_must_follow_them() {
+    let css = format!(
+        "{COLUMNS} table{{border-spacing:0}} td{{padding:0;width:50px;height:50px;break-inside:avoid}}\
+         .a{{break-before:avoid}}"
+    );
+    let second = [[100.0, 0.0, 50.0, 50.0]];
+    let body = "<div id=m><table><tr><td><tr><td id=t><tr><td class=a></table></div>";
+    assert_eq!(boxes(&css, body, "t"), second);
+    let body = "<div id=m><table><tr><td><tr><td id=t><tbody><tr><td class=a></table></div>";
+    assert_eq!(boxes(&css, body, "t"), second);
+    // Without that, the row stays.
+    let body = "<div id=m><table><tr><td><tr><td id=t><tr><td></table></div>";
+    assert_eq!(boxes(&css, body, "t"), [[0.0, 50.0, 50.0, 50.0]]);
+}
+
+#[test]
+fn tables_start_where_their_first_row_fits() {
+    let css = format!(
+        "{COLUMNS} #a{{height:40px}} table{{border-spacing:0}} td{{padding:0;height:50px;break-inside:avoid}}"
+    );
+    let body = "<div id=m><div id=a></div><table><tr><td id=t><tr><td id=u></table></div>";
+    assert_eq!(boxes(&css, body, "t")[0][..2], [0.0, 40.0]);
+    assert_eq!(boxes(&css, body, "u")[0][..2], [100.0, 0.0]);
+}
+
+#[test]
+fn lines_of_flex_containers_go_along_with_what_must_follow_them() {
+    let css = format!(
+        "{COLUMNS} #a{{height:50px}} #f{{display:flex;flex-wrap:wrap}} #f>*{{width:100%;height:25px}}\
+         #t{{break-after:avoid}} #b{{height:50px}}"
+    );
+    let body = "<div id=m><div id=a></div><div id=f><div></div><div id=t></div></div><div id=b></div></div>";
+    assert_eq!(boxes(&css, body, "t"), [[100.0, 0.0, 100.0, 25.0]]);
+    // Borders are never cut off from what they are right below.
+    let css = format!(
+        "{COLUMNS} #m{{height:160px}} #a{{height:40px}} #f{{display:flex;flex-direction:column;border-bottom:40px solid}}\
+         #f>*{{break-inside:avoid;height:60px}}"
+    );
+    let body = "<div id=m><div id=a></div><div id=f><div></div><div id=t></div></div></div>";
+    assert_eq!(boxes(&css, body, "t"), [[100.0, 0.0, 100.0, 60.0]]);
+}
+
+#[test]
+fn free_room_before_flex_items_goes_on_in_the_next_column() {
+    let css = format!(
+        "{COLUMNS} #m{{columns:4;width:400px}} #t{{height:50px}}\
+         #f{{display:flex;flex-direction:column;justify-content:end;height:300px}}"
+    );
+    let body = "<div id=m><div id=f><div id=t></div></div></div>";
+    assert_eq!(boxes(&css, body, "t"), [[200.0, 50.0, 100.0, 50.0]]);
+}
+
+#[test]
+fn stretched_boxes_use_up_their_room_at_breaks() {
+    let css = format!(
+        "{COLUMNS} #g{{display:grid;grid-template:auto 40px/25px 25px}} #c{{grid-column:1/3}}\
+         i{{display:block;break-inside:avoid}}"
+    );
+    let body = "<div id=m><div id=g><div><i style=height:80px></i><i style=height:50px></i></div>\
+                <div id=b><i style=height:60px></i><i style=height:60px></i></div><div id=c></div></div></div>";
+    assert_eq!(boxes(&css, body, "b"), [[25.0, 0.0, 25.0, 100.0], [125.0, 0.0, 25.0, 60.0]]);
+    assert_eq!(boxes(&css, body, "c"), [[100.0, 60.0, 50.0, 40.0]]);
+    // Content that is too high for its row stays that way.
+    let css = format!(
+        "{COLUMNS} #g{{display:grid;grid-template-rows:120px}} #t{{line-height:0}}\
+         i{{display:inline-block;width:100%;height:70px;vertical-align:top}}"
+    );
+    let body = "<div id=m><div id=g><div id=t><i></i><i></i></div></div></div>";
+    assert_eq!(boxes(&css, body, "t"), [[0.0, 0.0, 100.0, 100.0], [100.0, 0.0, 100.0, 20.0]]);
+}
+
+#[test]
+fn last_margins_end_with_the_column() {
+    let css = format!(
+        "{COLUMNS} #t{{display:flow-root}} #a{{height:70px;margin-bottom:50px}}\
+         #n{{break-before:column;height:30px}}"
+    );
+    let body = "<div id=m><div id=t><div id=a></div></div><div id=n></div></div>";
+    assert_eq!(boxes(&css, body, "t"), [[0.0, 0.0, 100.0, 100.0]]);
+    assert_eq!(boxes(&css, body, "n"), [[100.0, 0.0, 100.0, 30.0]]);
+    for display in ["flex", "grid", "grid-lanes"] {
+        let css = format!(
+            "{COLUMNS} #f{{display:{display}}} #a{{height:50px;margin-bottom:150px}} #n{{height:30px}}"
+        );
+        let body = "<div id=m><div id=f><div id=a></div></div><div id=n></div></div>";
+        assert_eq!(boxes(&css, body, "n"), [[100.0, 0.0, 100.0, 30.0]], "{display}");
+    }
+}
+
+#[test]
+fn table_columns_have_boxes_in_each_column() {
+    let css = format!(
+        "{COLUMNS} table{{border-spacing:0}} td{{padding:0}} b{{display:block;width:50px;height:150px}}"
+    );
+    let (doc, tree) = run(&css, "<div id=m><table><col id=t><tr><td><b></b></table></div>");
+    let is = |n: NodeId| doc.element(n).is_some_and(|e| e.attr("id") == Some("t"));
+    let mut out = Vec::new();
+    collect(tree.root.as_ref().unwrap(), 0.0, 0.0, &|f| f.node.is_some_and(is), &mut out);
+    assert_eq!(out, [[0.0, 0.0, 50.0, 100.0], [100.0, 0.0, 50.0, 50.0]]);
+    // They have no say in breaks.
+    let css = format!("{COLUMNS} #a{{height:20px}} #t{{break-before:column}} td{{height:20px}}");
+    let body = "<div id=m><div id=a></div><table><col><tbody id=t><tr><td></table></div>";
+    assert_eq!(boxes(&css, body, "a"), [[0.0, 0.0, 100.0, 20.0]]);
+    let (doc, tree) = run(&css, body);
+    let is = |n: NodeId| doc.element(n).is_some_and(|e| e.attr("id") == Some("t"));
+    let mut out = Vec::new();
+    collect(tree.root.as_ref().unwrap(), 0.0, 0.0, &|f| f.node.is_some_and(is), &mut out);
+    assert!(out[0][0] >= 100.0);
+}
+
+#[test]
+fn collapsed_borders_are_cut_and_follow_their_rows() {
+    let css = format!(
+        "{COLUMNS} table{{border-collapse:collapse}} td{{padding:0;border:10px solid}}\
+         b{{display:block;width:40px;height:60px}} td{{break-inside:avoid}}"
+    );
+    let one = css.replace("height:60px", "height:150px").replace("td{break-inside:avoid}", "");
+    let lines = gap_lines(&one, "<div id=m><table><tr><td><b></b></table></div>");
+    assert!(lines.iter().all(|line| line[1] >= -0.01 && line[1] + line[3] <= 100.01), "{lines:?}");
+    // The sides are in both columns.
+    assert_eq!(lines.iter().filter(|line| line[2] == 10.0).count(), 4);
+    // The border between rows is half in each column.
+    let lines = gap_lines(&css, "<div id=m><table><tr><td><b></b><tr><td><b></b></table></div>");
+    assert!(lines.iter().all(|line| line[1] >= -0.01 && line[1] + line[3] <= 100.01), "{lines:?}");
+    assert_eq!(lines.iter().filter(|line| line[2] > 10.0 && line[3] == 5.0).count(), 2, "{lines:?}");
+}
+
+#[test]
+fn lanes_of_packed_grids_break_on_their_own() {
+    let css = format!(
+        "{COLUMNS} #g{{display:grid-lanes;grid-template-columns:25px 25px;width:50px}}\
+         i{{display:block;break-inside:avoid}} #t{{grid-column:span 2;height:70px}}"
+    );
+    let body = "<div id=m><div id=g><div><i style=height:80px></i><i style=height:30px></i></div>\
+                <div><i style=height:90px></i><i style=height:30px></i></div><div id=t></div></div></div>";
+    assert_eq!(boxes(&css, body, "t"), [[100.0, 30.0, 50.0, 70.0]]);
+    // Only what is below a forced break moves.
+    let css = "#m{columns:2;column-gap:0;column-fill:auto;width:80px;height:100px}\
+               #g{display:grid-lanes;grid-template-columns:20px 20px;width:40px}\
+               #a{grid-column:1} #b{grid-column:2;height:160px} #c{grid-column:span 2;height:20px}\
+               #d{grid-column:1;height:20px} i{display:block;height:20px} i+i{break-before:column}";
+    let body = "<div id=m><div id=g><div id=a><i></i><i></i></div><div id=b></div><div id=c></div>\
+                <div id=d></div></div></div>";
+    assert_eq!(boxes(css, body, "c"), [[40.0, 60.0, 40.0, 20.0]]);
+    assert_eq!(boxes(css, body, "d"), [[40.0, 80.0, 20.0, 20.0]]);
+}
+
+#[test]
+fn orphans_and_widows_matter_less_than_avoided_breaks() {
+    let css = format!(
+        "{COLUMNS} #m{{height:120px;orphans:2;widows:2}} .a{{break-before:avoid;break-after:avoid;line-height:0}}\
+         i{{display:inline-block;vertical-align:top;width:100%;height:50px}} #g{{display:grid}}"
+    );
+    let lines = "<div class=a><i></i></div><div class=a id=t><i></i><i></i></div><div class=a><i></i></div>";
+    let pieces = [[0.0, 50.0, 100.0, 70.0], [100.0, 0.0, 100.0, 50.0]];
+    assert_eq!(boxes(&css, &format!("<div id=m>{lines}</div>"), "t"), pieces);
+    assert_eq!(boxes(&css, &format!("<div id=m><div id=g>{lines}</div></div>"), "t"), pieces);
+    // Without that, both lines go to the next column.
+    let css = css.replace("break-before:avoid;break-after:avoid;", "");
+    assert_eq!(boxes(&css, &format!("<div id=m>{lines}</div>"), "t"), [[100.0, 0.0, 100.0, 100.0]]);
+}
+
+#[test]
+fn floats_stay_below_earlier_ones_in_other_columns() {
+    let css = format!(
+        "{COLUMNS} #m{{columns:3;width:300px}} #a{{height:50px}} #b,#c{{float:left;width:100%;break-inside:avoid}}\
+         #b{{height:70px}} #c{{height:30px}} #t{{display:flow-root;height:50px}}"
+    );
+    let body = "<div id=m><div id=a></div><div id=b></div><div id=c></div><div id=t></div></div>";
+    assert_eq!(boxes(&css, body, "c"), [[100.0, 70.0, 100.0, 30.0]]);
+    // What is below both can go where they would have been.
+    assert_eq!(boxes(&css, body, "t"), [[0.0, 50.0, 100.0, 50.0]]);
+    // Even if there is room for it, a float is never above an earlier one.
+    let css = format!("{css} #b,#c{{width:50%}}");
+    assert_eq!(boxes(&css, body, "c"), [[150.0, 0.0, 50.0, 30.0]]);
+}
+
+#[test]
+fn repeated_footers_follow_rows_before_forced_breaks() {
+    let css = format!(
+        "{COLUMNS} #m{{columns:4;width:400px}} #f{{display:table;width:100%}} #b{{height:160px}}\
+         .r{{display:table-row;break-after:column}} .r>*{{height:130px}} #t{{height:20px}}\
+         #g{{display:table-footer-group;break-inside:avoid}}"
+    );
+    let body = "<div id=m><div id=f><div class=r><div></div></div><div id=b></div>\
+                <div id=g><div id=t></div></div></div></div>";
+    let mut found = boxes(&css, body, "t");
+    found.sort_by(|a, b| a[0].total_cmp(&b[0]));
+    let at = |x: f32, y: f32| [x, y, 100.0, 20.0];
+    assert_eq!(found, [at(0.0, 80.0), at(100.0, 50.0), at(200.0, 80.0), at(300.0, 80.0)]);
+}
+
+#[test]
+fn positioned_boxes_follow_grid_rows_through_breaks() {
+    let css = format!(
+        "{COLUMNS} #g{{position:relative;display:grid;grid-template-rows:50px auto 50px}}\
+         i{{display:block;break-inside:avoid}} #a,#b{{position:absolute;inset:0}}\
+         #a{{grid-row:2/3}} #b{{grid-row:3/4}}"
+    );
+    let (inside, rows) =
+        ("<div id=a></div><div id=b></div>", "<div><i style=height:20px></i><i style=height:50px></i></div>");
+    // Boxes deeper inside use the lines as well.
+    for body in [
+        format!("<div id=m><div id=g><div>{inside}</div>{rows}</div></div>"),
+        format!("<div id=m><div id=g><div></div>{rows}{inside}</div></div>"),
+    ] {
+        assert_eq!(boxes(&css, &body, "a"), [[0.0, 50.0, 100.0, 50.0], [100.0, 0.0, 100.0, 50.0]]);
+        assert_eq!(boxes(&css, &body, "b"), [[100.0, 50.0, 100.0, 50.0]]);
+    }
+}
+
+#[test]
+fn positioned_boxes_at_the_end_follow_the_growth_of_their_container() {
+    let css = format!(
+        "{COLUMNS} #a{{height:40px}} #f{{display:flex;flex-direction:column;position:relative;justify-content:end}}\
+         i{{display:block;contain:size;height:40px}} i+i{{height:100px}} #t{{position:absolute;width:50px;height:100px}}"
+    );
+    let body = "<div id=m><div id=a></div><div id=f><div id=t></div><div><i></i><i></i></div></div></div>";
+    assert_eq!(boxes(&css, body, "t"), [[100.0, 0.0, 50.0, 100.0]]);
+}
+
+#[test]
+fn positioned_boxes_at_the_end_are_in_the_column_where_they_start() {
+    let css = format!(
+        "{COLUMNS} #m{{columns:4;width:400px;position:relative}} #t{{position:absolute;width:25px;height:100px}}\
+         #f{{display:flex;flex-direction:column;justify-content:flex-end;height:400px}}"
+    );
+    let body = "<div id=m><div id=f><div id=t></div></div></div>";
+    assert_eq!(boxes(&css, body, "t"), [[300.0, 0.0, 25.0, 100.0]]);
+    let css = format!("{css} #f{{justify-content:center}}");
+    assert_eq!(boxes(&css, body, "t")[0][..2], [100.0, 50.0]);
+}
+
+#[test]
+fn inline_boxes_move_after_they_are_cut() {
+    let css = format!(
+        "{COLUMNS} #s{{position:relative;top:30px;left:10px}}\
+         #t{{position:absolute;top:0;left:0;width:50px;height:150px}}"
+    );
+    let body = "<div id=m><span id=s>a<div id=t></div></span></div>";
+    assert_eq!(boxes(&css, body, "s")[0][..2], [10.0, 30.0]);
+    assert_eq!(boxes(&css, body, "t"), [[10.0, 30.0, 50.0, 100.0], [110.0, 30.0, 50.0, 50.0]]);
+}
+
+#[test]
+fn negative_margins_do_not_go_back_to_an_earlier_column() {
+    let css = format!("{COLUMNS} #a{{height:120px}} #t{{margin-top:-40px;height:30px}} #b{{height:10px}}");
+    let body = "<div id=m><div id=a></div><div id=t></div><div id=b></div></div>";
+    assert_eq!(boxes(&css, body, "t"), [[100.0, -20.0, 100.0, 30.0]]);
+    assert_eq!(boxes(&css, body, "b"), [[100.0, 10.0, 100.0, 10.0]]);
+    // They still count after a forced break.
+    let css = format!(
+        "{COLUMNS} #m{{columns:4;width:400px}} #a{{height:150px}}\
+         #t{{margin-top:-50px;height:80px;break-before:column}}"
+    );
+    let body = "<div id=m><div id=a></div><div id=t></div></div>";
+    assert_eq!(boxes(&css, body, "t"), [[200.0, -50.0, 100.0, 80.0]]);
+    // Nothing starts in an earlier column than the box around it.
+    let css = format!(
+        "{COLUMNS} #m{{height:90px}} #g{{display:grid;grid-template-rows:90px 90px}} #t{{margin-top:-10px;height:100px}}"
+    );
+    let body = "<div id=m><div id=g><div></div><div><div id=t></div></div></div></div>";
+    assert_eq!(boxes(&css, body, "t"), [[100.0, -10.0, 100.0, 100.0]]);
+}
+
+#[test]
+fn flex_lines_without_height_go_to_columns_of_their_own() {
+    let css = format!(
+        "{COLUMNS} #m{{columns:4;width:400px}} #f{{display:flex;flex-wrap:wrap}}\
+         #f>*{{width:100%;height:100px;margin-top:-100px;break-before:column}}"
+    );
+    let body = "<div id=m><div id=f><div></div><div></div><div id=t></div></div></div>";
+    assert_eq!(boxes(&css, body, "t"), [[200.0, -100.0, 100.0, 100.0]]);
+}
+
+#[test]
+fn boxes_without_height_stay_at_the_end_of_a_column() {
+    let css = format!("{COLUMNS} #a{{height:100px}} #t{{contain:size}} #b{{contain:size;height:50px}}");
+    let body = "<div id=m><div id=a></div><div id=t></div><div id=b></div></div>";
+    assert_eq!(boxes(&css, body, "t"), [[0.0, 100.0, 100.0, 0.0]]);
+    assert_eq!(boxes(&css, body, "b"), [[100.0, 0.0, 100.0, 50.0]]);
+}
+
+#[test]
+fn boxes_can_break_in_the_gap_above_their_content() {
+    let css = format!(
+        "{COLUMNS} #m{{columns:4;width:400px}} #a{{height:50px}} #f{{display:flex;height:350px}}\
+         #f>*{{contain:size;height:50px;width:100%}}"
+    );
+    let body = "<div id=m><div id=a></div><div id=f><div id=t></div><div></div></div></div>";
+    for rule in ["flex-direction:column;justify-content:end", "flex-wrap:wrap;align-content:end"] {
+        let css = format!("{css} #f{{{rule}}}");
+        assert_eq!(boxes(&css, body, "f")[0], [0.0, 50.0, 100.0, 50.0], "{rule}");
+        assert_eq!(boxes(&css, body, "t"), [[300.0, 0.0, 100.0, 50.0]], "{rule}");
+    }
+    // The same goes for lines below a float, which goes to another column alone.
+    let css = format!(
+        "{COLUMNS} #m{{columns:3;width:300px;orphans:1;widows:1}} #t{{padding-top:90px}}\
+         #b{{float:left;width:100%;height:75px;break-inside:avoid}}"
+    );
+    let body = "<div id=m><div id=t><div id=b></div>a</div></div>";
+    assert_eq!(boxes(&css, body, "b"), [[100.0, 0.0, 100.0, 75.0]]);
+    assert_eq!(texts(&css, body)[0][..2], [100.0, 75.0]);
+    // Unless there is room for them where it was.
+    let css = format!("{css} #t{{padding-top:50px}}");
+    assert_eq!(boxes(&css, body, "b"), [[100.0, 0.0, 100.0, 75.0]]);
+    assert_eq!(texts(&css, body)[0][..2], [0.0, 50.0]);
+}
+
+#[test]
+fn boxes_go_around_floats_that_moved_to_another_column() {
+    let css = format!(
+        "{COLUMNS} #m{{columns:4;width:400px}} #a{{height:70px}} #t{{display:flow-root;height:230px}}\
+         #f{{float:left;break-inside:avoid;width:100%;height:100px}}"
+    );
+    let body = "<div id=m><div id=a></div><div id=f></div><div id=t></div></div>";
+    assert_eq!(boxes(&css, body, "f"), [[100.0, 0.0, 100.0, 100.0]]);
+    let [first, full] = [[0.0, 70.0, 100.0, 30.0], [200.0, 0.0, 100.0, 100.0]];
+    assert_eq!(boxes(&css, body, "t"), [first, full, [300.0, 0.0, 100.0, 100.0]]);
+    // It can share a column with the float.
+    let css = format!("{css} #f{{height:50px}} #t{{height:180px}}");
+    assert_eq!(boxes(&css, body, "t"), [first, [100.0, 50.0, 100.0, 50.0], full]);
+}
+
+#[test]
+fn lines_go_around_floats_that_moved_to_another_column() {
+    let css = format!(
+        "{COLUMNS} #m{{columns:4;width:400px;orphans:1;widows:1;line-height:0}} #a{{height:50px}}\
+         #f{{float:left;break-inside:avoid;width:100%;height:100px}}\
+         i{{display:inline-block;vertical-align:top;width:100%;height:50px}}"
+    );
+    let lines = "<i id=t></i><i id=u></i><i></i><i id=v></i>";
+    for body in [
+        format!("<div id=m><div id=a></div><div id=f></div><div>{lines}</div></div>"),
+        format!("<div id=m><div id=a></div><div><div id=f></div>{lines}</div></div>"),
+    ] {
+        assert_eq!(boxes(&css, &body, "f"), [[100.0, 0.0, 100.0, 100.0]]);
+        let at = |id: &str| boxes(&css, &body, id)[0][..2].to_vec();
+        assert_eq!([at("t"), at("u"), at("v")], [[0.0, 50.0], [200.0, 0.0], [300.0, 0.0]]);
+    }
+}
+
+#[test]
 fn single_row_lane_stretches_before_column_fragmentation() {
     let body = "<div id=m><section><div id=t><p></p></div></section></div>";
     let css = format!(
@@ -3325,4 +4035,30 @@ fn paths_place_boxes_in_their_containing_blocks() {
         middle(&format!("{line}; transform: translateX(5px); translate: 0 7px")),
         [35.0, 37.0, 1.0, 0.0]
     );
+}
+
+#[test]
+fn large_grids_place_items_like_small_ones() {
+    let place = |grid: &str, item: &str, body: &str| {
+        let css = format!("#g{{display:grid;width:200px;{grid}}} #t{{{item}}}");
+        boxes(&css, &format!("<div id=g>{body}</div>"), "t")[0]
+    };
+    let one = "<div id=t></div>";
+    let grid = "gap:1px;grid:repeat(5000,1px 3px)/repeat(9999,10px)";
+    assert_eq!(place(grid, "grid-area:9999/9000/10001/span 2", one), [98989.0, 29994.0, 21.0, 5.0]);
+    assert_eq!(place("grid-auto-rows:1px 2px", "grid-row:5000", one), [0.0, 7498.0, 200.0, 2.0]);
+    let grid = "height:1000px;grid-template-rows:repeat(500,1fr)";
+    assert_eq!(place(grid, "grid-row:251", one), [0.0, 500.0, 200.0, 2.0]);
+    let grid = "grid-template-columns:repeat(1000,[a] 2px [b])";
+    assert_eq!(place(grid, "grid-column:a 700;height:5px", one), [1398.0, 0.0, 2.0, 5.0]);
+    let grid = "width:600px;justify-content:end;grid-template-columns:repeat(auto-fit,1px)";
+    assert_eq!(place(grid, "height:5px", &format!("<p></p>{one}")), [599.0, 0.0, 1.0, 5.0]);
+    let inner = "<div style='display:grid;grid-column:2/span 900;grid-template-columns:subgrid'>";
+    let grid = "grid-template-columns:repeat(1000,2px)";
+    let last = place(grid, "grid-column:-2/-1;height:5px", &format!("{inner}{one}</div>"));
+    assert_eq!(last, [1800.0, 0.0, 2.0, 5.0]);
+    // One item over nearly everything leaves the last column free.
+    let grid = "grid:repeat(2000,1px)/repeat(2000,1px)";
+    let wide = "<p style='grid-area:1/1/2001/2000'></p>";
+    assert_eq!(place(grid, "", &format!("{wide}{one}")), [1999.0, 0.0, 1.0, 1.0]);
 }

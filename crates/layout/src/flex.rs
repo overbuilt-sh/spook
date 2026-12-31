@@ -6,14 +6,18 @@
 //! Known gap: `start` and `end` mean `flex-start` and `flex-end`.
 
 use crate::align::{Baseline, clamp_baseline, own_ends, synthesized};
-use crate::block::{Contents, Intrinsic, LaidOut, Layout, Measured, Sizing, Space, content_size, inset};
+use crate::block::{
+    Contents, Intrinsic, LaidOut, Layout, Measured, Sizing, Space, asks_for_height, content_size, inset,
+    is_by_content,
+};
 use crate::boxes::{BoxContent, BoxNode, InlineItem};
 use crate::breaks::{Groups, Row};
+use crate::flex_lines::{balanced, filled};
 use crate::position::{placeholder, relative_offset};
 use crate::replaced::{Proportion, stretched};
-use crate::{Fragment, Rect};
-use spook_css::align::{Direction, Place};
-use spook_css::{Align, ComputedStyle, Distribute, Edges, FlexWrap, LengthPercentage, Size};
+use crate::{Fragment, FragmentContent, Rect};
+use spook_css::align::{Alignment, Direction, Place};
+use spook_css::{Align, ComputedStyle, Distribute, Edges, FlexWrap, LengthPercentage, Position, Size};
 use std::rc::Rc;
 
 /// Sizes and spaces along one axis of an item.
@@ -81,6 +85,8 @@ struct Line<'a> {
     items: Vec<Item<'a>>,
     cross: f32,
     groups: [Option<BaselineGroup>; 2],
+    /// Children that only keep the line as high as it was with them.
+    collapsed: Vec<usize>,
 }
 
 impl Line<'_> {
@@ -117,8 +123,14 @@ struct Container<'a> {
     style: &'a ComputedStyle,
     width: f32,
     height: Option<f32>,
+    /// The width that items of a column have, next to those of as many other
+    /// lines as there should be.
+    room: f32,
     row: bool,
     wraps: bool,
+    /// Whether this only looks for the natural width of a column, so that
+    /// `width` is no more than what its widest item asks for.
+    is_natural: bool,
 }
 
 /// Space before the first of `count` things, and extra space between them.
@@ -157,13 +169,28 @@ fn axes(style: &ComputedStyle, item: &ComputedStyle) -> [Direction; 2] {
     ]
 }
 
+/// How items share a line. Columns only have a left and a right if blocks go
+/// that way: <https://drafts.csswg.org/css-align/#positional-values>
+fn justified(style: &ComputedStyle) -> Alignment {
+    let mut how = style.flex.justify_content;
+    if style.flex.column && matches!(how.place, Place::Left | Place::Right) {
+        let is_end = match style.writing.side(0) {
+            1 => how.place == Place::Left,
+            3 => how.place == Place::Right,
+            _ => false,
+        };
+        how.place = if is_end { Place::End } else { Place::Start };
+    }
+    how
+}
+
 /// Where an absolutely positioned child goes if nothing else says so: as if it
 /// were the only item.
 /// <https://drafts.csswg.org/css-flexbox/#abspos-items>
 fn static_alignment(node: &BoxNode, container: &ComputedStyle) -> [f32; 2] {
     let flex = &container.flex;
     let [along, across] = axes(container, &node.style);
-    let main = match flex.justify_content.content(along, 0.0) {
+    let main = match justified(container).content(along, 0.0) {
         Distribute::Center | Distribute::SpaceAround | Distribute::SpaceEvenly => 0.5,
         Distribute::End => 1.0,
         _ => 0.0,
@@ -171,6 +198,8 @@ fn static_alignment(node: &BoxNode, container: &ComputedStyle) -> [f32; 2] {
     let cross = match flex.align_of(&node.style.flex).item(across, 0.0) {
         Align::Center => 0.5,
         Align::End => 1.0,
+        // This falls back to `start`, which stays where it is.
+        Align::Baseline if flex.wrap == FlexWrap::WrapReverse => 1.0,
         _ => 0.0,
     };
     let [reverse, wrap_reverse] = directions(container);
@@ -179,11 +208,20 @@ fn static_alignment(node: &BoxNode, container: &ComputedStyle) -> [f32; 2] {
     if flex.column { [cross, main] } else { [main, cross] }
 }
 
+/// Whether an item takes no room along its line.
+pub fn is_collapsed(node: &BoxNode) -> bool {
+    node.style.table.collapsed && !node.style.position.leaves_flow()
+}
+
 /// Whether being given a height changes anything inside a box.
 pub fn height_matters(node: &BoxNode) -> bool {
+    let asks = |style: &ComputedStyle| {
+        let is_moved = style.position == Position::Relative
+            && [&style.inset.top, &style.inset.bottom].iter().any(|size| size.has_percentage());
+        asks_for_height(style) || is_moved
+    };
     let is_relative = |node: &BoxNode| {
-        let style = &node.style;
-        [&style.height, &style.min_height, &style.max_height].iter().any(|size| size.has_percentage())
+        asks(&node.style)
             || match &node.content {
                 BoxContent::Captioned(captioned) => captioned.table.style.height.has_percentage(),
                 // Anonymous boxes let percentages through.
@@ -191,11 +229,14 @@ pub fn height_matters(node: &BoxNode) -> bool {
             }
     };
     match &node.content {
-        _ if node.is_centered || !node.style.flex.align_content.is_normal() => true,
+        _ if node.is_centered || node.replaced.is_some() => true,
+        _ if !node.style.flex.align_content.is_normal() => true,
         _ if node.legend.as_deref().is_some_and(is_relative) => true,
-        BoxContent::Inlines(items) => items.iter().any(
-            |item| matches!(item, InlineItem::Atomic(node) | InlineItem::Float(node) if is_relative(node)),
-        ),
+        BoxContent::Inlines(items) => items.iter().any(|item| match item {
+            InlineItem::Atomic(node) | InlineItem::Float(node) => is_relative(node),
+            InlineItem::Open { style, .. } => asks(style),
+            _ => false,
+        }),
         BoxContent::Blocks(blocks) => {
             blocks.iter().any(|block| !block.style.position.leaves_flow() && is_relative(block))
         }
@@ -216,59 +257,62 @@ impl Layout<'_> {
     ) -> Contents {
         let flex = &style.flex;
         let row = !flex.column;
-        let container = Container { style, width, height, row, wraps: flex.wrap != FlexWrap::NoWrap };
         let row_gap = flex.row_gap.resolve(height.unwrap_or(0.0));
         let column_gap = flex.column_gap.resolve(width);
+        let wraps = flex.wrap != FlexWrap::NoWrap;
+        let count = if row || !wraps { 1 } else { flex.line_count };
+        let room = (width - column_gap * (count - 1) as f32) / count as f32;
+        let container =
+            Container { style, width, height, room: room.max(0.0), row, wraps, is_natural: false };
         let (main_gap, cross_gap) = if row { (column_gap, row_gap) } else { (row_gap, column_gap) };
         let inner_main = if row { Some(width) } else { height };
         let clamp_height = |height: f32| height.min(limits.1).max(limits.0);
-
-        // A column still wraps at its greatest height if it has no exact one.
-        let wrap_at = inner_main.unwrap_or(limits.1);
-        let mut lines = vec![Line::default()];
-        let mut used = 0.0;
-        for (index, node) in nodes.iter().enumerate() {
-            if node.style.position.leaves_flow() {
-                continue;
+        // The first round only finds how much room collapsed items keep.
+        // <https://drafts.csswg.org/css-flexbox/#visibility-collapse>
+        let has_collapsed = nodes.iter().any(|node| is_collapsed(node));
+        let mut struts: Option<Vec<(usize, f32)>> = None;
+        let (mut lines, inner_main, inner_cross, how, free) = loop {
+            let skips = struts.is_some();
+            let (mut lines, inner_main) =
+                self.flex_lines(nodes, &container, main_gap, (inner_main, limits), skips);
+            lines.iter_mut().for_each(|line| line.measure(self, &container));
+            for (index, strut) in struts.iter().flatten() {
+                let is_before = |line: &Line| line.items.first().is_some_and(|item| item.index < *index);
+                let at = lines.partition_point(is_before).max(1) - 1;
+                lines[at].cross = lines[at].cross.max(*strut);
+                lines[at].collapsed.push(*index);
             }
-            let item = self.flex_item(index, node, &container);
-            let outer = item.main.outer();
-            let line = lines.last_mut().expect("there is always a line");
-            if container.wraps && !line.items.is_empty() && used + main_gap + outer > wrap_at + 0.01 {
-                lines.push(Line { items: vec![item], ..Line::default() });
-                used = outer;
-            } else {
-                used += outer + if line.items.is_empty() { 0.0 } else { main_gap };
-                line.items.push(item);
+
+            // Lines share the container's cross size.
+            let inner_cross = if row { height } else { Some(width) };
+            let cross_gaps = cross_gap * (lines.len() - 1) as f32;
+            let content_cross = lines.iter().map(|l| l.cross).sum::<f32>() + cross_gaps;
+            let inner_cross = inner_cross.unwrap_or_else(|| clamp_height(content_cross));
+            let mut free = inner_cross - content_cross;
+            let how = flex.align_content.content(axes(style, style)[1], free);
+            if !container.wraps {
+                lines[0].cross = inner_cross;
+                free = 0.0;
+            } else if how == Distribute::Stretch && free > 0.0 {
+                let share = free / lines.len() as f32;
+                lines.iter_mut().for_each(|line| line.cross += share);
+                let last = lines.len() - 1;
+                let others = lines[..last].iter().fold(0.0, |at, line| at + (line.cross + cross_gap));
+                lines[last].cross = inner_cross - others;
+                free = 0.0;
             }
-        }
-
-        let gaps = |line: &Line| main_gap * line.items.len().saturating_sub(1) as f32;
-        let inner_main = inner_main.unwrap_or_else(|| {
-            let length = |line: &Line| line.items.iter().map(|i| i.main.outer()).sum::<f32>() + gaps(line);
-            clamp_height(lines.iter().map(length).fold(0.0, f32::max))
-        });
-        for line in &mut lines {
-            let available = inner_main - gaps(line);
-            resolve_lengths(&mut line.items, available);
-            line.measure(self, &container);
-        }
-
-        // Lines share the container's cross size.
-        let inner_cross = if row { height } else { Some(width) };
-        let cross_gaps = cross_gap * (lines.len() - 1) as f32;
-        let content_cross = lines.iter().map(|l| l.cross).sum::<f32>() + cross_gaps;
-        let inner_cross = inner_cross.unwrap_or_else(|| clamp_height(content_cross));
-        let mut free = inner_cross - content_cross;
-        let how = flex.align_content.content(axes(style, style)[1], free);
-        if !container.wraps {
-            lines[0].cross = inner_cross;
-            free = 0.0;
-        } else if how == Distribute::Stretch && free > 0.0 {
-            let share = free / lines.len() as f32;
-            lines.iter_mut().for_each(|line| line.cross += share);
-            free = 0.0;
-        }
+            if skips || !has_collapsed {
+                break (lines, inner_main, inner_cross, how, free);
+            }
+            let kept = lines.iter().flat_map(|line| line.items.iter().map(move |item| (item, line.cross)));
+            struts = Some(
+                kept.filter(|(item, _)| is_collapsed(item.node))
+                    .map(|(item, cross)| (item.index, cross))
+                    .collect(),
+            );
+        };
+        // The last line ends exactly where the container does.
+        let is_even = how == Distribute::SpaceBetween && free > 0.0 && lines.len() > 1;
         let (mut line_start, between) = distribute(how, free, lines.len());
 
         let mut contents = Contents::default();
@@ -293,6 +337,9 @@ impl Layout<'_> {
         let last_line = lines.len() - 1;
         let sources = if wrap_reverse { [last_line, 0] } else { [0, last_line] };
         for (index, line) in lines.iter_mut().enumerate() {
+            if is_even && index == last_line {
+                line_start = inner_cross - line.cross;
+            }
             let start = if reverse_cross { inner_cross - line_start - line.cross } else { line_start };
             let mut own = Row { top: start, ..Row::default() };
             place_main(line, inner_main, main_gap, style);
@@ -332,6 +379,13 @@ impl Layout<'_> {
                 }
                 own.children.push(item.index);
                 fragments.push((item.index, fragment));
+            }
+            for index in &line.collapsed {
+                let mut fragment = placeholder(&nodes[*index], Rect::default(), [0.0; 2]);
+                (fragment.node, fragment.content) = (nodes[*index].node, FragmentContent::Box);
+                *(if row { &mut fragment.rect.y } else { &mut fragment.rect.x }) = start;
+                own.children.push(*index);
+                fragments.push((*index, fragment));
             }
             // <https://drafts.csswg.org/css-flexbox/#flex-baselines>
             // A row prefers a shared baseline. A column uses its edge item.
@@ -439,6 +493,88 @@ impl Layout<'_> {
         contents
     }
 
+    /// Collects items into lines and flexes them. `main` is the main size of
+    /// the container, if it is known, and else its limits. Returns the one that
+    /// it gets as well. `skips` leaves out collapsed items.
+    fn flex_lines<'a>(
+        &self,
+        nodes: &'a [Rc<BoxNode>],
+        container: &Container,
+        gap: f32,
+        (main, limits): (Option<f32>, (f32, f32)),
+        skips: bool,
+    ) -> (Vec<Line<'a>>, f32) {
+        // A column still wraps at its greatest height if it has no exact one.
+        let wrap_at = main.unwrap_or(limits.1);
+        let is_item = |node: &BoxNode| !node.style.position.leaves_flow() && !(skips && is_collapsed(node));
+        let items = nodes.iter().enumerate().filter(|(_, node)| is_item(node));
+        let items: Vec<_> = items.map(|(index, node)| self.flex_item(index, node, container)).collect();
+        let sizes = items.iter().map(|item| item.main.outer());
+        let flex = &container.style.flex;
+        let counts = if !container.wraps {
+            vec![items.len()]
+        } else if flex.balance {
+            let sizes: Vec<_> = sizes.map(|size| size.max(0.0)).collect();
+            balanced(&sizes, gap, wrap_at, flex.line_count as usize)
+        } else {
+            filled(&sizes.collect::<Vec<_>>(), gap, wrap_at, 1)
+        };
+        let mut items = items.into_iter();
+        let line = |count: usize| Line { items: items.by_ref().take(count).collect(), ..Line::default() };
+        let mut lines: Vec<_> = counts.into_iter().map(line).collect();
+        if lines.is_empty() {
+            lines.push(Line::default());
+        }
+
+        let gaps = |line: &Line| gap * line.items.len().saturating_sub(1) as f32;
+        let main = main.unwrap_or_else(|| {
+            let length = |line: &Line| line.items.iter().map(|i| i.main.outer()).sum::<f32>() + gaps(line);
+            lines.iter().map(length).fold(0.0, f32::max).min(limits.1).max(limits.0)
+        });
+        for line in &mut lines {
+            let available = main - gaps(line);
+            resolve_lengths(&mut line.items, available);
+        }
+        (lines, main)
+    }
+
+    /// The natural width of a column that wraps, which has all its lines beside
+    /// each other. `widest` is what the widest item asks for, and `height` the
+    /// height of the container, if that is known.
+    /// <https://drafts.csswg.org/css-flexbox/#intrinsic-cross-sizes>
+    pub fn wrapped_width(
+        &self,
+        nodes: &[Rc<BoxNode>],
+        style: &ComputedStyle,
+        height: Option<f32>,
+        widest: f32,
+    ) -> f32 {
+        let edges = inset(style, 0.0);
+        let limit = |size: &Size| content_size(size, None, edges.top + edges.bottom, style);
+        let least = limit(&style.min_height).unwrap_or(0.0);
+        let limits = (least, limit(&style.max_height).unwrap_or(f32::INFINITY).max(least));
+        let is_shifted = |node: &Rc<BoxNode>| style.flex.align_of(&node.style.flex).is_baseline();
+        let is_balanced = style.flex.balance && style.flex.line_count > 1;
+        let is_long = height.is_none() && limits.1 == f32::INFINITY;
+        if is_long && !is_balanced && !nodes.iter().any(is_shifted) {
+            return widest;
+        }
+        let container = Container {
+            style,
+            width: widest,
+            height,
+            room: widest,
+            row: false,
+            wraps: true,
+            is_natural: true,
+        };
+        let gap = style.flex.row_gap.resolve(height.unwrap_or(0.0));
+        let (mut lines, _) = self.flex_lines(nodes, &container, gap, (height, limits), true);
+        lines.iter_mut().for_each(|line| line.measure(self, &container));
+        let gaps = style.flex.column_gap.resolve(0.0) * (lines.len() - 1) as f32;
+        lines.iter().map(|line| line.cross).sum::<f32>() + gaps
+    }
+
     /// Works out an item's base size and limits.
     fn flex_item<'a>(&self, index: usize, node: &'a BoxNode, container: &Container) -> Item<'a> {
         let style = &node.style;
@@ -446,7 +582,9 @@ impl Layout<'_> {
         let edges = inset(style, width);
         let (horizontal, vertical) = (edges.left + edges.right, edges.top + edges.bottom);
         let margins = [&style.margin.left, &style.margin.right].map(|m| m.resolve(width).unwrap_or(0.0));
-        let available = (width - margins[0] - margins[1] - horizontal).max(0.0);
+        // Percentages still refer to all of the width.
+        let room = if row { width } else { container.room };
+        let available = (room - margins[0] - margins[1] - horizontal).max(0.0);
         // Intrinsic widths describe the content box even under border-box sizing.
         let measure_width = |size: &Size| {
             let content = match size {
@@ -460,7 +598,7 @@ impl Layout<'_> {
         let intrinsic_width = |size: &Size| self.within_box(node, (width, height), || measure_width(size));
         // The size of the border box that a property asks for.
         let across = |size: &Size| match size {
-            Size::Stretch => Some((width - margins[0] - margins[1]).max(horizontal)),
+            Size::Stretch => Some((room - margins[0] - margins[1]).max(horizontal)),
             size => content_size(size, Some(width), horizontal, style).map(|size| size + horizontal),
         };
         let down = |size: &Size| match (size, height) {
@@ -471,11 +609,7 @@ impl Layout<'_> {
         let axis = |min: &Size, max: &Size, row: bool, before: &Size, after: &Size| {
             let inset = if row { horizontal } else { vertical };
             let limit = |size: &Size| {
-                if row && crate::block::is_by_content(size) {
-                    Some(intrinsic_width(size))
-                } else {
-                    border_size(size, row)
-                }
+                if row && is_by_content(size) { Some(intrinsic_width(size)) } else { border_size(size, row) }
             };
             Axis {
                 size: 0.0,
@@ -505,11 +639,33 @@ impl Layout<'_> {
         if !row {
             // Heights depend on the width, so that comes first.
             let preferred = match across(&style.width) {
+                // Percentages have nothing to refer to yet.
+                _ if container.is_natural => {
+                    cross.margin = [left, right].map(|margin| margin.resolve(0.0).unwrap_or(0.0));
+                    let outer = self.within(height, false, || self.outer_intrinsic(node, Intrinsic::Max));
+                    outer - cross.margins()
+                }
                 Some(width) => width,
                 None if stretch && !container.wraps => available + horizontal,
                 None => intrinsic_width(&style.width),
             };
             cross.size = cross.clamp(preferred);
+            // All of these are the height of the content.
+            let by_content = || {
+                let space = Space {
+                    exact_width: Some(cross.size),
+                    ignore_height: true,
+                    ignore_limits: true,
+                    ..Space::new(width, height, Sizing::ShrinkToFit, true)
+                };
+                self.measure(node, space).height
+            };
+            if is_by_content(&style.min_height) {
+                main.min = by_content();
+            }
+            if is_by_content(&style.max_height) {
+                main.max = by_content();
+            }
         }
         // What a known cross size makes of the main size.
         let proportion = Proportion::new(style, node.replaced.as_ref(), &edges);
@@ -525,13 +681,27 @@ impl Layout<'_> {
             false => proportion.down(cross - horizontal) + vertical,
         });
         let inner = if node.replaced.is_some() { height } else { known.map(|known| known - vertical) };
+        // The item's own size and limits only come in later.
         let content = |intrinsic| {
-            if row {
+            if let Some(natural) = &node.replaced {
+                let mut bare = ComputedStyle::clone(style);
+                let sizes = match row {
+                    true => [&mut bare.width, &mut bare.min_width, &mut bare.max_width],
+                    false => [&mut bare.height, &mut bare.min_height, &mut bare.max_height],
+                };
+                sizes.into_iter().for_each(|size| *size = Size::Auto);
+                if row {
+                    natural.used_width(&bare, (None, inner), &edges, Some(available)) + inset
+                } else {
+                    natural.height_for(&bare, cross.size - horizontal, proportion) + inset
+                }
+            } else if row {
                 self.within(inner, false, || self.intrinsic(node, intrinsic)) + inset
             } else {
                 let space = Space {
                     exact_width: Some(cross.size),
                     ignore_height: true,
+                    ignore_limits: true,
                     ..Space::new(width, height, Sizing::ShrinkToFit, true)
                 };
                 self.measure(node, space).height
@@ -545,7 +715,7 @@ impl Layout<'_> {
         // Use the same cross-size basis as the automatic minimum, including
         // the definite stretched height of a single-line row.
         let base = border_size(basis, row).or(by_ratio).unwrap_or_else(|| {
-            if row && crate::block::is_by_content(basis) {
+            if row && is_by_content(basis) {
                 self.within(inner, false, || measure_width(basis))
             } else {
                 content(Intrinsic::Max)
@@ -567,6 +737,10 @@ impl Layout<'_> {
             }
             let least = least.min(own_size.unwrap_or(f32::INFINITY)).min(main.max);
             main.min = main.min.max(least);
+        }
+        if matches!(node.content, BoxContent::Table(_) | BoxContent::Captioned(_)) {
+            // Tables never get smaller than what is in them.
+            main.min = main.min.max(content(Intrinsic::Min));
         }
         main.size = main.clamp(base);
         let tight = alignment.item(across_lines, -1.0);
@@ -621,9 +795,16 @@ impl Layout<'_> {
 
     fn flex_final(&self, item: &Item, container: &Container) -> LaidOut {
         if !container.row {
+            let style = &item.node.style;
+            // <https://drafts.csswg.org/css-flexbox/#definite-sizes>
+            let basis = if style.flex.basis == Size::Auto { &style.height } else { &style.flex.basis };
+            let is_known = container.height.is_some()
+                || content_size(basis, None, 0.0, style).is_some()
+                || style.aspect_ratio.ratio.is_some();
             let space = Space {
                 exact_width: Some(item.cross.size),
                 exact_height: Some(item.main.size),
+                is_loose: !is_known,
                 ..Space::new(container.width, container.height, Sizing::ShrinkToFit, true)
             };
             return self.block(item.node, space);
@@ -636,7 +817,7 @@ impl Layout<'_> {
             return self.block(item.node, Space { exact_height: Some(item.cross.size), ..space });
         }
         let mut laid = self.block(item.node, space);
-        laid.fragment.set_height(item.cross.size);
+        crate::breaks::stretch(&mut laid.fragment, item.cross.size);
         laid
     }
 
@@ -655,7 +836,13 @@ impl Layout<'_> {
         });
         // The basis is a limit in whichever direction the item cannot flex.
         let own = if flex.grow == 0.0 { own.min(basis) } else { own };
-        if flex.shrink == 0.0 { own.max(basis) } else { own }
+        let own = if flex.shrink == 0.0 { own.max(basis) } else { own };
+        if node.style.min_width != Size::Auto || node.style.overflow_x.scrolls() {
+            return own;
+        }
+        // <https://drafts.csswg.org/css-flexbox/#min-size-auto>
+        let content = self.outer_width(node, Intrinsic::Min, |_| self.intrinsic(node, Intrinsic::Min));
+        own.max(content.min(self.contribution(node, Intrinsic::Min, fills)))
     }
 }
 
@@ -712,6 +899,9 @@ fn resolve_lengths(items: &mut [Item], available: f32) {
         if sum < 1.0 && (initial * sum).abs() < remaining.abs() {
             remaining = initial * sum;
         }
+        // Sums of huge ones would be infinite.
+        let most = unfrozen().map(factor).fold(0.0, f32::max);
+        let factor = |item: &Item| if most > 1e30 { factor(item) / most } else { factor(item) };
         let total: f32 = unfrozen().map(factor).sum();
         // The sign must match the direction: growing never takes space away.
         let remaining = if growing { remaining.max(0.0) } else { remaining.min(0.0) };
@@ -750,12 +940,19 @@ fn place_main(line: &mut Line, inner: f32, gap: f32, style: &ComputedStyle) {
         }
         free = free.min(0.0);
     }
-    let (mut position, between) =
-        distribute(style.flex.justify_content.content(axes(style, style)[0], free), free, count);
-    for item in &mut line.items {
+    // Whether the last item ends exactly where the line does.
+    let how = justified(style).content(axes(style, style)[0], free);
+    let is_even = autos > 0 && free == 0.0 || how == Distribute::SpaceBetween && free > 0.0 && count > 1;
+    let (mut position, between) = distribute(how, free, count);
+    let is_reversed = directions(style)[0];
+    for (index, item) in line.items.iter_mut().enumerate() {
         let outer = item.main.outer();
-        let start = if directions(style)[0] { inner - position - outer } else { position };
-        item.main.position = start + item.main.margin[0];
+        let start = if is_reversed { inner - position - outer } else { position };
+        item.main.position = match is_even && index + 1 == count {
+            true if is_reversed => item.main.margin[0],
+            true => inner - item.main.margin[1] - item.main.size,
+            false => start + item.main.margin[0],
+        };
         position += outer + gap + between;
     }
 }

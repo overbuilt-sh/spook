@@ -837,6 +837,18 @@ fn draws_gradients() {
 }
 
 #[test]
+fn backgrounds_of_rows_go_on_in_the_next_column() {
+    let mut page = Page::new(200.0, 100.0);
+    let html = "<body style='margin:0'><div style='columns:2;column-gap:0;column-fill:auto;width:100px;height:30px'>\
+                <table style='border-spacing:0;width:100%'>\
+                <tr style='height:60px;background:repeating-linear-gradient(red 0 10px,blue 0 20px)'><td>";
+    page.load_html(html, None);
+    assert_eq!(pixel(&mut page, 45, 5), [255, 0, 0, 255]);
+    assert_eq!(pixel(&mut page, 95, 5), [0, 0, 255, 255]);
+    assert_eq!(pixel(&mut page, 95, 15), [255, 0, 0, 255]);
+}
+
+#[test]
 fn draws_pictures_as_borders() {
     let image =
         "border:20px solid lime;box-sizing:border-box;border-image:linear-gradient(to right,red 50%,blue 0)";

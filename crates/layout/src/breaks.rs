@@ -3,8 +3,7 @@
 //! A plan moves down whatever must not be cut, so that everything can then be
 //! cut at the same places.
 //!
-//! Known gaps: padding and borders are cut, and headers of tables do not
-//! repeat.
+//! Known gap: padding and borders are cut.
 
 use crate::block::Layout;
 use crate::columns::{Filled, Strips};
@@ -37,6 +36,8 @@ pub struct Breaking {
     pub groups: Groups,
     /// Whether the height follows from the content.
     pub grows: bool,
+    /// Whether the container decided on the height, as for what is stretched.
+    pub given: bool,
     /// How high `max-height` lets it get.
     pub limit: Option<f32>,
     /// Whether this is never cut.
@@ -59,6 +60,14 @@ pub struct Breaking {
     /// Where this goes past the end of a column, and how far, because of
     /// something in it that cannot be cut.
     pub over: Vec<[f32; 2]>,
+    /// Where the rows of a table end in the strip before breaks that are forced.
+    pub ended: Vec<f32>,
+    /// Where breaks moved the rows of a grid, from the top border.
+    pub rows: Vec<MovedRow>,
+    /// Children in another column than their place tells, and a place in that.
+    pub floors: Vec<(usize, f32)>,
+    /// Where in the strip this makes room for floats.
+    pub skip: Option<[f32; 2]>,
     /// Content in columns, until there is a place for them.
     pub columns: Option<Box<Strips>>,
 }
@@ -71,6 +80,44 @@ pub enum Groups {
     Rows(Vec<Row>),
     /// Children one after the other, in lanes that do not depend on each other.
     Lanes(Vec<Vec<usize>>),
+    /// Children that can be in several lanes at once, with those.
+    Spans(Vec<(usize, Range<usize>)>),
+}
+
+/// How far a lane is filled.
+#[derive(Clone, Copy)]
+struct Lane {
+    /// Where the last child ends without breaks and with them, margin included.
+    old: f32,
+    new: f32,
+    /// Where its box starts and ends.
+    top: f32,
+    bottom: f32,
+    last: usize,
+    /// How many breaks were forced in it.
+    forced: usize,
+}
+
+/// Where a row starts and ends without breaks, and where it does with them.
+pub type MovedRow = [[f32; 2]; 2];
+
+/// Where something at `y` goes that starts with the row below it, or ends with
+/// the one above it.
+pub fn moved_edge(rows: &[MovedRow], y: f32, is_end: bool) -> f32 {
+    let is_before = |[old, _]: &MovedRow| if is_end { old[0] < y - SLACK } else { old[0] <= y + SLACK };
+    match rows.partition_point(is_before).checked_sub(1).map(|at| rows[at]) {
+        None => y,
+        Some([old, new]) if y >= old[1] - SLACK => new[1] + y - old[1],
+        Some([old, new]) => new[0] + y - old[0],
+    }
+}
+
+/// Takes note of a height that the container of a box decided on.
+pub fn stretch(fragment: &mut Fragment, height: f32) {
+    fragment.set_height(height);
+    if let Some(breaking) = &mut fragment.breaking {
+        breaking.given = true;
+    }
 }
 
 /// Children that start in the same row, relative to the box they are in.
@@ -98,6 +145,11 @@ impl Groups {
             Groups::Unknown => return,
             Groups::Rows(rows) => rows.iter_mut().map(|row| &mut row.children).collect(),
             Groups::Lanes(lanes) => lanes.iter_mut().collect(),
+            Groups::Spans(spans) => {
+                spans.retain(|(index, _)| *index != gone);
+                spans.iter_mut().for_each(|(index, _)| *index -= usize::from(*index > gone));
+                return;
+            }
         };
         for children in lanes {
             children.retain(|index| *index != gone);
@@ -114,6 +166,7 @@ impl Groups {
             Groups::Unknown => HashMap::new(),
             Groups::Rows(rows) => rows.iter().map(|row| &row.children).enumerate().flat_map(of).collect(),
             Groups::Lanes(lanes) => lanes.iter().enumerate().flat_map(of).collect(),
+            Groups::Spans(spans) => spans.iter().enumerate().map(|(at, (child, _))| (*child, at)).collect(),
         }
     }
 
@@ -144,6 +197,12 @@ impl Groups {
                     own
                 };
                 Groups::Lanes(parts.into_values().map(lane).collect())
+            }
+            Groups::Spans(spans) => {
+                let own = |(at, own): (usize, Vec<usize>)| {
+                    own.into_iter().map(move |index| (index, spans[at].1.clone()))
+                };
+                Groups::Spans(parts.into_iter().flat_map(own).collect())
             }
         }
     }
@@ -252,13 +311,23 @@ pub struct Plan {
     /// Where columns end that something too tall goes past, and how far. What
     /// follows starts at the top of the next one.
     over: Vec<[f32; 2]>,
+    /// Where the rows of a table end before breaks that are forced.
+    ended: Vec<f32>,
+    /// Where the rows of a grid are.
+    rows: Vec<MovedRow>,
+    /// Children in another column than their place tells, and a place in that.
+    floors: Vec<(usize, f32)>,
+    /// Where the box makes room for floats that are above it, but in the columns
+    /// after the one where it starts.
+    skip: Option<[f32; 2]>,
     /// What is in the box, if its columns have found their place.
     filled: Option<Filled>,
 }
 
-/// Room that boxes keep for their borders and padding in every piece.
+/// Room that boxes keep for their borders and padding in every piece, and where
+/// there are floats that they go around.
 #[derive(Clone, Debug, Default)]
-pub struct Clones(Vec<Kept>);
+pub struct Clones(Vec<Kept>, Vec<[f32; 2]>);
 
 #[derive(Clone, Copy, Debug)]
 struct Kept {
@@ -276,6 +345,15 @@ impl Clones {
         self.0.pop();
     }
 
+    /// Leaves out what is between these, from where a column starts.
+    pub fn skip(&mut self, range: [f32; 2]) {
+        self.1.push(range);
+    }
+
+    pub fn end_skip(&mut self) {
+        self.1.pop();
+    }
+
     /// Does something without the last of these.
     pub fn without_last<T>(of: &mut T, clones: fn(&mut T) -> &mut Self, act: impl FnOnce(&mut T)) {
         let last = clones(of).0.pop();
@@ -284,13 +362,18 @@ impl Clones {
     }
 
     pub fn is_empty(&self) -> bool {
-        self.0.is_empty()
+        self.0.is_empty() && self.1.is_empty()
     }
 
-    /// How much is kept above and below a break.
+    /// How much is kept above and below a break. Above can be more than a whole
+    /// column.
     pub fn at(&self, y: f32) -> [f32; 2] {
         let around = self.0.iter().filter(|clone| clone.until > y + SLACK);
-        around.fold([0.0; 2], |[above, below], clone| [above + clone.edges[0], below + clone.edges[1]])
+        let edges =
+            around.fold([0.0; 2], |[above, below], clone| [above + clone.edges[0], below + clone.edges[1]]);
+        let skipped = self.1.iter().filter(|[from, to]| *from <= y + SLACK && *to > y + SLACK);
+        let skipped = skipped.map(|[_, to]| to - y).fold(0.0, f32::max);
+        [edges[0] + skipped, edges[1]]
     }
 }
 
@@ -413,6 +496,10 @@ pub struct Planner<'a> {
     origin: f32,
     /// The floats in the same formatting context so far.
     floats: Vec<FloatEnd>,
+    /// Where the rows of the current table end before breaks that are forced.
+    ended: Vec<f32>,
+    /// Where the column starts that what is next cannot be above of.
+    floor: f32,
 }
 
 /// Where a float ends, margins included.
@@ -421,7 +508,17 @@ struct FloatEnd {
     new: f32,
     /// Where it would start, if it went to another column.
     left: Option<f32>,
+    /// Where it starts.
+    top: f32,
     side: Float,
+}
+
+/// A float that went to another column.
+struct MovedFloat {
+    /// Where it would start, and where it starts and ends now.
+    left: f32,
+    top: f32,
+    bottom: f32,
 }
 
 /// How much of what starts at a place has to stay together.
@@ -504,7 +601,9 @@ fn keeps_floats(fragment: &Fragment) -> bool {
 fn in_flow(fragment: &Fragment) -> impl DoubleEndedIterator<Item = &Fragment> {
     let has_lines = fragment.breaking.as_ref().is_some_and(|breaking| !breaking.lines.is_empty());
     let children = if has_lines || is_solid(fragment) { &[] } else { &*fragment.children };
-    children.iter().filter(|child| goes_on(child))
+    // Columns of tables are only behind the rows.
+    let is_column = |child: &&Fragment| matches!(child.style.display, Display::Column | Display::ColumnGroup);
+    children.iter().filter(move |child| goes_on(child) && !is_column(child))
 }
 
 /// Whether there is anything that decides how high a box gets.
@@ -522,6 +621,9 @@ fn before_any(mut fragment: &Fragment, is: fn(Break) -> bool) -> bool {
         }
         let groups = fragment.breaking.as_deref().map(|breaking| &breaking.groups);
         let before = |index: &usize| before_any(&fragment.children[*index], is);
+        if fragment.style.display == Display::Row {
+            return in_flow(fragment).any(|cell| before_any(cell, is));
+        }
         match groups {
             Some(Groups::Rows(rows)) => {
                 return rows.first().is_some_and(|row| row.children.iter().any(before));
@@ -542,6 +644,9 @@ fn after_any(mut fragment: &Fragment, is: fn(Break) -> bool) -> bool {
         }
         let groups = fragment.breaking.as_deref().map(|breaking| &breaking.groups);
         let after = |index: &usize| after_any(&fragment.children[*index], is);
+        if fragment.style.display == Display::Row {
+            return in_flow(fragment).any(|cell| after_any(cell, is));
+        }
         match groups {
             Some(Groups::Rows(rows)) => {
                 return rows.last().is_some_and(|row| row.children.iter().any(after));
@@ -609,6 +714,8 @@ impl<'a> Planner<'a> {
             follower: 0.0,
             origin: 0.0,
             floats: Vec::new(),
+            ended: Vec::new(),
+            floor: 0.0,
         }
     }
 
@@ -643,7 +750,7 @@ impl<'a> Planner<'a> {
         // The last one in the document counts.
         let side = side(&|is| second.iter().any(|next| before_any(next, is)))
             .or_else(|| side(&|is| first.iter().any(|last| after_any(last, is))));
-        let mut index = self.cuts.index(y);
+        let mut index = self.index(y);
         let is_blank = side.is_some_and(|is_left| is_left != pages.facts(index).is_left());
         if is_blank {
             pages.blanks.insert(index);
@@ -658,20 +765,40 @@ impl<'a> Planner<'a> {
         if is_blank { self.next(y) } else { y }
     }
 
+    /// Where the column starts and ends that has what starts at `y`, which can
+    /// be above it.
+    fn column(&self, y: f32) -> [f32; 2] {
+        self.cuts.column(y.max(self.floor))
+    }
+
+    /// Which column that is.
+    fn index(&self, y: f32) -> usize {
+        self.cuts.index(y.max(self.floor))
+    }
+
+    /// Takes note of a child that starts above the column that it is in, as
+    /// negative margins can do.
+    fn keep_in_column(&mut self, child: usize, y: f32, plan: &mut Plan) {
+        if y < self.floor - SLACK {
+            plan.floors.push((child, self.floor));
+            self.bottom = self.bottom.max(self.floor + 4.0 * SLACK);
+        }
+    }
+
     /// Where content has to end that starts at `y`.
     pub fn end(&self, y: f32) -> f32 {
-        let end = self.cuts.column(y)[1];
+        let end = self.column(y)[1];
         end - self.clones.at(end)[1]
     }
 
     /// Where content can start in the column after that.
     pub fn next(&self, y: f32) -> f32 {
-        let end = self.cuts.column(y)[1];
+        let end = self.column(y)[1];
         end + self.clones.at(end)[0]
     }
 
     pub fn is_start(&self, y: f32) -> bool {
-        let start = self.cuts.column(y)[0];
+        let start = self.column(y)[0];
         y - start - self.clones.at(start)[0] <= SLACK
     }
 
@@ -708,6 +835,28 @@ impl<'a> Planner<'a> {
         if is_fixed { lead.min(height) } else { lead }
     }
 
+    /// The same if lines do not have to stay together.
+    fn least(&self, fragment: &Fragment) -> f32 {
+        let is_avoided = (self.rules.is_avoided)(fragment.style.breaks.inside);
+        let Some(breaking) = fragment.breaking.as_ref().filter(|_| !is_avoided && !is_solid(fragment)) else {
+            return self.lead(fragment);
+        };
+        if let Some(line) = breaking.lines.first() {
+            return line.bottom;
+        }
+        match in_flow(fragment).next() {
+            Some(first) if breaking.stacks => first.rect.y + self.least(first),
+            _ => self.lead(fragment),
+        }
+    }
+
+    /// Whether something can rather start at `y`, right after what it should
+    /// not be cut off from, if at least this much of it fits there. Orphans and
+    /// widows matter less than that.
+    fn stays(&self, y: f32, before: Before, least: f32) -> bool {
+        self.index(y) == self.index(before.bottom - 3.0 * SLACK) && y + least <= self.end(y) + SLACK
+    }
+
     /// Where the first break is that is forced in a box, if there is any on the
     /// first page or in the first column.
     fn first_part(&self, fragment: &Fragment) -> Option<f32> {
@@ -739,10 +888,18 @@ impl<'a> Planner<'a> {
             return if height <= self.most() + SLACK { height } else { self.most() };
         }
         let Some(breaking) = &fragment.breaking else {
-            return fragment.children.iter().map(|cell| cell.rect.y + self.lead(cell)).fold(0.0, f32::max);
+            // Rows of a table come one after the other, and cells do not.
+            let is_row = fragment.style.display == Display::Row;
+            let children = || fragment.children.iter().filter(|child| !is_aside(child));
+            let first = children().map(|child| child.rect.y).fold(f32::INFINITY, f32::min);
+            let starts = children().filter(|child| is_row || child.rect.y <= first + SLACK);
+            return starts.map(|child| child.rect.y + self.lead(child)).fold(0.0, f32::max);
         };
         if let Some(strips) = &breaking.columns {
             return breaking.edges[0] + strips.first().map_or(0.0, |first| self.lead(first));
+        }
+        if Self::has_gap(fragment) {
+            return breaking.edges[0];
         }
         if !breaking.lines.is_empty() {
             if breaking.has_rows {
@@ -775,7 +932,9 @@ impl<'a> Planner<'a> {
         if let Groups::Rows(rows) = &breaking.groups
             && !rows.is_empty()
         {
-            return rows[0].start(children) + self.row_need(children, rows).height;
+            let last = rows.iter().map(|row| row.bottom).fold(0.0, f32::max);
+            let follower = tail(fragment, last, 0.0);
+            return rows[0].start(children) + self.row_need(children, rows, follower).height;
         }
         let lead = |index: usize| children[index].rect.y + self.lead(&children[index]);
         let row = fragment.children[first].rect.y + SLACK;
@@ -784,6 +943,39 @@ impl<'a> Planner<'a> {
             .filter(|(_, child)| !is_aside(child) && child.rect.y <= row)
             .map(|(index, _)| lead(index))
             .fold(0.0, f32::max)
+    }
+
+    /// Whether there is room above the first child or line that a break can be
+    /// in, as alignment and floats leave it:
+    /// <https://drafts.csswg.org/css-break/#possible-breaks>
+    fn has_gap(fragment: &Fragment) -> bool {
+        let Some(breaking) = &fragment.breaking else { return false };
+        let above = breaking.edges[0] + SLACK;
+        if let Some(line) = breaking.lines.first() {
+            return !breaking.has_rows && line.top > above;
+        }
+        let start = |child: &Fragment| {
+            child.rect.y - child.style.margin.top.resolve(fragment.rect.width).unwrap_or(0.0)
+        };
+        let children = || fragment.children.iter().filter(|child| !is_aside(child));
+        match &breaking.groups {
+            Groups::Rows(rows) => rows.first().is_some_and(|row| row.top > above),
+            Groups::Lanes(_) | Groups::Spans(_) => {
+                children().next().is_some() && children().all(|child| start(child) > above)
+            }
+            // Margins can be those of what is deeper inside.
+            Groups::Unknown => {
+                breaking.stacks
+                    && !fragment.style.flex.align_content.is_normal()
+                    && in_flow(fragment).next().is_some_and(|child| start(child) > above)
+            }
+        }
+    }
+
+    /// Whether a box can only stay together with what follows it if all of it
+    /// goes along.
+    fn is_whole(&self, fragment: &Fragment) -> bool {
+        is_solid(fragment) || !has_content(fragment) || self.lead(fragment) >= fragment.rect.height - SLACK
     }
 
     /// The same, with what follows a child and should stay with it. `follower`
@@ -805,7 +997,7 @@ impl<'a> Planner<'a> {
             }
             last = next;
         }
-        if is_end && follower > 0.0 && is_solid(last) {
+        if is_end && follower > 0.0 && self.is_whole(last) {
             need = Need::new(last.rect.y + last.rect.height - start + follower);
         }
         if need.height > self.most() + SLACK { own } else { need }
@@ -835,10 +1027,12 @@ impl<'a> Planner<'a> {
         (y, before): (f32, Option<Before>),
         follower: f32,
     ) -> f32 {
-        let need = match before {
-            Some(_) => self.need(children, order, follower),
-            None => Need::new(self.lead(&children[order[0]])),
-        };
+        let mut need = self.need(children, order, follower);
+        if before.is_none() {
+            // It stays at the start, but the column should have room for more.
+            self.tallest = self.tallest.max(need.height);
+            need = Need::new(self.lead(&children[order[0]]));
+        }
         self.fitted(need, y, before)
     }
 
@@ -851,8 +1045,8 @@ impl<'a> Planner<'a> {
             // Margins and gaps end with the column.
             y = self.after(before);
         }
-        let start = self.cuts.column(y)[0];
-        if start > before.bottom - SLACK {
+        let start = self.column(y)[0];
+        if start > before.bottom - SLACK && start > self.floor + SLACK {
             // It is the first in its column, below what is kept there.
             y = y.max(start + self.clones.at(start)[0]);
         }
@@ -874,7 +1068,7 @@ impl<'a> Planner<'a> {
             // It goes on where the next page starts.
             return 0.0;
         }
-        let end = self.cuts.column(y)[1];
+        let end = self.column(y)[1];
         let over = (y + child.rect.height - end).max(0.0);
         if over > SLACK {
             plan.go_past(end, over);
@@ -921,8 +1115,12 @@ impl<'a> Planner<'a> {
             }
         }
         let bottom = self.bottom;
+        // Nothing in it goes to an earlier column.
+        let floor = self.floor;
+        self.floor = floor.max(self.column(top)[0]);
         let outer = keeps_floats(fragment).then(|| std::mem::take(&mut self.floats));
         let mut plan = self.inner_plan(fragment, top);
+        self.floor = floor;
         if let Some(outer) = outer {
             self.floats = outer;
         }
@@ -972,7 +1170,9 @@ impl<'a> Planner<'a> {
                 let order: Vec<usize> = (0..fragment.children.len()).collect();
                 self.stack(fragment, &order, (top, follower), &mut plan)
             }
-            Some(Breaking { groups: Groups::Rows(rows), .. }) => self.grid(fragment, rows, top, &mut plan),
+            Some(Breaking { groups: Groups::Rows(rows), .. }) => {
+                self.grid(fragment, rows, (top, follower), &mut plan)
+            }
             Some(Breaking { groups: Groups::Lanes(lanes), .. }) => {
                 let children = fragment.children.iter().enumerate();
                 let aside = children.filter(|(_, child)| is_aside(child)).map(|(index, _)| index).collect();
@@ -980,8 +1180,10 @@ impl<'a> Planner<'a> {
                 // Lanes go on next to each other, so their breaks do not add up.
                 let before = self.forced;
                 let mut forced = before;
+                let floor = self.floor;
                 for lane in lanes.iter().chain([&aside]) {
                     self.forced = before;
+                    self.floor = floor;
                     let own = self.stack(fragment, lane, (top, follower), &mut plan);
                     forced = forced.max(self.forced);
                     reach = (reach.0.max(own.0), reach.1.max(own.1));
@@ -989,7 +1191,10 @@ impl<'a> Planner<'a> {
                 self.forced = forced;
                 reach
             }
-            _ => self.rows(fragment, top, &mut plan),
+            Some(Breaking { groups: Groups::Spans(spans), .. }) => {
+                self.lanes(fragment, spans, top, &mut plan)
+            }
+            _ => self.rows(fragment, (top, follower), &mut plan),
         };
         let height = fragment.rect.height;
         let floats: &[FloatEnd] = if keeps_floats(fragment) { &self.floats } else { &[] };
@@ -1005,7 +1210,30 @@ impl<'a> Planner<'a> {
         if breaking.is_none_or(|breaking| breaking.grows) {
             let below = breaking.map_or(0.0, |breaking| breaking.edges[1]);
             let is_free = fragment.style.min_height == Size::Auto;
-            plan.growth = if is_free { new - old } else { (new - (height - below).max(old)).max(0.0) };
+            let room = height - below;
+            let is_given = breaking.is_some_and(|breaking| breaking.given)
+                && plan.over.is_empty()
+                && (old - room).abs() > SLACK;
+            plan.growth = if is_given && old > room {
+                // It was not high enough before either.
+                0.0
+            } else if is_free && !is_given {
+                new - old
+            } else {
+                (new - room.max(old)).max(0.0)
+            };
+            // A margin below the last child ends with the column.
+            let stacks = fragment.node.is_some()
+                && plan.filled.is_none()
+                && fragment.style.display != Display::Cell
+                && (breaking.is_some_and(|breaking| breaking.stacks && breaking.lines.is_empty())
+                    || fragment.style.display.is_grid_lanes());
+            let gap = room - old;
+            if is_free && !is_given && stacks && old > 0.0 && gap > SLACK && plan.over.is_empty() {
+                let bottom = top + new;
+                let rest = (self.end(bottom - 3.0 * SLACK) - bottom).max(0.0);
+                plan.growth -= (gap - rest).max(0.0);
+            }
             // What is left empty at the end of a column counts as well.
             let past: f32 = plan.over.iter().map(|[_, by]| by).sum();
             if let Some(limit) = breaking.and_then(|breaking| breaking.limit)
@@ -1033,10 +1261,17 @@ impl<'a> Planner<'a> {
     /// Plans for a child, if it can be cut.
     fn inside(&mut self, child: &Fragment, y: f32) -> Option<Plan> {
         if is_solid(child) {
+            self.follower = 0.0;
             return None;
         }
         self.origin += child.rect.y;
+        // What is positioned can be anywhere.
+        let floor = self.floor;
+        if child.style.position.leaves_flow() {
+            self.floor = 0.0;
+        }
         let plan = self.plan(child, y);
+        self.floor = floor;
         self.origin -= child.rect.y;
         Some(plan)
     }
@@ -1055,6 +1290,41 @@ impl<'a> Planner<'a> {
         left.filter(|start| is_whole && fits(start)).or(above().map(|float| float.new).reduce(f32::max))
     }
 
+    /// Where a child starts that has to be in more columns than the one where
+    /// there is room because floats left it, and what it leaves out.
+    fn around_floats(&self, child: &Fragment) -> Option<(f32, [f32; 2])> {
+        if child.style.float != Float::None || is_solid(child) {
+            return None;
+        }
+        let floats = self.moved_floats(child.rect.y, child.style.clear)?;
+        let found = self.before_floats(&floats, self.lead(child))?;
+        (found.0 + child.rect.height > self.end(found.0) + SLACK).then_some(found)
+    }
+
+    /// Where a child can start that is right below floats which went to another
+    /// column, if at least this much of it fits where they were. The rest has to
+    /// leave out where they are now.
+    fn before_floats(&self, floats: &[MovedFloat], need: f32) -> Option<(f32, [f32; 2])> {
+        let start = floats.iter().map(|float| float.left).reduce(f32::min)?;
+        let from = floats.iter().map(|float| float.top).fold(f32::INFINITY, f32::min);
+        let to = floats.iter().map(|float| float.bottom).fold(0.0, f32::max);
+        let [column, _] = self.column(from);
+        let is_later = from - column <= SLACK && self.index(from) > self.index(start);
+        (is_later && start + need <= self.end(start) + SLACK).then_some((start, [column, to]))
+    }
+
+    /// The floats that end where something is without breaks, unless one of them
+    /// is still above it.
+    fn moved_floats(&self, y: f32, clear: Clear) -> Option<Vec<MovedFloat>> {
+        let above = self.floats.iter().filter(|float| (float.old - self.origin - y).abs() < 0.5);
+        let moved = above.map(|float| {
+            let clears = if float.side == Float::Left { clear.left } else { clear.right };
+            let left = float.left.filter(|_| !clears)?;
+            Some(MovedFloat { left, top: float.top, bottom: float.new })
+        });
+        moved.collect()
+    }
+
     /// Where the content of a box ended, and where it does now.
     fn lines(
         &mut self,
@@ -1069,8 +1339,29 @@ impl<'a> Planner<'a> {
         let follower = if last.bottom - last.top + follower > self.most() { 0.0 } else { follower };
         let has_rows = fragment.breaking.as_ref().is_some_and(|breaking| breaking.has_rows);
         let [orphans, widows] = if has_rows { [1, 1] } else { together(&fragment.style) };
+        if orphans + widows <= count {
+            // Columns should be high enough for these, if they can.
+            let group = lines[orphans - 1].bottom - lines[0].top;
+            if group <= self.most() + SLACK {
+                self.tallest = self.tallest.max(group);
+            }
+        }
         let mut shifts = Vec::with_capacity(count);
         let (mut shift, mut first, mut index) = (0.0, 0, 0);
+        let mut skip = None;
+        if Self::has_gap(fragment) {
+            // The first line does not have to be in the column where the box
+            // starts.
+            let old = top + lines[0].top;
+            let need = lines[orphans.min(count) - 1].bottom - lines[0].top;
+            let (y, range) = self.beside_leading_floats(fragment, lines, need, top);
+            (shift, skip) = (y - old, range);
+            skip.into_iter().for_each(|range| self.clones.skip(range));
+            if need <= self.most() + SLACK && y + need > self.end(y) + SLACK && !self.is_start(y) {
+                self.shortage = self.shortage.min(y + need - self.end(y));
+                shift = self.fitting(y, need) - old;
+            }
+        }
         while index < count {
             let line = &lines[index];
             if self.pages.is_some() && index > first {
@@ -1107,7 +1398,10 @@ impl<'a> Planner<'a> {
             let need = lines[index].bottom - lines[index].top;
             shift = self.fitting(start, need) - top - lines[index].top;
         }
-        let end = self.cuts.column(top + lines[first].top + shift)[1];
+        if skip.is_some() {
+            self.clones.end_skip();
+        }
+        let end = self.column(top + lines[first].top + shift)[1];
         let over = (top + lines[count - 1].bottom + shift - end).max(0.0);
         let over = if self.pages.is_some() { 0.0 } else { over };
         if over > SLACK {
@@ -1124,7 +1418,9 @@ impl<'a> Planner<'a> {
         let mut reach = (lines[count - 1].bottom, lines[count - 1].bottom + shift - over);
         for (index, child) in fragment.children.iter().enumerate().filter(|(index, _)| !is_line[*index]) {
             let above = lines.partition_point(|line| line.bottom <= child.rect.y + SLACK);
-            let dy = if is_placed(child) { 0.0 } else { shifts[above.min(count - 1)] };
+            // Floats above the first line do not depend on that.
+            let is_first = above == 0 && child.rect.y < lines[0].top - SLACK;
+            let dy = if is_placed(child) || is_first { 0.0 } else { shifts[above.min(count - 1)] };
             let mut y = top + child.rect.y + dy;
             if child.style.float != Float::None {
                 let margin = child.style.margin.top.resolve(fragment.rect.width).unwrap_or(0.0);
@@ -1132,6 +1428,7 @@ impl<'a> Planner<'a> {
                 if let Some(start) = self.below_floats(child, child.rect.y - margin) {
                     y = y.max(start + margin);
                 }
+                y = self.below_earlier_floats(y, margin);
             }
             let before = (above > 0).then_some(Before { top, bottom: y });
             let is_forced = !is_aside(child) && (self.rules.is_forced)(child.style.breaks.before);
@@ -1140,6 +1437,8 @@ impl<'a> Planner<'a> {
                 self.next(y) + child.style.margin.top.resolve(fragment.rect.width).unwrap_or(0.0).max(0.0)
             } else if is_aside(child) {
                 y
+            } else if child.style.float != Float::None {
+                self.float(fragment, child, y)
             } else {
                 self.place(&fragment.children, &[index], (y, before), 0.0)
             };
@@ -1147,17 +1446,74 @@ impl<'a> Planner<'a> {
             self.reach(fragment, child, y - top, &inner, 0.0, &mut reach);
             if child.style.float != Float::None {
                 let growth = inner.as_ref().map_or(0.0, |plan| plan.growth);
-                self.note_float(fragment, child, y + child.rect.height + growth, None);
+                self.note_float(fragment, child, (y, y + child.rect.height + growth), None);
             }
             plan.moves[index] = (y - top - child.rect.y, inner);
         }
         reach
     }
 
-    fn note_float(&mut self, parent: &Fragment, float: &Fragment, bottom: f32, left: Option<f32>) {
+    /// Where a float goes that would start at `y`, this far below its margin.
+    /// None starts above an earlier one:
+    /// <https://drafts.csswg.org/css2/#float-position>
+    fn below_earlier_floats(&self, y: f32, margin: f32) -> f32 {
+        self.floats.iter().map(|float| float.top + margin).fold(y, f32::max)
+    }
+
+    /// Where the first line goes if floats right above it go to another column,
+    /// and what the rest leaves out. `need` is how much has to fit.
+    fn beside_leading_floats(
+        &mut self,
+        fragment: &Fragment,
+        lines: &[LineSpan],
+        need: f32,
+        top: f32,
+    ) -> (f32, Option<[f32; 2]>) {
+        let line = &lines[0];
+        let mut floats = self.moved_floats(line.top, Clear::default());
+        let mut y = top + line.top;
+        for child in fragment.children.iter().filter(|child| child.style.float != Float::None) {
+            let [above, below] = [&child.style.margin.top, &child.style.margin.bottom]
+                .map(|margin| margin.resolve(fragment.rect.width).unwrap_or(0.0));
+            if (child.rect.y + child.rect.height + below - line.top).abs() > 0.5 {
+                continue;
+            }
+            let old = top + child.rect.y;
+            let new = self.float(fragment, child, old);
+            let bottom = new + child.rect.height + below;
+            if new <= old + SLACK {
+                floats = None;
+            } else {
+                y = y.max(bottom);
+                let own = MovedFloat { left: old - above, top: new - above, bottom };
+                floats = floats.map(|floats| floats.into_iter().chain([own]).collect());
+            }
+        }
+        let height = lines[lines.len() - 1].bottom - line.top;
+        match floats.and_then(|floats| self.before_floats(&floats, need)) {
+            Some((start, _)) if start + height <= self.end(start) + SLACK => (start, None),
+            Some((start, range)) => (start, Some(range)),
+            None => (y, None),
+        }
+    }
+
+    fn note_float(
+        &mut self,
+        parent: &Fragment,
+        float: &Fragment,
+        (top, bottom): (f32, f32),
+        left: Option<f32>,
+    ) {
+        let above = float.style.margin.top.resolve(parent.rect.width).unwrap_or(0.0);
         let below = float.style.margin.bottom.resolve(parent.rect.width).unwrap_or(0.0);
         let old = self.origin + float.rect.y + float.rect.height + below;
-        self.floats.push(FloatEnd { old, new: bottom + below, left, side: float.style.float });
+        self.floats.push(FloatEnd {
+            old,
+            new: bottom + below,
+            left,
+            top: top - above,
+            side: float.style.float,
+        });
     }
 
     /// Takes note of where a child ends, if that can make its parent higher.
@@ -1210,6 +1566,8 @@ impl<'a> Planner<'a> {
         let mut shift = 0.0;
         let mut before: Option<Before> = None;
         let mut last: Option<&Fragment> = None;
+        // Where the last child ends that is not a float.
+        let mut end: Option<f32> = None;
         let mut reach = (0.0f32, 0.0f32);
         for (at, index) in order.iter().copied().enumerate() {
             let child = &children[index];
@@ -1220,18 +1578,49 @@ impl<'a> Planner<'a> {
                 continue;
             }
             let is_float = child.style.float != Float::None;
+            if let Some(end) = end {
+                self.floor = self.floor.max(self.column(end - 3.0 * SLACK)[0]);
+            }
             let mut y = top + child.rect.y + shift;
+            let (mut chained, mut skip) = (None, None);
             if is_float || goes_below(child) {
                 let above = child.style.margin.top.resolve(fragment.rect.width).unwrap_or(0.0);
                 let above = if is_float { above } else { 0.0 };
-                if let Some(start) = self.below_floats(child, child.rect.y - above) {
+                if let Some((start, range)) = self.around_floats(child) {
+                    (y, skip) = (start, Some(range));
+                    before = before.map(|before| Before { bottom: before.bottom.max(y), ..before });
+                } else if let Some(start) = self.below_floats(child, child.rect.y - above) {
                     y = if start < y { start + above } else { y.max(start + above) };
                     // Unlike margins, this does not end with the column.
                     before = before.map(|before| Before { bottom: before.bottom.max(y - above), ..before });
                 }
+                if is_float {
+                    let end = child.rect.y - above + self.origin;
+                    let floats = self.floats.iter().filter(|float| (float.old - end).abs() < 0.5);
+                    chained = floats.filter_map(|float| float.left).reduce(f32::min);
+                    y = self.below_earlier_floats(y, above);
+                }
+            }
+            if before.is_none() && !is_float && self.floats.is_empty() {
+                // Margins end with the column.
+                let breaking = fragment.breaking.as_ref();
+                let edge = top + breaking.map_or(0.0, |breaking| breaking.edges[0]);
+                let margin = child.style.margin.top.resolve(fragment.rect.width).unwrap_or(0.0);
+                // What alignment leaves free above content does not.
+                let is_margin = y - margin <= edge + SLACK
+                    || breaking.is_some_and(|breaking| breaking.stacks)
+                        && fragment.style.display != Display::Cell
+                        && fragment.style.flex.align_content.is_normal();
+                if is_margin && y > edge + SLACK && y > self.next(edge) - SLACK {
+                    y = self.next(edge);
+                }
             }
             let start = y;
             let stacks = fragment.breaking.as_ref().is_none_or(|breaking| breaking.stacks);
+            if before.is_none() && !is_float && Self::has_gap(fragment) {
+                let margin = child.style.margin.top.resolve(fragment.rect.width).unwrap_or(0.0);
+                before = Some(Before { top, bottom: y - margin });
+            }
             let is_forced_float = is_float && (self.rules.is_forced)(child.style.breaks.before);
             let forcing = last.filter(|last| {
                 is_forced_float
@@ -1249,7 +1638,7 @@ impl<'a> Planner<'a> {
             {
                 // The margin around it ends with the column, and goes on for what
                 // is next.
-                let end = self.cuts.column(before.top.max(before.bottom - 3.0 * SLACK))[1] - 3.0 * SLACK;
+                let end = self.column(before.top.max(before.bottom - 3.0 * SLACK))[1] - 3.0 * SLACK;
                 plan.moves[index] = (end - top - child.rect.y, None);
                 if child.rect.y <= fragment.rect.height + SLACK {
                     reach = (reach.0.max(child.rect.y), reach.1.max(end - top));
@@ -1259,12 +1648,16 @@ impl<'a> Planner<'a> {
             }
             if let (Some(before), Some(last)) = (before, forcing) {
                 let margin = child.style.margin.top.resolve(fragment.rect.width).unwrap_or(0.0);
-                y = self.turn_over(before, &[last], &[child]) + margin.max(0.0);
-                self.tallest = self.tallest.max(margin.max(0.0) + self.lead(child));
+                let start = self.turn_over(before, &[last], &[child]);
+                self.floor = self.floor.max(self.column(start)[0]);
+                let margin = if self.pages.is_some() { margin.max(0.0) } else { margin };
+                y = start + margin;
+                self.tallest = self.tallest.max(margin + self.lead(child));
             } else {
                 if before.is_none() && !is_float {
                     // It cannot be cut off from the start of the box.
-                    self.tallest = self.tallest.max(y - top + self.lead(child));
+                    let gap = if self.index(y) == self.index(top) { y - top } else { 0.0 };
+                    self.tallest = self.tallest.max(gap + self.lead(child));
                 }
                 if let Some(before) = before.filter(|_| !stacks) {
                     // Gaps end with the column, but margins of items do not.
@@ -1277,19 +1670,44 @@ impl<'a> Planner<'a> {
                     before.map(|before| if stacks { before } else { Before { bottom: y, ..before } });
                 y = match is_float {
                     true => self.float(fragment, child, y),
-                    false => self.place(children, &order[at..], (y, before), follower),
+                    false => {
+                        let new = self.place(children, &order[at..], (y, before), follower);
+                        let stays = new > y + SLACK
+                            && before.zip(last).is_some_and(|(before, last)| {
+                                self.rules.is_avoided_between(last, child)
+                                    && self.stays(y, before, self.least(child))
+                            });
+                        if stays { y } else { new }
+                    }
                 };
             }
             self.follower = if is_float { 0.0 } else { self.follower_of(children, &order[at..], follower) };
-            let inner = self.inside(child, y);
+            self.keep_in_column(index, y, plan);
+            if let Some(before) = before
+                && forcing.is_none()
+                && is_solid(child)
+                && child.rect.height <= SLACK
+                && (y - before.bottom).abs() <= SLACK
+                && self.is_start(y)
+            {
+                // It fits at the end of the last column.
+                plan.floors.push((index, before.top.max(before.bottom - 3.0 * SLACK)));
+            }
+            skip.into_iter().for_each(|range| self.clones.skip(range));
+            let mut inner = self.inside(child, y);
+            if skip.is_some() {
+                self.clones.end_skip();
+                inner.iter_mut().for_each(|plan| plan.skip = skip);
+            }
             let growth = inner.as_ref().map_or(0.0, |plan| plan.growth);
             let over = self.over(child, y, &inner, plan);
             self.reach(fragment, child, y - top, &inner, over, &mut reach);
             let moved = y - top - child.rect.y;
             plan.moves[index] = (moved, inner);
             if is_float {
-                let left = (y > start + SLACK).then_some(start);
-                self.note_float(fragment, child, y + child.rect.height + growth - over, left);
+                // If only the one above went to another column, so did this.
+                let left = (y > start + SLACK).then_some(start).or(chained);
+                self.note_float(fragment, child, (y, y + child.rect.height + growth - over), left);
                 if before.is_none() {
                     let next =
                         order[at + 1..].iter().map(|index| &children[*index]).find(|next| goes_on(next));
@@ -1302,26 +1720,36 @@ impl<'a> Planner<'a> {
             }
             shift = moved + growth - over;
             before = Some(Before { top: y, bottom: y + child.rect.height + growth - over });
+            end = before.map(|before| before.bottom);
             last = Some(child);
         }
         reach
     }
 
     /// Rows of children, each of which stays together if it can.
-    fn grid(&mut self, fragment: &Fragment, rows: &[Row], top: f32, plan: &mut Plan) -> (f32, f32) {
+    fn grid(
+        &mut self,
+        fragment: &Fragment,
+        rows: &[Row],
+        (top, follower): (f32, f32),
+        plan: &mut Plan,
+    ) -> (f32, f32) {
         let children = &fragment.children;
+        let end_of_all = rows.iter().map(|row| row.bottom).fold(0.0, f32::max);
+        let follower = tail(fragment, end_of_all, follower);
         plan.moves.resize_with(children.len(), Default::default);
         let mut ends = Ends::default();
         let mut last: Option<&Row> = None;
+        let mut start_of_last = top;
         let mut shift = 0.0;
         for (at, row) in rows.iter().enumerate() {
             shift = ends.pass(row.top).unwrap_or(shift);
             let mut y = top + row.top + shift;
             if let Some(last) = last {
-                let before = ends.before.map(|new| Before { top: (top + new).min(y), bottom: top + new });
-                let before = before.unwrap_or(Before { top: y, bottom: y });
-                // The start of the row before tells which column it is in.
-                let before = Before { top: before.top.min(before.bottom - SLACK), ..before };
+                let bottom = ends.before.map_or(y, |new| top + new);
+                // It ends in the column that it is in, even right at the end of
+                // that.
+                let before = Before { top: start_of_last.max(bottom - 3.0 * SLACK).min(bottom), bottom };
                 let [first, second] =
                     [last, row].map(|row| row.children.iter().map(|index| &children[*index]));
                 let is_forced = second.clone().any(|child| before_any(child, self.rules.is_forced))
@@ -1335,12 +1763,33 @@ impl<'a> Planner<'a> {
                         y = self.after(before);
                     }
                     let start = row.start(children) - row.top;
-                    let need = self.row_need(children, &rows[at..]);
-                    y = self.fitted(need, y + start, Some(Before { bottom: y + start, ..before })) - start;
+                    let need = self.row_need(children, &rows[at..], follower);
+                    let new =
+                        self.fitted(need, y + start, Some(Before { bottom: y + start, ..before })) - start;
+                    let least = || second.clone().map(|child| self.least(child)).fold(0.0, f32::max);
+                    let is_avoided = || {
+                        first.clone().any(|child| after_any(child, self.rules.is_avoided))
+                            || second.clone().any(|child| before_any(child, self.rules.is_avoided))
+                    };
+                    let stays = new > y + SLACK && is_avoided() && self.stays(y + start, before, least());
+                    y = if stays { y } else { new };
+                }
+            } else {
+                let need = self.row_need(children, rows, follower);
+                self.tallest = self.tallest.max(need.height);
+                if Self::has_gap(fragment) {
+                    let start = row.start(children) - row.top;
+                    y = self.fitted(need, y + start, Some(Before { top, bottom: y + start })) - start;
                 }
             }
+            start_of_last = y;
+            let floor = self.floor;
+            self.floor = floor.max(self.column(y)[0]);
             let mut end = y + row.bottom - row.top;
             let mut lowest = f32::NEG_INFINITY;
+            // Where the last one ends without margins, and whether one reaches
+            // the end of the row.
+            let (mut filled, mut has_margin) = (y, false);
             let past = plan.over.len();
             let before = self.forced;
             let mut forced = before;
@@ -1351,6 +1800,9 @@ impl<'a> Planner<'a> {
                     own = self.fitted(Need::new(self.lead(child)), own, Some(Before { top: y, bottom: own }));
                 }
                 self.forced = before;
+                let is_last = at + 1 == rows.len() && child.rect.y + child.rect.height >= end_of_all - SLACK;
+                self.follower = if is_last { follower } else { 0.0 };
+                self.keep_in_column(index, own, plan);
                 let inner = self.inside(child, own);
                 forced = forced.max(self.forced);
                 let growth = inner.as_ref().map_or(0.0, |plan| plan.growth);
@@ -1363,13 +1815,23 @@ impl<'a> Planner<'a> {
                 } else if growth > 0.0 || own > y + child.rect.y - row.top + SLACK {
                     end = end.max(new + below);
                 }
+                if old <= row.bottom + SLACK || !row.is_spanned {
+                    filled = filled.max(new);
+                    has_margin |= below > 0.0 && old + below >= row.bottom - SLACK;
+                }
                 lowest = lowest.max(new + below);
                 plan.moves[index] = (own - top - child.rect.y, inner);
             }
             if plan.over.len() > past {
                 end = lowest;
             }
+            if has_margin && end > filled + SLACK {
+                // Margins below end with the column.
+                end = end.min(self.end((filled - 3.0 * SLACK).max(y))).max(filled);
+            }
             self.forced = forced;
+            self.floor = floor;
+            plan.rows.push([[row.top, row.bottom], [y - top, end - top]]);
             ends.add(row.bottom, end - top);
             last = Some(row);
         }
@@ -1377,12 +1839,12 @@ impl<'a> Planner<'a> {
             plan.moves[index] = (0.0, self.beside(fragment, child, top + child.rect.y));
         }
         ends.align(children, &mut plan.moves);
-        let last = rows.iter().map(|row| row.bottom).fold(0.0, f32::max);
-        (last, ends.pass(f32::INFINITY).map_or(last, |_| ends.lowest))
+        (end_of_all, ends.pass(f32::INFINITY).map_or(end_of_all, |_| ends.lowest))
     }
 
-    /// How much at the top of a row has to stay together.
-    fn row_need(&self, children: &[Fragment], rows: &[Row]) -> Need {
+    /// How much at the top of a row has to stay together. `follower` is what
+    /// follows the last one.
+    fn row_need(&self, children: &[Fragment], rows: &[Row], follower: f32) -> Need {
         let lead = |row: &Row| {
             let start = row.start(children);
             let first = row.children.iter().map(|index| &children[*index]);
@@ -1391,7 +1853,8 @@ impl<'a> Planner<'a> {
         };
         let own = Need::new(lead(&rows[0]));
         let mut need = own;
-        for pair in rows.windows(2) {
+        let mut last = 0;
+        for (at, pair) in rows.windows(2).enumerate() {
             let between = |is: fn(Break) -> bool| {
                 pair[0].children.iter().any(|index| after_any(&children[*index], is))
                     || pair[1].children.iter().any(|index| before_any(&children[*index], is))
@@ -1404,26 +1867,115 @@ impl<'a> Planner<'a> {
             if need.height > self.most() + SLACK {
                 return own;
             }
+            last = at + 1;
         }
-        need
+        let row = &rows[last];
+        let is_whole = || row.children.iter().all(|index| self.is_whole(&children[*index]));
+        if last + 1 == rows.len() && follower > 0.0 && is_whole() {
+            need = Need::new(row.bottom - rows[0].start(children) + follower);
+        }
+        if need.height > self.most() + SLACK { own } else { need }
+    }
+
+    /// Children in lanes that only depend on each other where something is in
+    /// several of them.
+    fn lanes(
+        &mut self,
+        fragment: &Fragment,
+        spans: &[(usize, Range<usize>)],
+        top: f32,
+        plan: &mut Plan,
+    ) -> (f32, f32) {
+        let children = &fragment.children;
+        plan.moves.resize_with(children.len(), Default::default);
+        for (index, child) in children.iter().enumerate().filter(|(_, child)| is_aside(child)) {
+            plan.moves[index] = (0.0, self.beside(fragment, child, top + child.rect.y));
+        }
+        let mut order: Vec<&(usize, Range<usize>)> = spans.iter().collect();
+        order.sort_by(|(a, _), (b, _)| children[*a].rect.y.total_cmp(&children[*b].rect.y));
+        let count = spans.iter().map(|(_, lanes)| lanes.end).max().unwrap_or(0);
+        let mut lanes: Vec<Option<Lane>> = vec![None; count];
+        let base = self.forced;
+        let mut most = 0;
+        let mut reach = (0.0, 0.0);
+        for (index, range) in order {
+            let child = &children[*index];
+            let [above, below] = [&child.style.margin.top, &child.style.margin.bottom]
+                .map(|margin| margin.resolve(fragment.rect.width).unwrap_or(0.0));
+            let mut y = top + child.rect.y;
+            let mut before: Option<Before> = None;
+            let (mut old, mut new, mut forced) = (f32::NEG_INFINITY, f32::NEG_INFINITY, 0);
+            let mut forcing = Vec::new();
+            for lane in lanes[range.clone()].iter().flatten() {
+                (old, new, forced) = (old.max(lane.old), new.max(lane.new), forced.max(lane.forced));
+                if before.is_none_or(|before| before.bottom < lane.bottom) {
+                    before = Some(Before { top: lane.top, bottom: lane.bottom });
+                }
+                let last = &children[lane.last];
+                if self.rules.is_forced_between(last, child) {
+                    forcing.push(last);
+                }
+            }
+            self.forced = base + forced;
+            // It ends in the column that it is in, even right at the end of that.
+            let before =
+                before.map(|before| Before { top: before.top.max(before.bottom - 3.0 * SLACK), ..before });
+            y = match before {
+                Some(before) if !forcing.is_empty() => {
+                    // A forced break drops the gutter but keeps the item's start margin.
+                    let margin = above.max(0.0);
+                    self.tallest = self.tallest.max(margin + self.lead(child));
+                    self.turn_over(before, &forcing, &[child]) + margin
+                }
+                Some(_) => self.place(children, &[*index], (y + new - old, before), 0.0),
+                None => self.place(children, &[*index], (y, None), 0.0),
+            };
+            self.follower = 0.0;
+            let inner = self.inside(child, y);
+            let growth = inner.as_ref().map_or(0.0, |plan| plan.growth);
+            let over = self.over(child, y, &inner, plan);
+            self.reach(fragment, child, y - top, &inner, over, &mut reach);
+            let bottom = y + child.rect.height + growth - over;
+            let lane = Lane {
+                old: top + child.rect.y + child.rect.height + below,
+                new: bottom + below,
+                top: y,
+                bottom,
+                last: *index,
+                forced: self.forced - base,
+            };
+            most = most.max(lane.forced);
+            lanes[range.clone()].fill(Some(lane));
+            plan.moves[*index] = (y - top - child.rect.y, inner);
+        }
+        self.forced = base + most;
+        reach
     }
 
     /// Children that can be side by side, as in tables and grids.
-    fn rows(&mut self, fragment: &Fragment, top: f32, plan: &mut Plan) -> (f32, f32) {
+    fn rows(&mut self, fragment: &Fragment, (top, follower): (f32, f32), plan: &mut Plan) -> (f32, f32) {
         let children = &fragment.children;
         plan.moves.resize_with(children.len(), Default::default);
         let mut order: Vec<usize> = (0..children.len()).collect();
         order.sort_by(|a, b| children[*a].rect.y.total_cmp(&children[*b].rect.y));
+        // Only cells and lanes are side by side.
+        let display = fragment.style.display;
+        let stacks = display != Display::Row && !display.is_grid_lanes();
+        let end = order.iter().rev().map(|index| &children[*index]).find(|child| goes_on(child));
+        let end = end.map_or(0.0, |end| end.rect.y + end.rect.height);
+        let follower = if stacks { tail(fragment, end, follower) } else { 0.0 };
         let mut ends = Ends::default();
         let mut shift = 0.0;
         let mut last: Option<&Fragment> = None;
         let mut reach = (0.0, 0.0);
-        let [start, end] = self.cuts.column(top);
+        let [start, end] = self.column(top);
         let repeats = Repeats::new(fragment, self.pages.is_some(), end - start);
         let mut keeps = false;
         let mut start_of_last = top;
-        for index in order {
+        let ended = display.is_table().then(|| std::mem::take(&mut self.ended));
+        for (at, index) in order.iter().copied().enumerate() {
             let child = &children[index];
+            let rest = if stacks { &order[at..] } else { &order[at..=at] };
             if is_aside(child) {
                 let inner = self.inside(child, top + child.rect.y);
                 plan.moves[index] = (if is_placed(child) { 0.0 } else { shift }, inner);
@@ -1450,6 +2002,7 @@ impl<'a> Planner<'a> {
             let forcing = last.filter(|last| self.rules.is_forced_between(last, child));
             y = match (before, forcing) {
                 (Some(before), Some(last)) => {
+                    self.ended.push(before.bottom);
                     let next = self.turn_over(before, &[last], &[child]);
                     if fragment.style.display.is_grid_lanes() {
                         // A forced break drops the gutter but keeps the item's start margin.
@@ -1460,10 +2013,11 @@ impl<'a> Planner<'a> {
                         next
                     }
                 }
-                (before, _) => self.place(children, &[index], (y, before), 0.0),
+                (before, _) => self.place(children, rest, (y, before), follower),
             };
             last = Some(child);
             start_of_last = y;
+            self.follower = self.follower_of(children, rest, follower);
             let inner = self.inside(child, y);
             let growth = inner.as_ref().map_or(0.0, |plan| plan.growth);
             let over = self.over(child, y, &inner, plan);
@@ -1473,6 +2027,9 @@ impl<'a> Planner<'a> {
         }
         if keeps {
             self.clones.pop();
+        }
+        if let Some(outer) = ended {
+            plan.ended = std::mem::replace(&mut self.ended, outer);
         }
         ends.align(children, &mut plan.moves);
         reach
@@ -1575,6 +2132,17 @@ pub fn hoist(fragment: &mut Fragment, is_whole: bool, is_moved: bool) -> Vec<Fra
         breaking.lines = lines;
         breaking.groups = groups.unwrap_or_default();
     }
+    if is_whole && moved != [0.0; 2] {
+        // They are no longer in the box that they move with.
+        let contains_fixed = fragment.style.contains_fixed();
+        for inner in
+            found.iter_mut().filter(|inner| contains_fixed || inner.style.position != Position::Fixed)
+        {
+            if let Some(breaking) = &mut inner.breaking {
+                breaking.moved = [breaking.moved[0] + moved[0], breaking.moved[1] + moved[1]];
+            }
+        }
+    }
     if !is_whole {
         let (rest, own) = found.into_iter().partition(leaves);
         found = rest;
@@ -1612,12 +2180,106 @@ pub fn is_across(fragment: &Fragment, child: &Fragment) -> bool {
         && child.style.position == Position::Absolute
 }
 
+/// Moves the collapsed borders of a table along with its rows. Those between
+/// rows that are in different columns now are cut in half.
+fn move_borders(table: &mut Fragment, moves: &[(f32, Option<Plan>)]) {
+    let is_lines = |child: &Fragment| matches!(child.content, FragmentContent::Lines(_));
+    let Some(at) = table.children.iter().position(is_lines) else { return };
+    // Where each row starts and ends, and where it will.
+    let mut rows: Vec<[[f32; 2]; 2]> = Vec::new();
+    for (section, (dy, inner)) in table.children.iter().zip(moves).filter(|(child, _)| is_section(child)) {
+        for (index, row) in section.children.iter().enumerate().filter(|(_, row)| !is_aside(row)) {
+            let own = inner.as_ref().and_then(|plan| plan.moves.get(index));
+            let (moved, growth) = own.map_or((0.0, 0.0), |(moved, inner)| {
+                (*moved, inner.as_ref().map_or(0.0, |plan| plan.growth))
+            });
+            let top = section.rect.y + row.rect.y;
+            let new = top + dy + moved;
+            rows.push([[top, top + row.rect.height], [new, new + row.rect.height + growth]]);
+        }
+    }
+    if rows.iter().all(|[old, new]| old == new) {
+        return;
+    }
+    rows.sort_by(|[a, _], [b, _]| a[0].total_cmp(&b[0]));
+    table.children.edit(|children| {
+        let child = &mut children[at];
+        let base = child.rect.y;
+        let FragmentContent::Lines(segments) = &mut child.content else { return };
+        let mut moved = Vec::with_capacity(segments.len());
+        for segment in segments.iter() {
+            let (start, end) = (base + segment.rect.y, base + segment.rect.y + segment.rect.height);
+            let mut add = |from: f32, to: f32| {
+                let mut part = segment.clone();
+                (part.rect.y, part.rect.height) = (from - base, to - from);
+                if part.horizontal {
+                    part.border.width = part.rect.height;
+                }
+                moved.push(part);
+            };
+            if segment.horizontal {
+                let center = (start + end) / 2.0;
+                let above = rows.partition_point(|[old, _]| old[1] <= center + SLACK);
+                let above = above.checked_sub(1).map(|index| rows[index][1][1]);
+                let below = rows.get(rows.partition_point(|[old, _]| old[0] < center - SLACK));
+                let below = below.map(|[_, new]| new[0]);
+                match (above, below) {
+                    (Some(above), Some(below)) if (above - below).abs() > SLACK => {
+                        add(above + start - center, above);
+                        add(below, below + end - center);
+                    }
+                    (Some(new), _) | (_, Some(new)) => add(new + start - center, new + end - center),
+                    _ => add(start, end),
+                }
+                continue;
+            }
+            // The part next to each row goes along with that.
+            let first = rows.partition_point(|[old, _]| old[1] <= start + SLACK);
+            let last = rows.partition_point(|[old, _]| old[0] < end - SLACK);
+            let mut part: Option<[f32; 2]> = None;
+            for (index, [old, new]) in rows.iter().enumerate().take(last).skip(first) {
+                let from = match start - old[0] {
+                    // It only reaches into the end of this one.
+                    inside if inside > SLACK => new[1] + start - old[1],
+                    outside if index == first => new[0] + outside,
+                    _ => new[0],
+                };
+                let to = match end - old[1] {
+                    inside if inside < -SLACK => new[0] + end - old[0],
+                    outside if index + 1 == last => new[1] + outside,
+                    _ => new[1],
+                };
+                match &mut part {
+                    Some([_, bottom]) if (from - *bottom).abs() <= SLACK => *bottom = to,
+                    _ => {
+                        if let Some([from, to]) = part.replace([from, to]) {
+                            add(from, to);
+                        }
+                    }
+                }
+            }
+            let [from, to] = part.unwrap_or([start, end]);
+            add(from, to);
+        }
+        *segments = moved.into();
+    });
+}
+
 /// Moves everything to where the plan says.
 pub fn apply(fragment: &mut Fragment, plan: Plan) {
     let growth = plan.growth;
     fragment.set_height((fragment.rect.height + growth).max(0.0));
     if let Some(breaking) = &mut fragment.breaking {
         breaking.over = plan.over;
+        breaking.ended = plan.ended;
+        breaking.floors = plan.floors;
+        breaking.skip = plan.skip.or(breaking.skip);
+        for [_, [top, bottom]] in &mut breaking.rows {
+            (*top, *bottom) = (moved_edge(&plan.rows, *top, false), moved_edge(&plan.rows, *bottom, true));
+        }
+        if breaking.rows.is_empty() && plan.rows.iter().any(|[old, new]| old != new) {
+            breaking.rows = plan.rows.clone();
+        }
         for line in &mut breaking.lines {
             let dy = plan.moves.get(line.children.start).map_or(0.0, |(dy, _)| *dy);
             (line.top, line.bottom) = (line.top + dy, line.bottom + dy);
@@ -1641,8 +2303,28 @@ pub fn apply(fragment: &mut Fragment, plan: Plan) {
             *cells = moved.collect();
         }
     }
+    if fragment.style.display.is_table() {
+        move_borders(fragment, &plan.moves);
+    }
+    let edge = fragment.breaking.as_ref().map_or(0.0, |breaking| breaking.edges[1]);
+    let end = fragment.rect.height - growth - edge;
     fragment.children.edit(|children| {
         for (child, (dy, inner)) in children.iter_mut().zip(plan.moves) {
+            let Rect { y: top, height, .. } = child.rect;
+            if let FragmentContent::OutOfFlow(out) = &mut child.content {
+                match &mut out.area {
+                    Some(area) => {
+                        for (at, is_end) in area[1].iter_mut().zip([false, true]) {
+                            *at = at.map(|at| moved_edge(&plan.rows, top + at, is_end) - top);
+                        }
+                    }
+                    // It goes to the end of the box.
+                    None if out.align[1] != 0.0 && height > 0.0 && top + height >= end - SLACK => {
+                        child.rect.height = (height + growth).max(0.0);
+                    }
+                    None => {}
+                }
+            }
             child.rect.y += dy;
             if let Some(inner) = inner {
                 apply(child, inner);

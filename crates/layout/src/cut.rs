@@ -21,11 +21,13 @@ pub struct Cutter {
     pub pieces: usize,
     /// Whether what cannot be cut shows on every page that it reaches.
     slices: bool,
+    /// The piece that the box around starts in. Its content is not before that.
+    least: usize,
 }
 
 impl Cutter {
     pub fn new(starts: Vec<f32>, repeats: bool, room: usize) -> Self {
-        Self { starts, repeats, clones: Clones::default(), room, pieces: 0, slices: false }
+        Self { starts, repeats, clones: Clones::default(), room, pieces: 0, slices: false, least: 0 }
     }
 
     pub fn for_pages(starts: Vec<f32>, room: usize) -> Self {
@@ -66,7 +68,8 @@ impl Cutter {
 
     /// The header and the footer of a table that starts at `top`, for the pieces
     /// that do not have them already.
-    fn repeat(&self, repeated: &Repeated, top: f32) -> Vec<(usize, Fragment)> {
+    /// `ended` is where rows end before breaks that are forced.
+    fn repeat(&self, repeated: &Repeated, top: f32, ended: &[f32]) -> Vec<(usize, Fragment)> {
         let last = |y: f32| self.index(top + y - 3.0 * SLACK);
         let [start, end] = repeated.body;
         let first = self.index(top + start);
@@ -89,14 +92,26 @@ impl Cutter {
             for at in first..last(end) {
                 let next = self.starts[at + 1];
                 let bottom = next - self.starts[at] - self.clones.at(next)[1];
-                add(at, footer, bottom - footer.rect.height);
+                let lowest = bottom - footer.rect.height;
+                // After a forced break, it follows what there is.
+                let end = ended.iter().find(|end| self.index(**end - 3.0 * SLACK) == at);
+                add(at, footer, end.map_or(lowest, |end| (end - self.starts[at]).min(lowest)));
             }
         }
         out
     }
 
+    /// How much boxes around the current one keep at the top of a piece, and at
+    /// the bottom of the one before.
+    fn kept(&self, index: usize) -> [f32; 2] {
+        let from = self.starts[index];
+        let [above, below] = self.clones.at(from);
+        let room = self.starts.get(index + 1).map_or(f32::INFINITY, |next| next - from);
+        [above.min(room), below]
+    }
+
     fn index(&self, y: f32) -> usize {
-        self.starts.partition_point(|start| *start <= y + SLACK).saturating_sub(1)
+        self.starts.partition_point(|start| *start <= y + SLACK).saturating_sub(1).max(self.least)
     }
 
     /// A row gap disappears at a fragmentation break. Column rules are
@@ -129,7 +144,9 @@ impl Cutter {
             let start = top + y;
             let end = start + line.rect.height;
             let first = self.index(start);
-            let last = if line.horizontal { first } else { self.index(end - 3. * SLACK).max(first) };
+            // Rules in gaps stay whole, unlike borders of tables.
+            let is_whole = line.horizontal && !rows.is_empty();
+            let last = if is_whole { first } else { self.index(end - 3. * SLACK).max(first) };
             for at in first..=last {
                 let mut part = line.clone();
                 let from = self.starts[at];
@@ -137,6 +154,9 @@ impl Cutter {
                 let b = if at == last { end } else { self.starts[at + 1] };
                 part.rect.y = a - from;
                 part.rect.height = b - a;
+                if line.horizontal {
+                    part.border.width = part.rect.height;
+                }
                 pieces.entry(at).or_default().push(part);
             }
         }
@@ -150,17 +170,19 @@ impl Cutter {
 
     /// The pieces of a box whose parent starts at `top`, each with its index
     /// and relative to where that starts. `line` is where its line starts and
-    /// ends.
+    /// ends, and `floor` a place in the column where it starts, if its own is not
+    /// in that.
     pub fn cut(
         &mut self,
         mut fragment: Fragment,
         top: f32,
         line: Option<[f32; 2]>,
+        floor: Option<f32>,
         out: &mut Vec<(usize, Fragment)>,
     ) {
         let start = top + fragment.rect.y;
         let end = start + fragment.rect.height;
-        let first = self.index(line.map_or(start, |[top, _]| top));
+        let first = self.index(floor.unwrap_or(line.map_or(start, |[top, _]| top)));
         // Columns that were too deep to be filled can only stay together.
         let is_waiting = fragment.breaking.as_ref().is_some_and(|breaking| breaking.columns.is_some());
         if line.is_some() || is_waiting || is_solid(&fragment) || self.pieces >= self.room {
@@ -171,7 +193,7 @@ impl Cutter {
                 _ if self.slices => reach(&fragment, top),
                 _ => end,
             };
-            let last = self.index(end - 3.0 * SLACK);
+            let last = self.index(end - 3.0 * SLACK).max(first);
             if self.slices && last > first && self.pieces < self.room {
                 return self.slice(&fragment, start, (first, last), out);
             }
@@ -180,6 +202,8 @@ impl Cutter {
             return;
         }
         let last = self.index(end - 3.0 * SLACK).max(first);
+        let skip = fragment.breaking.as_mut().and_then(|breaking| breaking.skip.take());
+        skip.into_iter().for_each(|range| self.clones.skip(range));
         let mut parts: BTreeMap<usize, (Vec<Fragment>, Vec<LineSpan>)> = BTreeMap::new();
         // Which children the pieces are from, for the rows of flex containers and grids.
         let groups = fragment.breaking.as_mut().map(|breaking| std::mem::take(&mut breaking.groups));
@@ -197,6 +221,8 @@ impl Cutter {
         let next = self.starts.get(first + 1).filter(|_| self.repeats);
         let room = next.map(|next| next - self.starts[first]);
         let repeated = room.and_then(|room| Repeated::new(&fragment, self.slices, room));
+        let floors = fragment.breaking.as_mut().map(|breaking| std::mem::take(&mut breaking.floors));
+        let floors: HashMap<usize, f32> = floors.unwrap_or_default().into_iter().collect();
         let mut found = Vec::new();
         let mut row_positions = Vec::new();
         if first != last
@@ -212,8 +238,11 @@ impl Cutter {
                 }
             }
         }
+        let has_borders = first != last && fragment.style.display.is_table();
         // Keyboard traversal uses the entire container's order across columns.
         let reading = fragment.children.reading_items();
+        // Boxes inside of a grid can still ask for its lines.
+        let grid_lines = fragment.children.grid_lines().filter(|_| first == last);
         for (index, child) in std::mem::take(&mut fragment.children).into_vec().into_iter().enumerate() {
             while lines.next_if(|line| line.children.end <= index).is_some() {}
             let line = lines.peek().filter(|line| line.children.contains(&index));
@@ -222,15 +251,20 @@ impl Cutter {
             if let Some((edges, until)) = kept {
                 self.clones.push(edges, start + until);
             }
+            let floor = floors.get(&index).copied();
+            let is_inside = !child.style.position.leaves_flow();
+            let outer = std::mem::replace(&mut self.least, if is_inside { first } else { 0 });
             let band = line.map(|line| [start + line.top, start + line.bottom]);
-            if !row_positions.is_empty() && matches!(child.content, FragmentContent::Lines(_)) {
+            let has_lines = has_borders || !row_positions.is_empty();
+            if has_lines && matches!(child.content, FragmentContent::Lines(_)) {
                 self.gap_lines(&child, start, &row_positions, &mut found);
             } else if is_across(&fragment, &child) {
-                let cut = |cutter: &mut Self| cutter.cut(child, start, band, &mut found);
+                let cut = |cutter: &mut Self| cutter.cut(child, start, band, floor, &mut found);
                 Clones::without_last(self, |cutter| &mut cutter.clones, cut);
             } else {
-                self.cut(child, start, band, &mut found);
+                self.cut(child, start, band, floor, &mut found);
             }
+            self.least = outer;
             if kept.is_some() {
                 self.clones.pop();
             }
@@ -256,7 +290,8 @@ impl Cutter {
         if clones {
             self.clones.pop();
         }
-        let copies = repeated.map(|repeated| self.repeat(&repeated, start));
+        let ended = fragment.breaking.as_mut().map(|breaking| std::mem::take(&mut breaking.ended));
+        let copies = repeated.map(|repeated| self.repeat(&repeated, start, &ended.unwrap_or_default()));
         for (at, piece) in copies.unwrap_or_default() {
             self.pieces += size(&piece);
             parts.entry(at).or_default().0.push(piece);
@@ -281,21 +316,28 @@ impl Cutter {
                 let mut whole = fragment.clone();
                 (whole.rect.x, whole.rect.y, whole.node) = (0.0, 0.0, None);
                 // What others keep at the breaks is not a part of this.
-                let kept = self.starts[first + 1..=last].iter().map(|from| self.clones.at(*from));
+                let kept = (first + 1..=last).map(|index| self.kept(index));
                 whole.rect.height -= kept.map(|[above, below]| above + below).sum::<f32>();
+                // But what goes past the ends of columns is.
+                let over = fragment.breaking.iter().flat_map(|breaking| &breaking.over);
+                whole.rect.height += over.map(|[_, by]| by).sum::<f32>();
                 (Some(Rc::new(whole)), 0.0)
             }
         };
         self.pieces += (most - least + 1) * (1 + cells.as_ref().map_or(0, |cells| cells.len()));
         for index in least..=most {
             let from = self.starts[index];
-            let [kept_above, below] = self.clones.at(from);
+            let [kept_above, below] = self.kept(index);
             if index > first {
                 kept += kept_above + below;
             }
             let (mut children, mut spans) = parts.remove(&index).unwrap_or_default();
             let is_outside = !(first..=last).contains(&index);
-            if is_outside && children.is_empty() {
+            // Floats can take up all of the column.
+            let is_full = index > first
+                && skip.is_some()
+                && self.starts.get(index + 1).is_some_and(|next| kept_above >= next - from - SLACK);
+            if (is_outside || is_full) && children.is_empty() {
                 continue;
             }
             let y = if index == first { start - from } else { kept_above };
@@ -310,18 +352,24 @@ impl Cutter {
             let groups = groups.in_piece(&owners, origins.get(&index).map_or(&[], Vec::as_slice), &children);
             let above = (from + y - start - kept).max(0.0);
             let past = fragment.breaking.iter().flat_map(|breaking| &breaking.over);
-            let past = past.filter(|[end, _]| self.index(end - 3.0 * SLACK) == index);
-            let over = past.map(|[_, by]| *by).fold(0.0, f32::max);
+            let past = past.map(|[end, by]| (self.index(end - 3.0 * SLACK), *by));
+            let over = past.clone().filter(|(at, _)| *at == index).map(|(_, by)| by).fold(0.0, f32::max);
+            let over_before: f32 = past.filter(|(at, _)| *at < index).map(|(_, by)| by).sum();
             let mut piece = Fragment {
                 rect: Rect {
                     y,
                     height: if is_outside { 0.0 } else { (until - y).max(0.0) + over },
                     ..fragment.rect
                 },
-                children: crate::fragment::Fragments::with_grid(children, None, reading.clone(), None),
+                children: crate::fragment::Fragments::with_grid(
+                    children,
+                    None,
+                    reading.clone(),
+                    grid_lines.clone(),
+                ),
                 cut: match &whole {
                     Some(whole) => {
-                        let (whole, at) = (whole.clone(), [0.0, before + above]);
+                        let (whole, at) = (whole.clone(), [0.0, before + above + over_before]);
                         Some(Box::new(Cut { whole, at, legend }))
                     }
                     None => uncut.clone(),
@@ -350,6 +398,9 @@ impl Cutter {
                 }
             }
             out.push((index, piece));
+        }
+        if skip.is_some() {
+            self.clones.end_skip();
         }
     }
 }

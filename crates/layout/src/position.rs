@@ -9,8 +9,9 @@
 
 use crate::align::{Ends, own_ends, part, turn_ends};
 use crate::anchors::Frame;
-use crate::block::{Intrinsic, Layout, Sizing, Space, content_size, inset, is_by_content};
+use crate::block::{Intrinsic, Layout, Settling, Sizing, Space, content_size, inset, is_by_content};
 use crate::boxes::BoxNode;
+use crate::breaks::{MovedRow, moved_edge};
 use crate::fragment::OutOfFlow;
 use crate::grid::{GridLines, keep_basis};
 use crate::replaced::Proportion;
@@ -85,6 +86,9 @@ struct GridBox<'a> {
     content: [f32; 2],
     size: [f32; 2],
     writing: WritingMode,
+    /// How far down that is from the border, and where breaks moved the rows.
+    top: f32,
+    rows: &'a [MovedRow],
 }
 
 impl GridBox<'_> {
@@ -93,6 +97,8 @@ impl GridBox<'_> {
     fn area(&self, style: &GridStyle, whole: Rect, writing: WritingMode) -> Rect {
         let [[left, right], [top, bottom]] = self.lines.area(style);
         let ([x, y], [width, height]) = (self.content, self.size);
+        let moved = |at: f32, is_end: bool| moved_edge(self.rows, self.top + at, is_end) - self.top;
+        let (top, bottom) = (top.map(|at| moved(at, false)), bottom.map(|at| moved(at, true)));
         let sides = Edges {
             top: top.map_or(0.0, |at| y + at),
             right: right.map_or(0.0, |at| width - x - at),
@@ -334,6 +340,30 @@ impl Layout<'_> {
                 false => around.absolute,
             };
             if !containing.is_known {
+                let style = &node.style;
+                let insets = [&style.inset.top, &style.inset.bottom];
+                let is_relative = [&style.height, &style.min_height, &style.max_height]
+                    .iter()
+                    .any(|size| size.has_percentage() || **size == Size::Stretch);
+                let is_last = self.settling.get() == Settling::Late;
+                if is_last && align[1] != 0.0 && insets == [&Size::Auto; 2] && !is_relative {
+                    // It is in the column where it starts, which depends on how
+                    // high it is.
+                    let place = fragment.rect.translate(x, y);
+                    let block = Containing { area: place, ..containing };
+                    let laid = self.absolute(node, (&block, around.writing), place, *align, &Hold::default());
+                    let margin = style.margin.top.resolve(place.width).unwrap_or(0.0);
+                    (fragment.rect.y, fragment.rect.height) = (laid.rect.y - margin - y, 0.0);
+                    if let FragmentContent::OutOfFlow(out) = &mut fragment.content {
+                        out.align[1] = 0.0;
+                    }
+                }
+                return;
+            }
+            // Rows of grids move at breaks, and what is aligned to the end of a
+            // box moves with that.
+            let can_move = containing.grid.is_some() || area.is_some() || align[1] != 0.0;
+            if can_move && self.settling.get() == Settling::Early {
                 return;
             }
             let mut place = fragment.rect.translate(x, y);
@@ -412,6 +442,8 @@ impl Layout<'_> {
                     content: [corner[0] + x - left, corner[1] + y - top],
                     size: [width, height],
                     writing: fragment.style.writing,
+                    top: *y,
+                    rows: fragment.breaking.as_ref().map_or(&[][..], |breaking| &breaking.rows[..]),
                 }
             });
             let mut around = around;

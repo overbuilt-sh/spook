@@ -36,14 +36,13 @@ impl GridLines {
             let [start, end] = self.explicit[axis].bounds(wanted[axis]).map(|line| {
                 // Lines that do not exist count as `auto`.
                 let line = usize::try_from(line? + self.before[axis] as i32).ok()?;
-                (line <= lanes.tracks.len()).then_some(line)
+                (line <= lanes.count).then_some(line)
             });
-            let start = start.map(|line| match lanes.tracks.get(line) {
-                Some(track) => track[0],
-                None => lanes.last(),
-            });
+            let start =
+                start.map(|line| if line < lanes.count { lanes.track(line)[0] } else { lanes.last() });
             let end = end.map(|line| match line {
-                0 => lanes.tracks.first().map_or(0.0, |track| track[0]),
+                0 if lanes.count == 0 => 0.0,
+                0 => lanes.track(0)[0],
                 line => lanes.end(line),
             });
             [start, end]

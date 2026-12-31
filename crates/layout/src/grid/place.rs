@@ -2,20 +2,23 @@
 //! <https://drafts.csswg.org/css-grid/#placement>
 
 use spook_css::LengthPercentage;
-use spook_css::grid::{Areas, GridLine, MAX_TRACKS, Section, Template, Track};
-use std::collections::HashMap;
+use spook_css::grid::{Area, Areas, GridLine, MAX_TRACKS, Sections, Template};
+use std::cell::RefCell;
+use std::collections::{BTreeMap, HashMap};
 use std::ops::Range;
+use std::rc::Rc;
 
 /// The explicit part of a grid in one direction. Lines count from zero.
 #[derive(Debug)]
 pub struct Explicit {
-    pub tracks: Vec<Track<LengthPercentage>>,
+    pub tracks: Sections<LengthPercentage>,
     /// Tracks from `auto-fit`, which vanish when empty.
     pub collapsing: Range<usize>,
     /// How many tracks there are, some of them only from named areas.
     pub count: i32,
-    pub(super) names: HashMap<String, Vec<i32>>,
-    pub(super) areas: Vec<(std::rc::Rc<str>, [usize; 2])>,
+    /// Lines by name, once something asks for them.
+    named: RefCell<HashMap<String, Rc<[i32]>>>,
+    areas: Vec<(Rc<str>, [usize; 2])>,
 }
 
 impl Explicit {
@@ -26,43 +29,53 @@ impl Explicit {
         areas: &Areas,
         by_row: bool,
     ) -> Self {
-        let mut all = Section::default();
-        all.append(&template.before);
-        let start = all.tracks.len();
+        let mut all = Sections::default();
+        all.extend(&template.before);
+        let start = all.len();
         let mut collapses = false;
         if let Some(repeated) = &template.repeated {
-            (0..repetitions).for_each(|_| all.append(&repeated.section));
+            all.append(&repeated.section, repetitions);
             collapses = repeated.collapses;
         }
-        let collapsing = if collapses { start..all.tracks.len() } else { 0..0 };
-        all.append(&template.after);
-        let mut names: HashMap<String, Vec<i32>> = HashMap::new();
-        for (line, own) in all.names.iter().enumerate() {
-            for name in own {
-                let lines = names.entry(name.to_string()).or_default();
-                if lines.last() != Some(&(line as i32)) {
-                    lines.push(line as i32);
+        let collapsing = if collapses { start..all.len() } else { 0..0 };
+        all.extend(&template.after);
+        let lines = |area: &Area| if by_row { area.rows } else { area.columns };
+        let areas_in = areas.named.iter().map(|area| (area.name.clone(), lines(area))).collect();
+        let from_areas = if by_row { areas.rows } else { areas.columns };
+        let count = all.len().max(from_areas) as i32;
+        Self { tracks: all, collapsing, count, named: RefCell::default(), areas: areas_in }
+    }
+
+    fn named(&self, name: &str) -> Rc<[i32]> {
+        if let Some(lines) = self.named.borrow().get(name) {
+            return lines.clone();
+        }
+        let mut lines = self.tracks.find(name);
+        for (edge, end) in ["-start", "-end"].into_iter().enumerate() {
+            let Some(area) = name.strip_suffix(end) else { continue };
+            lines.extend(self.areas.iter().filter(|(own, _)| **own == *area).map(|(_, at)| at[edge] as i32));
+            lines.sort_unstable();
+            lines.dedup();
+        }
+        let lines: Rc<[i32]> = lines.into();
+        self.named.borrow_mut().insert(name.to_owned(), lines.clone());
+        lines
+    }
+
+    /// The names of the lines from the first to the last of `range`. Areas that
+    /// go on outside of it name the line where they are cut.
+    pub(super) fn names(&self, range: [usize; 2]) -> Vec<(usize, Rc<str>)> {
+        let [first, last] = range;
+        let mut names = self.tracks.names(range);
+        for (name, [start, end]) in &self.areas {
+            let is_inside = *start < last && *end > first;
+            for (line, edge) in [(*start, "start"), (*end, "end")] {
+                if is_inside || (first..=last).contains(&line) {
+                    names.push((line.clamp(first, last), Rc::from(format!("{name}-{edge}"))));
                 }
             }
         }
-        let mut ranges = Vec::new();
-        for area in &areas.named {
-            let [start, end] = if by_row { area.rows } else { area.columns };
-            ranges.push((area.name.clone(), [start, end]));
-            for (edge, line) in [("start", start), ("end", end)] {
-                let lines = names.entry(format!("{}-{edge}", area.name)).or_default();
-                lines.push(line as i32);
-                lines.sort_unstable();
-                lines.dedup();
-            }
-        }
-        let from_areas = if by_row { areas.rows } else { areas.columns };
-        let count = all.tracks.len().max(from_areas) as i32;
-        Self { tracks: all.tracks, collapsing, count, names, areas: ranges }
-    }
-
-    fn named(&self, name: &str) -> &[i32] {
-        self.names.get(name).map_or(&[], Vec::as_slice)
+        names
     }
 
     /// The `n`th line, or the `n`th with a name. Beyond the explicit grid all
@@ -154,11 +167,18 @@ fn known_from_end(known: usize, n: i32) -> i32 {
     known as i32 + 1 + n
 }
 
-/// Which cells are taken, one row of bits per line of the major axis.
+/// Which cells are taken, one row of bits per line of the major axis that has
+/// any. Areas that take many of those are kept as they are.
 #[derive(Default)]
 struct Cells {
-    lines: Vec<Vec<u64>>,
+    lines: BTreeMap<usize, Vec<u64>>,
+    wide: Vec<[Range<usize>; 2]>,
+    /// The end of the last line that is taken.
+    end: usize,
 }
+
+/// An area that needs more words of bits than this is wide.
+const MANY_WORDS: usize = 256;
 
 /// The bits of `range` that fall in one word.
 fn mask(range: &Range<usize>, word: usize) -> u64 {
@@ -169,27 +189,31 @@ fn mask(range: &Range<usize>, word: usize) -> u64 {
 }
 
 impl Cells {
-    /// Where to try next along the minor axis if the area is not free.
-    fn clash(&self, major: Range<usize>, minor: &Range<usize>) -> Option<usize> {
-        let lines = self.lines.get(major.start..major.end.min(self.lines.len()))?;
+    /// What is in the way of an area: until where along the major and along the
+    /// minor axis. That which goes the furthest along the minor axis counts.
+    fn clash(&self, major: Range<usize>, minor: &Range<usize>) -> Option<[usize; 2]> {
         let words = minor.start / 64..minor.end.div_ceil(64);
-        lines
-            .iter()
-            .flat_map(|line| {
-                words.clone().filter_map(|word| {
-                    let taken = line.get(word)? & mask(minor, word);
-                    (taken != 0).then(|| word * 64 + 64 - taken.leading_zeros() as usize)
-                })
+        let below = major.start + 1;
+        let of_bits = self.lines.range(major.clone()).flat_map(|(_, line)| {
+            words.clone().filter_map(move |word| {
+                let taken = line.get(word)? & mask(minor, word);
+                (taken != 0).then(|| [below, word * 64 + 64 - taken.leading_zeros() as usize])
             })
-            .max()
+        });
+        let overlap = |a: &Range<usize>, b: &Range<usize>| a.start < b.end && b.start < a.end;
+        let of_areas = self.wide.iter().filter(|[a, b]| overlap(a, &major) && overlap(b, minor));
+        of_bits.chain(of_areas.map(|[a, b]| [a.end, b.end])).max_by_key(|[down, across]| (*across, *down))
     }
 
     fn take(&mut self, major: Range<usize>, minor: Range<usize>) {
-        if self.lines.len() < major.end {
-            self.lines.resize_with(major.end, Vec::new);
-        }
+        self.end = self.end.max(major.end);
         let words = minor.start / 64..minor.end.div_ceil(64);
-        for line in &mut self.lines[major] {
+        if major.len() * words.end > MANY_WORDS {
+            self.wide.push([major, minor]);
+            return;
+        }
+        for line in major {
+            let line = self.lines.entry(line).or_default();
             if line.len() < words.end {
                 line.resize(words.end, 0);
             }
@@ -248,7 +272,7 @@ pub fn place(
         if let ((Some(a), along), (None, span)) = (shifted(item, major), shifted(item, minor)) {
             let cursor = cursors.entry(a).or_default();
             let mut b = if dense { 0 } else { *cursor };
-            while let Some(next) = cells.clash(a..a + along, &(b..b + span)) {
+            while let Some([_, next]) = cells.clash(a..a + along, &(b..b + span)) {
                 b = next;
             }
             *cursor = b;
@@ -266,16 +290,19 @@ pub fn place(
         if let Some(start) = start {
             a += usize::from(start < b);
             b = start;
-            while cells.clash(a..a + along, &(b..b + span)).is_some() {
-                a += 1;
+            while let Some([next, _]) = cells.clash(a..a + along, &(b..b + span)) {
+                a = next;
             }
         } else {
+            // What fills a line from its start also fills those after it, up to
+            // where the first of it ends.
+            let mut below = if b == 0 { usize::MAX } else { a + 1 };
             loop {
                 if b + span > width {
-                    (a, b) = (a + 1, 0);
+                    (a, b, below) = (below, 0, usize::MAX);
                 }
                 match cells.clash(a..a + along, &(b..b + span)) {
-                    Some(next) => b = next,
+                    Some([down, next]) => (b, below) = (next, below.min(down)),
                     None => break,
                 }
             }
@@ -285,7 +312,7 @@ pub fn place(
     }
 
     let mut count = [0; 2];
-    count[major] = explicit_end(major).max(cells.lines.len());
+    count[major] = explicit_end(major).max(cells.end);
     count[minor] = if wanted.is_empty() { explicit_end(minor) } else { width };
     let places = places.into_iter().flatten().map(|[along, across]| match by_column {
         true => [across, along],

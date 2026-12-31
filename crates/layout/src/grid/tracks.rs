@@ -1,5 +1,6 @@
 //! Track sizes: <https://drafts.csswg.org/css-grid/#layout-algorithm>
 
+use super::axis::Axis;
 use spook_css::LengthPercentage;
 use spook_css::grid::{Breadth, Track};
 use std::ops::Range;
@@ -45,10 +46,12 @@ struct Sizing {
     /// Whether the last step gave `growth` its first value.
     fresh: bool,
     collapsed: bool,
+    /// How many tracks this is the size of.
+    times: f32,
 }
 
 impl Sizing {
-    fn new(track: &Track<LengthPercentage>, room: Room, collapsed: bool) -> Self {
+    fn new(track: &Track<LengthPercentage>, room: Room, collapsed: bool, times: usize) -> Self {
         let length = |length: &LengthPercentage| match room {
             Room::Exactly(size) => Some(length.resolve(size).max(0.0)),
             _ if length.has_percentage() => None,
@@ -75,6 +78,7 @@ impl Sizing {
             growth: if max == Kind::Fixed { most.max(base) } else { f32::INFINITY },
             fresh: false,
             collapsed,
+            times: times as f32,
         };
         if collapsed {
             (sizing.min, sizing.max, sizing.fraction) = (Kind::Fixed, Kind::Fixed, None);
@@ -86,26 +90,28 @@ impl Sizing {
 
 /// The space between the tracks in `range`.
 fn gaps(tracks: &[Sizing], range: Range<usize>, gap: f32) -> f32 {
-    gap * tracks[range].iter().filter(|t| !t.collapsed).count().saturating_sub(1) as f32
+    let count: f32 = tracks[range].iter().filter(|t| !t.collapsed).map(|t| t.times).sum();
+    gap * (count - 1.0).max(0.0)
 }
 
-/// Hands out `space` in equal shares, up to a limit for each track.
-fn share(mut space: f32, tracks: &[(usize, f32)], given: &mut [f32]) -> f32 {
-    let mut open: Vec<(usize, f32)> = tracks.iter().copied().filter(|(_, room)| *room > 0.0).collect();
+/// Hands out `space` in equal shares, up to a limit for each track. Those with
+/// a room have an index, how many tracks they are for, and that room for each.
+fn share(mut space: f32, tracks: &[(usize, f32, f32)], given: &mut [f32]) -> f32 {
+    let mut open: Vec<_> = tracks.iter().copied().filter(|(.., room)| *room > 0.0).collect();
     while space > 0.001 && !open.is_empty() {
-        let part = space / open.len() as f32;
+        let part = space / open.iter().map(|(_, times, _)| times).sum::<f32>();
         // Those with the least room first; each round fills at least one.
-        let full = open.iter().any(|(_, room)| *room <= part);
-        for (index, room) in &mut open {
+        let full = open.iter().any(|(.., room)| *room <= part);
+        for (index, times, room) in &mut open {
             let step = if full { part.min(*room) } else { part };
             given[*index] += step;
-            space -= step;
+            space -= step * *times;
             *room -= step;
         }
         if !full {
             return 0.0;
         }
-        open.retain(|(_, room)| *room > 0.001);
+        open.retain(|(.., room)| *room > 0.001);
     }
     space.max(0.0)
 }
@@ -115,22 +121,25 @@ pub struct Tracks<'a> {
     room: Room,
     gap: f32,
     items: &'a [Range<usize>],
+    /// How many tracks each item spans.
+    spans: Vec<usize>,
     demand: &'a dyn Fn(usize, Demand) -> f32,
 }
 
-/// The size of each track. `items` has the tracks each item spans, and
+/// The size of each entry. `items` has the entries each item spans, and
 /// `demand` how much space it asks for.
 pub fn size_tracks(
-    tracks: &[Track<LengthPercentage>],
-    collapsed: &[bool],
+    axis: &Axis,
     room: Room,
     gap: f32,
     stretch: bool,
     items: &[Range<usize>],
     demand: &dyn Fn(usize, Demand) -> f32,
 ) -> Vec<f32> {
-    let sizes = tracks.iter().zip(collapsed).map(|(track, c)| Sizing::new(track, room, *c)).collect();
-    let mut tracks = Tracks { sizes, room, gap, items, demand };
+    let entries = axis.tracks.iter().zip(&axis.hidden).zip(&axis.times);
+    let sizes = entries.map(|((track, hidden), times)| Sizing::new(track, room, *hidden, *times)).collect();
+    let spans = items.iter().map(|item| axis.count(item)).collect();
+    let mut tracks = Tracks { sizes, room, gap, items, spans, demand };
     tracks.fit_content();
     tracks.maximize();
     tracks.flex();
@@ -153,7 +162,10 @@ impl Tracks<'_> {
         }
         // The whole grid should have room for the content, if tracks allow it.
         let spanned = &self.sizes[self.items[item].clone()];
-        let limit = spanned.iter().map(|t| if t.max == Kind::Fixed { t.growth } else { t.limit });
+        let limit = spanned.iter().map(|t| {
+            let most = if t.max == Kind::Fixed { t.growth } else { t.limit };
+            most * t.times
+        });
         (self.demand)(item, Demand::Min).min(limit.sum()).max(least)
     }
 
@@ -162,7 +174,7 @@ impl Tracks<'_> {
     fn fit_content(&mut self) {
         for item in 0..self.items.len() {
             let span = self.items[item].clone();
-            if span.len() != 1 {
+            if self.spans[item] != 1 {
                 continue;
             }
             let track = &self.sizes[span.start];
@@ -190,11 +202,11 @@ impl Tracks<'_> {
         for track in &mut self.sizes {
             track.growth = track.growth.max(track.base);
         }
-        let mut wide: Vec<usize> = (0..self.items.len()).filter(|item| self.items[*item].len() > 1).collect();
-        wide.sort_by_key(|item| (self.is_flexible(*item), self.items[*item].len()));
+        let mut wide: Vec<usize> = (0..self.items.len()).filter(|item| self.spans[*item] > 1).collect();
+        wide.sort_by_key(|item| (self.is_flexible(*item), self.spans[*item]));
         let same = |a: &usize, b: &usize| {
             let flexible = self.is_flexible(*a);
-            flexible == self.is_flexible(*b) && (flexible || self.items[*a].len() == self.items[*b].len())
+            flexible == self.is_flexible(*b) && (flexible || self.spans[*a] == self.spans[*b])
         };
         let groups: Vec<Vec<usize>> = wide.chunk_by(same).map(<[usize]>::to_vec).collect();
         for group in groups {
@@ -231,14 +243,15 @@ impl Tracks<'_> {
         let mut planned = vec![0.0f32; self.sizes.len()];
         for (item, wanted) in group.iter().zip(wanted) {
             let span = self.items[*item].clone();
-            let taken: f32 = self.sizes[span.clone()].iter().map(|t| t.base).sum();
+            let taken: f32 = self.sizes[span.clone()].iter().map(|t| t.base * t.times).sum();
             let extra = wanted - taken - gaps(&self.sizes, span.clone(), self.gap);
             let chosen: Vec<usize> = span.filter(|index| affected(&self.sizes[*index])).collect();
             if extra <= 0.0 || chosen.is_empty() {
                 continue;
             }
             let mut given = vec![0.0; self.sizes.len()];
-            let fractions: f32 = chosen.iter().filter_map(|i| self.sizes[*i].fraction).sum();
+            let shares = chosen.iter().map(|i| &self.sizes[*i]);
+            let fractions: f32 = shares.filter_map(|t| Some(t.fraction? * t.times)).sum();
             if fractions > 0.0 {
                 for index in &chosen {
                     given[*index] = extra * self.sizes[*index].fraction.unwrap_or(0.0) / fractions;
@@ -246,7 +259,7 @@ impl Tracks<'_> {
             } else {
                 let room = |index: &usize| {
                     let track = &self.sizes[*index];
-                    (*index, track.growth.min(track.limit.max(track.base)) - track.base)
+                    (*index, track.times, track.growth.min(track.limit.max(track.base)) - track.base)
                 };
                 let rest = share(extra, &chosen.iter().map(room).collect::<Vec<_>>(), &mut given);
                 // Beyond the limits, tracks that follow their content go first.
@@ -254,7 +267,8 @@ impl Tracks<'_> {
                 if open.is_empty() {
                     open = chosen.iter().collect();
                 }
-                share(rest, &open.iter().map(|i| (**i, f32::INFINITY)).collect::<Vec<_>>(), &mut given);
+                let open: Vec<_> = open.iter().map(|i| (**i, self.sizes[**i].times, f32::INFINITY)).collect();
+                share(rest, &open, &mut given);
             }
             for index in chosen {
                 planned[index] = planned[index].max(given[index]);
@@ -270,7 +284,7 @@ impl Tracks<'_> {
         let size = |track: &Sizing| if track.growth.is_finite() { track.growth } else { track.base };
         for (item, wanted) in group.iter().zip(wanted) {
             let span = self.items[*item].clone();
-            let taken: f32 = self.sizes[span.clone()].iter().map(size).sum();
+            let taken: f32 = self.sizes[span.clone()].iter().map(|t| size(t) * t.times).sum();
             let extra = wanted - taken - gaps(&self.sizes, span.clone(), self.gap);
             let chosen: Vec<usize> = span.filter(|index| affected(&self.sizes[*index])).collect();
             for index in &chosen {
@@ -283,12 +297,12 @@ impl Tracks<'_> {
             let room = |index: &usize| {
                 let track = &self.sizes[*index];
                 let open = track.fresh || track.growth.is_infinite();
-                (*index, if open { (track.limit - size(track)).max(0.0) } else { 0.0 })
+                (*index, track.times, if open { (track.limit - size(track)).max(0.0) } else { 0.0 })
             };
             let rest = share(extra, &chosen.iter().map(room).collect::<Vec<_>>(), &mut given);
             let beyond = |index: &usize| {
                 let track = &self.sizes[*index];
-                (*index, (track.limit - size(track) - given[*index]).max(0.0))
+                (*index, track.times, (track.limit - size(track) - given[*index]).max(0.0))
             };
             let beyond: Vec<_> = chosen.iter().map(beyond).collect();
             share(rest, &beyond, &mut given);
@@ -305,7 +319,7 @@ impl Tracks<'_> {
 
     fn free(&self) -> Option<f32> {
         let Room::Exactly(size) = self.room else { return None };
-        let taken: f32 = self.sizes.iter().map(|track| track.base).sum();
+        let taken: f32 = self.sizes.iter().map(|track| track.base * track.times).sum();
         Some(size - taken - gaps(&self.sizes, 0..self.sizes.len(), self.gap))
     }
 
@@ -317,7 +331,8 @@ impl Tracks<'_> {
             Room::Exactly(_) => {
                 let free = self.free().unwrap_or(0.0);
                 let mut given = vec![0.0; self.sizes.len()];
-                let room: Vec<_> = self.sizes.iter().map(|t| t.growth - t.base).enumerate().collect();
+                let room = self.sizes.iter().enumerate().map(|(i, t)| (i, t.times, t.growth - t.base));
+                let room: Vec<_> = room.collect();
                 share(free, &room, &mut given);
                 self.sizes.iter_mut().zip(given).for_each(|(track, given)| track.base += given);
             }
@@ -357,9 +372,10 @@ impl Tracks<'_> {
         // Tracks whose content is larger than their share count as fixed.
         let mut fixed: Vec<bool> = tracks.iter().map(|track| track.fraction.is_none()).collect();
         loop {
-            let taken: f32 = tracks.iter().zip(&fixed).filter(|(_, f)| **f).map(|(t, _)| t.base).sum();
+            let taken: f32 =
+                tracks.iter().zip(&fixed).filter(|(_, f)| **f).map(|(t, _)| t.base * t.times).sum();
             let open = tracks.iter().zip(&fixed).filter(|(_, f)| !**f);
-            let shares: f32 = open.filter_map(|(track, _)| track.fraction).sum();
+            let shares: f32 = open.filter_map(|(track, _)| Some(track.fraction? * track.times)).sum();
             let fraction = ((space - taken) / shares.max(1.0)).max(0.0);
             let mut changed = false;
             for (track, fixed) in tracks.iter().zip(&mut fixed) {
@@ -378,9 +394,9 @@ impl Tracks<'_> {
         let Some(free) = self.free().filter(|free| *free > 0.0) else { return };
         let is_open =
             |t: &Sizing| t.max == Kind::Auto && t.fraction.is_none() && t.limit.is_infinite() && !t.collapsed;
-        let count = self.sizes.iter().filter(|t| is_open(t)).count();
+        let count: f32 = self.sizes.iter().filter(|t| is_open(t)).map(|t| t.times).sum();
         for track in self.sizes.iter_mut().filter(|t| is_open(t)) {
-            track.base += free / count as f32;
+            track.base += free / count;
         }
     }
 }

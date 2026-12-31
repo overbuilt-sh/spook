@@ -6,6 +6,8 @@ use crate::boxes::{BoxContent, BoxNode, InlineItem, Marker, makes_line};
 use crate::breaks::{Breaking, Groups, LineSpan, room_for_repeats};
 use crate::clamp::{Clamp, Escaped, Held, clip_floats};
 use crate::columns::{Strips, columns_of};
+use crate::flex::is_collapsed;
+use crate::flex_lines::balanced;
 use crate::floats::{Flow, Seen};
 use crate::fragment::{Cut, OverBorder, Scrolling};
 use crate::inline::Extent;
@@ -85,6 +87,11 @@ pub struct Space {
     pub available: Option<f32>,
     /// Take the height from the content, whatever `height` says.
     pub ignore_height: bool,
+    /// Whether limits of the height do not count either.
+    pub ignore_limits: bool,
+    /// Whether `exact_height` only came from the content, so that percentages
+    /// cannot refer to it.
+    pub is_loose: bool,
     /// Whether what is around the box starts on the right.
     pub rtl: bool,
     /// How much of the free space goes to the left, if what is around the box
@@ -107,6 +114,8 @@ impl Space {
             exact_height: None,
             available: None,
             ignore_height: false,
+            ignore_limits: false,
+            is_loose: false,
             rtl: false,
             align: None,
             turned: None,
@@ -208,6 +217,19 @@ struct Titled {
     gap: Rect,
 }
 
+/// Which boxes stay placeholders in columns.
+#[derive(Clone, Copy, Default, PartialEq)]
+pub enum Settling {
+    /// Those whose containing block is somewhere else.
+    #[default]
+    All,
+    /// Also those that depend on heights which breaks can still change.
+    Early,
+    /// The same as for `All`, but breaks are known. The rest goes where the box
+    /// will start.
+    Late,
+}
+
 pub struct Layout<'a> {
     pub document: &'a Document,
     pub styles: &'a StyleMap,
@@ -222,6 +244,7 @@ pub struct Layout<'a> {
     pub retries: Cell<u32>,
     /// Whether the content will be cut in pieces.
     pub cutting: Cell<bool>,
+    pub settling: Cell<Settling>,
     /// How many fragments columns have added or copied.
     pub added: Cell<usize>,
     /// How often columns in others can still be filled.
@@ -432,12 +455,14 @@ impl Layout<'_> {
             None => proportion
                 .filter(|_| !space.ignore_height)
                 .map(|proportion| proportion.down(width))
-                .or_else(|| node.is_slider.then_some(16.0 * style.scale)),
+                .or_else(|| node.control.map(|[_, height]| height * style.scale)),
         };
         // The height of the content may be a limit, which pictures know already.
         let is_picture = node.replaced.is_some();
-        let limit =
-            |size: &Size| specified(size).or(natural_height.filter(|_| is_picture && is_by_content(size)));
+        let limit = |size: &Size| {
+            let own = specified(size).or(natural_height.filter(|_| is_picture && is_by_content(size)));
+            own.filter(|_| !space.ignore_limits)
+        };
         let min_height = limit(&style.min_height).unwrap_or(0.0);
         let max_height = limit(&style.max_height).unwrap_or(f32::INFINITY);
         let fixed_height = match space.exact_height {
@@ -455,7 +480,9 @@ impl Layout<'_> {
             && specified(&style.height).is_none()
             && style.min_height == Size::Auto
             && !style.overflow_y.scrolls();
-        let is_limited = |size: &Size| !is_picture && space.exact_height.is_none() && is_by_content(size);
+        let is_limited = |size: &Size| {
+            !is_picture && !space.ignore_limits && space.exact_height.is_none() && is_by_content(size)
+        };
         let grows = grows || is_limited(&style.min_height);
         let shrinks = is_limited(&style.max_height);
         let emptied = self.emptied_height(node, width, (min_height, max_height));
@@ -474,6 +501,7 @@ impl Layout<'_> {
         let (item_height, limits) = match fixed_height {
             Some(height) if grows => (None, (height, max_height)),
             Some(height) if shrinks => (None, (min_height, height)),
+            Some(height) if space.is_loose => (None, (height, height)),
             _ => (fixed_height, (min_height, max_height)),
         };
 
@@ -493,7 +521,7 @@ impl Layout<'_> {
         };
         let mut bottom = MarginStrut::new(margin.bottom);
         let is_open = self.is_open(node);
-        let height_basis = if is_open { containing_height } else { fixed_height };
+        let height_basis = if is_open { containing_height } else { fixed_height.filter(|_| !space.is_loose) };
         self.borrows.set(is_open && (space.is_borrowed || !node.is_anonymous()));
         let columns = columns_of(node);
         let room = self.room.get();
@@ -631,7 +659,9 @@ impl Layout<'_> {
             },
             // The height of a table is only the least it has.
             grows: matches!(node.content, BoxContent::Table(_))
-                || proportion.is_none() && (space.ignore_height || specified(&style.height).is_none()),
+                || proportion.is_none()
+                    && (space.ignore_height || space.is_loose || specified(&style.height).is_none()),
+            given: space.exact_height.is_some(),
             limit: (space.exact_height.is_none() && max_height.is_finite())
                 .then_some(max_height.max(min_height) + vertical),
             solid: style.overflow_x.is_user_scrollable()
@@ -989,10 +1019,14 @@ impl Layout<'_> {
         }
         // Tables only stretch as items, and text controls also between insets.
         let control = || {
-            node.is_slider
+            node.control.is_some()
                 || node.columns.is_some()
                 || style.appearance
                     && node.node.and_then(|id| self.document.element(id)).is_some_and(|e| e.is_html("select"))
+                || node.node.and_then(|id| self.document.element(id)).is_some_and(|e| {
+                    let is_input = e.is_html("input");
+                    e.is_html("button") || is_input && matches!(e.input_type(), "button" | "submit" | "reset")
+                })
         };
         // Buttons do neither: <https://html.spec.whatwg.org/multipage/rendering.html#button-layout>
         let is_wide =
@@ -1043,7 +1077,7 @@ impl Layout<'_> {
         let isolated = establishes_context(node);
         let nothing = |size: &Size| content_size(size, height, 0.0, style).is_none_or(|size| size == 0.0);
         let mut through = !isolated
-            && !node.is_slider
+            && node.control.is_none()
             && node.marker.is_none()
             && inset.top + inset.bottom == 0.0
             && style.aspect_ratio.ratio.is_none()
@@ -1383,7 +1417,7 @@ impl Layout<'_> {
                 BoxContent::Grid(_) => self.grid_width(&[], &node.style, intrinsic),
                 _ => 0.0,
             }),
-            _ if node.is_slider => 130.0 * node.style.scale,
+            _ if let Some([width, _]) = node.control => width * node.style.scale,
             _ if let Some(columns) = node.columns => {
                 columns as f32 * self.shaper.unit(&node.style.font(), FontUnit::Zero)
             }
@@ -1401,21 +1435,51 @@ impl Layout<'_> {
             }
             (BoxContent::Captioned(parts), _) => alone(&|| self.captioned_intrinsic(parts, intrinsic)),
             (BoxContent::Turned(inner, _), _) => match is_turned {
-                true => alone(&|| self.turned_width(node, inner)),
+                true => {
+                    self.relied.set(true);
+                    alone(&|| self.turned_width(node, inner, height))
+                }
                 false => self.turned_length(inner, intrinsic),
             },
             (BoxContent::Parts(_) | BoxContent::Foreign(_), _) => 0.0,
             (BoxContent::Math(formula), _) => alone(&|| self.formula_width(node, formula, intrinsic)),
             (BoxContent::Grid(items), _) => alone(&|| self.grid_width(items, &node.style, intrinsic)),
             (BoxContent::Flex(items), _) => {
+                let shown: Vec<_>;
+                let items: &[Rc<BoxNode>] = if items.iter().any(|item| is_collapsed(item)) {
+                    shown = items.iter().filter(|item| !is_collapsed(item)).cloned().collect();
+                    &shown
+                } else {
+                    items
+                };
                 let flex = &node.style.flex;
-                if flex.column || (intrinsic == Intrinsic::Min && flex.wrap != FlexWrap::NoWrap) {
+                let wraps = flex.wrap != FlexWrap::NoWrap;
+                if flex.column && wraps && intrinsic == Intrinsic::Max {
+                    let widest = widest(items);
+                    self.relied.set(true);
+                    alone(&|| self.wrapped_width(items, &node.style, height, widest))
+                } else if flex.column || (intrinsic == Intrinsic::Min && wraps) {
                     widest(items)
                 } else {
                     let items = || items.iter().filter(|item| !item.style.position.leaves_flow());
                     let gaps = flex.column_gap.resolve(0.0) * items().count().saturating_sub(1) as f32;
-                    items().map(|item| self.flex_contribution(item, &node.style, intrinsic)).sum::<f32>()
-                        + gaps
+                    let sizes = items().map(|item| self.flex_contribution(item, &node.style, intrinsic));
+                    if wraps && flex.balance && flex.line_count > 1 {
+                        let sizes: Vec<_> = sizes.map(|size| size.max(0.0)).collect();
+                        let gap = flex.column_gap.resolve(0.0);
+                        let counts = balanced(&sizes, gap, f32::INFINITY, flex.line_count as usize);
+                        let mut sizes = sizes.into_iter();
+                        let length = |count: usize| {
+                            let own: f32 = sizes.by_ref().take(count).sum();
+                            own + gap * count.saturating_sub(1) as f32
+                        };
+                        counts.into_iter().map(length).fold(0.0, f32::max)
+                    } else {
+                        let sum: f32 = sizes.sum();
+                        // Negative margins do not make lines narrower than an item.
+                        let least = if wraps { self.intrinsic(node, Intrinsic::Min) } else { 0.0 };
+                        (sum + gaps).max(least)
+                    }
                 }
             }
         };
@@ -1535,10 +1599,15 @@ impl Layout<'_> {
             None => self.inner_height(node, (0.0, around), fills),
         };
         let depends = depends || asks_for_height(&node.style);
-        self.within(inner, depends, || self.contribution_in(node, intrinsic, around))
+        self.within(inner, depends, || self.contribution_in(node, intrinsic, (around, fills)))
     }
 
-    fn contribution_in(&self, node: &BoxNode, intrinsic: Intrinsic, around: Option<f32>) -> f32 {
+    fn contribution_in(
+        &self,
+        node: &BoxNode,
+        intrinsic: Intrinsic,
+        (around, fills): (Option<f32>, bool),
+    ) -> f32 {
         let style = &node.style;
         // Pictures do not keep a box from getting narrow if they follow its width:
         // https://drafts.csswg.org/css-sizing/#min-content-zero
@@ -1575,14 +1644,23 @@ impl Layout<'_> {
                     }
                     _ => self.intrinsic(node, intrinsic),
                 };
-                if style.aspect_ratio.ratio.is_none() || node.replaced.is_some() {
+                let inset = inset(style, 0.0);
+                let is_picture = node.replaced.is_some();
+                let is_filled = fills && style.height == Size::Auto && around.is_some();
+                let proportion = Proportion::new(style, node.replaced.as_ref(), &inset);
+                if proportion.is_none() || is_picture && !is_filled {
                     return own;
                 }
-                let inset = inset(style, 0.0);
-                let transferred =
-                    transferred(style, Proportion::new(style, None, &inset), (None, around), &inset);
-                self.relied.set(self.relied.get() || asks_for_height(style));
-                let grows = style.min_width == Size::Auto && !style.overflow_x.scrolls();
+                // <https://drafts.csswg.org/css-flexbox/#definite-sizes>
+                let transferred = if is_filled {
+                    let mut filled = ComputedStyle::clone(style);
+                    filled.height = Size::Stretch;
+                    transferred(&filled, proportion, (None, around), &inset)
+                } else {
+                    transferred(style, proportion, (None, around), &inset)
+                };
+                self.relied.set(self.relied.get() || is_filled || asks_for_height(style));
+                let grows = !is_picture && style.min_width == Size::Auto && !style.overflow_x.scrolls();
                 let least = if grows { self.intrinsic(node, Intrinsic::Min) } else { 0.0 };
                 transferred
                     .width
@@ -1640,7 +1718,10 @@ fn shows(block: &BoxNode) -> bool {
     let nothing =
         matches!(&block.content, BoxContent::Blocks(blocks) if blocks.is_empty()) && block.legend.is_none();
     is_in_flow(block)
-        && (!nothing || block.is_slider || block.replaced.is_some() || block.style.height != Size::Auto)
+        && (!nothing
+            || block.control.is_some()
+            || block.replaced.is_some()
+            || block.style.height != Size::Auto)
 }
 
 /// How much of the room in a block is above its content:
