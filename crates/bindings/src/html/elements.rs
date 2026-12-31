@@ -247,8 +247,20 @@ pub const HTML_ELEMENT: Interface = interface("HTMLElement")
             let Some(parent) = parent else {
                 return cx.throw("NoModificationAllowedError", "The element has no parent");
             };
+            let (previous, next) = {
+                let document = cx.world.document.borrow();
+                (document.previous_sibling(node), document.next_sibling(node))
+            };
             let fragment = lines(cx, node, &text);
+            if text.is_empty() {
+                let empty = mutation::create_in(cx, node, NodeData::Text(String::new()));
+                cx.world.document.borrow_mut().append(fragment, empty);
+            }
             mutation::replace(cx, parent, fragment, node)?;
+            let last = next.and_then(|next| cx.world.document.borrow().previous_sibling(next));
+            for start in [last, previous].into_iter().flatten() {
+                merge_with_next(cx, start)?;
+            }
             Ok(Value::Undefined)
         }),
         Method("attachInternals", 0, custom_elements::attach_internals),
@@ -371,6 +383,22 @@ fn set_word(cx: &mut Cx, attribute: &str, words: [&str; 2]) -> JsResult {
     let word = words[usize::from(cx.bool(0))];
     mutation::set_attr(cx, node, attribute, word);
     Ok(Value::Undefined)
+}
+
+/// Takes the text right after a text into it.
+/// <https://html.spec.whatwg.org/multipage/dom.html#merge-with-the-next-text-node>
+fn merge_with_next(cx: &mut Cx, node: NodeId) -> JsResult<()> {
+    let next = {
+        let document = cx.world.document.borrow();
+        let is_text = |node: &NodeId| matches!(document.data(*node), Some(NodeData::Text(_)));
+        Some(node).filter(is_text).and_then(|node| document.next_sibling(node)).filter(is_text)
+    };
+    let Some(next) = next else { return Ok(()) };
+    let own = mutation::character_data(cx, node).unwrap_or_default();
+    let text = mutation::character_data(cx, next).unwrap_or_default();
+    mutation::replace_data(cx, node, crate::dom::text::length(&own), 0, &text)?;
+    mutation::remove(cx, next, true);
+    Ok(())
 }
 
 /// Text with a `<br>` for each line break.

@@ -3888,3 +3888,18 @@ fn windows_do_not_list_frames_in_shadow_trees() {
         Object.keys(window).filter(key => key >= 0)].join()";
     assert_eq!(page.evaluate(script).unwrap(), "2,slotted,light,,true,false,0,1");
 }
+
+#[test]
+fn outer_text_joins_the_texts_beside_it() {
+    let mut page = Page::new(200.0, 100.0);
+    page.load_html("<div id=d></div>", None);
+    page.wait();
+    let script = "const set = (before, text, after) => {
+            d.replaceChildren(...before, document.createElement('b'), ...after);
+            d.querySelector('b').outerText = text;
+            return [...d.childNodes].map(node => node.data ?? node.localName).join('|');
+        };
+        JSON.stringify([set(['a', 'b'], 'x', ['c', 'd']), set(['a'], '', ['b']), set(['a'], 'x\\ny', ['b']),
+            set(['a'], '\\n', ['b']), set([], '', []) + d.childNodes.length])";
+    assert_eq!(page.evaluate(script).unwrap(), r#"["a|bxc|d","ab","ax|br|yb","a|br|b","1"]"#);
+}
