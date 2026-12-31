@@ -1255,3 +1255,15 @@ fn frames_that_take_too_long_only_stop_themselves() {
     assert_eq!(page.log().matches("took too long").count(), 2, "{}", page.log());
     assert_eq!(page.run("console.log(turns)"), "200");
 }
+
+#[test]
+fn documents_that_go_away_are_hidden() {
+    let mut page = Page::new("<iframe id=f></iframe>", &[]);
+    let log = page.run(
+        "const w = f.contentWindow, doc = w.document;
+         const say = e => console.log(e.type, doc.visibilityState, doc.hidden);
+         w.onpagehide = w.onunload = doc.onvisibilitychange = say;
+         f.remove()",
+    );
+    assert_eq!(log, "pagehide visible false\nvisibilitychange hidden true\nunload hidden true");
+}

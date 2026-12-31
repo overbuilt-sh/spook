@@ -79,6 +79,8 @@ pub struct Window {
     pub stops: Cell<u32>,
     /// Whether it was told that its document goes away.
     pub is_leaving: Cell<bool>,
+    /// Whether nobody sees it because its document went away, for good or not.
+    is_put_away: Cell<bool>,
     /// Whether it is being asked if it may be left.
     is_asked: Cell<bool>,
     /// See [`session::next_serial`].
@@ -148,6 +150,20 @@ impl Window {
     /// <https://html.spec.whatwg.org/multipage/document-lifecycle.html#unload-counter>
     pub fn is_unloading(&self) -> bool {
         self.is_leaving.get() || self.is_asked.get()
+    }
+
+    /// <https://html.spec.whatwg.org/multipage/interaction.html#visibility-state>
+    pub fn is_hidden(&self) -> bool {
+        self.is_put_away.get() || self.view.is_hidden()
+    }
+
+    /// Its document goes away, or comes back. It hears of that unless nobody
+    /// saw it anyway:
+    /// <https://html.spec.whatwg.org/multipage/interaction.html#update-the-visibility-state>
+    pub fn put_away(&self, cx: &mut Cx, is_away: bool) {
+        if self.is_put_away.replace(is_away) != is_away && !self.view.is_hidden() {
+            events::fire_at(cx, self.document.get(), "visibilitychange", true, false);
+        }
     }
 
     /// The time that its scripts have: `performance.now()`.
@@ -692,6 +708,7 @@ fn enter(vm: &mut Vm, world: &Rc<World>, parts: Parts, inside: Inside) -> Rc<Win
         history_calls: Cell::default(),
         stops: Cell::new(0),
         is_leaving: Cell::new(false),
+        is_put_away: Cell::new(false),
         is_asked: Cell::new(false),
         serial: parts.serial,
         navigation: navigation::Api::default(),
@@ -786,9 +803,15 @@ pub(crate) fn page_transition(cx: &mut Cx, is_shown: bool) {
             continue;
         }
         cx.in_realm(window.realm, |cx| {
+            if is_shown {
+                window.put_away(cx, false);
+            }
             let values = [("persisted", Value::TRUE)];
             let event = events::create(cx, "PageTransitionEvent", kind, [true, true, false], &values);
             events::dispatch_as(cx, window.this.into(), event, true);
+            if !is_shown {
+                window.put_away(cx, true);
+            }
         });
     }
     // They may come back.

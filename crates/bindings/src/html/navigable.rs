@@ -654,6 +654,7 @@ fn leave(cx: &mut Cx, window: &Rc<Window>) -> (Instant, Instant) {
         let fields = [("persisted", Value::FALSE)];
         let hide = events::create(cx, "PageTransitionEvent", "pagehide", [true, true, false], &fields);
         events::dispatch_as(cx, window.this.into(), hide, true);
+        window.put_away(cx, true);
         before = Instant::now();
         let unload = events::create(cx, "Event", "unload", [false; 3], &[]);
         events::dispatch_as(cx, window.this.into(), unload, true);
