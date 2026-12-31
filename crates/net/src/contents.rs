@@ -2,7 +2,8 @@
 //! <https://w3c.github.io/FileAPI/#blob-section>
 
 use hyper::body::Bytes;
-use serde::{Deserialize, Serialize};
+use serde::ser::Error as _;
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use std::collections::VecDeque;
 use std::fs::{File, Metadata};
 use std::io::{self, Read, Seek, SeekFrom};
@@ -19,24 +20,27 @@ const MOST: usize = 512 << 20;
 ///
 /// Files are only opened when somebody reads them. If they were changed since
 /// they were chosen, that fails, as the standard wants.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+///
+/// Only bytes go to other processes and come from there. Whoever could send the
+/// name of a file could name any.
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Contents(Inside);
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 enum Inside {
     Memory(Arc<[u8]>),
     /// Some of it is on the disk.
     Mixed(Arc<[Piece]>),
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 enum Piece {
     Memory(Arc<[u8]>),
     File(Part),
 }
 
 /// A part of a file.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 struct Part {
     of: Arc<Known>,
     start: u64,
@@ -44,7 +48,7 @@ struct Part {
 }
 
 /// A file as it was when the user chose it.
-#[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, PartialEq, Eq)]
 struct Known {
     path: PathBuf,
     size: u64,
@@ -67,6 +71,21 @@ impl Known {
         let file = File::open(&self.path)?;
         self.check(&file.metadata()?)?;
         Ok(file)
+    }
+}
+
+impl Serialize for Contents {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        match self.memory() {
+            Some(bytes) => bytes.serialize(serializer),
+            None => Err(S::Error::custom("files do not go to other processes by name")),
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for Contents {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        Arc::<[u8]>::deserialize(deserializer).map(Self::from)
     }
 }
 
@@ -334,7 +353,13 @@ mod tests {
         }
         assert_eq!(pieces, ["<", "23", "4", "-+", "9", ">"]);
         // Without files, all of it is in memory.
-        assert_eq!(all.slice(4..6).memory().unwrap()[..], b"-+"[..]);
+        let bytes = all.slice(4..6);
+        assert_eq!(bytes.memory().unwrap()[..], b"-+"[..]);
+        // Others get bytes, but never hear or say where files are.
+        let sent = postcard::to_stdvec(&bytes).unwrap();
+        assert_eq!(sent, postcard::to_stdvec(&b"-+"[..]).unwrap());
+        assert_eq!(postcard::from_bytes::<Contents>(&sent).unwrap(), bytes);
+        assert!(postcard::to_stdvec(&file).is_err() && postcard::to_stdvec(&all).is_err());
         // Another one is not what the user chose.
         std::fs::write(&path, "0123456789!").unwrap();
         assert!(file.read().is_err() && all.read().is_err() && file.slice(0..1).read().is_err());

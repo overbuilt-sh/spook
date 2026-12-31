@@ -580,6 +580,13 @@ pub fn files_left(cx: &mut Cx) {
 
 /// Drops files from elsewhere.
 pub fn drop_files(cx: &mut Cx, mouse: Mouse, mut files: Vec<Blob>) -> Landing {
+    // They are for the document that wanted them. A frame can show another one by now.
+    let wanted = cx.world.input.files_over.get().map(|(node, _)| cx.world.info_document(node));
+    let under = cx.world.embedder.target_at(mouse.x, mouse.y).map(|node| cx.world.info_document(node));
+    if wanted.is_some() && wanted != under {
+        files_left(cx);
+        return Landing::Refused;
+    }
     let (landing, effect) = follow_files(cx, mouse, &files);
     if landing != Landing::Taken {
         files_left(cx);

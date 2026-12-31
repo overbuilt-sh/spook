@@ -7,10 +7,12 @@ use super::request::{self, Request};
 use super::store;
 use crate::dom::events;
 use crate::html::structured_clone::{Found, Stored};
+use crate::jobs;
 use crate::webidl::Member::{Get, Handler, Method};
 use crate::webidl::{Cx, Interface, State, interface};
 use spook_databases::{Entry, Key, KeyPath, Name, Range, Schema, Source, Transaction};
 use spook_js::{JsResult, Tracer, Value};
+use spook_net::Contents;
 use spook_storage::QUOTA;
 use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
@@ -56,6 +58,8 @@ pub enum Op {
     List(Source, super::range::Query, Wanted),
     Count(Source, Range),
     Step(Step),
+    /// Something that turned out to be impossible.
+    Fail(Fault),
 }
 
 /// What a change of the schema does to records.
@@ -371,8 +375,42 @@ pub fn ask_again(cx: &mut Cx, tx: &Rc<Tx>, request: Value, op: Op) -> JsResult<(
     Ok(())
 }
 
+/// Whether files of the next value have to be read first. Another thread does
+/// that, and everything after it waits, as requests are done in order.
+fn waits_for_files(cx: &Cx, tx: &Rc<Tx>) -> bool {
+    let files: Vec<Contents> = match tx.jobs.borrow_mut().front_mut() {
+        Some(Job { op: Op::Put { value, .. }, .. }) => value.files().map(|blob| blob.bytes.clone()).collect(),
+        _ => return false,
+    };
+    if files.is_empty() {
+        return false;
+    }
+    tx.is_scheduled.set(true);
+    let work = move || files.iter().map(Contents::read).collect::<Result<Vec<_>, _>>().ok();
+    let (window, own) = (cx.world.window_of(tx.realm), tx.clone());
+    jobs::start_for(&cx.world, &window, vec![tx.object.get()], work, move |cx, _, all| {
+        own.is_scheduled.set(false);
+        // There is none if the transaction was aborted.
+        if let Some(Job { op, .. }) = own.jobs.borrow_mut().front_mut() {
+            match all.flatten() {
+                Some(all) => {
+                    if let Op::Put { value, .. } = op {
+                        value.files().zip(all).for_each(|(blob, bytes)| blob.bytes = bytes.into());
+                    }
+                }
+                None => *op = Op::Fail(("NotReadableError", "A file was changed or is gone".to_owned())),
+            }
+        }
+        run_next(cx, &own);
+    });
+    true
+}
+
 fn run_next(cx: &mut Cx, tx: &Rc<Tx>) {
     loop {
+        if waits_for_files(cx, tx) {
+            return;
+        }
         let Some(Job { request, op }) = tx.jobs.borrow_mut().pop_front() else { break };
         let result = match &mut *tx.data.borrow_mut() {
             Some(data) => run(cx, tx, data, op),
@@ -487,8 +525,6 @@ fn run(cx: &mut Cx, tx: &Tx, data: &mut Transaction, op: Op) -> Result<Answer, F
                 let keys = value.index_keys(&index.path, index.is_multi_entry);
                 in_indexes.extend(keys.into_iter().map(|key| (index.id, key)));
             }
-            let unreadable = |_| ("NotReadableError", "A file was changed or is gone".to_owned());
-            value.read_files().map_err(unreadable)?;
             let bytes = value.to_bytes();
             let wanted = tx.size.get() + data.written() + bytes.len() as u64;
             if wanted > QUOTA {
@@ -521,6 +557,7 @@ fn run(cx: &mut Cx, tx: &Tx, data: &mut Transaction, op: Op) -> Result<Answer, F
             let found = cursor::go(cx, data, &step).map_err(unknown)?;
             Ok(Answer::Cursor(step.cursor, found))
         }
+        Op::Fail(fault) => Err(fault),
     }
 }
 

@@ -406,20 +406,15 @@ impl Object {
 }
 
 impl Stored {
-    /// Takes what is in files into memory, as those may change. Has to come before
-    /// [`Self::to_bytes`].
-    pub fn read_files(&mut self) -> std::io::Result<()> {
-        for object in &mut self.objects {
-            let blobs = match object {
-                Object::Blob(blob) => std::slice::from_mut(blob),
-                Object::Files(files) => files.as_mut_slice(),
-                _ => continue,
-            };
-            for blob in blobs.iter_mut().filter(|blob| blob.bytes.memory().is_none()) {
-                blob.bytes = blob.bytes.read()?.into();
-            }
-        }
-        Ok(())
+    /// What is on the disk, where it may change. All of it has to be in memory
+    /// before [`Self::to_bytes`].
+    pub fn files(&mut self) -> impl Iterator<Item = &mut Blob> {
+        let blobs = self.objects.iter_mut().flat_map(|object| match object {
+            Object::Blob(blob) => std::slice::from_mut(blob),
+            Object::Files(files) => files.as_mut_slice(),
+            _ => &mut [],
+        });
+        blobs.filter(|blob| blob.bytes.memory().is_none())
     }
 
     pub fn to_bytes(&self) -> Vec<u8> {

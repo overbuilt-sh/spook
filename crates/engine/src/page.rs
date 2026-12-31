@@ -1936,7 +1936,13 @@ impl Page {
         self.after_scripts();
     }
 
-    /// The user drops files on the page.
+    /// Whether the page that shows now is the one that the user has files over.
+    pub fn has_files_over(&self) -> bool {
+        self.shown.scripts.as_ref().is_some_and(|scripts| input::has_files_over(&scripts.world))
+    }
+
+    /// The user drops files on the page. Whoever took time to read them has to look
+    /// at [`Self::has_files_over`] first, as another page can be there by now.
     pub fn drop_files(&mut self, x: f32, y: f32, modifiers: Modifiers, files: Vec<ChosenFile>) -> Landing {
         let Scripts { vm, world } = self.shown.scripts();
         let mouse = mouse(x, y, 0, modifiers);

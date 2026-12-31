@@ -2,7 +2,7 @@
 //! <https://www.rfc-editor.org/rfc/rfc9110#name-range-requests>
 
 use crate::client::{Client, Content};
-use crate::{Error, Request, Response, control::Control, http};
+use crate::{Error, Files, Origin, Request, Response, control::Control, http};
 use hyper::body::Bytes;
 use std::pin::Pin;
 use std::time::Duration;
@@ -18,6 +18,9 @@ type Asking = Pin<Box<dyn Future<Output = Result<Option<Content>, Error>> + Send
 pub struct Resume {
     client: Client,
     request: Request,
+    /// Who sent the start. The same address can lead to others later, whose names
+    /// for versions say nothing about this file.
+    origin: Origin,
     version: Version,
     size: u64,
     /// How much of it is there.
@@ -43,10 +46,12 @@ impl Version {
         (age >= Duration::from_secs(1)).then(|| Self("last-modified", modified.to_owned()))
     }
 
-    /// Whether an answer to a question for this version is a part of it. After
-    /// redirects, the server did not hear which one it has to be.
+    /// Whether an answer to a question for this version is a part of it. Servers
+    /// may leave out the date, but not the tag. After redirects, they did not
+    /// hear which version it has to be.
     fn fits(&self, response: &Response) -> bool {
-        response.header(self.0).map_or(response.before.is_empty(), |other| other == self.1)
+        let is_known = self.0 == "last-modified" && response.before.is_empty();
+        response.header(self.0).map_or(is_known, |other| other == self.1)
     }
 }
 
@@ -69,7 +74,10 @@ impl Resume {
         // It came from the network before.
         request.controller = Control::Nobody;
         request.version = Some(version.1.clone());
-        Some(Self { client: client.clone(), request, version, size, had: 0, tries: 0, asking: None })
+        // The rest is one as well, whatever its headers say.
+        request.files = Files::Always;
+        let (client, origin) = (client.clone(), response.url.origin());
+        Some(Self { client, request, origin, version, size, had: 0, tries: 0, asking: None })
     }
 
     /// The next piece of the file, from `content` or what takes its place.
@@ -94,10 +102,19 @@ impl Resume {
                     }
                 }
             };
+            let is_whole = self.had == self.size;
             match next {
-                Err(Error::Network(_)) if self.tries < MOST => self.ask(),
+                Err(Error::Network(_)) if is_whole => return Ok(None),
+                // Not every answer says how long it is.
+                Err(Error::Network(_)) | Ok(None) if !is_whole && self.tries < MOST => self.ask(),
+                Ok(None) if !is_whole => {
+                    return Err(Error::Network("the file ends too early".to_owned()));
+                }
                 Ok(Some(bytes)) => {
                     self.had += bytes.len() as u64;
+                    if self.had > self.size {
+                        return Err(Error::Network("the file is longer than the server said".to_owned()));
+                    }
                     // It is worth going on, but not without any pause.
                     self.tries = self.tries.min(1);
                     return Ok(Some(bytes));
@@ -110,8 +127,8 @@ impl Resume {
     fn ask(&mut self) {
         let wait = Duration::from_secs(if self.tries == 0 { 0 } else { 1 << (self.tries - 1) });
         self.tries += 1;
-        let (client, mut request, version) =
-            (self.client.clone(), self.request.clone(), self.version.clone());
+        let (client, mut request) = (self.client.clone(), self.request.clone());
+        let (origin, version) = (self.origin.clone(), self.version.clone());
         request.headers.push(("range".to_owned(), format!("bytes={}-", self.had)));
         let part = format!("bytes {}-{}/{}", self.had, self.size.saturating_sub(1), self.size);
         self.asking = Some(Box::pin(async move {
@@ -121,6 +138,7 @@ impl Resume {
                 return Err(Error::Network("the server cannot answer now".to_owned()));
             }
             let is_rest = response.status == 206
+                && response.url.origin() == origin
                 && response
                     .header("content-range")
                     .is_some_and(|told| told.trim().eq_ignore_ascii_case(&part))

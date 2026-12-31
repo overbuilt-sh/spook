@@ -464,7 +464,12 @@ fn files_are_sent_from_the_disk() {
 
 #[test]
 fn files_go_on_where_the_connection_was_lost() {
-    let (url, seen) = serve(|head, _, stream| {
+    // Another site, which has the same name for something else.
+    let (other, _) = serve(|_, _, stream| {
+        let head = "Content-Length: 6\r\nETag: \"a\"\r\nContent-Range: bytes 4-9/10";
+        send(stream, &format!("HTTP/1.1 206 Partial Content\r\n{head}\r\n\r\n theft"))
+    });
+    let (url, seen) = serve(move |head, _, stream| {
         let head = head.to_ascii_lowercase();
         let tag = if head.starts_with("get /weak") { "W/\"a\"" } else { "\"a\"" };
         if !head.contains("range: bytes=") {
@@ -474,6 +479,29 @@ fn files_go_on_where_the_connection_was_lost() {
             return false;
         }
         assert!(head.contains("if-range: \"a\"\r\n"), "{head}");
+        // These do not say how long they are, or which version this is.
+        let bare = match () {
+            () if head.starts_with("get /moved") => {
+                Some(format!("HTTP/1.1 302 Found\r\nLocation: {other}\r\nContent-Length: 0\r\n\r\n"))
+            }
+            () if head.starts_with("get /early") && head.contains("bytes=4-") => {
+                let head = "ETag: \"a\"\r\nContent-Range: bytes 4-9/10\r\nTransfer-Encoding: chunked";
+                Some(format!("HTTP/1.1 206 Partial Content\r\n{head}\r\n\r\n3\r\n a \r\n0\r\n\r\n"))
+            }
+            () if head.starts_with("get /long") => {
+                let head = "ETag: \"a\"\r\nContent-Range: bytes 4-9/10\r\nTransfer-Encoding: chunked";
+                Some(format!("HTTP/1.1 206 Partial Content\r\n{head}\r\n\r\n8\r\n a file!\r\n0\r\n\r\n"))
+            }
+            () if head.starts_with("get /nameless") => {
+                let head = "Content-Length: 6\r\nContent-Range: bytes 4-9/10";
+                Some(format!("HTTP/1.1 206 Partial Content\r\n{head}\r\n\r\n a fil"))
+            }
+            () => None,
+        };
+        if let Some(answer) = bare {
+            send(stream, &answer);
+            return false;
+        }
         let (status, range, body) = match () {
             () if head.starts_with("get /changed") => ("200 OK", "", "0123456789"),
             () if head.starts_with("get /other") => ("206 Partial Content", "bytes 3-9/10", " a file"),
@@ -499,8 +527,11 @@ fn files_go_on_where_the_connection_was_lost() {
         (result.is_ok(), file, count)
     };
     assert_eq!(save("file"), (true, "half a fil".to_owned(), 3));
+    assert_eq!(save("early"), (true, "half a fil".to_owned(), 3));
     // Nothing else is mixed into it.
-    for (path, count) in [("changed", 2), ("other", 2), ("weak", 1)] {
+    for (path, count) in
+        [("changed", 2), ("other", 2), ("weak", 1), ("moved", 2), ("long", 2), ("nameless", 2)]
+    {
         let (is_whole, _, requests) = save(path);
         assert_eq!((is_whole, requests), (false, count), "{path}");
     }
