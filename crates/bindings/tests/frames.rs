@@ -212,7 +212,7 @@ fn documents_hear_what_takes_their_place_and_when_they_are_seen() {
         "onpagehide = onpageshow = e => console.log(e.type, e.bubbles, e.cancelable, e.persisted, e.target === document);
          const again = document.body.appendChild(document.createElement('iframe'));
          again.contentWindow.onpagehide = onpagehide;
-         again.remove()",
+         again.contentWindow.location = 'b.html'",
     );
     assert_eq!(log, "pagehide true true false false");
 }
@@ -1551,7 +1551,7 @@ fn documents_that_scripts_in_addresses_make_keep_the_referrer() {
 
 #[test]
 fn documents_that_go_away_are_hidden() {
-    let mut page = Page::new("<iframe id=f></iframe>", &[]);
+    let mut page = Page::new("<iframe id=f src=a.html></iframe>", &[("a.html", "")]);
     let log = page.run(
         "const w = f.contentWindow, doc = w.document;
          const say = e => console.log(e.type, doc.visibilityState, doc.hidden);
@@ -1559,6 +1559,18 @@ fn documents_that_go_away_are_hidden() {
          f.remove()",
     );
     assert_eq!(log, "pagehide visible false\nvisibilitychange hidden true\nunload hidden true");
+}
+
+#[test]
+fn frames_that_never_showed_anything_go_away_in_silence() {
+    let mut page = Page::new("<div id=d><iframe></iframe><iframe></iframe></div>", &[]);
+    let log = page.run(
+        "for (const w of [frames[0], frames[1]]) {
+             w.onpagehide = w.onunload = w.document.onvisibilitychange = e => console.log(e.type);
+         }
+         d.replaceChildren(); console.log(frames.length)",
+    );
+    assert_eq!(log, "0");
 }
 
 #[test]

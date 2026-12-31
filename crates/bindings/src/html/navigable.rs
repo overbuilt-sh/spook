@@ -772,11 +772,17 @@ pub fn source_changed(cx: &mut Cx, node: NodeId, attribute: &str) {
 /// <https://html.spec.whatwg.org/multipage/document-sequences.html#destroy-a-child-navigable>
 pub fn disconnected(cx: &mut Cx, node: NodeId) {
     if let Some(navigable) = cx.world.navigable_in(node) {
-        close(cx, &navigable);
+        // The empty document that a frame starts with hears nothing of this.
+        let is_told = !navigable.is_initial.get();
+        end(cx, &navigable, is_told);
     }
 }
 
 pub fn close(cx: &mut Cx, navigable: &Rc<Navigable>) {
+    end(cx, navigable, true);
+}
+
+fn end(cx: &mut Cx, navigable: &Rc<Navigable>, is_told: bool) {
     if navigable.is_closed.replace(true) {
         return;
     }
@@ -791,7 +797,7 @@ pub fn close(cx: &mut Cx, navigable: &Rc<Navigable>) {
     cancel(cx, navigable);
     cx.world.navigables.borrow_mut().retain(|n| !Rc::ptr_eq(n, navigable));
     if let Some(window) = navigable.window() {
-        leave(cx, &window);
+        leave(cx, &window, is_told);
         cx.world.clone().close_realm(cx.vm, &window);
     }
     // Two windows may have opened each other.
@@ -896,10 +902,12 @@ fn forget_plans(cx: &Cx, form: NodeId) {
 /// The document of a window goes away:
 /// <https://html.spec.whatwg.org/multipage/document-lifecycle.html#unload-a-document>
 ///
-/// Returns when its scripts were told, and when they were done with that.
-fn leave(cx: &mut Cx, window: &Rc<Window>) -> (Instant, Instant) {
+/// Returns when its scripts were told, and when they were done with that, if
+/// they are to hear of it at all.
+fn leave(cx: &mut Cx, window: &Rc<Window>, is_told: bool) -> (Instant, Instant) {
     // Most of the time, nobody has seen the first document of a window.
-    let is_unknown = window.navigable.is_initial.get() && cx.listeners(window.this.into()).is_empty();
+    let is_unknown =
+        !is_told || window.navigable.is_initial.get() && cx.listeners(window.this.into()).is_empty();
     let mut before = Instant::now();
     window.is_leaving.set(true);
     window::telling(cx, window, |cx| {
@@ -997,7 +1005,7 @@ fn show(cx: &mut Cx, navigable: &Rc<Navigable>, source: Source, creator: Option<
             return;
         }
         let info = cx.world.info(old.document.get());
-        let (before, after) = leave(cx, old);
+        let (before, after) = leave(cx, old, true);
         // A `<meta>` may have changed it since the document came.
         let policy = info.policies().referrer();
         for entry in navigable.entries.all.borrow_mut().iter_mut().filter(|e| e.document == old.serial) {
