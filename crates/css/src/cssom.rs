@@ -989,6 +989,11 @@ pub(crate) fn write_calculated(tokens: &[Token]) -> String {
 }
 
 impl crate::HighlightPaint {
+    /// The shadows of highlighted text in an element whose text has this color.
+    pub fn shadow_text(&self, own: Color) -> String {
+        shadows(self.shadows.as_deref(), self.ink.unwrap_or(own), true)
+    }
+
     /// A computed value of the lines that a highlight adds.
     pub fn line_text(&self, name: &str) -> Option<String> {
         let own = match name {

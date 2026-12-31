@@ -17,7 +17,8 @@ use std::rc::Rc;
 pub(super) struct Declaration {
     /// The object of the element or the rule.
     element: Value,
-    /// For computed values: which pseudo-element they are of, if any.
+    /// For computed values: which pseudo-element they are of, if any. An empty
+    /// name is for one that does not exist, which has no values.
     computed: Option<Option<String>>,
     /// The text of the attribute when it was last read or written, and what it
     /// says. Scripts that move things ask for the same many times.
@@ -70,22 +71,7 @@ pub fn computed_style(cx: &mut Cx) -> JsResult {
         return cx.type_error("The argument is not an Element");
     }
     let pseudo = cx.nullable_string(1)?.filter(|p| p.starts_with(':'));
-    let pseudo = pseudo.map(|p| {
-        // The function name is ASCII-insensitive, its argument is not.
-        if p.starts_with("::")
-            && p.contains('(')
-            && let Some(list) = spook_css::parse_selector_list(&p)
-            && let [selector] = list.0.as_slice()
-            && let Some(name) = &selector.highlight
-        {
-            return format!("::highlight({name})");
-        }
-        let name = p.trim_start_matches(':');
-        match name.split_once('(').map(|(kind, argument)| (kind.to_ascii_lowercase(), argument)) {
-            Some((kind, argument)) if kind.starts_with("view-transition-") => format!("{kind}({argument}"),
-            _ => name.to_ascii_lowercase(),
-        }
-    });
+    let pseudo = pseudo.map(|p| spook_css::pseudo_element_name(&p).unwrap_or_default());
     cx.create("CSSStyleDeclaration", Declaration::new(element, Some(pseudo)))
 }
 
@@ -413,7 +399,7 @@ impl Declaration {
             });
             return names.collect();
         }
-        let Some(node) = self.node(cx) else { return Vec::new() };
+        let Some(node) = self.node(cx).filter(|_| !self.is_of_nothing()) else { return Vec::new() };
         if cx.view_of(node).computed_value(node, None, "display").is_none() {
             return Vec::new();
         }
@@ -425,11 +411,16 @@ impl Declaration {
         match &self.computed {
             None => find(&self.list(cx), name).map(|d| d.value).unwrap_or_default(),
             Some(pseudo) => {
-                let node = self.node(cx);
+                let node = self.node(cx).filter(|_| !self.is_of_nothing());
                 let value = node.and_then(|n| cx.view_of(n).computed_value(n, pseudo.as_deref(), name));
                 value.unwrap_or_default()
             }
         }
+    }
+
+    /// Whether these are the values of a pseudo-element that does not exist.
+    fn is_of_nothing(&self) -> bool {
+        matches!(&self.computed, Some(Some(pseudo)) if pseudo.is_empty())
     }
 
     pub(super) fn is_computed(&self) -> bool {

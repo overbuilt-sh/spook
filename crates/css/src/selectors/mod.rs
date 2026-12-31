@@ -13,7 +13,7 @@ pub use matching::{
 pub(crate) use matching::{speaks, work};
 pub use parser::{
     named_view_pseudo, parse_nested_selectors, parse_scoped_selectors, parse_selector_list, parse_selectors,
-    supports_selector, uses_has, valid_view_type,
+    pseudo_element_name, supports_selector, uses_has, valid_view_type,
 };
 use spook_dom::{Element, Namespace, NodeId};
 use std::rc::Rc;

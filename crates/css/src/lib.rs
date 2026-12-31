@@ -35,7 +35,7 @@ pub use cssom::{
 };
 pub use selectors::{
     PseudoElement, SelectorList, Specificity, Tree as SelectorTree, named_view_pseudo, parse_selector_list,
-    valid_view_type,
+    pseudo_element_name, valid_view_type,
 };
 pub use source_set::{SourceChoice, choose_source, choose_source_with_width, is_picture_type};
 pub use syntax::{

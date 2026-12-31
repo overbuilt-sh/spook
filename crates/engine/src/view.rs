@@ -4889,24 +4889,39 @@ impl Embedder for View {
                     return Some(if owner.marker_is_inert(marker) { "inert" } else { "auto" }.to_owned());
                 }
             }
-            if matches!(
-                property,
-                "color" | "background-color" | "text-underline-offset" | "text-decoration-thickness"
-            ) && let Some(name) = pseudo.strip_prefix("::highlight(").and_then(|s| s.strip_suffix(')'))
+            let highlight = match pseudo.trim_start_matches(':') {
+                "selection" => Some(None),
+                "target-text" => Some(Some("")),
+                name => name.strip_prefix("highlight(").and_then(|s| s.strip_suffix(')')).map(Some),
+            };
+            if let Some(name) = highlight
+                && matches!(
+                    property,
+                    "color"
+                        | "background-color"
+                        | "text-shadow"
+                        | "text-underline-offset"
+                        | "text-decoration-thickness"
+                )
             {
                 let units = |font: &_, unit| self.fonts.unit(font, unit);
-                if property.starts_with("text-") {
-                    let (styles, document) = (self.styles.borrow(), self.document.borrow());
-                    let paint = styles.highlight_paint(&document, node, Some(name), &units);
-                    return paint.map_or_else(|| Some("auto".to_owned()), |paint| paint.line_text(property));
-                }
-                let colors = self.styles.borrow().highlight(&self.document.borrow(), node, name, &units);
-                let [background, ink] = colors.unwrap_or_default();
-                let color = match property {
-                    "color" => ink.unwrap_or(style.color),
-                    _ => background.unwrap_or(Color::TRANSPARENT),
+                let (styles, document) = (self.styles.borrow(), self.document.borrow());
+                let paint = match name {
+                    // Names of others are not empty.
+                    Some("") => styles.target_text_paint(&document, node, &units),
+                    name => styles.highlight_paint(&document, node, name, &units),
                 };
-                return Some(spook_css::color_text(color));
+                let (ink, background) = paint.as_ref().map_or((None, None), |own| (own.ink, own.background));
+                return match property {
+                    "color" => Some(spook_css::color_text(ink.unwrap_or(style.color))),
+                    "background-color" => {
+                        Some(spook_css::color_text(background.unwrap_or(Color::TRANSPARENT)))
+                    }
+                    "text-shadow" => {
+                        Some(paint.map_or_else(|| "none".to_owned(), |paint| paint.shadow_text(style.color)))
+                    }
+                    _ => paint.map_or_else(|| Some("auto".to_owned()), |paint| paint.line_text(property)),
+                };
             }
             let parts = style.parts.as_ref();
             let part = match pseudo.trim_start_matches(':') {

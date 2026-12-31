@@ -2,6 +2,7 @@ use super::{
     AttributeMatch, AttributeSelector, Combinator, Compound, CueSelector, Namespaces, PseudoClass,
     PseudoElement, Reach, Selector, SelectorList, State,
 };
+use crate::cssom::write_tokens;
 use crate::syntax::{Cursor, Token, tokenize};
 use spook_dom::Namespace;
 use std::rc::Rc;
@@ -692,6 +693,41 @@ fn custom_ident(cursor: &mut Cursor) -> Option<String> {
         "default" | "inherit" | "initial" | "unset" | "revert" | "revert-layer"
     ))
     .then(|| name.clone())
+}
+
+/// The pseudo-element that scripts ask for the style of, in small letters and
+/// without colons in front, or `None` if there is no such one:
+/// <https://drafts.csswg.org/cssom/#dom-window-getcomputedstyle>
+pub fn pseudo_element_name(css: &str) -> Option<String> {
+    let tokens = tokenize(css);
+    let mut cursor = Cursor::new(&tokens);
+    cursor.trim();
+    if !cursor.eat(&Token::Colon) {
+        return None;
+    }
+    let mut ahead = cursor;
+    ahead.eat(&Token::Colon);
+    if let Some(Reach::ViewTransition { kind, name, classes, .. }) =
+        parse_reach(&mut cursor, Place::default())?
+    {
+        let name = match name {
+            Some(name) if classes.is_empty() => format!("{kind}({})", write_tokens(&[Token::Ident(name)])),
+            None if kind == "view-transition" => kind,
+            _ => return None,
+        };
+        return cursor.is_empty().then_some(name);
+    }
+    let mut highlight = None;
+    parse_pseudo_element(&mut cursor, &mut highlight, &mut None)??;
+    if !cursor.is_empty() {
+        return None;
+    }
+    match (highlight, ahead.next()?) {
+        (Some(name), _) => Some(format!("highlight({name})")),
+        (None, Token::Function(name)) if name.eq_ignore_ascii_case("picker") => Some("picker(select)".into()),
+        (None, Token::Ident(name) | Token::Function(name)) => Some(name.to_ascii_lowercase()),
+        _ => None,
+    }
 }
 
 /// Web Animations targets one concrete picture or group, never a selector

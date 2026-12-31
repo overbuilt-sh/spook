@@ -759,6 +759,44 @@ fn svg_highlight_ranges_merge_within_layers_and_follow_priority_across_tspans() 
 }
 
 #[test]
+fn only_pseudo_elements_that_exist_have_values() {
+    let mut page = load(
+        "<style>#a::highlight(foo){color:red} #a::selection{background:lime;text-shadow:blue 1em 0}\
+         #a::target-text{color:lime} #a{font-size:10px;width:50px}</style><p id=a><b id=b>x</b></p>",
+    );
+    for (name, count) in [
+        ("::highlight(foo", true),
+        ("::BEFORE", true),
+        (":before", true),
+        ("before", true),
+        ("::highlight( f\\\\6fo )", true),
+        ("::view-transition-old(foo)", true),
+        ("::before(foo)", false),
+        ("::highlight", false),
+        ("::highlight(foo))", false),
+        (":highlight(foo)", false),
+        (":::highlight(foo)", false),
+        ("::highlight(foo).a", false),
+        ("::view-transition-old(*)", false),
+        (":checkmark", false),
+        ("::part(foo)", false),
+        ("::slotted(foo)", false),
+    ] {
+        let script = format!("[getComputedStyle(a, '{name}')].every(s => s.length > 0 && s.width != '')");
+        assert_eq!(page.evaluate(&script), Ok(count.to_string()), "{name}");
+    }
+    let values = "['::highlight(foo)', '::selection', '::target-text'].map(name => {\
+                  const s = getComputedStyle(b, name); return [s.color, s.backgroundColor, s.textShadow].join('/') })\
+                  .join('; ')";
+    assert_eq!(
+        page.evaluate(values).as_deref(),
+        Ok("rgb(255, 0, 0)/rgba(0, 0, 0, 0)/none; \
+            rgb(0, 0, 0)/rgb(0, 255, 0)/rgb(0, 0, 255) 10px 0px 0px; \
+            rgb(0, 255, 0)/rgba(0, 0, 0, 0)/none")
+    );
+}
+
+#[test]
 fn moving_a_range_and_restyling_only_the_highlight_repaint() {
     let mut page = load(
         "<style>.word::highlight(Tag){background:var(--mark,#0f0);color:red}
