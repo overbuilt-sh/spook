@@ -96,10 +96,21 @@ impl Priority {
     }
 }
 
+/// What the address of a blob stood for at some time.
+#[derive(Clone, Debug)]
+pub struct KeptBlob {
+    pub bytes: Arc<[u8]>,
+    pub kind: String,
+}
+
 /// <https://fetch.spec.whatwg.org/#concept-request>
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Request {
     pub url: Url,
+    /// What is at that address, if it is one of a blob and that is known already.
+    /// Pages answer such requests by themselves.
+    #[serde(skip)]
+    pub blob: Option<KeptBlob>,
     pub method: String,
     pub headers: Vec<(String, String)>,
     pub body: Option<Vec<u8>>,
@@ -178,6 +189,7 @@ impl Request {
         let client = client.into();
         Self {
             url,
+            blob: None,
             method: "GET".to_owned(),
             headers: Vec::new(),
             body: None,

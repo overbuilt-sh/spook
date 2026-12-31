@@ -1385,6 +1385,64 @@ fn requests_and_bodies() {
 }
 
 #[test]
+fn blobs_are_kept_for_requests_made_before_they_lose_their_address() {
+    let mut page = Page::new("", &[]);
+    let log = page.run(
+        "(async () => {
+            const url = URL.createObjectURL(new Blob(['kept'], { type: 'a/b' }));
+            const request = new Request(url + '#x'), copy = request.clone(), xhr = new XMLHttpRequest();
+            xhr.open('GET', url);
+            URL.revokeObjectURL(url);
+            for (const asked of [request, copy, new Request(url)])
+                console.log(await fetch(asked).then(r => r.text(), e => e.name));
+            await new Promise(done => { xhr.onloadend = done; xhr.send() });
+            console.log(xhr.responseText, xhr.getResponseHeader('content-type'));
+            // What it is opened with next counts.
+            xhr.open('GET', url);
+            await new Promise(done => { xhr.onloadend = done; xhr.send() });
+            console.log(xhr.status);
+        })()",
+    );
+    assert_eq!(log, "kept\nkept\nTypeError\nkept a/b\n0");
+}
+
+#[test]
+fn blobs_take_what_the_standard_says() {
+    let mut page = Page::new("", &[]);
+    let log = page.run(
+        "const said = [], note = (name, value) => (said.push(name), value);
+         const name = make => { try { make(); return 'made' } catch (e) { return e.name } };
+         console.log([null, '', 'NATIVE', 'native', 'transparent', undefined]
+             .map(endings => name(() => new Blob([], { endings }))).join());
+         console.log(name(() => new File([], 'a', { endings: 'x' })));
+         // Each part is read before the next one is asked for, and all before the options.
+         const list = { *[Symbol.iterator]() {
+             yield { toString: () => note('read a', 'a\\r\\n') };
+             said.push('next');
+             yield { toString: () => note('read b', 'b') };
+         } };
+         const file = new File(list, { toString: () => note('name', 'f') }, {
+             get type() { return note('type', 'T/x') },
+             get lastModified() { return note('modified', 5) },
+             get endings() { return note('endings', 'native') } });
+         console.log(said.join(), file.size, file.type, file.name, file.lastModified);
+         const parts = [{ toString() { parts.pop(); return 'one' } }, 'two'];
+         console.log(new Blob(parts).size);
+         const blob = new Blob(['abcd']);
+         console.log([[0.5], [1.5], [2.5], [3.5], [0, 1.5], [1.5, 2.5], [-1.5], [NaN, -0.5]]
+             .map(ends => blob.slice(...ends).size).join());",
+    );
+    let wanted = [
+        "TypeError,TypeError,TypeError,made,made,made",
+        "TypeError",
+        "read a,next,read b,name,endings,type,modified 3 t/x f 5",
+        "3",
+        "4,2,2,0,2,0,2,0",
+    ];
+    assert_eq!(log, wanted.join("\n"));
+}
+
+#[test]
 fn copies_of_values() {
     check(&[
         (

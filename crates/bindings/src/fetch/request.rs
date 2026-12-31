@@ -6,13 +6,15 @@ use crate::embedder::{CacheMode, Credentials, Mode, Priority, Redirect, Referrer
 use crate::webidl::Member::{Get, Method};
 use crate::webidl::{Cx, Interface, State, interface};
 use spook_js::{JsResult, ObjectId, Tracer, Value};
-use spook_net::{Place, Way};
+use spook_net::{KeptBlob, Place, Way};
 use spook_storage::Asked;
 use std::rc::Rc;
 use url::Url;
 
 pub struct RequestState {
     pub url: Url,
+    /// What was at that address when this was made, if it is one of a blob.
+    pub blob: Option<KeptBlob>,
     pub method: String,
     pub headers: Value,
     pub body: Rc<Body>,
@@ -147,6 +149,10 @@ pub fn from_input(cx: &mut Cx, input: Value, init: Value) -> JsResult<RequestSta
         Some(request) => request.url.clone(),
         None => address(cx, input)?,
     };
+    let blob = match &from {
+        Some(request) => request.blob.clone(),
+        None => cx.world.commons.shared.blobs.keep(&url, &cx.window().owner()),
+    };
     let given = cx.member_string(init, "mode")?;
     let mode = choice(cx, given, MODES)?;
     if mode == Some(Mode::Navigate) {
@@ -260,6 +266,7 @@ pub fn from_input(cx: &mut Cx, input: Value, init: Value) -> JsResult<RequestSta
     }
     Ok(RequestState {
         url,
+        blob,
         method,
         headers: list,
         body,
@@ -295,6 +302,7 @@ pub fn seen(cx: &mut Cx, request: Request, signal: Value) -> JsResult {
     let state = RequestState {
         maker: (request.mode == Mode::Navigate).then(|| Rc::new(maker)),
         url: request.url,
+        blob: request.blob,
         method: request.method,
         headers: headers::object(cx, headers, Guard::Immutable)?,
         body: Body::new(request.body),
@@ -357,6 +365,7 @@ pub fn object(cx: &mut Cx, asked: Asked) -> JsResult {
     }
     let state = RequestState {
         url,
+        blob: None,
         mode: known(MODES, other("mode"), Mode::Cors),
         credentials: known(CREDENTIALS, other("credentials"), Credentials::SameOrigin),
         redirect: known(REDIRECTS, other("redirect"), Redirect::Follow),
@@ -453,6 +462,7 @@ pub const REQUEST: Interface = interface("Request")
                 "Request",
                 RequestState {
                     url: state.url.clone(),
+                    blob: state.blob.clone(),
                     method: state.method.clone(),
                     headers,
                     body,
