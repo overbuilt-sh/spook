@@ -415,6 +415,11 @@ pub trait State: Any {
         None
     }
 
+    /// Set for errors; see `HostData`.
+    fn error(&self) -> Option<(&str, &str)> {
+        None
+    }
+
     /// Where events go after this, if it is not a node:
     /// <https://dom.spec.whatwg.org/#get-the-parent>
     fn event_parent(&self) -> Option<Value> {
@@ -468,6 +473,10 @@ impl HostData for Platform {
 
     fn module_source_name(&self) -> Option<&'static str> {
         self.state.module_source_name()
+    }
+
+    fn error(&self) -> Option<(&str, &str)> {
+        self.state.error()
     }
 }
 
@@ -1268,13 +1277,26 @@ impl<'a> Cx<'a> {
 
     pub fn new_exception(&mut self, name: &str, message: &str) -> Value {
         let object = DomException::new(name, message).make(self).unwrap_or_default();
-        if let Value::Object(id) = object {
-            let stack = self.vm.trace_stack();
-            let stack = self.vm.new_string(&format!("{name}: {message}\n{stack}"));
-            let key = self.vm.key("stack");
-            self.vm.define_value(id, key, stack, Flags::HIDDEN);
-        }
+        self.add_stack(object, name, message);
         object
+    }
+
+    /// Tells an error where it was made, as others know that.
+    fn add_stack(&mut self, error: Value, name: &str, message: &str) {
+        let Value::Object(id) = error else { return };
+        let title = if message.is_empty() { name.to_owned() } else { format!("{name}: {message}") };
+        let stack = self.vm.trace_stack();
+        let stack = self.vm.new_string(&format!("{title}\n{stack}"));
+        let key = self.vm.key("stack");
+        self.vm.define_value(id, key, stack, Flags::HIDDEN);
+    }
+
+    /// What the constructor of an error returns.
+    pub fn construct_error(&mut self, error: DomException) -> JsResult {
+        let (name, message) = (error.name.clone(), error.message.clone());
+        let object = self.construct(error)?;
+        self.add_stack(object, &name, &message);
+        Ok(object)
     }
 
     /// Throws a `DOMException`.

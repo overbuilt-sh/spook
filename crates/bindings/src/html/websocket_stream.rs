@@ -396,7 +396,7 @@ pub const WEB_SOCKET_ERROR: Interface = interface("WebSocketError")
         let message = cx.string_or(0, "")?;
         let options = cx.dict(1)?;
         let closing = closing(cx, options)?;
-        cx.construct(DomException { closing, ..DomException::new("WebSocketError", &message) })
+        cx.construct_error(DomException { closing, ..DomException::new("WebSocketError", &message) })
     })
     .members(&[
         Get("closeCode", |cx| {

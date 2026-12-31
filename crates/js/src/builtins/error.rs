@@ -11,20 +11,27 @@ pub(super) fn set_up(vm: &mut Vm) {
     let error =
         vm.constructor("Error", 1, |vm, call| construct(vm, call, |i| i.error_prototype, 0), prototype);
     finish(vm, "Error", prototype);
-    vm.methods(error, &[
-        ("captureStackTrace", 2, |vm, call| {
-            if let Value::Object(object) = call.arg(vm, 0) {
-                let title = title(vm, object)?;
-                vm.add_stack(object, &title);
-            }
-            Ok(Value::Undefined)
-        }),
-        ("isError", 1, |vm, call| {
-            let is_error =
-                matches!(call.arg(vm, 0), Value::Object(id) if matches!(vm.heap[id].kind, Kind::Error(_)));
-            Ok(is_error.into())
-        }),
-    ]);
+    vm.methods(
+        error,
+        &[
+            ("captureStackTrace", 2, |vm, call| {
+                if let Value::Object(object) = call.arg(vm, 0) {
+                    let title = title(vm, object)?;
+                    vm.add_stack(object, &title);
+                }
+                Ok(Value::Undefined)
+            }),
+            ("isError", 1, |vm, call| {
+                let Value::Object(object) = call.arg(vm, 0) else { return Ok(false.into()) };
+                let is_error = match &vm.heap[object].kind {
+                    Kind::Error(_) => true,
+                    Kind::Host(host) => host.data.as_ref().is_some_and(|data| data.error().is_some()),
+                    _ => false,
+                };
+                Ok(is_error.into())
+            }),
+        ],
+    );
     vm.methods(prototype, &[("toString", 0, to_string)]);
     vm.getter(prototype, "stack", |vm, call| {
         let Value::Object(error) = call.this() else {

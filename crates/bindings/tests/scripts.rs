@@ -146,6 +146,25 @@ fn modules_resolve_and_preload() {
 
 /// As in `import-maps/not-overridden` and `import-maps/data-driven`.
 #[test]
+fn exceptions_of_the_page_are_errors_and_say_so() {
+    let mut page = Page::new(
+        "<script>onerror = message => { console.log(message); return true }</script>
+         <script>throw new DOMException('Wrong', 'TypeError')</script>",
+        &[],
+    );
+    assert_eq!(page.log(), "Uncaught TypeError: Wrong");
+    let log = page.run(
+        "const made = new DOMException('a', 'AbortError');
+         let thrown; try { document.createElement('') } catch (e) { thrown = e }
+         for (const e of [made, thrown, new QuotaExceededError('a')])
+             console.log(Error.isError(e), e.stack.startsWith(`${e.name}: ${e.message}\\n`),
+                 Object.keys(e).length);
+         console.log(Error.isError(document), Error.isError(DOMException.prototype), Error.isError(1))",
+    );
+    assert_eq!(log, "true true 0\ntrue true 0\ntrue true 0\nfalse false false");
+}
+
+#[test]
 fn later_import_maps_keep_what_was_resolved() {
     let page = |imports: &str, scopes: &str| {
         format!(
