@@ -2832,6 +2832,45 @@ fn hidden_pages_know_and_have_no_frames() {
     until(&mut page, "frames == 1 && seen.join() == 'hidden,true,visible,false'");
 }
 
+#[test]
+fn hidden_pages_sleep_while_callbacks_wait_for_a_frame() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::time::{Duration, Instant};
+    let mut page = Page::new(100.0, 100.0);
+    page.load_html("<!doctype html><p>text<script>var frames = 0, idle = 0, late = 0</script>", None);
+    page.wait();
+    let is_woken = Arc::new(AtomicBool::new(true));
+    let waker = is_woken.clone();
+    page.set_waker(Arc::new(move || waker.store(true, Ordering::Release)));
+    let wakes = |page: &mut Page, millis| {
+        let (start, mut count) = (Instant::now(), 0);
+        while start.elapsed() < Duration::from_millis(millis) {
+            if is_woken.swap(false, Ordering::AcqRel) {
+                count += 1;
+                page.poll();
+            }
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        count
+    };
+    page.set_hidden(true);
+    wakes(&mut page, 200);
+    page.evaluate(
+        "requestAnimationFrame(() => frames++); requestIdleCallback(() => idle++);
+         requestIdleCallback(() => late++, { timeout: 300 })",
+    )
+    .unwrap();
+    wakes(&mut page, 600);
+    assert_eq!(page.evaluate("[frames, late].join()").unwrap(), "0,1", "one had only so much time");
+    wakes(&mut page, 100);
+    let count = wakes(&mut page, 500);
+    assert!(count <= 5, "{count} times");
+    page.set_hidden(false);
+    wakes(&mut page, 500);
+    assert_eq!(page.evaluate("[frames, idle, late].join()").unwrap(), "1,1,1");
+}
+
 /// <https://drafts.css-houdini.org/css-properties-values-api/>
 #[test]
 fn scripts_register_custom_properties() {
