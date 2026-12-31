@@ -279,6 +279,30 @@ mod tests {
         }
     }
 
+    /// Signs that something loads are often there all the time, but do not show.
+    #[test]
+    fn hidden_boxes_start_to_move_once_they_show() {
+        for (hidden, shown) in [
+            ("visibility: hidden", "visibility: visible"),
+            ("opacity: 0", "opacity: 1"),
+            ("opacity: 0", "opacity: 1; transition: opacity 1s"),
+        ] {
+            let html =
+                format!("<script></script><div id=sign style='{hidden}'><div id=t class=pulse></div></div>");
+            let mut page = open(&html);
+            let (scene, count) = show(&mut page, 1000);
+            assert_eq!(scene.tracks.len(), 0, "{hidden}");
+            let work = [Stage::Style, Stage::Layout, Stage::Paint].map(|stage| count[stage as usize]);
+            assert!(work[0] < 4 && work[1..] == [0; 2], "{hidden}: {work:?}");
+            page.evaluate(&format!("sign.style.cssText = '{shown}'")).unwrap();
+            let (scene, _) = show(&mut page, 600);
+            assert!(!scene.tracks.is_empty(), "{shown}");
+            assert!(scene.tracks.iter().any(|track| track.looks.len() > 100), "{shown}");
+            page.evaluate(&format!("sign.style.cssText = '{hidden}'")).unwrap();
+            assert_eq!(show(&mut page, 600).0.tracks.len(), 0, "{hidden}");
+        }
+    }
+
     /// Such a border turns only for those who know what `--angle` is.
     #[test]
     fn what_only_jumps_wakes_the_page_for_that() {
