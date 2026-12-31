@@ -4956,6 +4956,12 @@ fn columns_of_grids_follow_what_got_wider_inside_boxes_with_their_rows() {
     assert_eq!(across(narrow, "align-self:start"), [40.0, 40.0]);
     // Columns that do not follow what is in them stay.
     assert_eq!(across("width:0;grid:auto / 50px auto", ""), [50.0, 50.0]);
+    // That is so in all grids in others.
+    let css = "img{height:100%} section{display:grid;grid:auto / auto auto} #g{width:0} #o{height:100px;width:10px}";
+    let depth = 4;
+    let start = "<section><div><img></div>".repeat(depth);
+    let html = format!("<div id=g>{start}<div id=o></div>{}</div>", "</section>".repeat(depth));
+    assert_eq!(boxes(css, &html, "o")[0][0], 800.0);
 }
 
 #[test]

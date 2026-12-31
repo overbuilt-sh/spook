@@ -20,6 +20,8 @@ pub enum Work {
     Line,
     /// Working out which margins end up at the top of a box.
     Margins,
+    /// Sizing the columns of a grid again now that the height of its rows is known.
+    Again,
 }
 
 #[cfg(not(test))]
@@ -107,6 +109,45 @@ mod tests {
             count(Work::Tracks, &format!("{css}{how}}}"), body)
         };
         assert_eq!(sized("baseline"), sized("start"));
+    }
+
+    #[test]
+    fn grids_size_their_columns_again_once_however_deep_they_are() {
+        let css = "section{display:grid;grid:auto/auto auto} b{display:block;height:100%;aspect-ratio:2}
+                   i{display:block;height:40px}";
+        let body = |depth: usize| nested("<p><b></b></p>", "<i></i>", depth);
+        // Every grid is laid out with and without knowing its height. It would be
+        // more than 200 times as much if it doubled with each.
+        let more = growth(Work::Again, css, &body, [4, 12]);
+        assert!(more <= 5.0, "{more} times as much");
+        let more = growth(Work::Tracks, css, &body, [4, 12]);
+        assert!(more <= 8.0, "{more} times as much");
+        // Next to each other, there is one for each.
+        let beside = |count: usize| nested("<p><b></b></p>", "<i></i>", 1).repeat(count);
+        assert_eq!([1, 7].map(|count| self::count(Work::Again, css, &beside(count))), [1, 7]);
+    }
+
+    #[test]
+    fn grids_only_size_their_columns_again_if_that_can_matter() {
+        let sized = |columns: &str, item: &str| {
+            let css = format!(
+                "section{{display:grid;grid:auto/{columns}}} b{{display:block;height:100%;aspect-ratio:2}}
+                 i{{display:block;height:40px}}"
+            );
+            count(Work::Again, &css, &nested(item, "<i></i>", 1))
+        };
+        let inside = "<p><b></b></p>";
+        assert_eq!(sized("auto auto", inside), 1);
+        assert_eq!(sized("1fr 1fr", inside), 1);
+        // These columns are as wide with anything in them.
+        assert_eq!(sized("50px auto", inside), 0);
+        assert_eq!(sized("minmax(0,1fr) auto", inside), 0);
+        // This is as wide at any height.
+        assert_eq!(sized("auto auto", "<p>a</p>"), 0);
+        assert_eq!(sized("auto auto", "<p style=height:100%>a</p>"), 0);
+        assert_eq!(sized("auto auto", "<p style=width:50px><b></b></p>"), 0);
+        // The height of the row is nothing to this one.
+        assert_eq!(sized("auto auto", "<p style=align-self:start><b></b></p>"), 0);
     }
 
     #[test]
