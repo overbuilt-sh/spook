@@ -11,18 +11,36 @@ use spook_css::svg::{SvgColor, SvgProperty as P, SvgValue};
 use spook_css::{ComputedStyle, Display, Overflow, PointerEvents};
 use spook_dom::NodeId;
 
+type Take<'a> = &'a dyn Fn(NodeId) -> bool;
+
 /// The topmost element at a point that is drawn as [`crate::draw`] does.
-pub fn hit(scene: &Scene, svg: NodeId, area: Area, matrix: Matrix, point: [f32; 2]) -> Option<NodeId> {
+///
+/// `take` says whether to stop at an element, and not to look below it.
+pub fn hit(
+    scene: &Scene,
+    svg: NodeId,
+    area: Area,
+    matrix: Matrix,
+    point: [f32; 2],
+    take: Take,
+) -> Option<NodeId> {
     let viewport = scene.outer_viewport(svg, scene.svg(svg)?, area)?;
     let around = View { matrix, viewport: viewport.size, styles: scene.styles };
     let view = around.then(viewport.matrix);
     let point = clip::into(viewport.matrix, clip::into(matrix, point)?)?;
-    children(scene, svg, view, point, 0)
+    children(scene, svg, view, point, 0, take)
 }
 
-fn children(scene: &Scene, node: NodeId, view: View, point: [f32; 2], depth: usize) -> Option<NodeId> {
+fn children(
+    scene: &Scene,
+    node: NodeId,
+    view: View,
+    point: [f32; 2],
+    depth: usize,
+    take: Take,
+) -> Option<NodeId> {
     let children: Vec<NodeId> = scene.document.children(node).collect();
-    children.into_iter().rev().find_map(|child| element(scene, child, view, point, None, depth + 1))
+    children.into_iter().rev().find_map(|child| element(scene, child, view, point, None, depth + 1, take))
 }
 
 /// Whether an element that is hit by its bounding box is hit by that.
@@ -45,6 +63,7 @@ fn element(
     mut point: [f32; 2],
     used: Option<[Option<f32>; 2]>,
     depth: usize,
+    take: Take,
 ) -> Option<NodeId> {
     let element = scene.svg(node)?;
     let style = view.styles.get(&node).filter(|style| style.display != Display::None)?;
@@ -61,10 +80,11 @@ fn element(
     {
         return None;
     }
-    let boxed = || in_box(scene, node, view, style, point).then_some(node);
+    let found = |is_hit: bool| (is_hit && take(node)).then_some(node);
+    let boxed = || found(in_box(scene, node, view, style, point));
     match element.name.as_str() {
-        "g" | "a" => children(scene, node, view, point, depth).or_else(boxed),
-        "switch" => self::element(scene, scene.chosen(node)?, view, point, None, depth + 1),
+        "g" | "a" => children(scene, node, view, point, depth, take).or_else(boxed),
+        "switch" => self::element(scene, scene.chosen(node)?, view, point, None, depth + 1, take),
         "svg" | "symbol" => {
             let viewport = scene.viewport(element, style, view.viewport, used.unwrap_or_default())?;
             let point = clip::into(viewport.matrix, point)?;
@@ -72,27 +92,29 @@ fn element(
                 return None;
             }
             let view = View { viewport: viewport.size, ..view.then(viewport.matrix) };
-            children(scene, node, view, point, depth)
+            children(scene, node, view, point, depth, take)
         }
         "use" => {
             scene.instance(node, element, style, view.viewport, |scene, shown| {
                 let point = clip::into(shown.matrix, point)?;
                 let view = View { styles: &shown.styles, ..view.then(shown.matrix) };
                 // What it stands for is not part of the document.
-                self::element(scene, shown.node, view, point, Some(shown.size), depth + 1).map(|_| node)
+                let size = Some(shown.size);
+                let hit = self::element(scene, shown.node, view, point, size, depth + 1, &|_| true);
+                found(hit.is_some())
             })?
         }
         "text" => {
             let layout = scene.text_layout(node, view)?;
             let Some(piece) = layout.at(point) else { return boxed() };
-            wants(&piece.style, || true, || true).then_some(piece.node)
+            (wants(&piece.style, || true, || true) && take(piece.node)).then_some(piece.node)
         }
         "image" => {
             let area = scene.bounds(node, view, false)?;
             if style.pointer_events == PointerEvents::BoundingBox {
                 return boxed();
             }
-            wants(style, || inside(area, point), || false).then_some(node)
+            found(wants(style, || inside(area, point), || false))
         }
         // The boxes in it are found like all others.
         "foreignObject" => None,
@@ -117,7 +139,7 @@ fn element(
                     touches(&spook_graphics::stroke_outline(path, &shape, scale), false, point)
                 })
             };
-            wants(style, filled, lined).then_some(node)
+            found(wants(style, filled, lined))
         }
     }
 }

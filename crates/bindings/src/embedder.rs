@@ -1107,7 +1107,12 @@ pub trait Embedder {
     /// The topmost element at a point of the viewport.
     fn element_at(&self, x: f64, y: f64) -> Option<NodeId>;
 
-    /// The same, but looks into the documents inside too.
+    /// All elements at a point of the viewport, from the top down.
+    fn elements_at(&self, x: f64, y: f64) -> Vec<NodeId> {
+        self.element_at(x, y).into_iter().collect()
+    }
+
+    /// The topmost one, but this looks into the documents inside too.
     fn target_at(&self, x: f64, y: f64) -> Option<NodeId> {
         self.element_at(x, y)
     }

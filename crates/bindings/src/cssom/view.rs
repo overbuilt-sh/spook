@@ -439,43 +439,39 @@ pub const HTML_GEOMETRY: &[Member] = &[
 
 // What is at a point.
 
-fn at_point(cx: &mut Cx) -> JsResult<Option<NodeId>> {
+/// The tree that this is called on, and the point, if its viewport has that.
+fn point_in_view(cx: &mut Cx) -> JsResult<Option<(NodeId, f64, f64)>> {
     let (root, x, y) = (cx.this_node()?, cx.double(0)?, cx.double(1)?);
-    let view = cx.view_of(root);
-    let [width, height] = view.viewport();
-    if cx.world.window_for(root).is_none() || x < 0.0 || y < 0.0 || x > width || y > height {
-        return Ok(None);
-    }
-    let found = view.element_at(x, y);
-    let found = found.map(|node| events::retarget(cx, node, Some(root)));
-    let document = cx.world.document.borrow();
-    let is_root = |n: NodeId| document.kind(n).mode != spook_dom::Mode::Quirks;
-    let default = crate::dom::document::root_element(&document, root).filter(|n| is_root(*n));
-    Ok(found.or(default))
+    let [width, height] = cx.view_of(root).viewport();
+    let is_outside = x < 0.0 || y < 0.0 || x > width || y > height;
+    Ok((cx.world.window_for(root).is_some() && !is_outside).then_some((root, x, y)))
 }
 
 pub fn element_from_point(cx: &mut Cx) -> JsResult {
-    let found = at_point(cx)?;
-    cx.wrap_opt(found)
+    let Some((root, x, y)) = point_in_view(cx)? else { return Ok(Value::Null) };
+    let found = cx.view_of(root).element_at(x, y);
+    let found = found.map(|node| events::retarget(cx, node, Some(root)));
+    let default = {
+        let document = cx.world.document.borrow();
+        let is_root = |n: &NodeId| document.kind(*n).mode != spook_dom::Mode::Quirks;
+        crate::dom::document::root_element(&document, root).filter(is_root)
+    };
+    cx.wrap_opt(found.or(default))
 }
 
-/// The topmost element and those around it that are there too.
+/// All that is there, from the top down, with the root element at the end:
+/// <https://drafts.csswg.org/cssom-view/#dom-document-elementsfrompoint>
 pub fn elements_from_point(cx: &mut Cx) -> JsResult {
-    let (x, y) = (cx.double(0)?, cx.double(1)?);
-    let found = at_point(cx)?;
-    let around: Vec<NodeId> = {
+    let mut nodes = Vec::new();
+    if let Some((root, x, y)) = point_in_view(cx)? {
+        nodes = cx.view_of(root).elements_at(x, y);
+        nodes.iter_mut().for_each(|node| *node = events::retarget(cx, *node, Some(root)));
+        let owner = cx.world.info_document(root);
         let document = cx.world.document.borrow();
-        let all = found.into_iter().flat_map(|n| std::iter::once(n).chain(document.ancestors(n)));
-        all.filter(|n| document.element(*n).is_some()).collect()
-    };
-    let is_there = |n: &NodeId| {
-        Some(*n) == found
-            || scrolls_page(cx, *n)
-            || boxes(cx, *n)
-                .iter()
-                .any(|r| (r.x..r.x + r.width).contains(&x) && (r.y..r.y + r.height).contains(&y))
-    };
-    let nodes: Vec<NodeId> = around.into_iter().filter(is_there).collect();
+        nodes.extend(crate::dom::document::root_element(&document, owner));
+        nodes.retain(|node| document.element(*node).is_some());
+        nodes.dedup();
+    }
     let objects = nodes.into_iter().map(|n| cx.wrap(n)).collect::<JsResult<Vec<_>>>()?;
     Ok(cx.vm.new_array(objects).into())
 }

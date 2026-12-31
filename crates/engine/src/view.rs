@@ -349,6 +349,8 @@ type Drawing = (Box<[Source]>, Arc<DisplayList>);
 
 /// Where a selection starts and ends.
 type Selection = (Point, Point);
+/// An element at a point, where that is in its box, and what a marker is for.
+type Hit = (NodeId, [f32; 2], Option<crate::hits::MarkerHit>);
 
 pub struct Frame {
     pub laid: Rc<Laid>,
@@ -1903,13 +1905,29 @@ impl View {
         self.hit_detail(x, y).map(|(node, point, _)| (node, point))
     }
 
-    pub(crate) fn hit_detail(
-        &self,
-        x: f32,
-        y: f32,
-    ) -> Option<(NodeId, [f32; 2], Option<crate::hits::MarkerHit>)> {
+    pub(crate) fn hit_detail(&self, x: f32, y: f32) -> Option<Hit> {
+        self.find_at(x, y, Some)
+    }
+
+    /// Everything at a point, from the top down. What is there with several
+    /// boxes in a row, like those of its text, counts once for these.
+    fn hit_all(&self, x: f32, y: f32) -> Vec<NodeId> {
+        let all = RefCell::new(Vec::new());
+        self.find_at(x, y, |(node, ..)| {
+            let mut all = all.borrow_mut();
+            if all.last() != Some(&node) {
+                all.push(node);
+            }
+            None::<()>
+        });
+        all.into_inner()
+    }
+
+    /// Goes through what is at a point, from the top down, until something is
+    /// made of it.
+    fn find_at<T>(&self, x: f32, y: f32, make: impl Fn(Hit) -> Option<T>) -> Option<T> {
         if let Some(root) = self.transition_hit([x, y]) {
-            return Some((root, [x, y], None));
+            return make((root, [x, y], None));
         }
         let above = self.shown_above();
         let frame = self.frame();
@@ -1934,20 +1952,27 @@ impl View {
             if marker.is_some()
                 || document.element(node).is_none_or(|e| e.name != "svg" || e.namespace != Namespace::Svg)
             {
-                return Some((node, point, marker));
+                return make((node, point, marker));
             }
             let fragment = frame.laid.find(&document, node)?;
-            let inside = match &fragment.content {
-                FragmentContent::Replaced { area, .. } => {
-                    let area = [area.x, area.y, area.width, area.height];
-                    self.with_scene(&document, |scene, _| {
-                        spook_svg::hit(scene, node, area, spook_svg::IDENTITY, point)
-                    })
+            if let FragmentContent::Replaced { area, .. } = &fragment.content {
+                let area = [area.x, area.y, area.width, area.height];
+                let made = Cell::new(None);
+                let take = |inside: NodeId| {
+                    let new = make((inside, point, marker));
+                    let is_enough = new.is_some();
+                    made.set(new);
+                    is_enough
+                };
+                self.with_scene(&document, |scene, _| {
+                    spook_svg::hit(scene, node, area, spook_svg::IDENTITY, point, &take)
+                });
+                if let Some(made) = made.into_inner() {
+                    return Some(made);
                 }
-                _ => None,
-            };
+            }
             let is_hit = fragment.style.pointer_events != PointerEvents::None;
-            inside.or(is_hit.then_some(node)).map(|node| (node, point, marker))
+            if is_hit { make((node, point, marker)) } else { None }
         })
     }
 
@@ -4186,6 +4211,12 @@ impl Embedder for View {
             let document = self.document.borrow();
             document.children(self.root).find(|n| document.element(*n).is_some())
         })
+    }
+
+    fn elements_at(&self, x: f64, y: f64) -> Vec<NodeId> {
+        let [width, height] = Embedder::viewport(self);
+        let is_inside = x >= 0.0 && y >= 0.0 && x < width && y < height;
+        if is_inside { self.hit_all(x as f32, y as f32) } else { Vec::new() }
     }
 
     fn target_at(&self, x: f64, y: f64) -> Option<NodeId> {
