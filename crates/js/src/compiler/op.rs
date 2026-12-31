@@ -114,6 +114,8 @@ pub enum Op {
     GetMethod(u32),
     /// `object value -> value`
     SetProperty(u32),
+    /// `string... -> string`
+    JoinStrings(u32),
     /// `object key -> value`
     GetIndex,
     /// `object key -> function object`
@@ -214,6 +216,11 @@ pub enum Op {
     TailCall(u32),
     /// `function this array -> value`
     CallSpread,
+    /// The same with a list only at the end, after as many arguments:
+    /// `function this argument... iterable -> value`
+    CallSpreadLast(u32),
+    /// `function argument... iterable -> object`
+    NewSpreadLast(u32),
     /// `function Empty argument... -> object`
     New(u32),
     /// `function array -> object`
@@ -356,6 +363,13 @@ pub enum Op {
 
     CreateArguments,
     CreateRest(u32),
+    /// The length of the `arguments` of a function that has no object for them,
+    /// unless it had to be made after all, which is in the local: `-> number`
+    ArgumentsLength(u32),
+    /// One of them: `key -> value`
+    GetArgument(u32),
+    /// Calls `apply` with them: `apply function this -> value`
+    ApplyArguments(u32),
     TemplateObject(u32),
     RegExp(u32),
     /// `specifier options -> promise`
@@ -451,6 +465,16 @@ pub enum Op {
         object: u16,
         key: u16,
     },
+    /// `made` is the local for the object, see `ArgumentsLength`.
+    LoadArgumentsLength {
+        to: u16,
+        made: u16,
+    },
+    LoadArgument {
+        to: u16,
+        key: u16,
+        made: u16,
+    },
     GetElementMethod {
         to: u16,
         object: u16,
@@ -473,6 +497,12 @@ pub enum Op {
     },
     NewObjectTo {
         to: u16,
+        count: u16,
+    },
+    /// Joins the strings in as many registers.
+    JoinRegisters {
+        to: u16,
+        first: u16,
         count: u16,
     },
     NewArrayTo {
@@ -683,8 +713,11 @@ impl Op {
             | Self::GetNamed { to, .. }
             | Self::GetPosition { to, .. }
             | Self::GetElement { to, .. }
+            | Self::LoadArgumentsLength { to, .. }
+            | Self::LoadArgument { to, .. }
             | Self::GetPrivateTo { to, .. }
             | Self::NewObjectTo { to, .. }
+            | Self::JoinRegisters { to, .. }
             | Self::NewArrayTo { to, .. }
             | Self::NewFunction { to, .. }
             | Self::NotRegister { to, .. }

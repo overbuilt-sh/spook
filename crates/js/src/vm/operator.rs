@@ -36,6 +36,51 @@ impl Vm {
         Ok(Value::String(self.heap.concat(left, right)))
     }
 
+    /// Joins the strings in as many places of the stack.
+    pub(super) fn join_strings(&mut self, first: usize, count: usize) -> JsResult<Packed> {
+        /// Longer ones may grow further, and are cheaper to keep in parts.
+        const MOST: usize = 256;
+        let string = |value: Packed| match value.get() {
+            Value::String(id) => Some(id),
+            _ => None,
+        };
+        let parts = &self.stack[first..first + count];
+        let mut len = 0;
+        let mut longest = (0, parts[0]);
+        for part in parts {
+            let part_len = string(*part).map_or(0, |id| self.heap.string_len(id));
+            len += part_len;
+            if part_len > longest.0 {
+                longest = (part_len, *part);
+            }
+        }
+        if longest.0 == len {
+            return Ok(longest.1);
+        }
+        if len <= MOST {
+            let mut joined = [0; MOST];
+            let mut at = 0;
+            let is_simple = parts.iter().all(|part| {
+                let Some(JsString::Latin1(part)) = string(*part).and_then(|id| self.heap.flat(id)) else {
+                    return false;
+                };
+                joined[at..at + part.len()].copy_from_slice(part);
+                at += part.len();
+                true
+            });
+            if is_simple {
+                return Ok(self.new_js_string(JsString::from_latin1(&joined[..len])).into());
+            }
+        }
+        let mut whole = string(self.stack[first]);
+        for place in first + 1..first + count {
+            if let (Some(left), Some(right)) = (whole, string(self.stack[place])) {
+                whole = string(self.concat(left, right)?.into());
+            }
+        }
+        Ok(whole.map_or(Packed::UNDEFINED, |id| Value::String(id).into()))
+    }
+
     pub(crate) fn arithmetic(&mut self, op: BinaryOp, left: Value, right: Value) -> JsResult {
         let left = self.to_numeric(left)?;
         let right = self.to_numeric(right)?;

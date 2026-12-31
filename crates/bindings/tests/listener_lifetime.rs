@@ -25,6 +25,40 @@ fn pending_video_callbacks_live_only_with_their_owner() {
     );
 }
 
+/// Collections of what is new do not ask old objects what they hold.
+#[test]
+fn old_nodes_keep_what_they_get_later() {
+    for stress in [1, 2, 3, 7] {
+        common::STRESS.set(stress);
+        let mut page = Page::new("<div id=root><p></p><p></p><p></p></div>", &[]);
+        common::STRESS.set(0);
+        let log = page.run(
+            "const nodes = [...root.children], waste = n => { for (let i = 0; i < n; i++) ({ i }) };
+             waste(20);
+             let lost = 0, heard = 0;
+             const lists = nodes.map(n => [n.classList, n.style, n.dataset, n.childNodes]);
+             for (let i = 0; i < 12; i++) {
+                 const node = nodes[i % 3];
+                 node.expando = { i };
+                 node['on' + (i % 2 ? 'click' : 'keyup')] = () => heard += i;
+                 node.addEventListener('focus', { handleEvent: () => heard++ }, { once: true });
+                 waste(9);
+                 if (node.expando.i !== i || root.children[i % 3] !== node) lost++;
+                 node.dispatchEvent(new Event(i % 2 ? 'click' : 'keyup'));
+                 node.dispatchEvent(new Event('focus'));
+                 if (typeof node['on' + (i % 2 ? 'click' : 'keyup')] !== 'function') lost++;
+             }
+             nodes.forEach((n, i) => {
+                 [n.classList, n.style, n.dataset, n.childNodes].forEach((l, j) => { if (l !== lists[i][j]) lost++ });
+             });
+             root.lastChild.remove(); waste(30);
+             if (nodes[2].expando.i !== 11 || nodes[2].parentNode) lost++;
+             console.log(lost, heard)",
+        );
+        assert_eq!(log, "0 78", "{stress}");
+    }
+}
+
 #[test]
 fn a_signal_releases_removed_and_once_targets() {
     let mut page = Page::new("", &[]);

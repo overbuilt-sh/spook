@@ -2,7 +2,7 @@
 
 use crate::svg::smil;
 use crate::webidl::Member::{self, Attr, Const, Get, Method};
-use crate::webidl::{Constructor, Cx, Field, Interface, Listener, State, interface};
+use crate::webidl::{Constructor, Current, Cx, Field, Interface, Listener, State, interface};
 use spook_dom::{NodeData, NodeId};
 use spook_js::{Flags, JsResult, ObjectId, Tracer, Value};
 use std::cell::{Cell, RefCell};
@@ -440,7 +440,7 @@ impl RemoveOnAbort {
     fn run(self, cx: &Cx, target: Value) {
         self.0.removed.set(true);
         if let Some(platform) = cx.world.platform(cx.vm, target) {
-            platform.listeners.borrow_mut().retain(|l| !Rc::ptr_eq(l, &self.0));
+            platform.listeners.retain(|l| !Rc::ptr_eq(l, &self.0));
         }
     }
 }
@@ -521,18 +521,16 @@ pub(super) fn listen(
         handler: false,
         source: RefCell::default(),
         signal: Cell::new(None),
-        current: Cell::new(Value::Undefined),
+        current: Current::new(Value::Undefined),
     });
-    let mut listeners = platform.listeners.borrow_mut();
     let same = |l: &Rc<Listener>| {
         !l.handler && l.kind == listener.kind && l.callback == callback && l.capture == capture
     };
-    if listeners.iter().any(same) {
+    if platform.listeners.borrow().iter().any(same) {
         return Ok(Value::Undefined);
     }
-    listeners.push(listener.clone());
+    platform.listeners.push(&cx.world, listener.clone());
     cx.world.note_listener(&listener, platform.node);
-    drop(listeners);
     if let Some(signal) = signal {
         let remove = RemoveOnAbort(listener.clone());
         let run = move |cx: &mut Cx, values: &[Value]| remove.run(cx, values[0]);
@@ -546,7 +544,7 @@ fn remove_event_listener(cx: &mut Cx) -> JsResult {
     let (kind, callback) = (cx.string(0)?, cx.arg(1));
     let (capture, _) = capture_option(cx)?;
     if let Some(platform) = cx.platform() {
-        platform.listeners.borrow_mut().retain(|l| {
+        platform.listeners.retain(|l| {
             let same = !l.handler && *l.kind == *kind && l.callback == callback && l.capture == capture;
             if same {
                 remove_listener(cx, l);
@@ -891,7 +889,7 @@ fn inner_invoke(
             && let Some(platform) = cx.world.platform(cx.vm, current)
         {
             remove_listener(cx, listener);
-            platform.listeners.borrow_mut().retain(|l| !Rc::ptr_eq(l, listener));
+            platform.listeners.retain(|l| !Rc::ptr_eq(l, listener));
         }
         // `window.event`, unless a listener inside of a shadow tree asks.
         let realm = cx.vm.realm_of(listener.callback).unwrap_or(cx.vm.current_realm());

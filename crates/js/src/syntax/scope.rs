@@ -67,6 +67,8 @@ pub struct Binding {
     pub kind: BindingKind,
     /// Used by an inner function, so it has to live on the heap.
     pub captured: bool,
+    /// Something besides the declaration itself gives it a value.
+    pub assigned: bool,
     /// Some use may run before the declaration.
     pub needs_check: bool,
     /// Where the declaration is complete. Later uses in the same function are safe.
@@ -119,7 +121,15 @@ impl Scope {
 
     pub fn declare(&mut self, name: Name, kind: BindingKind, declared_at: u32) -> usize {
         let index = self.bindings.len();
-        self.bindings.push(Binding { name, kind, captured: false, needs_check: false, declared_at, slot: 0 });
+        self.bindings.push(Binding {
+            name,
+            kind,
+            captured: false,
+            assigned: false,
+            needs_check: false,
+            declared_at,
+            slot: 0,
+        });
         if index == LINEAR_LIMIT {
             self.index = self.bindings.iter().enumerate().map(|(i, b)| (b.name, i as u32)).collect();
         } else if index > LINEAR_LIMIT {

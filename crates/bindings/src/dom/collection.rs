@@ -92,6 +92,10 @@ impl State for Owner {
     fn trace(&self, tracer: &mut Tracer) {
         tracer.value(self.0);
     }
+
+    fn is_fixed(&self) -> bool {
+        true
+    }
 }
 
 type Filter = dyn Fn(&Document, NodeId) -> bool;
@@ -123,6 +127,10 @@ pub struct Collection {
 impl State for Collection {
     fn trace(&self, tracer: &mut Tracer) {
         tracer.value(self.object);
+    }
+
+    fn is_fixed(&self) -> bool {
+        true
     }
 }
 

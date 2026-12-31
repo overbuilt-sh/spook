@@ -30,7 +30,9 @@ use crate::html::timers::Timers;
 use crate::post::{self, Commons, Post, Rest};
 use crate::svg::smil::Smil;
 use crate::wasm::{self, Machine};
-use crate::webidl::{self, Cx, Interface, Listener, Member, Platform, State, WORKLET, install, prepare};
+use crate::webidl::{
+    self, Cx, Held, Interface, Listener, Member, Platform, State, WORKLET, install, prepare,
+};
 use crate::window::{DocumentInfo, Window};
 use crate::workers::{Inside, Running};
 use crate::wrappers::Wrappers;
@@ -153,6 +155,9 @@ pub struct World {
     /// Those made since the last collection. Collections of new objects keep
     /// all of them, so that they need not look through whole documents.
     new_wrappers: RefCell<Vec<ObjectId>>,
+    /// Values that came into objects of the platform since the last collection.
+    new_values: RefCell<FastMap<ObjectId, ()>>,
+    new_strings: RefCell<Vec<Value>>,
     /// Whether the collection that goes on is one of new objects.
     is_partial: Cell<bool>,
 
@@ -388,6 +393,8 @@ impl World {
             form_lists: RefCell::default(),
             wrappers: RefCell::default(),
             new_wrappers: RefCell::default(),
+            new_values: RefCell::default(),
+            new_strings: RefCell::default(),
             is_partial: Cell::default(),
             navigables: RefCell::default(),
             tabs: RefCell::default(),
@@ -807,8 +814,8 @@ impl World {
             realm,
             interface,
             node,
-            listeners: RefCell::default(),
-            cache: RefCell::default(),
+            listeners: Held::default(),
+            cache: Held::default(),
             state,
         };
         if let Some(node) = node
@@ -863,6 +870,22 @@ impl World {
         object.into()
     }
 
+    /// Keeps what an object of the platform just got until the next collection,
+    /// which does not ask old objects.
+    pub fn hold_new(&self, value: Value) {
+        match value {
+            // Few, however often a script sets the same.
+            Value::Object(object) => _ = self.new_values.borrow_mut().insert(object, ()),
+            Value::String(_) | Value::Symbol(_) | Value::BigInt(_) => {
+                let mut strings = self.new_strings.borrow_mut();
+                if strings.last() != Some(&value) {
+                    strings.push(value);
+                }
+            }
+            _ => {}
+        }
+    }
+
     pub fn wrapper(&self, node: NodeId) -> Option<ObjectId> {
         self.wrappers.borrow().get(node)
     }
@@ -873,6 +896,8 @@ impl World {
         self.is_partial.set(tracer.is_partial());
         if tracer.is_partial() {
             self.new_wrappers.borrow().iter().for_each(|object| tracer.object(*object));
+            self.new_values.borrow().keys().for_each(|object| tracer.object(*object));
+            self.new_strings.borrow().iter().for_each(|string| tracer.value(*string));
             // Trees are not looked through now, so nobody asks what belongs to a node.
             self.reactions.trace_all(tracer);
             self.observers.trace_all(tracer);
@@ -983,6 +1008,8 @@ impl World {
 
     fn collected(&self, is_live: &dyn Fn(ObjectId) -> bool) {
         self.new_wrappers.borrow_mut().clear();
+        self.new_values.borrow_mut().clear();
+        self.new_strings.borrow_mut().clear();
         self.form_lists.borrow_mut().retain(|_, list| is_live(*list));
         if !self.is_partial.get() {
             self.reactions.collected(is_live);

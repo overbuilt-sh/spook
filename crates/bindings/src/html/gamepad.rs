@@ -110,7 +110,7 @@ pub fn update(vm: &mut Vm, world: &Rc<World>, index: usize, sample: Option<Sampl
                 pad.time.set(window.now());
                 pad.sample.replace(sample);
                 if let Some(platform) = cx.world.platform(cx.vm, previous) {
-                    platform.cache.borrow_mut().clear();
+                    platform.cache.take();
                 }
                 return;
             }

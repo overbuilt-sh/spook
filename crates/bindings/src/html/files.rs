@@ -149,7 +149,7 @@ pub(super) fn selected(cx: &Cx, node: NodeId) -> Vec<Value> {
 fn detach(cx: &Cx, node: NodeId) {
     let Some(object) = cx.world.wrapper(node) else { return };
     let Some(platform) = cx.world.platform(cx.vm, object.into()) else { return };
-    platform.cache.borrow_mut().retain(|(key, value)| {
+    platform.cache.retain(|(key, value)| {
         if *key != "files" {
             return true;
         }

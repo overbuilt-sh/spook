@@ -48,7 +48,7 @@ known_names! {
     AWAIT = "await", ASYNC = "async", OF = "of", GET = "get", SET = "set", AS = "as", FROM = "from",
     EVAL = "eval", ARGUMENTS = "arguments", TARGET = "target", META = "meta", DEFER = "defer", SOURCE = "source", CONSTRUCTOR = "constructor",
     PROTOTYPE = "prototype", PROTO = "__proto__", USE_STRICT = "use strict", UNDEFINED = "undefined",
-    EMPTY = "", PRIVATE_CONSTRUCTOR = "#constructor",
+    EMPTY = "", PRIVATE_CONSTRUCTOR = "#constructor", LENGTH = "length", APPLY = "apply",
     // Bindings that source text cannot name.
     DEFAULT_EXPORT = "*default*", THIS_BINDING = "%this", NEW_TARGET = "%new.target", CALLEE = "%callee",
 }

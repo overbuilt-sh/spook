@@ -692,6 +692,40 @@ fn every_name_in_the_tables_exists() {
 }
 
 #[test]
+fn lists_of_tokens_change() {
+    check(
+        "<div id=a class=' x  y x\tz '></div><p id=b></p>",
+        &[
+            (
+                "[a.classList.length, ...a.classList, a.classList[3], a.classList.item(1), a.classList.item(3)].join()",
+                "3,x,y,z,,y,",
+            ),
+            ("(a.classList.add(), a.className)", "x y z"),
+            ("(a.classList.add('y', 'w', 'w'), a.className)", "x y z w"),
+            ("(a.classList.remove('x', 'w', 'none'), a.className)", "y z"),
+            (
+                "[a.classList.toggle('q'), a.classList.toggle('q', true), a.className, a.classList.toggle('q'), a.classList.toggle('q', false), a.className].join()",
+                "true,true,y z q,false,false,y z",
+            ),
+            (
+                "(a.className = 'p q r p', [a.classList.replace('p', 'r'), a.className, a.classList.replace('p', 's'), a.className].join())",
+                "true,r q,false,r q",
+            ),
+            ("(b.classList.remove('x'), b.hasAttribute('class'))", "false"),
+            ("(b.classList.add('x'), b.classList.remove('x'), b.outerHTML)", "<p id=\"b\" class=\"\"></p>"),
+            (
+                "(() => { try { a.classList.add('ok', '') } catch (e) { return e.name + a.className } })()",
+                "SyntaxErrorr q",
+            ),
+            (
+                "(() => { try { a.classList.add('ok', 'a b') } catch (e) { return e.name + a.className } })()",
+                "InvalidCharacterErrorr q",
+            ),
+        ],
+    );
+}
+
+#[test]
 fn trees_change() {
     check(
         "<div id=a class='x y'><b>1</b><i>2</i></div>",

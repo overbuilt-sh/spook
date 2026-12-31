@@ -182,6 +182,7 @@ impl Ast {
             (function.name, function.start, function.end) = (known.name, known.start, known.end);
             function.is_hoisted.set(known.is_hoisted.get());
             function.eval_vars.set(known.eval_vars.get());
+            function.reads_arguments_only.set(known.reads_arguments_only.get());
         }
         self.scopes = Numbered::starting_at(0);
     }
@@ -714,8 +715,50 @@ pub struct Function {
     pub is_hoisted: Cell<bool>,
     /// Where a sloppy direct `eval` in the function puts its variables.
     pub eval_vars: Cell<Option<ScopeId>>,
+    /// All that it does with `arguments` is to read elements and the length, and
+    /// to give them to `apply`. No parameter that they share is changed either,
+    /// so there does not have to be an object.
+    pub reads_arguments_only: Cell<bool>,
     /// All but programs and default constructors have this.
     pub again: Option<Again>,
+}
+
+/// Something that is done with `arguments` and needs no object.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ArgumentsUse {
+    Length,
+    Element(ExprId),
+    /// `function.apply(this, arguments)`, with what `this` is to be.
+    Apply(ExprId),
+}
+
+impl Ast {
+    /// What an expression does with `arguments`, if that needs no object.
+    /// Places to assign to or to delete, and what is called, are no such uses.
+    pub fn arguments_use(&self, expr: &Expr) -> Option<ArgumentsUse> {
+        let is_arguments = |id: ExprId| matches!(self[id], Expr::Ident(Name::ARGUMENTS));
+        match expr {
+            Expr::Member { object, name: Name::LENGTH, optional: false } if is_arguments(*object) => {
+                Some(ArgumentsUse::Length)
+            }
+            Expr::Index { object, index, optional: false } if is_arguments(*object) => {
+                Some(ArgumentsUse::Element(*index))
+            }
+            Expr::Call { callee, arguments, optional: false } => match arguments[..] {
+                [Element::Expr(this), Element::Expr(list)]
+                    if is_arguments(list)
+                        && matches!(
+                            self[*callee],
+                            Expr::Member { name: Name::APPLY, optional: false, .. }
+                        ) =>
+                {
+                    Some(ArgumentsUse::Apply(this))
+                }
+                _ => None,
+            },
+            _ => None,
+        }
+    }
 }
 
 impl Function {

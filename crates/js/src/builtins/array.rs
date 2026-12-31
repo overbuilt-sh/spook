@@ -837,6 +837,46 @@ impl Vm {
         result
     }
 
+    /// Joins the elements of an array if they are all strings with one byte per
+    /// unit, or nothing, which runs no scripts.
+    fn join_latin1(&self, array: ObjectId, length: f64, separator: &JsString) -> Option<JsString> {
+        let (Kind::Array { .. }, Elements::Dense(values, _)) =
+            (&self.heap[array].kind, &self.heap[array].elements)
+        else {
+            return None;
+        };
+        let JsString::Latin1(separator) = separator else { return None };
+        if values.is_empty() || values.len() as f64 != length {
+            return None;
+        }
+        let text = |value: &Packed| match value.get() {
+            Value::Undefined | Value::Null => Some(&[][..]),
+            Value::String(id) => match self.heap.flat(id) {
+                Some(JsString::Latin1(text)) => Some(&text[..]),
+                _ => None,
+            },
+            _ => None,
+        };
+        let mut len = separator.len() * (values.len() - 1);
+        for value in values {
+            len += text(value)?.len();
+        }
+        if len > crate::heap::MAX_STRING {
+            return None;
+        }
+        JsString::write_latin1(len, |mut out| {
+            for (index, value) in values.iter().enumerate() {
+                let separator = if index == 0 { &[][..] } else { &separator[..] };
+                for part in [separator, text(value)?] {
+                    let (place, rest) = out.split_at_mut(part.len());
+                    place.copy_from_slice(part);
+                    out = rest;
+                }
+            }
+            Some(())
+        })
+    }
+
     fn join_inner(
         &mut self,
         object: ObjectId,
@@ -844,6 +884,11 @@ impl Vm {
         separator: &JsString,
         convert: Option<ToText<'_>>,
     ) -> JsResult {
+        if convert.is_none()
+            && let Some(text) = self.join_latin1(object, length, separator)
+        {
+            return Ok(self.new_js_string(text));
+        }
         let mut out = StringBuilder::new();
         let mut position = 0.0;
         while position < length {
@@ -855,6 +900,7 @@ impl Vm {
             match (value, convert) {
                 (Value::Undefined | Value::Null, _) => {}
                 (value, Some(convert)) => out.push(&convert(self, value)?),
+                (Value::Number(n), None) => out.push_str(&crate::numeric::number_to_string(n)),
                 (value, None) => {
                     let text = self.to_string_id(value)?;
                     match self.heap.flat(text) {

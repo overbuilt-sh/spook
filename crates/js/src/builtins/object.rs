@@ -23,7 +23,7 @@ pub(super) fn set_up(vm: &mut Vm) {
             ("hasOwn", 2, |vm, call| {
                 let object = vm.to_object(call.arg(vm, 0))?;
                 let key = vm.to_property_key(call.arg(vm, 1))?;
-                Ok(vm.get_own_property(object, key)?.is_some().into())
+                Ok(vm.own_property_flags(object, key)?.is_some().into())
             }),
             ("is", 2, |vm, call| {
                 let (a, b) = (call.arg(vm, 0), call.arg(vm, 1));
@@ -48,13 +48,13 @@ pub(super) fn set_up(vm: &mut Vm) {
             ("hasOwnProperty", 1, |vm, call| {
                 let key = vm.to_property_key(call.arg(vm, 0))?;
                 let object = vm.to_object(call.this())?;
-                Ok(vm.get_own_property(object, key)?.is_some().into())
+                Ok(vm.own_property_flags(object, key)?.is_some().into())
             }),
             ("isPrototypeOf", 1, is_prototype_of),
             ("propertyIsEnumerable", 1, |vm, call| {
                 let key = vm.to_property_key(call.arg(vm, 0))?;
                 let object = vm.to_object(call.this())?;
-                Ok(vm.get_own_property(object, key)?.is_some_and(|p| p.flags.enumerable()).into())
+                Ok(vm.own_property_flags(object, key)?.is_some_and(Flags::enumerable).into())
             }),
             ("toLocaleString", 0, |vm, call| {
                 let name = vm.names.to_string;

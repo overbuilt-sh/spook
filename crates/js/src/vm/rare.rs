@@ -375,6 +375,22 @@ impl Vm {
                 let callee = self.stack.len() - count - 2;
                 return Ok(call_or_tail_call(code, pc, count, callee + 2 - base));
             }
+            Op::CallSpreadLast(before) => {
+                let count = before as usize + self.spread_in_place()?;
+                let callee = self.stack.len() - count - 2;
+                return Ok(call_or_tail_call(code, pc, count, callee + 2 - base));
+            }
+            Op::NewSpreadLast(before) => {
+                let count = before as usize + self.spread_in_place()?;
+                let at = self.stack.len() - count;
+                let function = self.at(at - 1);
+                if !self.is_constructor(function) {
+                    let what = self.describe(function);
+                    return self.throw_type(&format!("{what} is not a constructor"));
+                }
+                self.stack.insert(at, Packed::EMPTY);
+                return Ok(Flow::Call { count, new_target: function.into() });
+            }
             Op::NewSpread => {
                 let function = self.peek_at(1);
                 if !self.is_constructor(function) {
@@ -677,6 +693,20 @@ impl Vm {
                 let arguments = &frame!().arguments;
                 let rest = arguments.get(from as usize..).unwrap_or_default().to_vec();
                 push!(self.new_packed_array(rest).into());
+            }
+            Op::ApplyArguments(local) => {
+                let local = base + local as usize;
+                let known = if self.at(local).is_undefined() { self.apply_own_arguments() } else { None };
+                let count = match known {
+                    Some(count) => count,
+                    None => {
+                        let object = self.late_arguments(local);
+                        self.push(object);
+                        2
+                    }
+                };
+                let callee = self.stack.len() - count - 2;
+                return Ok(call_or_tail_call(code, pc, count, callee + 2 - base));
             }
             Op::TemplateObject(index) => push!(self.template_object(code, index as usize)),
             Op::RegExp(index) => {

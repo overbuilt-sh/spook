@@ -3,7 +3,8 @@ use std::cmp::Ordering;
 use super::buffer::Element;
 use super::*;
 use crate::heap::{Buffer, ElementType, IterationKind, View};
-use crate::numeric::{number_to_string, string_to_number};
+use crate::numeric::{number_to_string, string_to_number, to_int32};
+use crate::value::Packed;
 use crate::vm::Intrinsics;
 
 pub(super) const ELEMENTS: [(&str, ElementType); 12] = [
@@ -79,7 +80,7 @@ pub(super) fn set_up(vm: &mut Vm) {
         let (_, view) = this_view(vm, call)?;
         Ok(Value::from(vm.view_length(&view).map_or(0, |_| view.offset)))
     });
-    vm.getter(prototype, "length", |vm, call| {
+    vm.intrinsics_mut().typed_array_length = vm.getter(prototype, "length", |vm, call| {
         let (_, view) = this_view(vm, call)?;
         Ok(Value::from(vm.view_length(&view).unwrap_or(0)))
     });
@@ -288,6 +289,68 @@ impl Vm {
             Element::Number(n) => Value::Number(n),
             element => self.element_value(element),
         })
+    }
+
+    /// An element that is a number. `None` if there is none, or if it is not one.
+    pub(crate) fn typed_number(&self, view: &View, index: usize) -> Option<Packed> {
+        self.buffer_bytes(view.buffer)?.read(|bytes| {
+            let bytes = bytes.get(view.offset..)?;
+            macro_rules! read {
+                ($type:ty) => {{
+                    const SIZE: usize = size_of::<$type>();
+                    // A fixed length counts only while the buffer has room for all of it.
+                    let elements = match view.length {
+                        Some(length) => bytes.get(..length * SIZE)?,
+                        None => bytes,
+                    };
+                    <$type>::from_le_bytes(*elements.get(index * SIZE..)?.first_chunk()?)
+                }};
+            }
+            Some(Packed::number(match view.element {
+                ElementType::I8 => read!(i8).into(),
+                ElementType::U8 | ElementType::U8Clamped => read!(u8).into(),
+                ElementType::I16 => read!(i16).into(),
+                ElementType::U16 => read!(u16).into(),
+                ElementType::I32 => read!(i32).into(),
+                ElementType::U32 => read!(u32).into(),
+                ElementType::F32 => read!(f32).into(),
+                ElementType::F64 => read!(f64),
+                ElementType::F16 | ElementType::I64 | ElementType::U64 => return None,
+            }))
+        })
+    }
+
+    /// Stores a number. Says if it did: there may be no such element, or not one
+    /// that is a number.
+    pub(crate) fn set_typed_number(&self, view: &View, index: usize, n: f64) -> bool {
+        let Some(Buffer { bytes: Some(bytes), is_immutable: false, .. }) = self.buffer(view.buffer) else {
+            return false;
+        };
+        let written = bytes.write(|bytes| {
+            let bytes = bytes.get_mut(view.offset..)?;
+            macro_rules! write {
+                ($type:ty, $value:expr) => {{
+                    const SIZE: usize = size_of::<$type>();
+                    let elements = match view.length {
+                        Some(length) => bytes.get_mut(..length * SIZE)?,
+                        None => bytes,
+                    };
+                    let value: $type = $value;
+                    *elements.get_mut(index * SIZE..)?.first_chunk_mut()? = value.to_le_bytes();
+                }};
+            }
+            match view.element {
+                ElementType::I8 | ElementType::U8 => write!(u8, to_int32(n) as u8),
+                ElementType::U8Clamped => write!(u8, n.round_ties_even() as u8),
+                ElementType::I16 | ElementType::U16 => write!(u16, to_int32(n) as u16),
+                ElementType::I32 | ElementType::U32 => write!(i32, to_int32(n)),
+                ElementType::F32 => write!(f32, n as f32),
+                ElementType::F64 => write!(f64, n),
+                ElementType::F16 | ElementType::I64 | ElementType::U64 => return None,
+            }
+            Some(())
+        });
+        written.is_some()
     }
 
     /// `TypedArraySetElement`: converts even if there is no such element.

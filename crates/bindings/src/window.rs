@@ -30,7 +30,7 @@ use crate::html::{permissions, policy};
 use crate::performance::Timeline;
 use crate::service_workers::{self, Reserved, Services};
 use crate::webidl::Member::{self, Attr, Get, Method, Secure, Unforgeable};
-use crate::webidl::{self, Cx, Interface, Platform, interface, world_of};
+use crate::webidl::{self, Cx, Held, Interface, Platform, interface, world_of};
 use crate::world::{MAX_STOPS, World};
 use spook_dom::{Document, Namespace, NodeId};
 use spook_encoding::Encoding;
@@ -662,7 +662,7 @@ struct Inside {
 fn replace(vm: &mut Vm, world: &Rc<World>, parts: Parts, old: &Window) -> Rc<Window> {
     // These are about the document.
     location::forget_ancestors(vm, world, old);
-    old.platform.cache.borrow_mut().retain(|(name, _)| {
+    old.platform.cache.retain(|(name, _)| {
         !matches!(*name, "activation" | "activeViewTransition" | "customElements" | "history" | "status")
     });
     let inside = Inside {
@@ -707,8 +707,8 @@ fn install(vm: &mut Vm, world: &Rc<World>, parts: Parts, is_first: bool) -> Rc<W
         realm: vm.current_realm(),
         interface: id,
         node: None,
-        listeners: RefCell::default(),
-        cache: RefCell::default(),
+        listeners: Held::default(),
+        cache: Held::default(),
         state: Rc::new(()),
     };
     let platform = Rc::new(platform);

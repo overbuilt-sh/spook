@@ -19,6 +19,286 @@ fn computed_reads_follow_property_changes() {
 }
 
 #[test]
+fn arguments_without_an_object() {
+    check(&[
+        (
+            "function f(a) { let s = arguments.length; for (let i = 0; i < arguments.length; i++) s += arguments[i]; return s } [f(), f(1), f(1, 2, 3)].join()",
+            "0,2,9",
+        ),
+        (
+            "function f(a) { return [arguments[0], arguments[1], arguments['0'], arguments[-0], arguments[1.5], arguments['length'], a].join() } f(5)",
+            "5,,5,5,,1,5",
+        ),
+        (
+            "function f() { return arguments['callee'] === f && arguments[Symbol.iterator] === [].values } f()",
+            "true",
+        ),
+        (
+            "function f() { 'use strict'; return arguments['callee'] } f()",
+            "throws TypeError: 'caller', 'callee', and 'arguments' properties may not be accessed",
+        ),
+        // Parameters and elements are the same variables.
+        ("function f(a) { a = 2; return arguments[0] } f(1)", "2"),
+        ("function f(a) { a++; return arguments[0] } f(1)", "2"),
+        ("function f(a) { (() => { [a] = [7] })(); return arguments[0] } f(1)", "7"),
+        ("function f(a) { (a) = 3; return arguments[0] } f(1)", "3"),
+        ("function f(a) { for (a in { k: 1 }); return arguments[0] } f(1)", "k"),
+        ("function f(a) { function a() {} return typeof arguments[0] } f(1)", "function"),
+        ("function f(a) { eval('a = 4'); return arguments[0] } f(1)", "4"),
+        ("function f(a) { var a = 5; return arguments[0] } f(1)", "5"),
+        ("function f(a) { 'use strict'; a = 2; return arguments[0] } f(1)", "1"),
+        ("function f(a, b = 1) { a = 2; return arguments[0] + arguments.length } f(1)", "2"),
+        ("function f(a) { arguments[0] = 9; return a } f(1)", "9"),
+        ("function f(a) { arguments[0]++; return [a, arguments[0]].join() } f(1)", "2,2"),
+        ("function f(a) { [arguments[0]] = [6]; return a } f(1)", "6"),
+        (
+            "function f(a) { delete arguments[0]; return [arguments[0], arguments.length, a].join() } f(1)",
+            ",1,1",
+        ),
+        ("function f(a) { arguments.length = 0; return arguments.length } f(1)", "0"),
+        // What is called gets the object.
+        (
+            "function f() { return arguments[0]() } f(function () { return this.length + ',' + this[1] }, 'x')",
+            "2,x",
+        ),
+        ("function f() { return arguments[0]`x` } f(function () { return this.length })", "1"),
+        ("function f() { return new arguments[0]().x } f(function () { this.x = 3 })", "3"),
+        (
+            "function f() { return arguments[0].g(arguments.length) } f({ x: 1, g(n) { return this.x + n } })",
+            "2",
+        ),
+        ("function f() { return arguments?.[0] + arguments?.length } f(1)", "2"),
+        // Other variables of that name.
+        ("function f(arguments) { return arguments.length } f('four')", "4"),
+        ("function f() { var arguments = [1, 2]; return arguments.length } f()", "2"),
+        ("function f() { var arguments; return arguments.length } f(1, 2, 3)", "3"),
+        (
+            "function f() { { let arguments = 'ab'; if (arguments.length !== 2) return } return arguments.length } f(1)",
+            "1",
+        ),
+        ("function f() { function arguments() {} return arguments.length } f(1)", "0"),
+        ("function f() { with ({ arguments: 'abc' }) return arguments.length } f()", "3"),
+        // Arrow functions have those of the function around them.
+        ("function f() { return (() => arguments.length + arguments[0])() + arguments.length } f(1, 2)", "5"),
+        (
+            "function f() { return arguments.length + g(); function g() { return arguments.length } } f(1, 2)",
+            "2",
+        ),
+        ("function f(a = arguments.length) { return a } f(undefined, 1)", "2"),
+        ("function* g() { yield arguments.length; yield arguments[1] } [...g(1, 2)].join()", "2,2"),
+        (
+            "class A { constructor() { this.n = arguments.length } } class B extends A { constructor() { super(arguments[0], 1); this.m = arguments.length } } const b = new B(1); [b.n, b.m].join()",
+            "2,1",
+        ),
+        ("function f() { return f.arguments[0] + arguments.length } f(1)", "2"),
+        // Somebody gave all objects an element.
+        (
+            "Object.prototype[1] = 'all'; function f() { return arguments[1] } const s = f(0); delete Object.prototype[1]; s + f(0)",
+            "allundefined",
+        ),
+        (
+            "let seen = []; Object.defineProperty(Object.prototype, 1, { configurable: true, get() { seen.push(this); this.length = 7; return 0 } }); function f() { arguments[1]; arguments[1]; return arguments.length } const n = f(0); delete Object.prototype[1]; [n, seen[0] === seen[1]].join()",
+            "7,true",
+        ),
+    ]);
+}
+
+#[test]
+fn joined_strings() {
+    check(&[
+        (
+            "let s = ''; for (let i = 0; i < 100; i++) s += 'part' + i % 10; [s.length, s.slice(0, 10), s.slice(-5), s.charAt(250)].join()",
+            "500,part0part1,part9,p",
+        ),
+        ("let s = 'ab'.repeat(20); s = s + 'é' + s; [s.length, s.charCodeAt(40), s[41]].join()", "81,233,a"),
+        (
+            "let s = 'ab'.repeat(20); s = s + '\\u{1F600}' + s; [s.length, s.codePointAt(40), s[42], s.at(-1)].join()",
+            "82,128512,a,b",
+        ),
+        (
+            "let s = 'x'.repeat(30), l = s + s, r = s + 'y'; const o = { [l + r]: 1 }; [o[s + s + s + 'y'], (l + r).length, l.length].join()",
+            "1,91,60",
+        ),
+    ]);
+}
+
+#[test]
+fn own_properties_and_loops_over_them() {
+    check(&[
+        (
+            "const o = { a: 1, 2: 1 }, has = k => o.hasOwnProperty(k); [has('a'), has('b'), has(2), has('2'), has('toString'), has(Symbol.iterator)].join()",
+            "true,false,true,true,false,false",
+        ),
+        (
+            "[[1].hasOwnProperty('length'), 'ab'.hasOwnProperty('length'), 'ab'.hasOwnProperty(1), Object.hasOwn(() => 1, 'name'), Object.hasOwn(class { static x = 1 }, 'x'), Object.hasOwn(new Uint8Array(1), 0), Object.hasOwn(new Uint8Array(1), 'length')].join()",
+            "true,true,true,true,true,true,false",
+        ),
+        (
+            "const p = new Proxy({}, { getOwnPropertyDescriptor(t, k) { return { value: 1, configurable: true, enumerable: k === 'x' } } }); [p.hasOwnProperty('q'), p.propertyIsEnumerable('q'), p.propertyIsEnumerable('x')].join()",
+            "true,false,true",
+        ),
+        (
+            "const o = Object.defineProperty({ a: 1 }, 'h', { value: 1 }); [o.propertyIsEnumerable('a'), o.propertyIsEnumerable('h'), [1].propertyIsEnumerable('length'), o.hasOwnProperty('h')].join()",
+            "true,false,false,true",
+        ),
+        (
+            "const f = o => { let s = ''; for (const k in o) s += k; return s }; [f({ a: 1, b: 2 }), f([7, 8]), f('xy'), f(Object.assign([1], { z: 1 })), f({ [Symbol()]: 1, q: 1 }), f(Object.create({ p: 1 }, { h: { value: 1 }, e: { value: 1, enumerable: true } }))].join()",
+            "ab,01,01,0z,q,ep",
+        ),
+        (
+            "const o = { a: 1, b: 2, c: 3 }; let s = ''; for (const k in o) { s += k; delete o.b; o.d = 1 } s",
+            "ac",
+        ),
+        (
+            "const o = { a: 1, b: 2 }; let s = ''; for (const k in o) { s += k; Object.defineProperty(o, 'b', { enumerable: false }) } s",
+            "a",
+        ),
+        ("const o = { a: 1, b: 2 }; let s = ''; for (const k in o) { s += k; o.c = 1 } s", "ab"),
+    ]);
+}
+
+#[test]
+fn strings_that_name_properties_are_compared() {
+    check(&[
+        (
+            "const o = { alpha: 1, beta: 2, 12: 3 }; const [n, a, b] = Object.keys(o), x = 'al' + 'pha', y = ['be', 'ta'].join(''); o[x]; o[y]; o['1' + '2']; [a === x, b === y, a === y, n === '12', n === '012', a === 'alphb', a !== 'alpha'].join()",
+            "true,true,false,true,false,false,false",
+        ),
+        (
+            "const o = {}, s = k => { switch (k) { case 'one': return 1; case 'two': return 2 } return 0 }; let n = ''; for (const k of ['one', 'two', 'six']) { o[k] = 1; n += s(k) } for (const k in o) n += s(k); n",
+            "120120",
+        ),
+    ]);
+}
+
+#[test]
+fn joined_arrays() {
+    check(&[
+        (
+            "[['a', 'b'].join(), ['a', null, undefined, 'b'].join('-'), [].join('x'), [''].join('x'), ['a'].join('x'), ['a', 'b'].join('')].join('|')",
+            "a,b|a---b|||a|ab",
+        ),
+        (
+            "[['é', 'b'].join('ü'), ['a', '\\u4e00'].join('-'), ['a', 'b'].join('\\u4e00').length].join('|')",
+            "éüb|a-一|3",
+        ),
+        (
+            "[1, -0, 1.5, 1e21, NaN, 10, true, 'x', [1, [2]], {}].join(' ')",
+            "1 0 1.5 1e+21 NaN 10 true x 1,2 [object Object]",
+        ),
+        ("Array.prototype[1] = 'p'; const s = ['a', , 'b'].join(); delete Array.prototype[1]; s", "a,p,b"),
+        ("const a = ['x', 'y']; a.length = 3; a.join() + Array(3).join('ab')", "x,y,abab"),
+        (
+            "const long = 'x'.repeat(20) + 'y'.repeat(20); [long + 'a', long + 'b'].join('') === long + 'a' + long + 'b'",
+            "true",
+        ),
+        ("[Symbol()].join()", "throws TypeError: Cannot convert a Symbol value to a string"),
+        ("const a = ['a', 'b']; a.push(a); a.join()", "a,b,"),
+    ]);
+}
+
+#[test]
+fn templates() {
+    let long = format!("const a = 1; `{}`.length", "${a}-".repeat(200));
+    check(&[
+        (
+            "const a = 1, b = ''; [`${a}`, `${b}`, `${b}${b}`, ``, `x`, `${a}${b}x`, `${b}${a}`, `<${a}>${null}${undefined}${true}`].map(s => typeof s + s).join()",
+            "string1,string,string,string,stringx,string1x,string1,string<1>nullundefinedtrue",
+        ),
+        (&long, "400"),
+        (
+            "const s = 'x'.repeat(200); [`${s}${s}`.length, `a${s}b${s}c`.at(-1), `${s}` === s, `é${1}\\u4e00${s}`.length].join()",
+            "400,c,true,203",
+        ),
+        (
+            "const log = [], o = n => ({ toString() { log.push(n); return n } }); `${o(1)}${(log.push('x'), o(2))}` + log.join()",
+            "121,x,2",
+        ),
+        ("`a${Symbol()}`", "throws TypeError: Cannot convert a Symbol value to a string"),
+        ("let s = 'q'; for (let i = 0; i < 5; i++) s = `${s}${i}${s}`; s.length", "63"),
+        ("const f = (a, b) => `${a}${`(${b}${`[${a}]`})`}`; f(1, 2)", "1(2[1])"),
+        (
+            "function* g() { return `${yield 1}-${yield 2}` } const i = g(); i.next(); i.next('a'); i.next('b').value",
+            "a-b",
+        ),
+        (
+            "let big = 'x'.repeat(2 ** 20); for (let i = 0; i < 8; i++) big += big; try { `${big}${big}` } catch (e) { e.name + ': ' + e.message }",
+            "RangeError: Invalid string length",
+        ),
+    ]);
+}
+
+#[test]
+fn arguments_passed_on() {
+    check(&[
+        (
+            "function g(...a) { return [this.x, ...a].join() } function f() { return g.apply(this, arguments) } [f.call({ x: 1 }), f.call({ x: 1 }, 2, 3)].join(';')",
+            "1;1,2,3",
+        ),
+        ("function f() { return Math.max.apply(Math, arguments) } f(1, 5, 2)", "5"),
+        (
+            "function f() { return g.bind(1).apply(null, arguments) } function g(a, b) { return a + b } f(1, 2)",
+            "3",
+        ),
+        (
+            "const o = { apply(t, list) { return t + list.length + list[0] } }; function f() { return o.apply(1, arguments) } f(4, 5)",
+            "7",
+        ),
+        (
+            "function f() { return arguments[0].apply(null, arguments) } f(function () { return arguments.length }, 1)",
+            "2",
+        ),
+        ("function f() { try { (1).apply(null, arguments) } catch (e) { return e.name } } f()", "TypeError"),
+        // An `apply` that changes what it gets changes the parameters.
+        (
+            "const o = { apply(t, list) { list[0] = 5 } }; function f(a) { o.apply(0, arguments); return a } f(1)",
+            "5",
+        ),
+        (
+            "const o = { apply(t, list) { list[0] = 5; throw 0 } }; function f(a) { try { return o.apply(0, arguments) } catch { return a } } f(1)",
+            "5",
+        ),
+        (
+            "let g; const o = { apply(t, list) { list[0] = 5; return g() } }; function f(a) { g = () => a; return o.apply(0, arguments) } f(1)",
+            "5",
+        ),
+        (
+            "const o = { apply(t, list) { return list } }; function f(a) { return a ? o.apply(0, arguments) : a } f(1, 2)[1]",
+            "2",
+        ),
+        ("function f(g) { return g?.apply(null, arguments) } [f(), f(() => 1)].join()", ",1"),
+        ("function f(a) { a = 9; return g.apply(null, arguments) } function g(a) { return a } f(1)", "9"),
+        (
+            "'use strict'; function g(n) { return n ? f(n - 1) : 'end' } function f() { return g.apply(undefined, arguments) } f(30000)",
+            "end",
+        ),
+        (
+            "const p = new Proxy(function (a) { return a }, {}); function f() { return p.apply(null, arguments) } f(3)",
+            "3",
+        ),
+        // Lists that come last.
+        (
+            "function f(...a) { return a.join() } const l = [2, 3]; [f(...l), f(1, ...l), f(1, ...[]), f(...'ab'), f(...new Set([4])), f(...l, 1)].join(';')",
+            "2,3;1,2,3;1;a,b;4;2,3,1",
+        ),
+        ("function F(...a) { this.a = a } [new F(...[1, 2]).a, new F(0, ...[1]).a].join(';')", "1,2;0,1"),
+        ("new (1)(...[1])", "throws TypeError: 1 is not a constructor"),
+        ("const o = { x: 1, f(a, b) { return this.x + a + b } }; o.f(1, ...[2]) + o['f'](...[1, 1])", "7"),
+        (
+            "const seen = []; const it = { *[Symbol.iterator]() { seen.push('it'); yield 1 } }; try { (void 0)((seen.push('a'), 0), ...it) } catch (e) { seen.push(e.name) } seen.join()",
+            "a,it,TypeError",
+        ),
+        ("function f() { return arguments.length } const l = [1, , 3]; f(...l) + f(0, ...l)", "7"),
+        (
+            "function f(a) { return a } Array.prototype[Symbol.iterator] = function* () { yield 'own' }; f(...[1])",
+            "own",
+        ),
+        ("f(...Array(300000)); function f() {}", "throws RangeError: Too many arguments"),
+        ("'use strict'; function f(n, ...l) { return n ? f(n - 1, ...l) : l.join() } f(30000, 1, 2)", "1,2"),
+    ]);
+}
+
+#[test]
 fn bound_functions_put_their_arguments_first() {
     check(&[
         (

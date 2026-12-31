@@ -88,10 +88,28 @@ pub fn fine(path: Cow<'_, Path>) -> Cow<'_, Path> {
             _ => 0.0,
         }
     };
+    // Where a segment ends, if its part of the path has started at a point.
+    let end = |segment: PathSegment, start: Point| match segment {
+        PathSegment::MoveTo(p)
+        | PathSegment::LineTo(p)
+        | PathSegment::QuadTo(_, p)
+        | PathSegment::CubicTo(_, _, p) => p,
+        PathSegment::Close => start,
+    };
+    let (mut start, mut from) = (Point::zero(), Point::zero());
+    let is_split = path.segments().any(|segment| {
+        if let PathSegment::MoveTo(p) = segment {
+            start = p;
+        }
+        let last = std::mem::replace(&mut from, end(segment, start));
+        bends(last, segment) > 8.0 * SMALL
+    });
+    if !is_split {
+        return path;
+    }
     let mut out = PathBuilder::new();
     let mut points = Vec::new();
-    let (mut start, mut from) = (Point::zero(), Point::zero());
-    let mut is_split = false;
+    (start, from) = (Point::zero(), Point::zero());
     for segment in path.segments() {
         // This is the most that the second derivative can be.
         let most = bends(from, segment);
@@ -114,18 +132,8 @@ pub fn fine(path: Cow<'_, Path>) -> Cow<'_, Path> {
             PathSegment::CubicTo(a, b, p) => out.cubic_to(a.x, a.y, b.x, b.y, p.x, p.y),
             PathSegment::Close => out.close(),
         }
-        is_split |= is_long;
         points.drain(..).for_each(|[x, y]| out.line_to(x as f32, y as f32));
-        from = match segment {
-            PathSegment::MoveTo(p)
-            | PathSegment::LineTo(p)
-            | PathSegment::QuadTo(_, p)
-            | PathSegment::CubicTo(_, _, p) => p,
-            PathSegment::Close => start,
-        };
-    }
-    if !is_split {
-        return path;
+        from = end(segment, start);
     }
     out.finish().map_or(path, Cow::Owned)
 }
@@ -252,6 +260,29 @@ mod tests {
         mask.fill_path(&path, FillRule::Winding, false, Transform::identity());
         let at = |x: usize, y: usize| mask.data()[y * 100 + x];
         assert_eq!([at(10, 80), at(48, 52), at(52, 48), at(80, 10)], [255, 255, 0, 0]);
+    }
+
+    #[test]
+    fn only_long_curves_are_split() {
+        let quarters = |sizes: &[f32]| {
+            let mut path = PathBuilder::new();
+            for size in sizes {
+                let handle = size * 0.5523;
+                path.move_to(*size, 0.0);
+                path.cubic_to(*size, handle, handle, *size, 0.0, *size);
+                path.close();
+            }
+            path.finish().unwrap()
+        };
+        let small = quarters(&[3.0, 4.0]);
+        assert!(matches!(fine(Cow::Borrowed(&small)), Cow::Borrowed(_)));
+        // One that comes last counts too, and the small one before it stays.
+        let mixed = quarters(&[3.0, 150.0]);
+        let split = fine(Cow::Borrowed(&mixed));
+        let count = |path: &Path| path.segments().count();
+        assert!(count(&split) > count(&mixed));
+        let first = count(&quarters(&[3.0]));
+        assert!(split.segments().take(first).eq(mixed.segments().take(first)));
     }
 
     #[test]

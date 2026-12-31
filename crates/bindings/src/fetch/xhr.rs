@@ -318,7 +318,7 @@ fn open(cx: &mut Cx) -> JsResult {
     xhr.headers.borrow_mut().clear();
     xhr.response.take();
     if let Some(platform) = cx.platform() {
-        platform.cache.borrow_mut().retain(|(name, _)| !name.starts_with("response"));
+        platform.cache.retain(|(name, _)| !name.starts_with("response"));
     }
     xhr.sent.set(false);
     if xhr.state.replace(1) != 1 {

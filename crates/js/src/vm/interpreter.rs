@@ -433,6 +433,27 @@ impl Vm {
                         };
                         set!(to, value);
                     }
+                    Op::LoadArgumentsLength { to, made } => {
+                        let made = self.stack[base + usize::from(made)];
+                        let value = if made.is_undefined() {
+                            Value::from(self.frames.last().map_or(0, |frame| frame.arguments.len()))
+                        } else {
+                            check!(self.get_value(made.get(), self.names.length))
+                        };
+                        set!(to, value.into());
+                    }
+                    Op::LoadArgument { to, key, made } => {
+                        let (at, key) = (base + usize::from(made), get!(key));
+                        let known = if self.stack[at].is_undefined() { self.own_argument(key) } else { None };
+                        let value = match known {
+                            Some(value) => value,
+                            None => {
+                                let object = self.late_arguments(at);
+                                check!(self.get_index(object, key.get())).into()
+                            }
+                        };
+                        set!(to, value);
+                    }
                     Op::GetElementMethod { to, object, key } => {
                         let (object, key) = (get!(object), get!(key));
                         let value = check!(self.get_index(object.get(), key.get()));
@@ -461,6 +482,11 @@ impl Vm {
                         let slots = Slots::with_capacity(count.into());
                         let object = self.heap.new_object_with(Some(prototype), Kind::Ordinary, slots);
                         set!(to, Packed::object(object));
+                    }
+                    Op::JoinRegisters { to, first, count } => {
+                        let first = registers + usize::from(first);
+                        let value = check!(self.join_strings(first, usize::from(count)));
+                        set!(to, value);
                     }
                     Op::NewArrayTo { to, count } => {
                         let prototype = self.intrinsics().array_prototype;
@@ -872,14 +898,23 @@ impl Vm {
         }
         let Some(start) = self.lookup_start(value) else { return self.get_value(value, key) };
         if let Some((get, _)) = self.known_accessor(start, site, |vm| &vm.loads) {
+            if key == self.names.length
+                && get == Value::Object(self.intrinsics().typed_array_length)
+                && matches!(self.heap[start].kind, Kind::TypedArray(_))
+            {
+                return Ok(Value::from(self.typed_array_length(start).unwrap_or(0)));
+            }
             return if get.is_undefined() { Ok(Value::Undefined) } else { self.call(get, value, &[]) };
         }
         let (mut next, mut may_know) = (Some(start), false);
         while let Some(object) = next {
+            // Only names that could be numbers are special in typed arrays.
+            let is_typed = matches!(self.heap[object].kind, Kind::TypedArray(_))
+                && self.typed_array_index(key.into()).is_none();
             let data = &self.heap[object];
             may_know |= data.answers_for_missing();
-            let has_length = !matches!(data.kind, Kind::Ordinary | Kind::Host(_));
-            if !data.has_usual_names() || (key == self.names.length && has_length) {
+            let has_length = !is_typed && !matches!(data.kind, Kind::Ordinary | Kind::Host(_));
+            if !(is_typed || data.has_usual_names()) || (key == self.names.length && has_length) {
                 return self.get_with(start, key.into(), value);
             }
             if let Some((slot, flags)) = self.heap.find_property(object, key) {
@@ -1117,9 +1152,10 @@ impl Vm {
         let id = object.as_object()?;
         let object = &self.heap.objects[id];
         match (&object.kind, &object.elements) {
-            (Kind::TypedArray(_), _) => {
-                Some(self.typed_array_get(id, Some(index as usize)).unwrap_or_default().into())
-            }
+            (Kind::TypedArray(view), _) => match self.typed_number(view, index as usize) {
+                Some(value) => Some(value),
+                None => Some(self.typed_array_get(id, Some(index as usize)).unwrap_or_default().into()),
+            },
             (Kind::Array { .. } | Kind::Ordinary, Elements::Dense(values, _)) => {
                 values.get(index as usize).copied().filter(|v| !v.is_empty())
             }
@@ -1170,6 +1206,10 @@ impl Vm {
         let is_array = match object.kind {
             Kind::Array { .. } => true,
             Kind::Ordinary => false,
+            Kind::TypedArray(ref view) => {
+                let view = **view;
+                return value.as_number().is_some_and(|n| self.set_typed_number(&view, index as usize, n));
+            }
             _ => return false,
         };
         let Elements::Dense(values, flags) = &mut object.elements else { return false };
@@ -1259,6 +1299,32 @@ impl Vm {
             }
         }
         self.collect_iterable(iterable)
+    }
+
+    /// Puts what the iterable on the stack gives in its place, and says how many
+    /// values that is.
+    pub(super) fn spread_in_place(&mut self) -> JsResult<usize> {
+        let iterable = self.peek();
+        let height = self.stack.len() - 1;
+        if let Value::Object(id) = iterable
+            && let Kind::Array { length, .. } = self.heap[id].kind
+            && self.array_iteration_is_untouched(id)
+            && let Elements::Dense(values, _) = &self.heap[id].elements
+            && values.len() == length as usize
+            && values.len() <= super::call::MAX_ARGUMENTS
+            && !values.iter().any(|v| v.is_empty())
+        {
+            self.stack.truncate(height);
+            self.stack.extend_from_slice(values);
+            return Ok(self.stack.len() - height);
+        }
+        let values = self.spread(iterable)?;
+        if values.len() > super::call::MAX_ARGUMENTS {
+            return self.throw_range("Too many arguments");
+        }
+        self.stack.truncate(height);
+        self.stack.extend(values.iter().map(|v| Packed::new(*v)));
+        Ok(values.len())
     }
 
     /// Whether iterating this array gives its elements without running scripts.

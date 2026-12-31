@@ -124,10 +124,9 @@ fn finish(cx: &mut Cx, grant: bool) {
     if matches!(pointer, Pointer::Waiting(..)) {
         let Ok(owner) = cx.wrap(document) else { return };
         let Some(platform) = cx.world.platform(cx.vm, owner) else { return };
-        let mut cache = platform.cache.borrow_mut();
-        let Some(index) = cache.iter().position(|(name, _)| *name == PROMISE) else { return };
-        let (_, Value::Object(promise)) = cache.swap_remove(index) else { return };
-        drop(cache);
+        let index = platform.cache.borrow().iter().position(|(name, _)| *name == PROMISE);
+        let Some(index) = index else { return };
+        let (_, Value::Object(promise)) = platform.cache.remove(index) else { return };
         let result = if granted {
             Ok(Value::Undefined)
         } else {

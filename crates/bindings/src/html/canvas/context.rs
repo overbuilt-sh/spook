@@ -16,7 +16,7 @@ use spook_css::{
 use spook_dom::NodeId;
 use spook_graphics::surface::{self, Blend, Clip, Ink, Line, Path, Pen, Picture, Shadow};
 use spook_graphics::{DisplayItem, DisplayList, LineCap, LineJoin, Rasterizer, Surface, thick};
-use spook_js::{JsResult, Tracer, Value};
+use spook_js::{FastMap, JsResult, Tracer, Value};
 use spook_text::{
     Baselines, ColorGlyph, FaceId, Fonts, Glyph, GlyphRun, Glyphs, OutlineCommand, ShapedText, TextShaper,
     bidi,
@@ -159,6 +159,8 @@ pub struct Context {
     pub settings: RefCell<Settings>,
     saved: RefCell<Vec<Settings>>,
     pub path: RefCell<Outline>,
+    /// The colors that texts say, for those that say the same anywhere. Scripts set a few over and over.
+    colors: RefCell<FastMap<String, Tint>>,
     /// For glyphs with colors of their own.
     rasterizer: RefCell<Option<Rasterizer>>,
 }
@@ -183,6 +185,7 @@ impl Context {
             settings: RefCell::default(),
             saved: RefCell::default(),
             path: RefCell::default(),
+            colors: RefCell::default(),
             rasterizer: RefCell::default(),
         }
     }
@@ -202,6 +205,14 @@ impl Context {
         self.reset();
         self.backing.resize(cx, size);
         self.attributes.prepare(&mut self.surface());
+    }
+
+    /// Does something with a path that was given, or else with that of the context.
+    fn with_path<T>(&self, given: Option<Outline>, f: impl FnOnce(&Outline) -> T) -> T {
+        match given {
+            Some(path) => f(&path),
+            None => f(&self.path.borrow()),
+        }
     }
 
     /// Fills a path in the way of `style`.
@@ -424,16 +435,30 @@ fn text_color(cx: &Cx, context: &Context) -> Color {
     own_color(cx, context, "color").unwrap_or(Color::BLACK)
 }
 
+/// How many colors a canvas remembers.
+const MAX_COLORS: usize = 64;
+
 /// A color as given for a canvas, where `currentcolor` is that of its text and
 /// `accentcolor` its `accent-color`.
 fn parse_color(cx: &Cx, context: &Context, text: &str) -> Option<Tint> {
+    if let Some(known) = context.colors.borrow().get(text) {
+        return Some(*known);
+    }
     let lower = text.to_ascii_lowercase();
     let current = if lower.contains("currentcolor") { text_color(cx, context) } else { Color::BLACK };
     let accent = if lower.contains("accentcolor") { own_color(cx, context, "accent-color") } else { None };
-    match accent {
-        Some(accent) => Tint::from_css(&with_accent(text, accent), current),
-        None => Tint::from_css(text, current),
+    if let Some(accent) = accent {
+        return Tint::from_css(&with_accent(text, accent), current);
     }
+    let color = Tint::from_css(text, current)?;
+    if !lower.contains("currentcolor") && !lower.contains("accentcolor") {
+        let mut colors = context.colors.borrow_mut();
+        if colors.len() >= MAX_COLORS {
+            colors.clear();
+        }
+        colors.insert(text.to_owned(), color);
+    }
+    Some(color)
 }
 
 /// <https://html.spec.whatwg.org/multipage/canvas.html#dom-context-2d-fillstyle>
@@ -459,22 +484,21 @@ fn set_style(cx: &mut Cx, set: fn(&mut Settings, Style)) -> JsResult {
     })
 }
 
-/// A `Path2D` given first, or the context's own path, and the argument after it.
-fn path_argument(cx: &mut Cx) -> JsResult<(Outline, usize)> {
+/// A `Path2D` given first, and the argument after it. Without one, it is about the context's own path.
+fn path_argument(cx: &mut Cx) -> JsResult<(Option<Outline>, usize)> {
     let context = cx.state::<Context>()?;
     if let Some(path) = cx.state_of::<Path2D>(cx.arg(0)) {
         let transform = context.settings.borrow().transform;
-        return Ok((path.0.borrow().transformed(transform), 1));
+        return Ok((Some(path.0.borrow().transformed(transform)), 1));
     }
     if cx.arg(0).is_object() {
         return cx.type_error("The argument is not a Path2D");
     }
-    let path = context.path.borrow().clone();
-    Ok((path, 0))
+    Ok((None, 0))
 }
 
 /// A path and whether its fill rule is `evenodd`.
-fn path_and_rule(cx: &mut Cx, skip: usize) -> JsResult<(Outline, bool)> {
+fn path_and_rule(cx: &mut Cx, skip: usize) -> JsResult<(Option<Outline>, bool)> {
     let (path, next) = path_argument(cx)?;
     match cx.string_or(next + skip, "nonzero")?.as_str() {
         "nonzero" => Ok((path, false)),
@@ -544,12 +568,12 @@ fn clear_rect(cx: &mut Cx) -> JsResult {
     Ok(Value::Undefined)
 }
 
-fn is_point_in(cx: &mut Cx, path: &Outline, at: Point, even_odd: bool, stroke: bool) -> JsResult {
+fn is_point_in(cx: &mut Cx, path: Option<Outline>, at: Point, even_odd: bool, stroke: bool) -> JsResult {
     let context = cx.state::<Context>()?;
-    let path = match stroke {
+    let path = context.with_path(path, |path| match stroke {
         true => context.settings.borrow().outline(path),
         false => surface::filled(&path.commands),
-    };
+    });
     let at = at.map(|n| n as f32);
     Ok(path.is_some_and(|path| surface::contains(&path, even_odd, at)).into())
 }
@@ -1247,18 +1271,20 @@ const MEMBERS: &[Member] = &[
     }),
     Method("fill", 0, |cx| {
         let (path, even_odd) = path_and_rule(cx, 0)?;
-        cx.state::<Context>()?.fill(cx, &path, even_odd);
+        let context = cx.state::<Context>()?;
+        context.with_path(path, |path| context.fill(cx, path, even_odd));
         Ok(Value::Undefined)
     }),
     Method("stroke", 0, |cx| {
         let (path, _) = path_argument(cx)?;
-        cx.state::<Context>()?.stroke(cx, &path);
+        let context = cx.state::<Context>()?;
+        context.with_path(path, |path| context.stroke(cx, path));
         Ok(Value::Undefined)
     }),
     Method("clip", 0, |cx| {
         let (path, even_odd) = path_and_rule(cx, 0)?;
         let context = cx.state::<Context>()?;
-        let path = surface::filled(&path.commands);
+        let path = context.with_path(path, |path| surface::filled(&path.commands));
         let around = context.settings.borrow().clip.clone();
         let clip = Clip::new(&context.surface(), path.as_ref(), even_odd, around.as_ref());
         settings(cx, |s| s.clip = clip)
@@ -1267,12 +1293,12 @@ const MEMBERS: &[Member] = &[
         let (path, even_odd) = path_and_rule(cx, 2)?;
         let skip = usize::from(cx.arg(0).is_object());
         let at = point_argument(cx, skip)?;
-        is_point_in(cx, &path, at, even_odd, false)
+        is_point_in(cx, path, at, even_odd, false)
     }),
     Method("isPointInStroke", 2, |cx| {
         let (path, skip) = path_argument(cx)?;
         let at = point_argument(cx, skip)?;
-        is_point_in(cx, &path, at, false, true)
+        is_point_in(cx, path, at, false, true)
     }),
     // Lines.
     Attr(

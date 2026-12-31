@@ -274,7 +274,7 @@ fn once(cx: &mut Cx, name: &'static str, make: impl FnOnce(&mut Cx) -> JsResult)
         return Ok(known);
     }
     let value = make(cx)?;
-    platform.cache.borrow_mut().push((name, value));
+    platform.cache.push(&cx.world, name, value);
     Ok(value)
 }
 

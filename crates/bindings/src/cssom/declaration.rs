@@ -41,6 +41,10 @@ impl State for Declaration {
             tracer.add_bytes(entry.name.capacity() + entry.value.capacity());
         }
     }
+
+    fn is_fixed(&self) -> bool {
+        true
+    }
 }
 
 /// `element.style`

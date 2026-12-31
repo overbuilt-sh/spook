@@ -297,6 +297,31 @@ fn proxies_symbols_and_iterators() {
 }
 
 #[test]
+fn elements_of_typed_arrays() {
+    check(&[
+        (
+            "const values = [-1.5, 300, 2 ** 31, 2 ** 40 + 5, NaN, 0.5, 254.5, -0];
+             [Int8Array, Uint8Array, Uint8ClampedArray, Int16Array, Uint16Array, Int32Array, Uint32Array, Float32Array, Float64Array]
+                 .map(T => { const a = new T(8); for (let i = 0; i < 8; i++) a[i] = values[i]; let s = []; for (let i = 0; i < 9; i++) s.push(a[i]); return s.join() }).join(';')",
+            "-1,44,0,5,0,0,-2,0,;255,44,0,5,0,0,254,0,;0,255,255,255,0,0,254,0,;-1,300,0,5,0,0,254,0,;65535,300,0,5,0,0,254,0,;-1,300,-2147483648,5,0,0,254,0,;4294967295,300,2147483648,5,0,0,254,0,;-1.5,300,2147483648,1099511627776,NaN,0.5,254.5,0,;-1.5,300,2147483648,1099511627781,NaN,0.5,254.5,0,",
+        ),
+        (
+            "const b = new ArrayBuffer(8, { maxByteLength: 16 }), all = new Uint8Array(b), some = new Uint8Array(b, 2, 4), rest = new Uint16Array(b, 4);
+             all[2] = 7; const log = [some[0], some[4], some.length, rest.length]; b.resize(5); some[0] = 9;
+             log.push(some[0], some.length, all[2], rest.length, all[5]); b.resize(16); log.push(some[0], rest.length, all.length); log.join()",
+            "7,,4,2,,0,7,0,,7,6,16",
+        ),
+        ("const b = new ArrayBuffer(4), a = new Uint8Array(b); a[0] = 1; b.transfer(); a[0] = 2; [a[0], a.length, 0 in a].join()", ",0,false"),
+        ("const a = new Uint8Array(2); a[5] = 1; a[-1] = 1; a['1.5'] = 1; a[0] = { valueOf() { return 7 } }; a[1] = '8'; Object.keys(a) + ':' + a", "0,1:7,8"),
+        ("const a = new BigInt64Array(1); a[0] = 5n; let e = ''; try { a[0] = 1 } catch (x) { e = x.name } a[0] + e", "5TypeError"),
+        ("Object.defineProperty(Uint8Array.prototype, 'length', { value: 9, configurable: true }); const f = a => a.length; [f(new Uint8Array(1)), f(new Int8Array(2))].join()", "9,2"),
+        ("const f = a => a.length; const a = new Uint8Array(3), s = [f(a), f(a)]; Object.defineProperty(a, 'length', { value: 5 }); s.push(f(a), f(new Uint8Array(4))); s.join()", "3,3,5,4"),
+        ("const g = (a, k) => [a.x, a.Infinity, a.NaN, a.name].join(); Object.prototype.Infinity = 1; Object.prototype.x = 2; const a = new Uint8Array(1); g(a) + g(a)", "2,,,2,,,"),
+        ("const f = new Float64Array(1), u = new Uint32Array(f.buffer); u[0] = 1; u[1] = 0xFFFC0001; const x = f[0]; [x, typeof x].join()", "NaN,number"),
+    ]);
+}
+
+#[test]
 fn typed_arrays_and_buffers() {
     check(&[
         (
