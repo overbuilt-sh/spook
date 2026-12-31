@@ -355,7 +355,7 @@ impl Track {
         let reversed = matches!(style.writing.side(if style.rtl { 1 } else { 3 }), 1 | 2);
         let (along, across, length, breadth) =
             if vertical { (y, x, height, width) } else { (x, y, width, height) };
-        let diameter = if style.appearance { (16.0 * style.scale).min(length).min(breadth) } else { 0.0 };
+        let diameter = (16.0 * style.scale).min(length).min(breadth);
         let radius = diameter / 2.0;
         let start = along + radius;
         let middle = across + breadth / 2.0;
@@ -373,6 +373,7 @@ impl Track {
         Some((if self.reversed { 1.0 - at } else { at }, f64::from(radius) / length))
     }
 
+    /// Without its usual look, just the thumb is left.
     fn draw(&self, rect: Rect, style: &ComputedStyle, at: f64, disabled: bool, items: &mut Vec<DisplayItem>) {
         if self.radius <= 0.0 {
             return;
@@ -396,9 +397,11 @@ impl Track {
         let filled = self.length * at as f32;
         let end = self.start + self.length;
         let center = if self.reversed { end - filled } else { self.start + filled };
-        bar(self.start - half, self.length + 2.0 * half, half, rail);
-        let from = if self.reversed { center } else { self.start };
-        bar(from - half, filled + 2.0 * half, half, ink);
+        if style.appearance {
+            bar(self.start - half, self.length + 2.0 * half, half, rail);
+            let from = if self.reversed { center } else { self.start };
+            bar(from - half, filled + 2.0 * half, half, ink);
+        }
         bar(center - self.radius, 2.0 * self.radius, self.radius, ink);
     }
 }
@@ -492,19 +495,26 @@ pub fn draw(
         }
     };
     let zoom = style.scale;
-    if style.gauge != Gauge::None {
-        let is_progress = element.is_html("progress");
+    let is_progress = element.is_html("progress");
+    if is_progress || element.is_html("meter") {
         return draw_gauge(&gauge::Gauge::new(element), is_progress, rect, fragment, items);
     }
     if element.is_html("select") {
         if control_text(document, node).is_some() {
-            let (x, y) = (rect.x + rect.width - 14.0 * zoom, rect.y + rect.height / 2.0 - 2.0 * zoom);
-            items.push(line(
-                [[0.0, 0.0], [4.0, 4.0], [8.0, 0.0]],
-                style.color,
-                1.5,
-                [zoom, 0.0, 0.0, zoom, x, y],
-            ));
+            // At the end of the line, and down the lines.
+            let (middle, center) = (rect.width / 2.0, rect.height / 2.0);
+            let (x, y) = match style.writing.side(if style.rtl { 3 } else { 1 }) {
+                1 => (rect.width - 10.0 * zoom, center),
+                3 => (10.0 * zoom, center),
+                2 => (middle, rect.height - 10.0 * zoom),
+                _ => (middle, 10.0 * zoom),
+            };
+            let arrow = match style.writing.side(2) {
+                1 => [[-2.0, -4.0], [2.0, 0.0], [-2.0, 4.0]],
+                3 => [[2.0, -4.0], [-2.0, 0.0], [2.0, 4.0]],
+                _ => [[-4.0, -2.0], [0.0, 2.0], [4.0, -2.0]],
+            };
+            items.push(line(arrow, style.color, 1.5, [zoom, 0.0, 0.0, zoom, rect.x + x, rect.y + y]));
         }
         return;
     }
@@ -533,6 +543,21 @@ pub fn draw(
         let value = slider.sanitize(&document.control_value(node));
         let at = slider.fraction(value);
         return Track::new(fragment).draw(rect, style, at, document.is_disabled(node), items);
+    }
+    if kind == "color" {
+        let value = document.control_value(node);
+        let digits = value.strip_prefix('#').filter(|digits| digits.len() == 6);
+        let [_, r, g, b] = digits.and_then(|d| u32::from_str_radix(d, 16).ok()).unwrap_or(0).to_be_bytes();
+        let [x, y, width, height] = fragment.content_area();
+        if width > 0.0 && height > 0.0 {
+            let area = [rect.x + x, rect.y + y, width, height];
+            items.push(DisplayItem::Rect {
+                rect: area,
+                radii: Radii::round(0.0),
+                color: Color::rgb(r, g, b),
+            });
+        }
+        return;
     }
     if !matches!(kind, "checkbox" | "radio") {
         return;

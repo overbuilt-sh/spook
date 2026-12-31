@@ -172,7 +172,7 @@ pub fn hints(
                 write!(css, "list-style-type:{style};")
             }
             "rows" if tag == "textarea" => match value.parse::<u32>() {
-                Ok(rows) if rows > 0 => write!(css, "height:{rows}lh;"),
+                Ok(rows) if rows > 0 => write!(css, "block-size:{rows}lh;"),
                 _ => Ok(()),
             },
             "clear" if tag == "br" => match value.to_ascii_lowercase().as_str() {
@@ -189,6 +189,15 @@ pub fn hints(
         let number = |name| element.attr(name)?.trim().parse::<u32>().ok().filter(|n| *n > 0);
         if let (Some(width), Some(height)) = (number("width"), number("height")) {
             let _ = write!(css, "aspect-ratio:auto {width}/{height};");
+        }
+    }
+    if tag == "select" {
+        // https://html.spec.whatwg.org/multipage/rendering.html#the-select-element-2
+        let size = element.attr("size").and_then(|size| size.trim().parse::<u32>().ok()).filter(|n| *n > 0);
+        let rows = size.or_else(|| element.attr("multiple").map(|_| 4));
+        if let Some(rows) = rows.filter(|rows| *rows > 1 || element.attr("multiple").is_some()) {
+            // With the usual padding and border.
+            let _ = write!(css, "block-size:calc({rows}lh + 6px);padding-inline-end:6px;overflow:auto;");
         }
     }
     if css.is_empty() { Vec::new() } else { parse_declarations(&css) }

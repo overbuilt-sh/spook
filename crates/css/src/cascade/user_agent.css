@@ -88,28 +88,33 @@ button, input, select, textarea {
   display: inline-block; font-size: 13.333px; font-family: system-ui; font-weight: 400;
   font-style: normal; line-height: normal; letter-spacing: normal; word-spacing: normal;
   text-transform: none; text-indent: 0; text-shadow: none; color: FieldText; cursor: default;
-  border: 1px solid ButtonBorder; border-radius: 4px; padding: 2px 6px; background-color: Field;
-  text-align: start; min-height: 1.3em; overflow: clip
+  border: 1px solid ButtonBorder; border-radius: 4px; padding-block: 2px; padding-inline: 6px;
+  background-color: Field; text-align: start; min-block-size: 1.3em; overflow: clip
 }
 input { white-space: pre; cursor: text }
-textarea { white-space: pre-wrap; font-family: monospace; height: 2lh; cursor: text }
-select { box-sizing: border-box; padding-right: 20px; white-space: pre }
+textarea { white-space: pre-wrap; font-family: monospace; block-size: 2lh; cursor: text }
+select { box-sizing: border-box; padding-inline-end: 20px; white-space: pre }
 input::placeholder, textarea::placeholder { color: light-dark(#757575, #a0a0a0) }
 button, input[type="submit" i], input[type="button" i], input[type="reset" i] {
   background-color: ButtonFace; color: ButtonText; text-align: center; box-sizing: border-box; cursor: default
 }
 button, input, select, textarea, meter, progress { appearance: auto }
 button { overflow: visible }
-input[type="color" i] { width: 130px }
+input[type="color" i] {
+  box-sizing: border-box; inline-size: 50px; block-size: 27px; padding: 3px; background-color: ButtonFace;
+  cursor: default
+}
 input[type="range" i] {
-  min-height: 0; padding: 0; margin: 2px; border: none;
+  min-block-size: 0; padding: 0; margin: 2px; border: none;
   border-radius: 0; box-sizing: border-box; background-color: transparent; cursor: default;
   overflow: visible
 }
-input[type="file" i] { border: none; padding: 0; cursor: default }
+input[type="file" i] {
+  inline-size: 253px; border: none; padding: 0; cursor: default; text-overflow: ellipsis
+}
 input[type="image" i] { border: none; padding: 0; overflow-clip-margin: content-box }
 input[type="checkbox" i], input[type="radio" i] {
-  width: 13px; height: 13px; min-height: 0; padding: 0; margin: 3px 3px 3px 4px; border: none;
+  width: 13px; height: 13px; min-block-size: 0; padding: 0; margin: 3px 3px 3px 4px; border: none;
   border-radius: 0; box-sizing: border-box; background-color: transparent; cursor: default
 }
 input[type="radio" i] { margin: 3px 3px 0 5px }
