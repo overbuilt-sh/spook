@@ -59,7 +59,7 @@ pub struct Navigable {
     /// What the address of that says about text to go to.
     text: RefCell<Option<String>>,
     /// A submission that is about to start, and its form.
-    planned: Cell<Option<(u64, NodeId)>>,
+    planned: Cell<Option<Plan>>,
     /// Whether a form navigates it right now, in a task of its own. What needs
     /// no server is there at the end of that.
     is_due: Cell<bool>,
@@ -126,6 +126,15 @@ impl Trip {
     }
 }
 
+/// What a form does soon.
+#[derive(Clone, Copy, PartialEq)]
+struct Plan {
+    id: u64,
+    form: NodeId,
+    /// The document that is there until then. Without it, nothing happens.
+    leaves: Option<NodeId>,
+}
+
 impl Navigable {
     /// Whether it is on its way to somewhere else.
     pub fn is_leaving(&self) -> bool {
@@ -135,6 +144,12 @@ impl Navigable {
     /// The same, also if a link or form was used that only does so in a task.
     pub fn is_going(&self) -> bool {
         self.is_leaving() || self.planned.get().is_some()
+    }
+
+    /// Whether a form is about to take the place of a document. That is not loaded
+    /// before, or it would seem as if it were what was asked for.
+    pub fn is_about_to_leave(&self, document: NodeId) -> bool {
+        self.planned.get().is_some_and(|plan| plan.leaves == Some(document))
     }
 
     pub fn new(
@@ -762,23 +777,27 @@ pub fn plan(
     if replaces {
         forget_plans(cx, form);
     }
-    let (plan, source) = (Some((cx.world.next_id(), form)), cx.window());
+    let (target, source) = (navigable.window(), cx.window());
+    let leaves = target.as_ref().map(|window| window.document.get());
+    let plan = Some(Plan { id: cx.world.next_id(), form, leaves });
     navigable.planned.set(plan);
     forget_lazy(cx, &navigable);
     // The document with the form may be gone until then.
-    cx.world.queue_for(navigable.clone().window().as_ref(), values, move |cx, _| {
+    cx.world.queue_for(target.as_ref(), values, move |cx, _| {
         if navigable.planned.get() == plan {
             navigable.planned.set(None);
             let was_planned = navigable.is_due.replace(true);
             cx.in_realm(source.realm, |cx| navigate(cx, &navigable));
             navigable.is_due.set(was_planned);
         }
+        // The document that is there may have waited for this.
+        cx.world.embedder.wake_after(std::time::Duration::ZERO);
     });
 }
 
 fn forget_plans(cx: &Cx, form: NodeId) {
     for navigable in cx.world.navigables.borrow().iter() {
-        if navigable.planned.get().is_some_and(|(_, of)| of == form) {
+        if navigable.planned.get().is_some_and(|plan| plan.form == form) {
             navigable.planned.set(None);
         }
     }

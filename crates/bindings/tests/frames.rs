@@ -991,6 +991,36 @@ fn a_form_can_go_to_several_windows_unless_its_submit_event_replaces_that() {
     assert_eq!(page.eval("seen.join()"), "two");
 }
 
+#[test]
+fn frames_that_submit_a_form_at_once_are_not_loaded_before() {
+    let mut page = Page::new(
+        LOG,
+        &[
+            (
+                "goes.html",
+                "<title>goes</title><form method=post action=next.html></form><script>document.forms[0].submit()</script>",
+            ),
+            (
+                "clicks.html",
+                "<title>clicks</title><form method=post action=next.html><button></button></form>
+                <script>document.querySelector('button').click()</script>",
+            ),
+            (
+                "stays.html",
+                "<title>stays</title><form method=post action=next.html></form><script>
+                navigation.onnavigate = e => e.preventDefault(); document.forms[0].submit()</script>",
+            ),
+            ("next.html", "<title>next</title>"),
+        ],
+    );
+    page.run("var before = history.length, say = f => log.push(f.contentDocument.title)");
+    for (address, title) in [("goes.html", "next"), ("clicks.html", "next"), ("stays.html", "stays")] {
+        page.run(&format!("log = []; frame({{ src: '{address}' }}, say)"));
+        assert_eq!(page.eval("log.join()"), title, "{address}");
+    }
+    assert_eq!(page.eval("history.length === before"), "true");
+}
+
 /// A page with a frame of another origin, which reports what its `navigate`
 /// listener hears and then runs `then`.
 fn page_with_foreign_frame(then: &str) -> Page {

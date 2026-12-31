@@ -1382,7 +1382,8 @@ fn finish(cx: &mut Cx) {
         || !scripts.unordered.borrow().is_empty()
         || window.loads.delay_load()
         || world.players.delay_load(window.realm)
-        || world.has_loading_children(&window.navigable);
+        || world.has_loading_children(&window.navigable)
+        || window.navigable.is_about_to_leave(document);
     if blocked || window.is_closed.get() {
         return;
     }
