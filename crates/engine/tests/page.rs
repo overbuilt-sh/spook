@@ -6488,8 +6488,8 @@ fn details_have_a_box_around_all_but_their_summary() {
     assert_eq!(page.evaluate(look).as_deref(), Ok("visible,hidden"));
     page.evaluate("b.open = true").unwrap();
     assert_eq!(page.evaluate("q.offsetHeight").as_deref(), Ok("20"));
-    let changes = "s.remove(); a.append(s); a.prepend(document.createElement('summary'));\
-                   getComputedStyle(s).display";
+    let changes = "const old = s; old.remove(); a.append(old); a.prepend(document.createElement('summary'));\
+                   getComputedStyle(old).display";
     assert_eq!(page.evaluate(changes).as_deref(), Ok("block"));
 }
 
