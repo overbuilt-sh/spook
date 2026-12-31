@@ -678,6 +678,9 @@ fn clone_one(cx: &mut Cx, node: NodeId, target: NodeId, registry: Option<Registr
         extra.user_validity = false;
         extra.animated = None;
         extra.parser_inserted = false;
+        // A script that was allowed to say something says nothing about others:
+        // <https://w3c.github.io/trusted-types/dist/spec/#enforcement-in-scripts>
+        extra.trusted_text = None;
         extra.holds_document = false;
     }
     if let NodeData::Attribute { owner, attribute } = &mut data
