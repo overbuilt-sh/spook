@@ -18,6 +18,8 @@ pub enum Work {
     Baseline,
     /// Looking up which boxes a line has.
     Line,
+    /// Working out which margins end up at the top of a box.
+    Margins,
 }
 
 #[cfg(not(test))]
@@ -123,6 +125,14 @@ mod tests {
         let css = "div,section{display:grid;align-items:baseline} section{grid-template-rows:subgrid}";
         let body = |count: usize| format!("<div>{}</div>", "<section><p>a</p></section>".repeat(count));
         let growth = growth(Work::Baseline, css, &body, [5, 20]);
+        assert!(growth <= 6.0, "{growth} times as much");
+    }
+
+    #[test]
+    fn margins_beside_floats_are_worked_out_once() {
+        let css = "i{float:left;width:50px;height:300px} div{margin-top:1px}";
+        let body = |depth: usize| format!("<i></i>{}a", "<div>".repeat(depth));
+        let growth = growth(Work::Margins, css, &body, [5, 20]);
         assert!(growth <= 6.0, "{growth} times as much");
     }
 

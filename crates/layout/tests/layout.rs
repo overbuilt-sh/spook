@@ -1225,6 +1225,20 @@ fn clearance_and_new_contexts() {
 }
 
 #[test]
+fn boxes_inside_each_other_find_the_same_floats() {
+    let place = |css: &str| {
+        let css = format!("i{{float:left;width:50px;height:30px}} div{{margin-top:4px}} {css}");
+        let html = "<i id=f></i><div id=a><div id=b><div id=c><p id=t>x</p></div></div></div>";
+        ["f", "a", "b", "c", "t"].map(|id| boxes(&css, html, id)[0][1])
+    };
+    assert_eq!(place(""), [4.0; 5]);
+    assert_eq!(place("#t{margin-top:9px}"), [9.0; 5]);
+    // What clears the float goes below it, and the others stay where they are.
+    assert_eq!(place("#t{clear:left}"), [4.0, 4.0, 4.0, 4.0, 34.0]);
+    assert_eq!(place("#b{clear:left}"), [4.0, 4.0, 34.0, 34.0, 34.0]);
+}
+
+#[test]
 fn margins_of_blocks_without_room_beside_floats_stay_below_those() {
     let css = "section{overflow:hidden;width:200px} b{display:block;overflow:hidden;height:10px;width:200px}
                i{display:block;float:left;width:200px;height:50px}";

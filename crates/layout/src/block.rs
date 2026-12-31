@@ -173,6 +173,9 @@ struct Margins {
     floats: [f32; 2],
     /// [`Situation::taken`] after it.
     taken: Option<[f32; 2]>,
+    /// Whether the floats and margins before the box change nothing about its own
+    /// margins, as nothing that decides about them floats or clears anything.
+    is_plain: bool,
 }
 
 /// The width that a block needs next to floats.
@@ -1156,12 +1159,20 @@ impl Layout<'_> {
         if situation.floats == NO_FLOATS {
             situation.before = MarginStrut::default();
         }
-        if let Some((known, margins)) = node.cache.margins.get()
-            && known == situation
-        {
-            return margins;
-        }
         let Situation { width, height, before, mut floats, mut taken } = situation;
+        // Blocks beside floats that take room may move below them.
+        let mut is_plain = taken.is_none_or(|taken| taken == [0.0; 2]);
+        if let Some((known, margins)) = node.cache.margins.get() {
+            if known == situation {
+                return margins;
+            }
+            // Otherwise each box around would ask everything in here again, as
+            // floats are never as far from one as from the next.
+            if is_plain && margins.is_plain && (known.width, known.height) == (width, height) {
+                return Margins { floats, taken, ..margins };
+            }
+        }
+        counts::count(Work::Margins);
         let style = &node.style;
         let margin = |size: &Size| MarginStrut::new(size.resolve(width).unwrap_or(0.0));
         let mut top = margin(&style.margin.top);
@@ -1195,6 +1206,7 @@ impl Layout<'_> {
                 taken = known(taken, inner);
                 for block in blocks.iter().filter(|b| !b.style.position.leaves_flow()) {
                     if block.style.float != Float::None {
+                        is_plain = false;
                         // How tall it is remains to be seen.
                         floats[usize::from(block.style.float == Float::Right)] = f32::INFINITY;
                         taken = taken.and_then(|taken| self.take(block, taken, (inner, inner_height)));
@@ -1204,6 +1216,7 @@ impl Layout<'_> {
                     let before = before.join(top);
                     let inside = Situation { width: inner, height: inner_height, before, floats, taken };
                     let mut margins = self.margins(block, inside);
+                    is_plain &= margins.is_plain && block.style.clear == Clear::default();
                     if style.margin_trim[0] {
                         (margins.top, margins.bottom) = Default::default();
                     }
@@ -1242,6 +1255,7 @@ impl Layout<'_> {
                 let mut inner = None;
                 for item in items {
                     let InlineItem::Float(float) = item else { continue };
+                    is_plain &= !through;
                     floats[usize::from(float.style.float == Float::Right)] = f32::INFINITY;
                     // Only what is empty has others start right after it.
                     taken = taken.filter(|_| through).and_then(|taken| {
@@ -1256,7 +1270,7 @@ impl Layout<'_> {
             }
             _ => through = false,
         }
-        let margins = Margins { top, bottom, through, floats, taken };
+        let margins = Margins { top, bottom, through, floats, taken, is_plain };
         node.cache.margins.set(Some((situation, margins)));
         margins
     }
