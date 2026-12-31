@@ -2584,3 +2584,15 @@ fn values_of_old_attributes_have_no_case_in_html() {
         assert_eq!(is_one(selector, html), expected, "{selector} {html}");
     }
 }
+
+#[test]
+fn axes_of_fonts_are_in_order_and_the_last_of_each_wins() {
+    for (value, expected) in [
+        ("'wght' 700, 'wght' 500", "\"wght\" 500"),
+        ("'wght' 1, 'opsz' 2, 'wght' 3, 'XHGT' 4", "\"XHGT\" 4, \"opsz\" 2, \"wght\" 3"),
+        ("normal", "normal"),
+    ] {
+        let style = style_of(&format!("p {{ font-variation-settings: {value} }}"), "<p id=t>");
+        assert_eq!(style.value_text("font-variation-settings").as_deref(), Some(expected));
+    }
+}

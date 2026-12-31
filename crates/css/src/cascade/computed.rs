@@ -52,6 +52,7 @@ use crate::values::{
 use spook_dom::{Document, NodeId};
 use std::borrow::Cow;
 use std::cell::OnceCell;
+use std::collections::BTreeMap;
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -2306,7 +2307,9 @@ impl ComputedStyle {
                 font::change(&mut self.font_options, |own| own.alternates.clone_from(alternates));
             }
             (Longhand::FontVariations, Value::FontSettings(variations)) => {
-                font::change(&mut self.font_options, |own| own.variations.clone_from(variations));
+                // In the order of the axes, and the last of each wins.
+                let variations: BTreeMap<_, _> = variations.iter().copied().collect();
+                font::change(&mut self.font_options, |own| own.variations = variations.into_iter().collect());
             }
             (Longhand::FontLanguage, Value::FontLanguage(language)) => {
                 font::change(&mut self.font_options, |own| own.language = *language);
