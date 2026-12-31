@@ -3569,6 +3569,21 @@ impl Embedder for View {
         self.prefetched.borrow_mut().add(request, &self.network);
     }
 
+    fn take_prefetched(&self, request: &Request) -> Option<Box<dyn FnOnce() -> Option<Response> + Send>> {
+        let arriving = self.prefetched.borrow_mut().take(request)?;
+        // Service workers did not see what came ahead.
+        if self.session.workers.would_answer(&request.url) {
+            return None;
+        }
+        let url = request.url.clone();
+        Some(Box::new(move || {
+            let mut response = arriving.finish()?;
+            // The way there may name another part of it.
+            response.url.set_fragment(url.fragment());
+            Some(response)
+        }))
+    }
+
     fn connect(&self, url: &Url, how: Connect) {
         self.network.connect(url, Some(&self.network.place), how);
     }

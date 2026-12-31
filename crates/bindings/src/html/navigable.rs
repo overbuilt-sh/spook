@@ -1248,6 +1248,8 @@ pub fn send(cx: &mut Cx, navigable: &Rc<Navigable>, mut request: Request, trip: 
     request.controller = reserved.clone().map_or(Control::Nobody, |reserved| Control::By(reserved));
     let known = Rc::new(Cell::new(None));
     let expected = known.clone();
+    let was_ahead = Rc::new(Cell::new(false));
+    let came_ahead = was_ahead.clone();
     let arrived =
         move |cx: &mut Cx, result: Result<Response, String>, mut stream: Option<&mut FrameStream>| {
             let mut navigable = answered;
@@ -1344,7 +1346,8 @@ pub fn send(cx: &mut Cx, navigable: &Rc<Navigable>, mut request: Request, trip: 
                 new.feed = Some((id, input));
                 new.origin.load = Some(load.into());
             } else if matches!(response.url.scheme(), "http" | "https") {
-                let load = Navigated::new(&asked, started, &response);
+                let new_load = Navigated::new(&asked, started, &response);
+                let load = Navigated { was_ahead: came_ahead.get(), ..new_load };
                 load.ended(response.body.len());
                 new.origin.load = Some(load.into());
             }
@@ -1359,15 +1362,37 @@ pub fn send(cx: &mut Cx, navigable: &Rc<Navigable>, mut request: Request, trip: 
         navigable.navigation.set(Some(id));
         return;
     }
-    let id = cx.world.request_for(None, request, Vec::new(), false, move |cx, _, result| {
-        // It takes the way of other news, so that what came before is told before.
-        let tell = jobs::expect(cx, Vec::new(), |cx, _, result| {
-            cx.world.clone().queue_for(None, Vec::new(), move |cx, _| arrived(cx, result, None));
+    let ahead = if navigable.is_top() { target.view.take_prefetched(&request) } else { None };
+    let (own_known, waiting) = (known.clone(), navigable.clone());
+    let go_on = move |cx: &mut Cx, ahead: Option<Response>| {
+        if let Some(response) = ahead {
+            was_ahead.set(true);
+            return arrived(cx, Ok(response), None);
+        }
+        let id = cx.world.request_for(None, request, Vec::new(), false, move |cx, _, result| {
+            // It takes the way of other news, so that what came before is told before.
+            let tell = jobs::expect(cx, Vec::new(), |cx, _, result| {
+                cx.world.clone().queue_for(None, Vec::new(), move |cx, _| arrived(cx, result, None));
+            });
+            tell(result);
         });
-        tell(result);
-    });
+        own_known.set(Some(id));
+        waiting.navigation.set(Some(id));
+    };
+    let Some(ahead) = ahead else { return go_on(cx, None) };
+    let id = cx.world.next_id();
     known.set(Some(id));
-    navigable.navigation.set(known.get());
+    navigable.navigation.set(Some(id));
+    let navigable = navigable.clone();
+    let tell = jobs::expect(cx, Vec::new(), move |cx, _, response| {
+        cx.world.clone().queue_for(None, Vec::new(), move |cx, _| {
+            // It may have been stopped by now.
+            if navigable.navigation.get() == Some(id) && !navigable.is_closed.get() {
+                go_on(cx, response);
+            }
+        });
+    });
+    std::thread::spawn(move || tell(ahead()));
 }
 
 /// The encoding of the document around, if it may be the one of what is inside:

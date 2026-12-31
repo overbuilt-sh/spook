@@ -1289,6 +1289,46 @@ fn visit(page: &mut Page, action: &str, title: &str) {
 }
 
 #[test]
+fn a_window_that_a_page_opened_uses_what_it_loaded_ahead() {
+    let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let noted = seen.clone();
+    let mut page = open_child(serve(move |path| {
+        noted.lock().unwrap().push(path.to_owned());
+        let status = if path == "/gone" { "404 Not Found" } else { "200 OK" };
+        response(status, path, "")
+    }));
+    let count = |path: &str| seen.lock().unwrap().iter().filter(|seen| *seen == path).count();
+    let ask = |path: &str| {
+        format!(
+            "{{ const rules = child.document.createElement('script');
+            rules.type = 'speculationrules';
+            rules.textContent = JSON.stringify({{prefetch: [{{urls: ['{path}'], referrer_policy: 'no-referrer'}}]}});
+            child.document.head.append(rules) }} 0"
+        )
+    };
+    // The page itself has to go there, not the one that opened it.
+    let go = |to: &str| {
+        format!(
+            "{{ const link = child.document.createElement('a');
+            link.href = '{to}'; child.document.body.append(link); link.click() }}"
+        )
+    };
+    let how = "child.performance.getEntriesByType('navigation')[0].deliveryType + child.location.hash";
+    // Errors get another chance.
+    for (path, times, expected) in [("/next", 1, "navigational-prefetch#part"), ("/gone", 2, "#part")] {
+        page.evaluate(&ask(path)).unwrap();
+        page.run_until(Duration::from_secs(10), &mut |_| count(path) == 1);
+        assert_eq!(count(path), 1);
+        visit(&mut page, &go(&format!("{path}#part")), path);
+        assert_eq!(page.evaluate(how).unwrap(), expected);
+        assert_eq!(count(path), times);
+    }
+    // It was only good for once.
+    visit(&mut page, &go("/next"), "/next");
+    assert_eq!(count("/next"), 2);
+}
+
+#[test]
 fn discarded_custom_control_receives_the_saved_state_once() {
     let url = with_form(
         "<form><x-draft id=d name=d></x-draft></form>

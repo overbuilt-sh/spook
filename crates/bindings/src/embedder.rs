@@ -589,6 +589,12 @@ pub trait Embedder {
     /// Starts to load a page that the user may go to next.
     fn prefetch(&self, _request: Request) {}
 
+    /// Takes that page if it is what is asked for. What this returns waits for
+    /// all of it, and has nothing if it cannot be shown.
+    fn take_prefetched(&self, _request: &Request) -> Option<Box<dyn FnOnce() -> Option<Response> + Send>> {
+        None
+    }
+
     /// Prepares for requests to a server.
     fn connect(&self, _url: &Url, _how: Connect) {}
 

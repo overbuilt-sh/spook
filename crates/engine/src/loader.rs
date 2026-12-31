@@ -185,7 +185,7 @@ fn is_html(response: &Response) -> bool {
     matches!(response.mime_type().as_str(), "" | "text/html") && response.url.scheme() != "file"
 }
 
-fn complete(mut response: Response, events: &Receiver<Event>) -> Result<Response, Error> {
+pub(crate) fn complete(mut response: Response, events: &Receiver<Event>) -> Result<Response, Error> {
     loop {
         match events.recv() {
             Ok(Event::Data(bytes)) => response.body.extend_from_slice(&bytes),
