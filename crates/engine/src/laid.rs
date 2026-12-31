@@ -3,7 +3,7 @@
 use crate::geometry::{self, Placed, Places};
 use crate::scroll::{Link, Tree};
 use crate::selecting::Texts;
-use crate::view::is_checking;
+use crate::view::{Nearby, is_checking};
 use spook_bindings::Rect;
 use spook_css::{ComputedStyle, Viewport};
 use spook_dom::{Document, NodeId};
@@ -44,6 +44,8 @@ pub struct Laid {
     asked: RefCell<Asked>,
     /// Only made once somebody selects text.
     texts: OnceCell<Texts>,
+    /// The boxes that only count while they are near, once somebody looked.
+    pub nearby: RefCell<Option<Rc<Nearby>>>,
 }
 
 impl Laid {
@@ -60,6 +62,7 @@ impl Laid {
             searches: Cell::new(0),
             asked: RefCell::default(),
             texts: OnceCell::new(),
+            nearby: RefCell::default(),
         }
     }
 
@@ -70,8 +73,10 @@ impl Laid {
         self.asked.borrow_mut().before = before.clone();
     }
 
-    /// Has everything looked for again after something was turned.
-    pub fn forget_places(&self) {
+    /// Has everything looked for again after these were turned.
+    pub fn forget_places<'a>(&self, mut turned: impl Iterator<Item = &'a NodeId>) {
+        // Something can turn all the time next to thousands of others.
+        self.nearby.borrow_mut().take_if(|nearby| turned.any(|node| nearby.is_moved_by(*node)));
         self.places.take();
         self.asked.borrow_mut().found = None;
         self.searches.set(0);
@@ -114,7 +119,7 @@ impl Laid {
         let Asked { before, found, .. } = &mut *asked;
         if before.contains(&node) {
             let find = || {
-                let around = all_around(document, before);
+                let around = all_around(document, &*before);
                 geometry::places_of(root, &self.movers, &around, &|node| before.contains(&node))
             };
             return Some(found.get_or_insert_with(find).get(&node).cloned().unwrap_or_default());
@@ -136,8 +141,7 @@ impl Laid {
     /// The first piece of the box of each of these elements that has one.
     pub fn first_places(&self, document: &Document, nodes: &[NodeId]) -> Vec<(NodeId, Placed)> {
         let Some(root) = &self.tree.root else { return Vec::new() };
-        let around = nodes.iter().flat_map(|node| document.flat_ancestors(*node)).collect();
-        geometry::first_places(root, &self.movers, &around, nodes)
+        geometry::first_places(root, &self.movers, &all_around(document, nodes), nodes)
     }
 
     /// How the box with this style was placed next to another one.
@@ -183,7 +187,7 @@ impl Laid {
 }
 
 /// Some elements, and those whose boxes they can be in.
-fn all_around(document: &Document, nodes: &HashSet<NodeId>) -> HashSet<NodeId> {
+pub fn all_around<'a>(document: &Document, nodes: impl IntoIterator<Item = &'a NodeId>) -> HashSet<NodeId> {
     let mut all = HashSet::new();
     for node in nodes {
         // What is around one that is known is known as well.

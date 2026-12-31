@@ -10,6 +10,7 @@ mod nested;
 mod print;
 mod transition;
 
+pub use nearness::Nearby;
 pub use print::Sheet;
 
 use crate::ahead::Ahead;
@@ -1231,7 +1232,7 @@ impl View {
         if turned.is_empty() {
             return;
         }
-        frame.laid.forget_places();
+        frame.laid.forget_places(turned.keys());
         turning.count += 1;
         turning.stale.extend(turned.keys());
         turning.spreads |= spreads;

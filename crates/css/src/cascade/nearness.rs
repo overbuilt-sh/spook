@@ -18,6 +18,8 @@ pub(super) struct Nearness {
     /// The elements with an `auto` in `contain-intrinsic-size`.
     remembering: FastSet<NodeId>,
     sizes: FastMap<NodeId, [f32; 2]>,
+    /// Changes with `autos` and with the styles of these.
+    version: u64,
     /// Whether nobody looks, so that everything counts as near.
     pub shows_all: bool,
 }
@@ -27,11 +29,11 @@ impl Nearness {
     pub fn apply(&mut self, id: NodeId, style: &mut Rc<ComputedStyle>, is_print: bool) {
         let is_auto = style.content_visibility == ContentVisibility::Auto;
         let is_near = if is_auto {
+            self.version += 1;
             *self.autos.entry(id).or_default()
         } else {
             if !self.autos.is_empty() {
-                self.autos.remove(&id);
-                self.news.remove(&id);
+                self.forget_auto(id);
             }
             None
         };
@@ -56,9 +58,15 @@ impl Nearness {
         }
     }
 
-    pub fn forget(&mut self, id: NodeId) {
-        self.autos.remove(&id);
+    fn forget_auto(&mut self, id: NodeId) {
+        if self.autos.remove(&id).is_some() {
+            self.version += 1;
+        }
         self.news.remove(&id);
+    }
+
+    pub fn forget(&mut self, id: NodeId) {
+        self.forget_auto(id);
         self.remembering.remove(&id);
         self.sizes.remove(&id);
     }
@@ -73,12 +81,14 @@ impl Nearness {
             news: of(&self.news, ids),
             remembering: ids.iter().copied().filter(|id| self.remembering.contains(id)).collect(),
             sizes: of(&self.sizes, ids),
+            version: self.version,
             shows_all: self.shows_all,
         }
     }
 
     /// Knows again what was forgotten.
     pub fn join(&mut self, part: Self) {
+        self.version += 1;
         self.autos.extend(part.autos);
         self.news.extend(part.news);
         self.remembering.extend(part.remembering);
@@ -87,6 +97,24 @@ impl Nearness {
 
     pub fn autos(&self) -> Vec<NodeId> {
         self.autos.keys().copied().collect()
+    }
+
+    pub fn has_autos(&self) -> bool {
+        !self.autos.is_empty()
+    }
+
+    pub fn is_auto(&self, id: NodeId) -> bool {
+        self.autos.contains_key(&id)
+    }
+
+    pub fn is_near(&self, id: NodeId) -> Option<bool> {
+        self.autos.get(&id).copied().flatten()
+    }
+
+    /// Another one after any of them, their styles or what is known of them
+    /// changed.
+    pub fn version(&self) -> u64 {
+        self.version
     }
 
     /// Returns the elements that need another style.
@@ -103,6 +131,7 @@ impl Nearness {
             }
             self.news.entry(id).or_insert(*known);
             *known = Some(is_near);
+            self.version += 1;
         }
         changed
     }
@@ -119,6 +148,10 @@ impl Nearness {
             (told != Some(is_near)).then_some((id, !is_near))
         };
         std::mem::take(&mut self.news).into_iter().filter_map(changed).collect()
+    }
+
+    pub fn has_rememberers(&self) -> bool {
+        !self.remembering.is_empty() || !self.sizes.is_empty()
     }
 
     pub fn rememberers(&self) -> Vec<NodeId> {

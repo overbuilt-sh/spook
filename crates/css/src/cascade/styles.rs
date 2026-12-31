@@ -1087,6 +1087,25 @@ impl Styles {
         self.nearness.autos()
     }
 
+    pub fn has_autos(&self) -> bool {
+        self.nearness.has_autos()
+    }
+
+    pub fn is_auto(&self, id: NodeId) -> bool {
+        self.nearness.is_auto(id)
+    }
+
+    /// Whether one of these was near when somebody looked.
+    pub fn nearness_of(&self, id: NodeId) -> Option<bool> {
+        self.nearness.is_near(id)
+    }
+
+    /// Another one after any of these, their styles or what is known of them
+    /// changed.
+    pub fn autos_version(&self) -> u64 {
+        self.nearness.version()
+    }
+
     /// Takes in which of these are near. Returns whether any style has to
     /// change.
     pub fn set_near(&mut self, found: Vec<(NodeId, bool)>) -> bool {
@@ -1107,6 +1126,10 @@ impl Styles {
     }
 
     /// The elements that remember how large their content was, or did.
+    pub fn has_rememberers(&self) -> bool {
+        self.nearness.has_rememberers()
+    }
+
     pub fn rememberers(&self) -> Vec<NodeId> {
         self.nearness.rememberers()
     }
