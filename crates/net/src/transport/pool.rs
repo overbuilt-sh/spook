@@ -151,8 +151,8 @@ impl Idle {
         Self { sender, since: Instant::now(), was_used }
     }
 
-    fn is_usable(&self) -> bool {
-        self.sender.is_ready() && self.since.elapsed() < IDLE
+    fn is_usable(&self, patience: Duration) -> bool {
+        self.sender.is_ready() && self.since.elapsed() < patience
     }
 }
 
@@ -179,12 +179,21 @@ struct State {
     /// With when each was last used.
     encryption: HashMap<Group, (Encryption, Instant)>,
     offers: Offers,
+    /// Whether something waits to close what nobody uses.
+    is_watched: bool,
 }
 
-#[derive(Default)]
 pub struct Pool {
     state: Mutex<State>,
     pub names: Names,
+    /// How long connections stay open that nobody uses.
+    patience: Duration,
+}
+
+impl Default for Pool {
+    fn default() -> Self {
+        Self { state: Mutex::default(), names: Names::default(), patience: IDLE }
+    }
 }
 
 enum Sender {
@@ -285,7 +294,7 @@ impl Pool {
     ) -> Result<Connection, Error> {
         let waiting = {
             let mut state = self.lock();
-            state.clean();
+            state.clean(self.patience);
             let server = state.servers.entry(key.clone()).or_default();
             server.used = Some(Instant::now());
             // Never encrypted means never asked what else it can do.
@@ -365,7 +374,7 @@ impl Pool {
         }
         // The one that was used last is the least likely to be closed soon.
         while let Some(idle) = server.idle.pop() {
-            if idle.is_usable() && !(wants_new && idle.was_used) {
+            if idle.is_usable(self.patience) && !(wants_new && idle.was_used) {
                 return Some(connection(Sender::One(idle.sender), idle.was_used));
             }
             server.count -= 1;
@@ -452,6 +461,36 @@ impl Pool {
             }
         }
         self.serve(key, &mut state);
+        self.watch(&mut state);
+    }
+
+    /// Has what nobody uses closed even if there are no more requests. Open
+    /// connections cost servers and batteries something.
+    fn watch(self: &Arc<Self>, state: &mut State) {
+        if state.is_watched {
+            return;
+        }
+        let Some(mut due) = state.due(self.patience) else { return };
+        state.is_watched = true;
+        let pool = Arc::downgrade(self);
+        runtime().spawn(async move {
+            loop {
+                tokio::time::sleep_until(due.into()).await;
+                match pool.upgrade().and_then(|pool| pool.close_unused()) {
+                    Some(next) => due = next,
+                    None => return,
+                }
+            }
+        });
+    }
+
+    /// Returns when to do so again, if there is something left.
+    fn close_unused(&self) -> Option<Instant> {
+        let mut state = self.lock();
+        state.clean(self.patience);
+        let due = state.due(self.patience);
+        state.is_watched = due.is_some();
+        due
     }
 
     /// Takes a connection back, or notes that it is gone.
@@ -463,6 +502,7 @@ impl Pool {
             None => server.count -= 1,
         }
         self.serve(key, &mut state);
+        self.watch(&mut state);
     }
 }
 
@@ -489,15 +529,45 @@ impl State {
         known.find(|known| known.also_serves(&key.host, addresses)).cloned()
     }
 
+    /// When there may be a connection that nobody used for long, if any is open.
+    /// Several that are due soon after each other are closed at once.
+    fn due(&self, patience: Duration) -> Option<Instant> {
+        let now = Instant::now();
+        let ends = self.servers.values().flat_map(|server| {
+            let shared = server.shareable.as_ref().and(server.used).map(|used| match used + patience {
+                // Something is on its way for longer, as a film, so this can wait.
+                end if end <= now => now + patience,
+                end => end,
+            });
+            server.idle.iter().map(|idle| idle.since + patience).chain(shared)
+        });
+        Some(ends.min()?.max(now + patience / 10))
+    }
+
     /// Closes what nobody used for long.
-    fn clean(&mut self) {
-        self.servers.retain(|_, server| {
-            let is_old = server.used.is_none_or(|used| used.elapsed() > IDLE);
-            let is_unused = |known: &Shareable| Arc::strong_count(&known.users) == 1;
-            if is_old && server.shareable.as_ref().is_some_and(is_unused) {
-                server.shareable = None;
+    fn clean(&mut self, patience: Duration) {
+        let is_old = |server: &Server| server.used.is_none_or(|used| used.elapsed() >= patience);
+        // Servers can have one together, which is only unused once none of them
+        // needs it.
+        let mut shared = HashMap::new();
+        for server in self.servers.values() {
+            if let Some(known) = &server.shareable {
+                let (count, all_old) = shared.entry(Arc::as_ptr(&known.users)).or_insert((0, true));
+                *count += 1;
+                *all_old &= is_old(server);
             }
-            let gone = server.idle.extract_if(.., |idle| !idle.is_usable());
+        }
+        for server in self.servers.values_mut() {
+            let is_unused = |known: &mut Shareable| {
+                let (count, all_old) = shared[&Arc::as_ptr(&known.users)];
+                // Those that went already have none anymore.
+                known.sender.is_closed() || all_old && Arc::strong_count(&known.users) <= count
+            };
+            server.shareable.take_if(is_unused);
+        }
+        self.servers.retain(|_, server| {
+            let is_old = is_old(server);
+            let gone = server.idle.extract_if(.., |idle| !idle.is_usable(patience));
             server.count -= gone.count();
             // What is known about it is worth keeping for a while.
             !is_old || server.count > 0 || server.shareable.is_some() || !server.waiting.is_empty()
@@ -517,4 +587,82 @@ fn groups_that_were_not_used_for_long_are_forgotten() {
     }
     assert_eq!(state.encryption.len(), MAX_GROUPS);
     assert!(state.encryption.contains_key(&group(499)) && !state.encryption.contains_key(&group(1)));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use hyper_util::rt::{TokioExecutor, TokioIo};
+    use tokio::io::{AsyncReadExt, DuplexStream};
+
+    const PATIENCE: Duration = Duration::from_millis(300);
+
+    fn pool() -> Arc<Pool> {
+        Arc::new(Pool { patience: PATIENCE, ..Pool::default() })
+    }
+
+    fn key(host: &str) -> Key {
+        Key::new(&Url::parse(&format!("https://{host}/")).unwrap(), Group::default()).unwrap()
+    }
+
+    /// Whether the other side closes a connection within some time.
+    async fn ends(mut server: DuplexStream) -> bool {
+        let read = async {
+            let mut bytes = [0; 1024];
+            while server.read(&mut bytes).await.is_ok_and(|count| count > 0) {}
+        };
+        tokio::time::timeout(PATIENCE * 20, read).await.is_ok()
+    }
+
+    #[test]
+    fn unused_connections_close_without_another_request() {
+        runtime().block_on(async {
+            let (pool, key) = (pool(), key("example.org"));
+            let (own, server) = tokio::io::duplex(1024);
+            let (sender, connection) =
+                hyper::client::conn::http1::handshake::<_, Once>(TokioIo::new(own)).await.unwrap();
+            tokio::spawn(async move { drop(connection.await) });
+            {
+                let mut state = pool.lock();
+                let server = state.servers.entry(key.clone()).or_default();
+                (server.count, server.connecting) = (1, 1);
+            }
+            pool.opened(&key, Ok(Opened::Http1(sender)));
+            assert!(ends(server).await);
+            let state = pool.lock();
+            // Then nothing wakes up anymore.
+            assert!(state.due(PATIENCE).is_none());
+            assert_eq!(state.servers.values().map(|server| server.count).sum::<usize>(), 0);
+        });
+    }
+
+    #[test]
+    fn a_connection_for_two_servers_closes_once_neither_needs_it() {
+        runtime().block_on(async {
+            let pool = pool();
+            let (own, server) = tokio::io::duplex(1 << 16);
+            let (sender, connection) =
+                http2::handshake::<_, _, Once>(TokioExecutor::new(), TokioIo::new(own)).await.unwrap();
+            tokio::spawn(async move { drop(connection.await) });
+            let shareable = Shareable::new(sender.into(), IpAddr::from([127, 0, 0, 1]), None);
+            let user = shareable.clone();
+            for host in ["one.example", "two.example"] {
+                let key = key(host);
+                {
+                    let mut state = pool.lock();
+                    let server = state.servers.entry(key.clone()).or_default();
+                    (server.count, server.connecting) = (1, 1);
+                    server.used = Some(Instant::now());
+                }
+                pool.opened(&key, Ok(Opened::Many(shareable.clone())));
+            }
+            drop(shareable);
+            // It stays while something is on its way, however long that takes.
+            tokio::time::sleep(PATIENCE * 3).await;
+            assert_eq!(pool.lock().servers.values().filter(|server| server.shareable.is_some()).count(), 2);
+            drop(user);
+            assert!(ends(server).await);
+            assert!(pool.lock().due(PATIENCE).is_none());
+        });
+    }
 }
