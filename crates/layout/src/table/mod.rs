@@ -92,6 +92,12 @@ fn starts(sizes: impl Iterator<Item = (f32, f32)>) -> Vec<f32> {
     starts
 }
 
+/// The height that a part of a table asks for, whatever it gets. Percentages in
+/// what is moved from its place in there are of that.
+fn told_height(style: &ComputedStyle) -> Option<f32> {
+    style.height.resolve(0.0).filter(|_| !style.height.has_percentage())
+}
+
 /// Makes rows higher by `extra` in total.
 fn grow(rows: &mut [Row], extra: f32) {
     let auto = rows.iter().any(|row| !row.fixed && row.height > 0.0);
@@ -218,7 +224,12 @@ impl Layout<'_> {
                     }
                     fragment.rect.x -= place.x;
                     fragment.rect.y -= place.y;
-                    fragment.shift(relative_offset(&cell.node.style, area.width, Some(area.height), rtl));
+                    fragment.shift(relative_offset(
+                        &cell.node.style,
+                        area.width,
+                        told_height(&row.style),
+                        rtl,
+                    ));
                     // Without any text, the bottom of the content stands in.
                     let empty = area.height - inset(&cell.node.style, width).bottom;
                     let above = if rows[index].above > 0.0 { rows[index].above } else { empty };
@@ -233,11 +244,11 @@ impl Layout<'_> {
                 }
                 let mut fragment =
                     track(row, place.translate(-section_area.x, -section_area.y), rects, inside);
-                fragment.shift(relative_offset(&row.style, width, None, rtl));
+                fragment.shift(relative_offset(&row.style, width, told_height(&section.style), rtl));
                 children.push(fragment);
             }
             let mut fragment = track(section, section_area, section_rects, children);
-            fragment.shift(relative_offset(&section.style, width, None, rtl));
+            fragment.shift(relative_offset(&section.style, width, told_height(style), rtl));
             contents.fragments.push(fragment);
         }
         for (node, row) in &table.asides {

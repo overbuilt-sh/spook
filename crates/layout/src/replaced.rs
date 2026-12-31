@@ -62,8 +62,12 @@ impl Natural {
         let transferred = transferred(style, proportion, basis, inset);
         let own = transferred.width.unwrap_or_else(|| {
             let natural = self.width.or(self.height.zip(proportion).map(|(h, p)| p.across(h)));
-            let natural =
-                natural.or(available.filter(|_| proportion.is_some())).unwrap_or(300.0 * style.scale);
+            // What only has a ratio fills the room, and needs none of its own.
+            let filling = match available {
+                None if style.width != Size::Auto => None,
+                available => proportion.map(|_| available.unwrap_or(0.0)),
+            };
+            let natural = natural.or(filling).unwrap_or(300.0 * style.scale);
             natural.min(transferred.max).max(transferred.min)
         });
         let across = |size: &Size| match size {

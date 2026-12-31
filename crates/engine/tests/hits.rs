@@ -509,6 +509,14 @@ fn the_table_is_between_its_cells() {
     let table = "<style>table { border-spacing: 20px; pointer-events: auto } td { width: 40px; height: 30px; padding: 0 }
         tr { background: blue }</style><table id=t><tr id=r><td id=a><td id=b></table>";
     assert_eq!(found_at(table, "[[30, 30], [70, 30], [90, 30]]"), "a t body html|t body html|b t body html");
+    // What is in a row without a cell is in one that belongs to the row, or to
+    // the group if there is no row either.
+    let bare = "<div id=t style=display:table;width:100px><div id=g style=display:table-header-group>
+        <p id=a style='width:20px;height:20px;margin:0'></p></div><div id=r style=display:table-row>
+        <p id=b style='width:20px;height:20px;margin:0'></p></div></div>";
+    let points = "[[10, 10], [50, 10], [10, 30], [50, 30]]";
+    let expected = "a g t body html|g t body html|b r t body html|r t body html";
+    assert_eq!(found_at(bare, points), expected);
 }
 
 #[test]

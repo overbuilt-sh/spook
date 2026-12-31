@@ -1597,11 +1597,20 @@ impl<'a> Painter<'a, '_> {
         // What is in an SVG element decides for itself.
         let is_svg = |node: &NodeId| fragment.is_replaced() && self.scene.svg(*node).is_some();
         let can_hit = |node: &NodeId| {
-            // Between the cells of a table is only the table.
-            let is_row = style.display == Display::Row || style.display.is_row_group();
-            !style.is_inert() && !is_row && (style.pointer_events != PointerEvents::None || is_svg(node))
+            !style.is_inert() && (style.pointer_events != PointerEvents::None || is_svg(node))
         };
-        if let Some(node) = fragment.node.filter(can_hit) {
+        let hit = fragment.node.filter(can_hit);
+        // Between the cells of a table is only the table. Those that are only there
+        // as something is in a row without a cell belong to the row.
+        if style.display == Display::Row || style.display.is_row_group() {
+            if let Some(node) = hit {
+                let mut cells = Vec::new();
+                unnamed_cells(fragment, [rect.x, rect.y], &mut cells);
+                for cell in cells {
+                    self.hits.add(sides(cell), Radii::default(), node, None, around.flow, self.space);
+                }
+            }
+        } else if let Some(node) = hit {
             let radii = fragment.corner_radii();
             use crate::hits::MarkerHit;
             let marker = if style.generated.is_marker_group {
@@ -2391,6 +2400,19 @@ fn border_of(areas: &Areas, color: Color) -> DisplayItem {
         widths: [widths.top, widths.right, widths.bottom, widths.left],
         colors: [color; 4],
         styles: [styles.top, styles.right, styles.bottom, styles.left],
+    }
+}
+
+/// Finds the cells without an element that are in a row, or in a group of rows
+/// that have none either. `x` and `y` are where that is.
+fn unnamed_cells(fragment: &Fragment, [x, y]: [f32; 2], found: &mut Vec<Rect>) {
+    for child in fragment.children.iter().filter(|child| child.node.is_none()) {
+        let rect = child.rect.translate(x, y);
+        match child.style.display {
+            Display::Cell => found.push(rect),
+            Display::Row => unnamed_cells(child, [rect.x, rect.y], found),
+            _ => {}
+        }
     }
 }
 

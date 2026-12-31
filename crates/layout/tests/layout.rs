@@ -1417,6 +1417,64 @@ fn gap_rules_ignore_collapsed_lanes_and_fragmentation_breaks() {
 }
 
 #[test]
+fn moved_parts_of_tables_go_by_the_heights_around_them() {
+    let top = |css: &str| {
+        let css = format!("table{{border-spacing:0}} td{{padding:0}} #t{{height:40px;width:40px}} {css}");
+        let body = "<table><tbody><tr><td><div id=t></div></td></tr></tbody></table>";
+        boxes(&css, body, "t")[0][1]
+    };
+    let moved = "{position:relative;top:50%}";
+    for part in ["td", "tr", "tbody"] {
+        // Nothing says how high what is around it is, as its content decides.
+        assert_eq!(top(&format!("{part}{moved}")), 0.0, "{part}");
+        assert_eq!(top(&format!("{part}{{position:relative;top:9px}}")), 9.0, "{part}");
+    }
+    assert_eq!(top(&format!("td{moved} tr{{height:10px}}")), 5.0);
+    assert_eq!(top(&format!("tr{moved} tbody{{height:10px}}")), 5.0);
+    assert_eq!(top(&format!("tbody{moved} table{{height:10px}}")), 5.0);
+}
+
+#[test]
+fn the_root_can_be_positioned() {
+    let root = |css: &str| {
+        let (_, tree) = run(&format!("html{{{css}}} p{{width:40px;height:20px}}"), "<p></p>");
+        let rect = tree.root.unwrap().rect;
+        ([rect.x, rect.y, rect.width, rect.height], tree.height)
+    };
+    let edge = "border:10px solid;left:30px;top:20px";
+    for position in ["absolute", "fixed"] {
+        let own = |css: &str| root(&format!("position:{position};{css}"));
+        assert_eq!(own(&format!("{edge};width:50px;height:40px")), ([30.0, 20.0, 70.0, 60.0], 100.0));
+        // Percentages are of the window, and without a width it fits its content.
+        assert_eq!(own(&format!("{edge};width:50%;height:50%")), ([30.0, 20.0, 120.0, 70.0], 100.0));
+        assert_eq!(own(""), ([0.0, 0.0, 40.0, 20.0], 100.0));
+        assert_eq!(own("direction:rtl"), ([160.0, 0.0, 40.0, 20.0], 100.0));
+        assert_eq!(own("inset:0;margin:5px"), ([5.0, 5.0, 190.0, 90.0], 100.0));
+    }
+    assert_eq!(root(&format!("position:relative;{edge}")), ([30.0, 20.0, 200.0, 40.0], 100.0));
+    // Only a fixed one does not scroll.
+    assert_eq!(root("position:absolute;height:300px").1, 300.0);
+    assert_eq!(root("position:fixed;height:300px").1, 100.0);
+    assert_eq!(root("position:relative;top:20px;height:300px").1, 320.0);
+}
+
+#[test]
+fn rules_between_balanced_columns_go_to_the_end_of_the_box() {
+    let css = "div{columns:2;column-gap:10px;width:200px;column-rule:4px solid}p{height:60px}";
+    let with = |more: &str, body: &str| gap_lines(&format!("{css}{more}"), body);
+    let body = "<div><p></p></div>";
+    assert_eq!(with("", body), [[98., 0., 4., 30.]]);
+    assert_eq!(with("div{height:80px}", body), [[98., 0., 4., 80.]]);
+    // Only the last columns do, below what goes across.
+    let more = "div{height:100px}b{display:block;column-span:all;height:10px}";
+    let lines = with(more, "<div><p></p><b></b><p></p></div>");
+    assert_eq!(lines, [[98., 0., 4., 30.], [98., 40., 4., 60.]]);
+    // In other columns, that is the end of each of those.
+    let more = "section{columns:3;column-gap:0;column-fill:auto;width:600px;height:50px}div{height:120px}";
+    assert_eq!(with(more, "<section><div><p></p></div></section>"), [[98., 0., 4., 50.]]);
+}
+
+#[test]
 fn gap_rules_follow_wrapped_columns() {
     let css = "div{columns:2;column-gap:0;width:200px;column-height:20px;row-gap:10px;row-rule:4px solid;column-rule:repeat(auto,2px solid)}p{height:50px}";
     let lines = gap_lines(css, "<div><p></p></div>");
@@ -1985,6 +2043,23 @@ fn block_select_uses_its_contained_width() {
         assert_eq!(height("contain:size;contain-intrinsic-size:55px none"), height(""), "{rows}");
         assert_eq!(height("contain:size;contain-intrinsic-size:none 66px"), 66.0, "{rows}");
     }
+}
+
+#[test]
+fn controls_sized_as_if_empty_are_like_empty_ones() {
+    let size = |css: &str, body: &str| {
+        let [_, _, width, height] = boxes(&format!("#t{{padding:0;border:0;{css}}}"), body, "t")[0];
+        (width, height)
+    };
+    let full = "<select id=t><option>abcdef</option></select>";
+    let empty = size("", "<select id=t></select>");
+    assert_eq!(size("contain:size", full), empty);
+    assert_eq!(size("contain:size;contain-intrinsic-size:none 0px", full), (empty.0, 0.0));
+    assert_eq!(size("contain:size;contain-intrinsic-size:30px none", full), (30.0, empty.1));
+    assert_eq!(size("contain:size;contain-intrinsic-size:30px 50px", full), (30.0, 50.0));
+    let button = "<button id=t>abcdef</button>";
+    assert_eq!(size("contain:size", button), (0.0, 0.0));
+    assert_eq!(size("contain:size;min-height:15px", button), (0.0, 15.0));
 }
 
 #[test]
@@ -3059,6 +3134,19 @@ fn contained_boxes_are_sized_as_if_empty() {
 }
 
 #[test]
+fn columns_sized_as_if_empty_keep_their_widths_and_gaps() {
+    let width = |css: &str| {
+        let css = format!("#t{{float:left;contain:size;{css}}}");
+        boxes(&css, "<div id=t><p style=width:90px>a</p></div>", "t")[0][2]
+    };
+    assert_eq!(width("columns:2 40px;column-gap:20px"), 100.0);
+    assert_eq!(width("columns:60px 1;column-gap:5px"), 60.0);
+    assert_eq!(width("columns:3;column-gap:5px"), 10.0);
+    // What stands in for the content is all of it.
+    assert_eq!(width("columns:2 40px;column-gap:20px;contain-intrinsic-width:30px"), 30.0);
+}
+
+#[test]
 fn contained_boxes_hold_what_is_positioned() {
     let html = "<div class=o><b id=t></b></div>";
     let css = ".o{margin:20px;contain:layout} #t{position:fixed;top:1px;left:2px;width:3px;height:4px}";
@@ -3706,9 +3794,10 @@ fn tables_of_pictures_have_no_gaps_in_old_documents() {
     // Those that only keep others apart can be lower than any letter.
     assert_eq!(table("<tr><td><img style=height:1px></td></tr>"), 1.0);
     assert_eq!(table("<tr><td><img style='height:1px;vertical-align:middle'></td></tr>"), 1.0);
-    // A space that shows is text.
-    assert_eq!(table("<tr><td>&nbsp;</td></tr>"), 20.0);
-    assert_eq!(table("<tr><td><img style=height:1px></td><td>&nbsp;</td></tr>"), 20.0);
+    // A space that shows is text. In old documents that is 16 pixels high, as
+    // tables do not get the font size of what is around them.
+    assert_eq!(table("<tr><td>&nbsp;</td></tr>"), 16.0);
+    assert_eq!(table("<tr><td><img style=height:1px></td><td>&nbsp;</td></tr>"), 16.0);
 }
 
 #[test]
@@ -3725,7 +3814,8 @@ fn pictures_in_cells_stay_on_one_line_in_old_documents() {
     let old = |cell: &str| width("", cell);
     assert_eq!(old("<td><img><img>"), 80.0);
     assert_eq!(old("<td><a><img></a><a><img></a>"), 80.0);
-    assert_eq!(old("<td>a<img>"), 50.0);
+    // Letters are 8 wide, as tables do not get the font size around them.
+    assert_eq!(old("<td>a<img>"), 48.0);
     // Blocks beside them change nothing.
     assert_eq!(old("<td><img><img><p>a</p>"), 80.0);
     // Lines still end at spaces and where they are told to.
@@ -3922,6 +4012,21 @@ fn selects_that_pages_can_style_show_what_is_in_them() {
 }
 
 const COLUMNS: &str = "#m{columns:2;column-gap:0;column-fill:auto;width:200px;height:100px}";
+
+#[test]
+fn empty_ends_of_inline_boxes_do_not_count_for_breaks() {
+    // The border stays with the block below it.
+    let css =
+        format!("{COLUMNS} #a{{height:50px}} #t{{border-top:20px solid}} #b{{contain:size;height:40px}}");
+    let body = "<div id=m><div id=a></div><div id=t>\n<span>\n<div id=b></div>\n</span>\n</div></div>";
+    assert_eq!(boxes(&css, body, "t"), [[100.0, 0.0, 100.0, 60.0]]);
+    assert_eq!(boxes(&css, body, "b"), [[100.0, 20.0, 100.0, 40.0]]);
+    // Nothing is before the first forced break.
+    let css = format!("{COLUMNS} i{{display:block;break-before:column;height:30px}}");
+    let body = "<div id=m>\n<span>\n<i id=a></i>\n</span>\n<span>\n<i id=t></i>\n</span>\n</div>";
+    assert_eq!(boxes(&css, body, "a"), [[0.0, 0.0, 100.0, 30.0]]);
+    assert_eq!(boxes(&css, body, "t"), [[100.0, 0.0, 100.0, 30.0]]);
+}
 
 #[test]
 fn margins_of_first_children_stay_after_forced_breaks() {
@@ -4319,6 +4424,38 @@ fn negative_margins_do_not_go_back_to_an_earlier_column() {
 }
 
 #[test]
+fn boxes_without_height_leave_what_is_above_them_in_its_column() {
+    let css = format!(
+        "{COLUMNS} #a{{float:left;width:100%;height:200px}} #b{{clear:left;height:0}} #t{{height:40px;margin-top:-40px}}"
+    );
+    let body = "<div id=m><div id=a></div><div id=b><div id=t></div></div></div>";
+    for rule in ["float:left;width:100%", "display:flow-root"] {
+        let css = format!("{css} #b{{{rule}}}");
+        assert_eq!(boxes(&css, body, "t"), [[100.0, 60.0, 100.0, 40.0]], "{rule}");
+    }
+}
+
+#[test]
+fn rows_that_stay_together_take_their_group_to_the_next_column() {
+    let css = format!("{COLUMNS} table{{border-spacing:0}} td{{padding:0;width:50px;height:50px}}");
+    let body = |rule: &str| {
+        format!(
+            "<div id=m><table><tbody><tr><td></td></tr></tbody><tbody><tr><td id=t></td></tr>\
+             <tr><td style={rule}></td></tr></tbody></table></div>"
+        )
+    };
+    assert_eq!(boxes(&css, &body("break-before:avoid"), "t"), [[100.0, 0.0, 50.0, 50.0]]);
+    assert_eq!(boxes(&css, &body("break-before:auto"), "t"), [[0.0, 50.0, 50.0, 50.0]]);
+}
+
+#[test]
+fn lanes_of_a_given_size_keep_it_at_breaks() {
+    let css = format!("{COLUMNS} #t{{display:grid-lanes;grid-template-rows:180px}} #t>*{{width:10px}}");
+    let body = "<div id=m><div id=t><p style=height:50px></p><p style=height:200px></p></div></div>";
+    assert_eq!(boxes(&css, body, "t"), [[0.0, 0.0, 100.0, 100.0], [100.0, 0.0, 100.0, 80.0]]);
+}
+
+#[test]
 fn flex_lines_without_height_go_to_columns_of_their_own() {
     let css = format!(
         "{COLUMNS} #m{{columns:4;width:400px}} #f{{display:flex;flex-wrap:wrap}}\
@@ -4696,6 +4833,16 @@ fn forced_breaks_end_what_stays_together() {
     let css =
         "body{margin:0} i{display:block;height:40px} #t{float:left;break-before:page;width:9px;height:9px}";
     assert_eq!(paged(css, "<i></i><div id=t></div>", "t"), [vec![], vec![[0.0, 0.0, 9.0, 9.0]]]);
+}
+
+#[test]
+fn what_has_no_height_after_a_forced_break_makes_a_page() {
+    let body = "<p style=height:20px;break-after:page></p><div id=t></div>";
+    for css in ["p{margin:0}", "p{margin:0} body{margin:8px}"] {
+        let tops: Vec<Vec<f32>> =
+            paged(css, body, "t").iter().map(|page| page.iter().map(|rect| rect[1]).collect()).collect();
+        assert_eq!(tops, [vec![], vec![0.0]], "{css}");
+    }
 }
 
 #[test]

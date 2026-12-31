@@ -149,6 +149,11 @@ impl<'a> Surroundings<'a> {
         Self { absolute: block, fixed: block, window: block, writing, page: Some(window) }
     }
 
+    /// For the root, which goes into the window.
+    pub fn window(&self) -> &Containing<'a> {
+        &self.window
+    }
+
     /// For content whose place on the page is not known yet. What is not
     /// positioned in one of its own boxes stays a placeholder.
     pub fn unknown(writing: WritingMode) -> Self {

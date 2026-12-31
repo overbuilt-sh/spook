@@ -516,6 +516,8 @@ pub struct Planner<'a> {
     ended: Vec<f32>,
     /// Where the column starts that what is next cannot be above of.
     floor: f32,
+    /// Whether the next box is at the end of a column, see `hangs`.
+    is_hanging: bool,
 }
 
 /// Where a float ends, margins included.
@@ -574,6 +576,26 @@ fn is_aside(fragment: &Fragment) -> bool {
         || (fragment.breaking.is_none()
             && fragment.node.is_none()
             && matches!(fragment.content, FragmentContent::Box))
+        || is_empty_line(fragment)
+}
+
+/// Whether a box only gives a place to the ends of inline boxes, with nothing in
+/// them. Such a line does not exist, so there is no break next to it either:
+/// <https://drafts.csswg.org/css-inline-3/#invisible-line-boxes>
+fn is_empty_line(fragment: &Fragment) -> bool {
+    let is_end = |child: &Fragment| {
+        let style = &child.style;
+        matches!(child.content, FragmentContent::Box)
+            && style.display == Display::Inline
+            && !style.is_item
+            && !style.position.leaves_flow()
+            && style.float == Float::None
+    };
+    fragment.node.is_none()
+        && fragment.rect.height <= SLACK
+        && !fragment.children.is_empty()
+        && fragment.breaking.as_ref().is_some_and(|own| own.lines.iter().all(|line| line.ascent.is_none()))
+        && fragment.children.iter().all(is_end)
 }
 
 /// The margin above a box in one of this width, with those that collapse with it.
@@ -598,6 +620,15 @@ pub fn is_solid(fragment: &Fragment) -> bool {
         || (style.display == Display::Inline && !style.is_item)
         || (fragment.breaking.is_none() && matches!(fragment.content, FragmentContent::Box))
         || fragment.breaking.as_ref().is_some_and(|breaking| breaking.solid)
+}
+
+/// Whether the room below the children of a box, which end at `end`, is only the
+/// margin of one of them. Lanes of a given size can leave more.
+fn is_margin_below(fragment: &Fragment, end: f32, room: f32) -> bool {
+    let is_last = |child: &&Fragment| (child.rect.y + child.rect.height - end).abs() <= SLACK;
+    let margin = |child: &Fragment| child.style.margin.bottom.resolve(fragment.rect.width).unwrap_or(0.0);
+    let last = fragment.children.iter().filter(|child| goes_on(child)).filter(is_last);
+    last.map(margin).fold(0.0, f32::max) >= room - SLACK
 }
 
 /// How much has to follow the last child, if `follower` has to follow the box.
@@ -749,6 +780,7 @@ impl<'a> Planner<'a> {
             floats: Vec::new(),
             ended: Vec::new(),
             floor: 0.0,
+            is_hanging: false,
         }
     }
 
@@ -795,7 +827,10 @@ impl<'a> Planner<'a> {
                 pages.names.insert(index, name.clone());
             }
         }
-        if is_blank { self.next(y) } else { y }
+        let y = if is_blank { self.next(y) } else { y };
+        // That page is there even if nothing on it has a height.
+        self.bottom = self.bottom.max(y + 4.0 * SLACK);
+        y
     }
 
     /// Where the column starts and ends that has what starts at `y`, which can
@@ -922,11 +957,13 @@ impl<'a> Planner<'a> {
         }
         let Some(breaking) = &fragment.breaking else {
             // Rows of a table come one after the other, and cells do not.
-            let is_row = fragment.style.display == Display::Row;
-            let children = || fragment.children.iter().filter(|child| !is_aside(child));
-            let first = children().map(|child| child.rect.y).fold(f32::INFINITY, f32::min);
-            let starts = children().filter(|child| is_row || child.rect.y <= first + SLACK);
-            return starts.map(|child| child.rect.y + self.lead(child)).fold(0.0, f32::max);
+            let children = &fragment.children;
+            let order: Vec<usize> = (0..children.len()).filter(|at| !is_aside(&children[*at])).collect();
+            let Some(first) = order.first().filter(|_| fragment.style.display != Display::Row) else {
+                let leads = order.iter().map(|at| children[*at].rect.y + self.lead(&children[*at]));
+                return leads.fold(0.0, f32::max);
+            };
+            return children[*first].rect.y + self.need(children, &order, 0.0).height;
         };
         if let Some(strips) = &breaking.columns {
             return breaking.edges[0] + strips.first().map_or(0.0, |first| self.lead(first));
@@ -1202,7 +1239,9 @@ impl<'a> Planner<'a> {
         let bottom = self.bottom;
         // Nothing in it goes to an earlier column.
         let floor = self.floor;
-        self.floor = floor.max(self.column(top)[0]);
+        let hangs = std::mem::take(&mut self.is_hanging);
+        let start = if hangs { top - 3.0 * SLACK } else { top };
+        self.floor = floor.max(self.column(start)[0]);
         let outer = keeps_floats(fragment).then(|| std::mem::take(&mut self.floats));
         let mut plan = self.inner_plan(fragment, top);
         self.floor = floor;
@@ -1218,6 +1257,15 @@ impl<'a> Planner<'a> {
         }
         self.bottom = self.bottom.max(top + fragment.rect.height + plan.growth);
         plan
+    }
+
+    /// Whether a box without a height that starts at `y` is still at the end of the
+    /// column before, as its content starts above it.
+    fn hangs(&self, fragment: &Fragment, y: f32) -> bool {
+        fragment.rect.height <= SLACK
+            && self.floor < y - SLACK
+            && self.is_start(y)
+            && in_flow(fragment).next().is_some_and(|first| first.rect.y < -SLACK)
     }
 
     /// How much taller a box of a given height gets by repeating its borders
@@ -1308,12 +1356,12 @@ impl<'a> Planner<'a> {
                 (new - room.max(old)).max(0.0)
             };
             // A margin below the last child ends with the column.
+            let gap = room - old;
             let stacks = fragment.node.is_some()
                 && plan.filled.is_none()
                 && fragment.style.display != Display::Cell
                 && (breaking.is_some_and(|breaking| breaking.stacks && breaking.lines.is_empty())
-                    || fragment.style.display.is_grid_lanes());
-            let gap = room - old;
+                    || fragment.style.display.is_grid_lanes() && is_margin_below(fragment, old, gap));
             if is_free && !is_given && stacks && old > 0.0 && gap > SLACK && plan.over.is_empty() {
                 let bottom = top + new;
                 let rest = (self.end(bottom - 3.0 * SLACK) - bottom).max(0.0);
@@ -1803,6 +1851,10 @@ impl<'a> Planner<'a> {
             }
             self.follower = if is_float { 0.0 } else { self.follower_of(children, &order[at..], follower) };
             self.keep_in_column(index, y, plan);
+            self.is_hanging = self.hangs(child, y);
+            if self.is_hanging {
+                plan.floors.push((index, y - 3.0 * SLACK));
+            }
             if let Some(before) = before
                 && forcing.is_none()
                 && is_solid(child)

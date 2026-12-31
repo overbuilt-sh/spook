@@ -303,11 +303,14 @@ impl Summary {
             all.has_routes |= inside.has_routes || child.style.route().is_some();
             all.has_spaces |= inside.has_spaces || child.style.holds_space();
             let [left, top, right, bottom] = inside.reach;
+            // Pieces of inline boxes only stand for the blocks in them, which can
+            // be somewhere else.
+            let own = if child.is_piece() { NOTHING.reach } else { [0.0, 0.0, rect.width, rect.height] };
             all.reach = [
-                all.reach[0].min(rect.x + left.min(0.0)),
-                all.reach[1].min(rect.y + top.min(0.0)),
-                all.reach[2].max(rect.x + rect.width.max(right)),
-                all.reach[3].max(rect.y + rect.height.max(bottom)),
+                all.reach[0].min(rect.x + left.min(own[0])),
+                all.reach[1].min(rect.y + top.min(own[1])),
+                all.reach[2].max(rect.x + right.max(own[2])),
+                all.reach[3].max(rect.y + bottom.max(own[3])),
             ];
         }
         all

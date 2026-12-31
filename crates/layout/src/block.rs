@@ -13,7 +13,7 @@ use crate::floats::{Flow, Seen, room_beside};
 use crate::fragment::{Cut, OverBorder, Scrolling};
 use crate::inline::Extent;
 use crate::math::{Metrics, Stretch};
-use crate::position::{placeholder, relative_offset};
+use crate::position::{Hold, Surroundings, placeholder, relative_offset};
 use crate::replaced::{Proportion, stretched, transferred};
 use crate::shapes::Outline;
 use crate::{Drawing, Foreign, Fragment, FragmentContent, Rect};
@@ -360,6 +360,16 @@ pub struct Contents {
 impl Layout<'_> {
     /// Lays out the root box, returning it and the bottom of its margin box.
     pub fn root(&self, node: &BoxNode, [width, height]: [f32; 2]) -> (Fragment, f32) {
+        if node.style.position.leaves_flow() {
+            // What is in the flow of the page ends at its top then.
+            let page = Rect { x: 0.0, y: 0.0, width, height };
+            let flow = spook_css::anchor::Flow { writing: node.style.writing, rtl: node.style.rtl };
+            let around = Surroundings::new(page, flow);
+            let align = [f32::from(u8::from(node.style.rtl)), 0.0];
+            let containing = (around.window(), flow.writing);
+            let place = Rect { height: 0.0, ..page };
+            return (self.absolute(node, containing, place, align, &Hold::default()), 0.0);
+        }
         let float = node.style.float;
         let sizing = if float == Float::None { Sizing::Stretch } else { Sizing::ShrinkToFit };
         let mut space = Space::new(width, Some(height), sizing, true);
@@ -371,6 +381,7 @@ impl Layout<'_> {
         };
         laid.fragment.rect.y = laid.margin.top;
         let bottom = laid.margin.top + laid.fragment.rect.height + laid.margin.bottom;
+        laid.fragment.relate(relative_offset(&node.style, width, Some(height), node.style.rtl));
         (laid.fragment, bottom)
     }
 
@@ -1006,7 +1017,16 @@ impl Layout<'_> {
         if node.replaced.is_some() || node.across().is_some() || !style.containment(false).height {
             return None;
         }
-        let height = style.emptied_size(1).unwrap_or_else(|| match &node.content {
+        let own = style.emptied_size(1);
+        // The line of a `<select>` that opens is also there if nothing is on it.
+        let element = node.node.and_then(|id| self.document.element(id));
+        if own.is_none()
+            && element.is_some_and(|e| e.is_html("select"))
+            && matches!(node.content, BoxContent::Inlines(_))
+        {
+            return None;
+        }
+        let height = own.unwrap_or_else(|| match &node.content {
             BoxContent::Grid(_) => self.grid(&[], style, width, None, limits).height,
             _ => 0.0,
         });
@@ -1667,6 +1687,15 @@ impl Layout<'_> {
 
     /// <https://drafts.csswg.org/css-sizing/#fit-content-size>
     pub fn fit_content(&self, node: &BoxNode, available: f32) -> f32 {
+        let style = &node.style;
+        if let Some(natural) = &node.replaced
+            && natural.width.is_none()
+            && natural.height.is_none()
+            && style.width == Size::Auto
+        {
+            self.relied.set(self.relied.get() || asks_for_height(style));
+            return natural.used_width(style, (None, self.basis.get()), &inset(style, 0.0), Some(available));
+        }
         let widest = self.intrinsic(node, Intrinsic::Max);
         if widest <= available { widest } else { self.intrinsic(node, Intrinsic::Min).max(available) }
     }
@@ -1788,7 +1817,9 @@ impl Layout<'_> {
                 }
             }
         };
-        let width = match columns_of(node).filter(|_| !emptied) {
+        // Columns and what is between them are there without any content too.
+        let stands_in = emptied && node.style.emptied_size(0).is_some();
+        let width = match columns_of(node).filter(|_| !stands_in) {
             Some(own) => self.columns_intrinsic(own, &node.style, width, intrinsic),
             None => width,
         };

@@ -706,8 +706,10 @@ impl Layout<'_> {
                 outer.tallest = outer.tallest.max(planner.tallest);
             }
         }
+        // All that the last row could take.
+        let room_there = cuts.height(row);
         if !fills || is_open {
-            let room = cuts.height(row);
+            let room = room_there;
             let height = balanced(&strip, &cuts, tall, room, &plan, (depth, is_open)).max(least);
             cuts = cuts.with_last(row, height);
             (planner, first) = plan(&strip, &cuts);
@@ -771,6 +773,10 @@ impl Layout<'_> {
                         .unwrap_or_default()
                 });
                 let available = columns.count.saturating_sub(1).max(most);
+                // The columns of a box that is as high as told go on to its end:
+                // <https://drafts.csswg.org/css-multicol/#columns>
+                let to_end = is_last && row == last_row && height.is_some() && own.height.is_none();
+                let rule_height = if to_end { row_height.max(room_there) } else { row_height };
                 let count = match own.rule.visibility {
                     "all" => available,
                     "around" => (most + 1).min(available),
@@ -788,7 +794,7 @@ impl Layout<'_> {
                         false,
                         (column - 1, count),
                         center,
-                        [top, top + row_height],
+                        [top, top + rule_height],
                         &mut [],
                         edges,
                     );

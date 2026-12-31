@@ -713,7 +713,9 @@ impl Layout<'_> {
                 };
                 sizes.into_iter().for_each(|size| *size = Size::Auto);
                 if row {
-                    natural.used_width(&bare, (None, inner), &edges, Some(available)) + inset
+                    // One without a size of its own can get as narrow as it has to.
+                    let available = Some(available).filter(|_| intrinsic == Intrinsic::Max);
+                    natural.used_width(&bare, (None, inner), &edges, available) + inset
                 } else {
                     natural.height_for(&bare, cross.size - horizontal, proportion) + inset
                 }
