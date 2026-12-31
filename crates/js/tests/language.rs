@@ -123,6 +123,32 @@ fn joined_strings() {
 }
 
 #[test]
+fn joined_arrays() {
+    check(&[
+        (
+            "[['a', 'b'].join(), ['a', null, undefined, 'b'].join('-'), [].join('x'), [''].join('x'), ['a'].join('x'), ['a', 'b'].join('')].join('|')",
+            "a,b|a---b|||a|ab",
+        ),
+        (
+            "[['é', 'b'].join('ü'), ['a', '\\u4e00'].join('-'), ['a', 'b'].join('\\u4e00').length].join('|')",
+            "éüb|a-一|3",
+        ),
+        (
+            "[1, -0, 1.5, 1e21, NaN, 10, true, 'x', [1, [2]], {}].join(' ')",
+            "1 0 1.5 1e+21 NaN 10 true x 1,2 [object Object]",
+        ),
+        ("Array.prototype[1] = 'p'; const s = ['a', , 'b'].join(); delete Array.prototype[1]; s", "a,p,b"),
+        ("const a = ['x', 'y']; a.length = 3; a.join() + Array(3).join('ab')", "x,y,abab"),
+        (
+            "const long = 'x'.repeat(20) + 'y'.repeat(20); [long + 'a', long + 'b'].join('') === long + 'a' + long + 'b'",
+            "true",
+        ),
+        ("[Symbol()].join()", "throws TypeError: Cannot convert a Symbol value to a string"),
+        ("const a = ['a', 'b']; a.push(a); a.join()", "a,b,"),
+    ]);
+}
+
+#[test]
 fn templates() {
     let long = format!("const a = 1; `{}`.length", "${a}-".repeat(200));
     check(&[
