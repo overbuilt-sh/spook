@@ -1010,7 +1010,11 @@ pub fn grid_line(cursor: &mut Cursor) -> Option<GridLine> {
         }
         (false, None, Some(name)) => Some(GridLine::Name(name)),
         (false, Some((0.0, _)), _) => None,
-        (false, Some((n, _)), name) => Some(GridLine::Line(n.clamp(-limit, limit) as i32, name)),
+        (false, Some((n, _)), name) => {
+            // There is one more line than there are tracks.
+            let limit = limit + 1.0;
+            Some(GridLine::Line(n.clamp(-limit, limit) as i32, name))
+        }
     }
 }
 
