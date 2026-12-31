@@ -1106,6 +1106,8 @@ fn windows_look_like_scripts_ask_for() {
     let mut page = Page::new(300.0, 200.0);
     page.set_opens_windows(true);
     page.load_html("<iframe name=inside></iframe>", None);
+    // Pages with frames are only parsed once the page gets to run.
+    page.wait();
     let mut run = |script: &str| page.evaluate(script).unwrap();
     let popups = "'popup', 'popup=0', 'left=1', 'location,menubar,status,scrollbars',
         'location,menubar,status,scrollbars,resizable=no', 'split,width=300', 'split=0', ' , '";
