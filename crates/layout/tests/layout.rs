@@ -1417,6 +1417,24 @@ fn gap_rules_ignore_collapsed_lanes_and_fragmentation_breaks() {
 }
 
 #[test]
+fn moved_parts_of_tables_go_by_the_heights_around_them() {
+    let top = |css: &str| {
+        let css = format!("table{{border-spacing:0}} td{{padding:0}} #t{{height:40px;width:40px}} {css}");
+        let body = "<table><tbody><tr><td><div id=t></div></td></tr></tbody></table>";
+        boxes(&css, body, "t")[0][1]
+    };
+    let moved = "{position:relative;top:50%}";
+    for part in ["td", "tr", "tbody"] {
+        // Nothing says how high what is around it is, as its content decides.
+        assert_eq!(top(&format!("{part}{moved}")), 0.0, "{part}");
+        assert_eq!(top(&format!("{part}{{position:relative;top:9px}}")), 9.0, "{part}");
+    }
+    assert_eq!(top(&format!("td{moved} tr{{height:10px}}")), 5.0);
+    assert_eq!(top(&format!("tr{moved} tbody{{height:10px}}")), 5.0);
+    assert_eq!(top(&format!("tbody{moved} table{{height:10px}}")), 5.0);
+}
+
+#[test]
 fn the_root_can_be_positioned() {
     let root = |css: &str| {
         let (_, tree) = run(&format!("html{{{css}}} p{{width:40px;height:20px}}"), "<p></p>");
