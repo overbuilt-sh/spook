@@ -93,19 +93,20 @@ fn embeds_can_hold_documents() {
     assert_eq!(page.eval("one === frames[0] && one.frameElement === a && frames.length"), "5");
     // It is still the same window after it went elsewhere.
     assert_eq!(page.run("w = one; a.name = 'two'; a.src = 'child?x.html'"), "load a");
-    assert_eq!(page.eval("[w === two, w.document.title, w.name].join()"), "true,Other,two");
+    assert_eq!(page.eval("[w === one, w.document.title, w.name].join()"), "true,Other,one");
     page.run("a.removeAttribute('src')");
     assert_eq!(page.eval("[w.closed, frames.length].join()"), "true,4");
 }
 
 #[test]
-fn windows_of_objects_keep_their_first_name() {
+fn windows_in_elements_keep_their_first_name() {
     let mut page = Page::new(
-        "<object id=a name=one data=child.html></object><iframe id=b name=one></iframe>",
+        "<object id=a name=one data=child.html></object><iframe id=b name=two></iframe><iframe id=c></iframe>",
         &[("child.html", "")],
     );
-    page.run("a.name = b.name = 'two'");
-    assert_eq!(page.eval("[a.name, a.contentWindow.name, b.contentWindow.name].join()"), "two,one,two");
+    page.run("a.name = c.name = 'three'; b.removeAttribute('name')");
+    assert_eq!(page.eval("[a, b, c].map(e => e.contentWindow.name).join()"), "one,two,");
+    assert_eq!(page.eval("[a.name, b.name, c.name].join()"), "three,,three");
 }
 
 #[test]
@@ -938,7 +939,7 @@ fn links_choose_the_first_base_target_when_their_target_is_missing_or_empty() {
          a.href = 'child.html#empty-base';
          a.click();
          second.remove();
-         document.querySelector('iframe').name = 'renamed';
+         frames[0].name = 'renamed';
          first.target = 'renamed';
          a.href = 'child.html#renamed';
          a.click();",
@@ -959,7 +960,7 @@ fn markup_with_a_tab_or_newline_cannot_target_an_existing_frame() {
           navigation.onnavigate = e => e.preventDefault();
           frames[0].navigation.onnavigate = e => { seen.push(frame.name); e.preventDefault() };
           for (const name of ['x<', 'x\t', 'x\t<', 'x\n<', 'x\r<']) {
-              frame.name = name;
+              frames[0].name = frame.name = name;
               base.target = name;
               a.removeAttribute('target');
               a.click();

@@ -464,12 +464,6 @@ fn special_changed(cx: &mut Cx, node: NodeId, name: &str, old: Option<&str>, new
         ("img" | "iframe", "loading") => loads::hurry(cx, node),
         ("iframe", "src" | "srcdoc") | ("frame", "src") => navigable::source_changed(cx, node, name),
         ("object", "data" | "type") | ("embed", "src" | "type") => navigable::object_changed(cx, node),
-        // The window of an object keeps the name that it got at first.
-        ("iframe" | "frame" | "embed", "name") => {
-            if let Some(navigable) = cx.world.navigable_in(node) {
-                new.unwrap_or("").clone_into(&mut navigable.name.borrow_mut());
-            }
-        }
         ("canvas", "width" | "height") => canvas::resized(cx, node),
         ("details", "open") => elements::details_toggled(cx, node, old.is_some(), new.is_some()),
         ("details", "name") => elements::details_connected(cx, node),
