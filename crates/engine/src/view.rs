@@ -1414,7 +1414,7 @@ impl View {
             laid.follow(old);
         }
         if !laid.is_print {
-            self.stay(&laid);
+            self.stay(&laid, &pending.strayed);
             if self.is_at_rest() {
                 // The old offset identifies the snapped box, even when the new
                 // page is too short to scroll that far.
@@ -2381,8 +2381,9 @@ impl View {
         self.signal.wake();
     }
 
-    /// Scrolls along with what is seen if a new layout moves that.
-    fn stay(&self, new: &Laid) {
+    /// Scrolls along with what is seen if a new layout moves that. Elements in
+    /// `strayed` left the flow or came into it.
+    fn stay(&self, new: &Laid, strayed: &[NodeId]) {
         let old = self.laid.borrow();
         let Some(old) = old.as_ref().filter(|old| !old.is_print) else { return };
         let document = self.document.borrow();
@@ -2400,6 +2401,12 @@ impl View {
             // Re-snapping owns these offsets. Avoid looking up an anchor in
             // either layout when its adjustment would be discarded.
             if snaps.is_some() {
+                continue;
+            }
+            // Pages do that to what they place themselves once it is scrolled.
+            let is_inside =
+                |id: &NodeId| node.is_none_or(|node| document.flat_ancestors(*id).any(|id| id == node));
+            if strayed.iter().any(is_inside) {
                 continue;
             }
             let Some(by) = anchor::moved([old, new], &document, node, offset, [width, height], &style_of)

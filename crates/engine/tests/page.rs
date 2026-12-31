@@ -4183,6 +4183,41 @@ fn sticky_reveal_checks_scroll_margin_against_the_padded_port() {
 }
 
 #[test]
+fn text_that_is_seen_stays_where_it_is() {
+    let mut page = Page::new(400.0, 300.0);
+    page.load_html(
+        "<!doctype html><style>body { margin: 0; height: 4000px; width: 200px; font-size: 100px; line-height: 100px }
+         i { display: inline-block }</style><p style='margin:0'>abc <b>def</b> ghi</p><span id=s><i>a</i><br><br><i>b</i></span>",
+        None,
+    );
+    let script =
+        "p = document.querySelector('p'); scrollTo(0, 150); p.firstChild.data = 'abcd efg '; scrollY";
+    assert_eq!(page.evaluate(script).unwrap(), "250");
+    // What was in the box is gone, but the box is not.
+    let script = "p.before(document.createElement('hr')); p.textContent = 'x'; scrollY > 250";
+    assert_eq!(page.evaluate(script).unwrap(), "true");
+    let script = "p.previousSibling.remove(); p.remove(); scrollTo(0, 150); s.firstChild.style.lineHeight = '150px'; scrollY";
+    assert_eq!(page.evaluate(script).unwrap(), "200");
+}
+
+#[test]
+fn boxes_that_leave_the_flow_do_not_scroll_the_page() {
+    let mut page = Page::new(400.0, 300.0);
+    page.load_html(
+        "<!doctype html><style>body { margin: 0 } main { height: 4000px; overflow: hidden }
+         #a { height: 50px; width: 9px } #c { height: 400px }</style>
+         <main><div id=a></div><div id=b></div><div id=c></div></main>",
+        None,
+    );
+    let script = "const run = (from, to) => {
+            a.style.position = from; b.style.height = 0; scrollTo(0, 200); scrollY;
+            a.style.position = to; b.style.height = '25px'; return scrollY;
+        };
+        [run('static', 'fixed'), run('fixed', 'static'), run('static', 'relative'), run('fixed', 'absolute')].join()";
+    assert_eq!(page.evaluate(script).unwrap(), "200,200,225,225");
+}
+
+#[test]
 fn feed_anchoring_skips_excluded_ancestors_without_boxes() {
     for (rule, expected) in [
         ("position:sticky;top:0", "260,40"),

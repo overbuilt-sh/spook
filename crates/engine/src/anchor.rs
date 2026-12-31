@@ -1,6 +1,7 @@
 //! Keeps what the user looks at in its place when something above it changes:
 //! <https://drafts.csswg.org/css-scroll-anchoring-1/>
 
+use crate::geometry::Located;
 use crate::laid::Laid;
 use crate::scroll::{Bounds, bounds};
 use spook_css::{ComputedStyle, Display, Edges, LengthPercentage, Position, WritingMode};
@@ -74,8 +75,10 @@ pub fn moved(
         }
         false
     };
-    find(scroller, corner, seen, holds_absolute, &mut path, &excluded_parent)?;
-    let (anchor, _) = path.last()?;
+    // Boxes only look after what is in them if that is not always in one place.
+    let scrolls =
+        |id: NodeId| old.movers.of_node(id).is_some_and(|(_, inner)| inner.range.iter().any(|[a, b]| a < b));
+    let text = find(scroller, corner, seen, holds_absolute, &mut path, &excluded_parent, &scrolls)?;
     let own = node.and_then(style_of);
     let is_same = |(node, old): &(NodeId, Rc<ComputedStyle>)| {
         style_of(*node).is_some_and(|new| Rc::ptr_eq(old, &new) || stays(old, &new))
@@ -85,16 +88,18 @@ pub fn moved(
     }
     let starts_right = matches!(style.writing, WritingMode::VerticalRl | WritingMode::SidewaysRl);
     // Both in the page, so what moves the box itself does not count.
-    let place = |laid: &Laid, node: NodeId| {
-        let (fragment, [.., x, y], _) = laid.locate(document, node)?;
+    let start = |(fragment, [.., x, y], _): Located| {
         // Blocks can start at the right.
-        Some([if starts_right { x + fragment.rect.width } else { x }, y])
+        [if starts_right { x + fragment.rect.width } else { x }, y]
     };
-    let by = |node: NodeId| {
-        let ([x, y], [to_x, to_y]) = (place(old, node)?, place(new, node)?);
-        Some([to_x - x, to_y - y])
-    };
-    let inside = by(*anchor)?;
+    let between = |[x, y]: [f32; 2], [to_x, to_y]: [f32; 2]| [to_x - x, to_y - y];
+    let by =
+        |node: NodeId| Some(between(start(old.locate(document, node)?), start(new.locate(document, node)?)));
+    let text = text.and_then(|text| {
+        Some(between(start(old.locate_text(document, text)?), start(new.locate_text(document, text)?)))
+    });
+    // If the text is gone, what it was in may still be there.
+    let inside = text.or_else(|| by(path.last()?.0))?;
     let around = node.map_or(Some([0.0; 2]), by)?;
     let mut moved = [0.0; 2];
     moved[axis] = inside[axis] - around[axis];
@@ -131,7 +136,8 @@ fn excluded(style: &ComputedStyle) -> bool {
 }
 
 /// Finds the first box in `outer` that is seen, and adds the way to it to
-/// `path`. Returns nothing if there is nothing to be seen.
+/// `path`. Returns nothing if there is nothing to be seen, and otherwise the
+/// text in the last box that is seen first, if it is text.
 fn find(
     outer: &Fragment,
     at: [f32; 2],
@@ -139,7 +145,8 @@ fn find(
     holds_absolute: bool,
     path: &mut Path,
     excluded_parent: &dyn Fn(NodeId, Option<NodeId>) -> bool,
-) -> Option<()> {
+    scrolls: &dyn Fn(NodeId) -> bool,
+) -> Option<Option<NodeId>> {
     let holds_absolute = holds_absolute || outer.style.contains_absolute();
     outer.children.iter().find_map(|child| {
         let style = &child.style;
@@ -172,23 +179,30 @@ fn find(
             seen
         };
         let descend = |path: &mut Path| {
-            find(child, [rect.x, rect.y], inner, holds_absolute, path, excluded_parent).is_some()
+            find(child, [rect.x, rect.y], inner, holds_absolute, path, excluded_parent, scrolls)
         };
         // Replaced elements have their own geometry even when inline. Falling
         // back to the enclosing feed would miss growth above a visible image.
         let can_anchor =
             (child.is_box() && style.display != Display::Inline) || (child.is_replaced() && !style.is_part);
         let Some(node) = child.node.filter(|_| can_anchor) else {
-            // Text and such have no names, so what is around them has to do.
-            let is_inside = !matches!(child.content, FragmentContent::Text { .. }) && descend(path);
-            return (is_inside || is_shown).then_some(());
+            // Lines and inline boxes are only as good as what is in them.
+            return match &child.content {
+                FragmentContent::Text { origin, .. } => {
+                    origin.filter(|_| is_shown).map(|text| Some(text.node))
+                }
+                _ => descend(path),
+            };
         };
         path.push((node, style.clone()));
         let is_whole = left >= seen[0] && right <= seen[2] && top >= seen[1] && bottom <= seen[3];
         // Others look after what they scroll.
-        let is_closed = is_whole || style.clips_overflow() || style.transform.is_some();
-        if !is_closed && descend(path) || is_shown {
-            return Some(());
+        let is_closed = is_whole || style.clips_overflow() && scrolls(node) || style.transform.is_some();
+        if let Some(found) = (!is_closed).then(|| descend(path)).flatten() {
+            return Some(found);
+        }
+        if is_shown {
+            return Some(None);
         }
         path.pop();
         None

@@ -170,6 +170,11 @@ impl Laid {
         geometry::locate(self.tree.root.as_ref()?, &self.movers, &around(document, node), node)
     }
 
+    /// Where the first line of a text in the document is, like `locate`.
+    pub fn locate_text(&self, document: &Document, node: NodeId) -> Option<(&Fragment, [f32; 6], Link)> {
+        geometry::locate_text(self.tree.root.as_ref()?, &self.movers, &around(document, node), node)
+    }
+
     /// The outermost bounds of a box in the window. `scroll` is that of the page.
     pub fn on_window(&self, place: &Placed, scroll: [f32; 2]) -> Rect {
         let [x, y] = self.movers.on_window(place.link, scroll).map(f64::from);
