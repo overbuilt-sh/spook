@@ -30,7 +30,7 @@ pub mod names;
 pub mod page;
 pub mod path;
 pub mod position_try;
-mod property;
+pub(crate) mod property;
 pub mod registered;
 pub mod route;
 pub mod scheme;

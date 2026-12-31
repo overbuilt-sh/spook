@@ -326,7 +326,7 @@ fn checked(name: &str, mut value: Cursor) -> Option<String> {
     if has_references {
         let mut tokens = value.tokens().to_vec();
         close(&mut tokens);
-        return Some(write_tokens(&tokens));
+        return Some(write_all(&tokens, true));
     }
     if (name.ends_with("opacity") || name.ends_with("shape-image-threshold"))
         && let [Token::Percentage(percent)] = value.tokens()
@@ -669,6 +669,11 @@ fn write_string(text: &str, out: &mut String) {
 }
 
 pub(crate) fn write_tokens(tokens: &[Token]) -> String {
+    write_all(tokens, false)
+}
+
+/// Keeps white space as it is around commas and in parentheses if `exact`.
+fn write_all(tokens: &[Token], exact: bool) -> String {
     let mut out = String::new();
     for token in tokens {
         match token {
@@ -693,6 +698,8 @@ pub(crate) fn write_tokens(tokens: &[Token]) -> String {
             Token::Whitespace => out.push(' '),
             Token::Colon => out.push(':'),
             Token::Semicolon => out.push(';'),
+            Token::Comma if exact => out.push(','),
+            Token::CloseParen if exact => out.push(')'),
             Token::Comma => {
                 out.truncate(out.trim_end().len());
                 out.push_str(", ");
@@ -708,7 +715,7 @@ pub(crate) fn write_tokens(tokens: &[Token]) -> String {
             Token::CloseCurly => out.push('}'),
             Token::Delim(c) => out.push(*c),
         }
-        while out.ends_with("  ") || out.ends_with("( ") {
+        while !exact && (out.ends_with("  ") || out.ends_with("( ")) {
             out.pop();
         }
     }
@@ -1923,6 +1930,15 @@ mod tests {
             .map(|d| format!("{}={}{}", d.name, d.value, if d.important { "!" } else { "" }))
             .collect();
         assert_eq!(text, ["margin=0px 1px!", "--a={ b }", "color=rgb(255, 255, 255)"]);
+    }
+
+    #[test]
+    fn values_with_references_are_kept_as_they_are() {
+        for value in ["inherit(--x , )", "ident( my 'a')", "random-item(auto ,1px,{2px} )", "var(--A,1px)"] {
+            let right = value.replace('\'', "\"");
+            assert_eq!(value_text("width", value).as_deref(), Some(&*right));
+        }
+        assert_eq!(value_text("width", "random-item(auto, {1px)"), None);
     }
 
     #[test]

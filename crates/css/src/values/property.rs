@@ -1837,7 +1837,7 @@ fn size_keyword(cursor: &mut Cursor, none: &str) -> Option<Value> {
     )
 }
 
-pub(super) fn integer(cursor: &mut Cursor) -> Option<Value> {
+pub(crate) fn integer(cursor: &mut Cursor) -> Option<Value> {
     // A calculation in an integer context rounds to nearest, ties toward
     // positive infinity. A literal must already be integral.
     let plain = matches!(cursor.peek(), Some(Token::Number(_)));

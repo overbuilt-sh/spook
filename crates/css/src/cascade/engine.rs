@@ -15,7 +15,7 @@ use super::functions::Facts as OwnFacts;
 use super::registry::Registry;
 use super::rollback::{self, Cascaded};
 use crate::decoration::{LineStyle, Lines, Thickness};
-use crate::hash::{FastMap, FastSet};
+use crate::hash::{FastHasher, FastMap, FastSet};
 use crate::selectors::dependencies::Dependencies;
 use crate::selectors::names::{Filter, Name, Names};
 use crate::selectors::scope::ScopeRule;
@@ -34,6 +34,7 @@ use crate::values::registered::Registration;
 use crate::values::{Color, Declaration, Gauge, Language, LengthPercentage, Longhand, UserSelect, Value};
 use spook_dom::{Document, Element, Mode, Namespace, NodeId};
 use std::cell::{Cell, RefCell};
+use std::hash::{Hash, Hasher};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -921,13 +922,29 @@ impl StyleEngine {
             counts_siblings.set(true);
             document.sibling_counts(id)
         };
-        let facts = OwnFacts { attribute: Some(&attribute), place: Some(&place), viewport: None };
+        let (asks_parent, asks_chance) = (Cell::new(false), Cell::new(false));
         let compute = |matched: &mut Vec<(Key, &Declaration)>,
                        own: Option<&ComputedStyle>,
                        parent: &ComputedStyle,
                        root: Option<&ComputedStyle>,
                        effects: &[Effect],
                        part: Option<PseudoElement>| {
+            let chance = |is_own: bool| {
+                let mut hasher = FastHasher::default();
+                substitutions.seed.hash(&mut hasher);
+                if is_own {
+                    asks_chance.set(true);
+                    (id, part).hash(&mut hasher);
+                }
+                hasher.finish()
+            };
+            let facts = OwnFacts {
+                attribute: Some(&attribute),
+                place: Some(&place),
+                viewport: None,
+                chance: Some(&chance),
+                asks_parent: Some(&asks_parent),
+            };
             let mut declarations = cascade(matched);
             if is_in_svg {
                 declarations.retain(|d| d.property != Longhand::Zoom);
@@ -1259,9 +1276,11 @@ impl StyleEngine {
             }
             style.asks_attributes = asks_attributes.get();
             style.counts_siblings = counts_siblings.get();
+            style.copies_parent |= asks_parent.get();
         }
         let style = Rc::new(style);
-        if is_shared && !asks.get() && !asks_attributes.get() && !counts_siblings.get() {
+        if is_shared && !asks.get() && !asks_attributes.get() && !counts_siblings.get() && !asks_chance.get()
+        {
             shared.styles.borrow_mut().insert(source, (parent.clone(), style.clone()));
         }
         (style, base.map(Rc::new))

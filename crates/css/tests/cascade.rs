@@ -617,6 +617,99 @@ fn white_space_and_wrapping() {
 }
 
 #[test]
+fn names_are_made_of_parts() {
+    let html = "<div id=p data-part=name><b></b><b></b><p id=t data-part=name data-n=2></div>";
+    let name = |css: &str| {
+        let css = format!("#t{{view-transition-name:old;{css}}}");
+        style_of(&css, html).value_text("view-transition-name").unwrap()
+    };
+    for (value, right) in [
+        ("ident(my 'ident')", "myident"),
+        ("ident( -- my 3 calc(1 + 1) )", "--my32"),
+        ("ident('a' sibling-index())", "a3"),
+        ("ident(ident('a') ident(b))", "ab"),
+        ("ident('a' attr(data-part type(*)))", "aname"),
+        // Those show only once it is too late for the value before.
+        ("ident('')", "none"),
+        ("ident(5px)", "none"),
+        ("ident(1.5)", "none"),
+        ("ident(var(--none))", "none"),
+        // Those are no values at all.
+        ("ident()", "old"),
+        ("ident(a, b)", "old"),
+        ("ident(a {})", "old"),
+    ] {
+        assert_eq!(name(&format!("view-transition-name:{value}")), right, "{value}");
+    }
+    assert_eq!(name("--a:ident('n' sibling-index());view-transition-name:var(--a)"), "n3");
+    // A name from an attribute does not lead to addresses.
+    let image = |name: &str| {
+        let css = format!("#t{{--name:url(x);background-image:var(ident('--' {name}))}}");
+        style_of(&css, html).value_text("background-image").unwrap()
+    };
+    assert_eq!(image("attr(data-part type(*))"), "none");
+    assert_ne!(image("name"), "none");
+}
+
+#[test]
+fn values_can_be_taken_from_the_parent() {
+    let html = "<div id=p><p id=t></div>";
+    let index = |css: &str| style_of(css, html).value_text("z-index").unwrap();
+    assert_eq!(index("#p{--z:2} #t{--z:13;z-index:inherit(--z)}"), "2");
+    assert_eq!(index("#p{--z:2} #t{--z:calc(inherit(--z) + 1);z-index:var(--z)}"), "3");
+    assert_eq!(index("#t{--z:13;z-index:inherit(--z, 4)}"), "4");
+    assert_eq!(index("#t{--z:13;z-index:1;z-index:inherit(--z)}"), "auto");
+    assert_eq!(index("#t{z-index:1;z-index:inherit(!, 2)}"), "1");
+}
+
+#[test]
+fn values_can_be_chosen_at_random() {
+    let html = format!("<div>{}<p id=t></div>", "<b></b>".repeat(20));
+    let index = |css: &str| style_of(&format!("#t{{z-index:9;{css}}}"), &html).value_text("z-index").unwrap();
+    for (value, right) in [
+        ("random-item(fixed 0, 1, 2, 3)", "1"),
+        ("random-item(fixed calc(1 / 2), 1, 2, 3)", "2"),
+        ("random-item({fixed 1}, 1, 2, {3})", "3"),
+        ("random-item(fixed 0, var(--none, 4), var(--none))", "4"),
+        ("random-item(fixed 0, random-item(fixed 1, 5, 6), 7)", "6"),
+        ("random-item(auto, 8)", "8"),
+        // Those show only once it is too late for the value before.
+        ("random-item(fixed 2, 1, 2)", "auto"),
+        ("random-item(other, 1, 2)", "auto"),
+        ("random-item(fixed 0, , 2)", "auto"),
+        // Those are no values at all.
+        ("random-item(auto)", "9"),
+        ("random-item(, 1)", "9"),
+        ("random-item(auto, {1} 2)", "9"),
+        ("random-item(auto, 1})", "9"),
+    ] {
+        assert_eq!(index(&format!("z-index:{value}")), right, "{value}");
+    }
+    let css = "b { order: random-item(auto, 1, 2, 3, 4); flex-grow: random-item(--same, 1, 2, 3, 4);
+                   padding: random-item(property-scoped, 1px, 2px, 3px, 4px) }";
+    let document = spook_html::parse(&html);
+    let styles = StyleEngine::new([parse_stylesheet(css).into()]).style(
+        &document,
+        (document.root(), None),
+        VIEWPORT,
+        &|font, _| font.size / 2.0,
+    );
+    let all = document.descendants(document.root());
+    let items = all.filter(|node| document.element(*node).is_some_and(|e| e.is_html("b")));
+    let texts = |name: &str, items: &[spook_dom::NodeId]| -> std::collections::HashSet<String> {
+        items.iter().map(|node| styles[node].value_text(name).unwrap()).collect()
+    };
+    let items: Vec<_> = items.collect();
+    assert_eq!(items.len(), 20);
+    // Twenty times the same out of four would be very unlikely.
+    assert!(texts("order", &items).len() > 1);
+    assert_eq!(texts("flex-grow", &items).len(), 1);
+    for item in &items {
+        assert_eq!(texts("padding-top", &[*item]), texts("padding-left", &[*item]));
+    }
+}
+
+#[test]
 fn content_can_have_other_words() {
     let content = |value: &str| {
         let style = style_of(&format!("#t{{content:'a';content:{value}}}"), "<p id=t>");
