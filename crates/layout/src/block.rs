@@ -1386,12 +1386,18 @@ impl Layout<'_> {
             _ => false,
         };
         let is_limited = [&style.width, &style.min_width, &style.max_width].contains(&&Size::Stretch);
-        let needed = match stretches {
-            true => self.within_box(block, (width, height), || self.intrinsic(block, Intrinsic::Min)),
-            // What is left when `stretch` has no room.
-            false if is_limited => self.content_width(block, (width, height), 0.0, space.sizing),
-            false => self.content_width(block, (width, height), width, space.sizing),
+        let room = match stretches || is_limited {
+            // What fills the room fits as long as it has that much without any,
+            // which is what negative margins add.
+            true => (-margin[0] - margin[1] - horizontal).max(0.0),
+            false => width,
         };
+        let mut needed = self.content_width(block, (width, height), room, space.sizing);
+        if stretches && needed + horizontal < 1.0 {
+            // No room at all is only enough for what is empty.
+            let least = self.within_box(block, (width, height), || self.intrinsic(block, Intrinsic::Min));
+            needed = needed.max(least.min(1.0));
+        }
         let stretches = stretches || is_limited;
         // The floats further down only matter once the height is known. Trying
         // again is limited, as every box inside may want to do the same.
@@ -1400,23 +1406,27 @@ impl Layout<'_> {
         let mut known: Option<LaidOut> = None;
         loop {
             let tall = known.as_ref().map_or(0.0, |laid| laid.fragment.rect.height);
-            let (y, left, right) = flow.fit(*top, [needed + horizontal, tall], width);
+            let (y, edges) = flow.fit(*top, [needed + horizontal, tall], width);
+            let [left, right] = edges.unwrap_or([0.0, width]);
             // Margins may lie under a float.
             let start = left.max(margin[0]);
             let end = right.min(width - margin[1]);
-            if end - start < needed + horizontal - 0.01
-                && (left, right) != (0.0, width)
+            // The one at the end gives way.
+            let between = if rtl { end - left } else { right - start };
+            if between < needed + horizontal - 0.01
+                && edges.is_some()
                 && let Some(next) = flow.next(y).filter(|next| *next > y)
             {
                 *top = next;
                 continue;
             }
-            let available = Some(end - start + margin[0] + margin[1]);
+            let available = edges.map(|_| end - start + margin[0] + margin[1]);
             if let Some(mut laid) =
-                known.take_if(|_| tries == 0 || !stretches || space.available == available)
+                known.take_if(|_| tries == 0 || !stretches && edges.is_some() || space.available == available)
             {
                 *top = y;
                 laid.fragment.rect.x = match (&style.margin.left, &style.margin.right) {
+                    _ if edges.is_none() => laid.margin.left,
                     (Size::Auto, _) => left + laid.margin.left,
                     _ if align.is_some() => start + laid.margin.left - margin[0],
                     (_, right) if rtl && *right != Size::Auto => end - laid.fragment.rect.width,

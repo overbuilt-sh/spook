@@ -1190,6 +1190,36 @@ fn clearance_and_new_contexts() {
     assert_eq!(texts(&css, html)[0][..2], [50.0, 15.0]);
 }
 
+#[test]
+fn blocks_that_floats_may_not_overlap_need_room_for_their_own_width() {
+    let css = "#l,#r{width:120px;height:30px} #l{float:left} #r{float:right} #t{overflow:hidden}";
+    let place = |float: &str, css2: &str| {
+        let html = format!("<div id={float}></div><div id=t><p style='width:100px;height:10px'></p></div>");
+        boxes(&format!("{css} #t{{{css2}}}"), &html, "t")[0]
+    };
+    // What does not fit in the box sticks out of it, unless that is a table.
+    assert_eq!(place("l", ""), [120.0, 0.0, 80.0, 10.0]);
+    assert_eq!(place("r", ""), [0.0, 0.0, 80.0, 10.0]);
+    assert_eq!(place("l", "display:table"), [0.0, 30.0, 100.0, 10.0]);
+    assert_eq!(place("l", "min-width:90px"), [0.0, 30.0, 200.0, 10.0]);
+    // Nothing fits where there is no room at all.
+    assert_eq!(place("l", "} #l{width:100%"), [0.0, 30.0, 200.0, 10.0]);
+    // The margin at the end gives way, and the one at the start does not.
+    assert_eq!(place("l", "width:80px;margin-right:9px"), [120.0, 0.0, 80.0, 10.0]);
+    assert_eq!(place("r", "width:80px;margin-left:9px"), [9.0, 30.0, 80.0, 10.0]);
+    assert_eq!(place("l", "margin-right:99px"), [120.0, 0.0, 0.0, 10.0]);
+    assert_eq!(place("r", "margin-left:99px"), [99.0, 30.0, 101.0, 10.0]);
+    // Negative ones make the box wider, for which there has to be room.
+    assert_eq!(place("l", "margin-right:-80px"), [120.0, 0.0, 80.0, 10.0]);
+    assert_eq!(place("l", "margin-right:-81px"), [0.0, 30.0, 281.0, 10.0]);
+    assert_eq!(place("l", "margin-left:-81px"), [-81.0, 30.0, 281.0, 10.0]);
+    // Floats without any width are in no way.
+    for float in ["width:0", "margin-right:-130px"] {
+        assert_eq!(place("l", &format!("}} #l{{{float}")), [0.0, 0.0, 200.0, 10.0], "{float}");
+    }
+    assert_eq!(place("l", "margin:0 -50px} #l{width:0"), [-50.0, 0.0, 300.0, 10.0]);
+}
+
 fn gap_lines(css: &str, body: &str) -> Vec<[f32; 4]> {
     fn lines(f: &Fragment, out: &mut Vec<[f32; 4]>) {
         if let FragmentContent::Lines(items) = &f.content {
