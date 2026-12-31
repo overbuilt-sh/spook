@@ -64,6 +64,8 @@ pub struct StyleMap {
     /// Keep ordinary Tab navigation independent of the number of styled nodes.
     reading: FastSet<NodeId>,
     marker_hosts: FastSet<NodeId>,
+    /// The elements that give timelines a name.
+    namers: FastSet<NodeId>,
     current_markers: FastSet<NodeId>,
     pub(super) marker_columns: FastMap<NodeId, (usize, Option<usize>)>,
 }
@@ -120,6 +122,11 @@ impl StyleMap {
         self.reading.iter().filter_map(|id| Some((*id, self.get(id)?)))
     }
 
+    /// The elements that give timelines a name, in no particular order.
+    pub fn timeline_namers(&self) -> impl Iterator<Item = NodeId> + '_ {
+        self.namers.iter().copied()
+    }
+
     pub fn marker_hosts(&self) -> impl Iterator<Item = NodeId> + '_ {
         self.marker_hosts.iter().copied()
     }
@@ -146,11 +153,16 @@ impl StyleMap {
         if self.entries.len() <= index {
             self.entries.resize_with(index + 1, || None);
         }
-        if (!self.reading.is_empty() || !self.marker_hosts.is_empty())
+        if (!self.reading.is_empty() || !self.marker_hosts.is_empty() || !self.namers.is_empty())
             && let Some(old) = &self.entries[index]
         {
             self.reading.remove(&old.node);
             self.marker_hosts.remove(&old.node);
+            self.namers.remove(&old.node);
+        }
+        let declared = entry.style.motion.as_ref().and_then(|motion| motion.declared.as_ref());
+        if declared.is_some_and(|declared| declared.has_names()) {
+            self.namers.insert(entry.node);
         }
         if entry.style.scroll.marker_group.enabled() {
             self.marker_hosts.insert(entry.node);
@@ -165,6 +177,7 @@ impl StyleMap {
         let entry = self.entries.get_mut(id.index())?.take_if(|entry| entry.node == id)?;
         self.reading.remove(&id);
         self.marker_hosts.remove(&id);
+        self.namers.remove(&id);
         Some(entry)
     }
 }
