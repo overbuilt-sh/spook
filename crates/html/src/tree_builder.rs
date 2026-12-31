@@ -215,6 +215,13 @@ impl Parser {
             self.builder.process(document, token);
             if let Some(model) = self.builder.content_model.take() {
                 self.tokenizer.set_content_model(model);
+                let current = self.builder.current();
+                if document.element(current).is_some_and(|element| element.is_html("style")) {
+                    let start = self.tokenizer.place();
+                    if let Some(element) = document.element_mut(current) {
+                        element.extra_mut().text_start = start;
+                    }
+                }
             }
             self.tokenizer.in_foreign_content = self.builder.is_in_foreign_content(document);
             self.builder.note_closed(is_end);

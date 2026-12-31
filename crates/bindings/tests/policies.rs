@@ -319,6 +319,22 @@ fn lines_count_from_the_start_of_the_page() {
 }
 
 #[test]
+fn violations_tell_where_a_style_is() {
+    let markup = "\n<style id=a>p { color: red }</style>\n<p>\n  <style id=b>\np { color: red }</style>
+        <script nonce=n>document.addEventListener('securitypolicyviolation', e =>
+            console.log(e.target.id, e.lineNumber, e.columnNumber))</script>\n<style id=c>p {}</style>";
+    let start = "<head><meta http-equiv=Content-Security-Policy content=\"style-src 'self'\">";
+    let found = output(&format!("{start}{markup}"), &[]);
+    assert!(found.contains("c 8 13"), "{found}");
+    let listen = "<script>document.addEventListener('securitypolicyviolation', e =>
+        console.log(e.target.id, e.lineNumber, e.columnNumber))</script>";
+    let found = output(&format!("{start}{listen}{markup}"), &[]);
+    for place in ["a 3 13", "b 5 15", "c 9 13"] {
+        assert!(found.contains(place), "{found}");
+    }
+}
+
+#[test]
 fn lines_of_files_count_from_their_own_start() {
     let listen = "<script nonce=n>document.addEventListener('securitypolicyviolation', e =>
         console.log(e.lineNumber, e.columnNumber, e.sourceFile.split('/').pop()))</script>";

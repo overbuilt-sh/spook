@@ -145,7 +145,7 @@ impl Tokenizer {
     }
 
     /// How many lines, and characters in the last of them, were read.
-    fn place(&mut self) -> (u32, u32) {
+    pub fn place(&mut self) -> (u32, u32) {
         let (from, mut lines, mut line_start) = self.counted;
         for (at, _) in self.input[from..self.position].match_indices('\n') {
             lines += 1;
