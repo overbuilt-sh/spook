@@ -2159,6 +2159,21 @@ fn legends_take_their_room_from_the_height_of_the_fieldset() {
 }
 
 #[test]
+fn legends_stay_where_they_are_in_contained_fieldsets() {
+    let place = |own: &str| {
+        let body = format!("<fieldset id=f style='{own}'><legend id=l>a</legend><c id=c></c></fieldset>");
+        ["f", "l", "c"].map(|id| boxes(FIELDSET, &body, id)[0]).map(|[_, y, _, height]| [y, height])
+    };
+    // The legend is 10 pixels higher than the border.
+    assert_eq!(place(""), [[0.0, 40.0], [0.0, 20.0], [20.0, 10.0]]);
+    assert_eq!(place("contain:size"), [[0.0, 20.0], [0.0, 20.0], [20.0, 10.0]]);
+    assert_eq!(place("contain:size;height:4px"), [[0.0, 24.0], [0.0, 20.0], [20.0, 10.0]]);
+    // With enough room, nothing is different.
+    assert_eq!(place("contain:size;height:30px"), place("height:30px"));
+    assert_eq!(place("contain:size;min-height:30px"), place("min-height:30px"));
+}
+
+#[test]
 fn fieldsets_are_as_wide_as_their_legend() {
     let width = |own: &str, body: &str| {
         boxes(FIELDSET, &format!("<fieldset id=f style='{own}'>{body}</fieldset>"), "f")[0][2]
