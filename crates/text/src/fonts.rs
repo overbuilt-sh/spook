@@ -304,6 +304,7 @@ impl Fonts {
     /// rules, and the palettes that it names.
     pub fn use_web_faces(&self, faces: &[Rc<WebFace>], palettes: &[Rc<FontPalette>]) {
         let mut cache = self.cache.borrow_mut();
+        cache.make_room();
         if palettes != cache.palettes {
             let is_named = |key: &FaceKey| matches!(key.palette, Palette::Named(_));
             cache.face_ids.retain(|key, _| !is_named(key));
@@ -456,15 +457,21 @@ impl Cache {
         list
     }
 
-    /// Frees the words that were shaped without a font that is here now.
-    fn forget_outdated(&mut self) {
+    /// Starts over if there are too many ways to choose fonts, as when a page
+    /// animates their weight.
+    fn make_room(&mut self) {
         if self.selections.len() > MAX_SELECTIONS {
             self.selections.clear();
             self.vacant.clear();
             self.known.clear();
+            self.lists.clear();
+            self.recent = Default::default();
             self.forget_words();
-            return;
         }
+    }
+
+    /// Frees the words that were shaped without a font that is here now.
+    fn forget_outdated(&mut self) {
         let is_outdated = |selection: &Selection| selection.faces.iter().any(Candidate::is_outdated);
         let all = self.selections.iter().enumerate();
         let outdated = all.filter(|(_, selection)| is_outdated(selection)).map(|(index, _)| index).collect();

@@ -112,6 +112,7 @@ pub fn select<'a>(
 #[cfg(test)]
 mod tests {
     use crate::{Fonts, TextShaper};
+    use spook_css::font::FontOptions;
     use spook_css::{ComputedStyle, FontFamily, FontRequest, StyleEngine, Viewport, parse_stylesheet};
     use std::rc::Rc;
     use std::sync::Arc;
@@ -163,5 +164,21 @@ mod tests {
         assert_eq!(counts[0], counts[49]);
         // What needs none of them stays.
         assert!(Arc::ptr_eq(&usual, &fonts.shape(&named("none"), "word")));
+    }
+
+    #[test]
+    fn ways_to_choose_fonts_end_without_web_fonts() {
+        let fonts = Fonts::new();
+        let request = ComputedStyle::default().font();
+        for count in 0..5000 {
+            fonts.use_web_faces(&[], &[]);
+            let options = FontOptions { variations: vec![(*b"wght", count)], ..FontOptions::default() };
+            // Only the choice matters here, and not what it leads to.
+            let families = [FontFamily::Named(format!("none {count}"))].into();
+            let request = FontRequest { families, options: Some(options.into()), ..request.clone() };
+            fonts.cache.borrow_mut().selection(fonts.database, &request);
+        }
+        assert!(fonts.cache.borrow().selections.len() < 2500);
+        assert!(!fonts.shape(&request, "word").runs.is_empty());
     }
 }
