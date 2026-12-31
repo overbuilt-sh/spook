@@ -135,6 +135,16 @@ fn smooth_scrolling_follows_far_elements() {
             page.wait();
         }
     }
+    // What gets the focus goes to the middle, and stays on the way there although
+    // it can be seen before it arrives.
+    page.evaluate("document.documentElement.style.scrollBehavior = 'smooth'; 0").unwrap();
+    for id in ["a15", "a2"] {
+        glide(&mut page, &format!("{id}.focus()"));
+        let middle = format!("(r => (r.top + r.bottom) / 2)({id}.getBoundingClientRect())");
+        let middle = number(&mut page, &middle);
+        assert!((middle - HEIGHT / 2.0).abs() <= 1.0, "the middle of {id} is at {middle}");
+    }
+    page.evaluate("document.documentElement.style.scrollBehavior = ''; 0").unwrap();
     // Who scrolls elsewhere in the meantime gets there.
     let elsewhere = "p15.scrollIntoView({behavior: 'smooth'}); scrollTo({top: 50, behavior: 'smooth'})";
     glide(&mut page, elsewhere);

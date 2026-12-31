@@ -134,12 +134,6 @@ enum Placement {
 }
 
 impl Placement {
-    /// Whether this asks for the same place when some of the way is done.
-    fn is_steady(&self) -> bool {
-        let (Self::Physical(place) | Self::Logical(place) | Self::NearestContainer(place)) = self;
-        !place.iter().any(|along| matches!(along, Alignment::CenterIfHidden | Alignment::Focus))
-    }
-
     fn physical(&self, style: Option<&ComputedStyle>) -> [Alignment; 2] {
         let [inline, block] = match *self {
             Self::Physical(place) => return place,
@@ -2756,7 +2750,6 @@ impl View {
         // Known gap: frames around this document only go where it was at first.
         let count = self.glides_to(node);
         if count > 0
-            && placement.is_steady()
             && let Some(layout) = self.laid.borrow().as_ref().map(|laid| laid.number)
         {
             self.seek.set(Some(Seek { node, placement, count, layout }));
@@ -2884,6 +2877,15 @@ impl View {
                 let shifts = laid.movers.shifts(page, &mut offsets);
                 laid.movers.stuck_by(next, Some(&shifts))
             };
+            // Something that comes into view on the way there still goes to the
+            // middle.
+            let seeks = self.seeking.get();
+            let known = seeks.and_then(|_| {
+                let glides = self.glides.borrow();
+                let glide = glides.iter().find(|glide| glide.node == target && glide.seeks == seeks)?;
+                Some(glide.was_hidden)
+            });
+            let was_hidden = Cell::new(known.unwrap_or_default());
             let along = |axis: usize, start: f64, size: f64, from: f64, length: f64, margins: [f64; 2]| {
                 // A visible sticky control can occupy the edge reserved for
                 // its header. Rows and outer scrollports retain their padding.
@@ -2897,10 +2899,13 @@ impl View {
                 }
                 let (start, end) = (start - margins[0], start + size + margins[1]);
                 let (from, to) = (from + before, from + length - after);
+                let mut hidden = was_hidden.get();
+                if known.is_none() {
+                    hidden[axis] = end <= from || start >= to;
+                    was_hidden.set(hidden);
+                }
                 let place = match place[axis] {
-                    Alignment::CenterIfHidden | Alignment::Focus if end <= from || start >= to => {
-                        Alignment::Center
-                    }
+                    Alignment::CenterIfHidden | Alignment::Focus if hidden[axis] => Alignment::Center,
                     place => place,
                 };
                 let by = match place {
@@ -2960,6 +2965,13 @@ impl View {
                     self.scroll_to_place(target, to, behavior);
                 } else if moves {
                     self.scroll_with(target, Scrolling { to, behavior, is_relative: false });
+                }
+                let mut glides = self.glides.borrow_mut();
+                if let Some(glide) = glides.iter_mut().find(|glide| glide.node == target)
+                    && seeks.is_some()
+                    && glide.seeks == seeks
+                {
+                    glide.was_hidden = was_hidden.get();
                 }
             }
             // Target only groups reached by this request, even if several
