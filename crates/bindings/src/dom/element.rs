@@ -42,6 +42,16 @@ pub const ELEMENT: Interface = interface("Element")
                 Ok(Value::Undefined)
             },
         ),
+        // https://drafts.csswg.org/css-shadow-parts/#idl
+        Attr(
+            "part",
+            |cx| super::token_list::for_attribute(cx, "part", "part"),
+            |cx| {
+                let (node, value) = (cx.this_node()?, cx.string(0)?);
+                mutation::set_attr(cx, node, "part", &value);
+                Ok(Value::Undefined)
+            },
+        ),
         Method("hasAttributes", 0, |cx| Ok(with(cx, |e| !e.attributes.is_empty())?.into())),
         Get("attributes", |cx| cx.cached("attributes", attr::map)),
         Method("getAttributeNames", 0, |cx| {

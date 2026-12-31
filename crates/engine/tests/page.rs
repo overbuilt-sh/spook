@@ -1926,6 +1926,22 @@ fn text_is_shaped_across_the_edges_of_elements() {
 }
 
 #[test]
+fn scripts_can_change_the_parts_of_an_element() {
+    let mut page = Page::new(200.0, 100.0);
+    let html = "<style>#host::part(b){color:lime}</style><div id=host></div>";
+    page.load_html(html, None);
+    let script = "const root = host.attachShadow({mode: 'open'}); root.innerHTML = '<i part=a>x</i>';\
+                  const i = root.firstChild, color = () => getComputedStyle(i).color, log = [color()];\
+                  i.part.add('b'); log.push(i.part.length, i.getAttribute('part'), color());\
+                  i.part = 'c'; log.push(i.part.value, color(), i.part === i.part);\
+                  log.join('; ')";
+    assert_eq!(
+        page.evaluate(script).as_deref(),
+        Ok("rgb(0, 0, 0); 2; a b; rgb(0, 255, 0); c; rgb(0, 0, 0); true")
+    );
+}
+
+#[test]
 fn letters_are_closer_to_spaces_after_the_end_of_an_element() {
     let mut page = Page::new(400.0, 100.0);
     let html = format!(
