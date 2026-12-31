@@ -1554,9 +1554,10 @@ fn a_shared_glyph_goes_by_the_colors_of_its_letters() {
 #[test]
 fn text_is_shaped_across_the_edges_of_elements() {
     let mut page = Page::new(200.0, 100.0);
+    // Fonts are only asked for once there is text for them.
     let html = format!(
         "<style>@font-face{{font-family:Joining;src:url('data:font/woff,{}')}}\
-         body{{margin:0}} p{{margin:0;font:40px/1 joining}}</style><p id=p></p>",
+         body{{margin:0}} p{{margin:0;font:40px/1 joining}}</style><p id=p>a</p>",
         joining_font()
     );
     page.load_html(&html, None);
