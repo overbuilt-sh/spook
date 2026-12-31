@@ -1640,7 +1640,7 @@ fn objects_can_show_empty_documents() {
          console.log(frames.length, o.contentWindow === frames[0])",
     );
     assert_eq!(log, "1 true\nload about:blank 1");
-    assert_eq!(page.eval("o.data = 'about:blank.png'; frames.length"), "0");
+    assert_eq!(page.eval("(o.data = 'about:blank.png', frames.length)"), "0");
 }
 
 #[test]
