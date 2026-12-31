@@ -44,12 +44,12 @@ pub use embedder::{
     Past, Picture, PictureChoice, PictureSource, Pixels, Policies, Rect, Redirect, Request, Response,
     ResponseKind, Scrolling, Side, State, SvgLetter, credentials,
 };
-pub use embedder::{Clip, Dialog, NewTab, TextPlace, TextStep, TextUnit};
+pub use embedder::{Clip, ClipItem, Dialog, NewTab, TextPlace, TextStep, TextUnit};
 pub use embedder::{FontState, Sight, SnapChange};
 pub use html::assist::{Assist, assist};
 pub use html::canvas::SharedSurface;
 pub use html::choices::{Choice, ChoiceRequest, pick as pick_choice};
-pub use html::clipboard::Tell;
+pub use html::clipboard::{Tell, TellItem};
 pub use html::feed::{Feed, Input};
 pub use html::files::{ChosenFile, FileRequest, give as give_files};
 pub use html::filled::{Filled, Spot, fill_in, filled, has_custom_state, history_document, restore_custom};
@@ -233,6 +233,7 @@ const MAIN: &[&Interface] = &[
     &html::gamepad::EVENT,
     &html::idle::IDLE_DEADLINE,
     &html::clipboard::CLIPBOARD,
+    &html::clipboard::item::CLIPBOARD_ITEM,
     &html::geolocation::GEOLOCATION,
     &html::geolocation::POSITION,
     &html::geolocation::COORDINATES,

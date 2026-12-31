@@ -1,8 +1,8 @@
 //! What pages want from the user: dialogs, files, and names with passwords.
 
 use spook_engine::{
-    Choice, ChosenFile, Dialog, FileRequest, Key, Modifiers, NoPlace, NodeId, NoticeOrder, Noticed, Page,
-    Permission, Permit, Place, Url, parse_address,
+    Choice, ChosenFile, ClipItem, Dialog, FileRequest, Key, Modifiers, NoPlace, NodeId, NoticeOrder, Noticed,
+    Page, Permission, Permit, Place, Url, parse_address,
 };
 use std::cell::{Cell, RefCell};
 use std::io::{BufRead, BufReader, Read, Write};
@@ -506,6 +506,127 @@ fn scripts_read_the_clipboard_if_the_host_lets_them() {
     )
     .unwrap();
     assert_eq!(page.evaluate("said").unwrap(), "prompt denied TypeError");
+}
+
+/// A page that the user clicked, with a picture in `png` and what it hears in
+/// `said`.
+fn copying_page() -> Page {
+    let mut page = Page::new(300.0, 200.0);
+    let html = "<canvas id=c width=2 height=1></canvas><script>said = '';
+        say = text => said += text + ' '; wrong = error => say(error.name);
+        c.toBlob(blob => png = blob);
+        write = data => navigator.clipboard.write([new ClipboardItem(data)]).then(() => say('yes'), wrong);
+        read = () => navigator.clipboard.read().then(async items => {
+            for (const item of items) for (const type of item.types) {
+                const blob = await item.getType(type);
+                say(blob.type + '=' + (type == 'image/png' ? blob.size > 0 : await blob.text()));
+            }
+            say(items.length);
+        }).catch(wrong)</script>";
+    page.load_html(html, parse_address("http://localhost/"));
+    page.wait();
+    page.mouse_pressed(200.0, 190.0, 0, Modifiers::default());
+    page.mouse_released(200.0, 190.0, 0, Modifiers::default());
+    page
+}
+
+#[test]
+fn scripts_copy_items_after_a_click() {
+    let mut page = copying_page();
+    page.evaluate(
+        "write({ 'text/plain': 'words', 'text/html': '<b onclick=x()>words</b><script></script>' })",
+    )
+    .unwrap();
+    says(&mut page, "yes");
+    let clip = page.copied().unwrap();
+    assert_eq!((clip.text.as_str(), clip.html.as_deref()), ("words", Some("<b>words</b>")));
+    // What a page promised is not written after something else was.
+    page.evaluate(
+        "said = ''; write({ 'text/plain': new Promise(done => late = done) });
+         navigator.clipboard.writeText('new'); late('old')",
+    )
+    .unwrap();
+    says(&mut page, "AbortError");
+    assert_eq!(page.copied().map(|clip| clip.text).as_deref(), Some("new"));
+    let refused = [
+        ("{ 'text/plain': Promise.reject(new RangeError()) }", "RangeError"),
+        ("{ 'text/plain': new Blob(['x'], { type: 'text/html' }) }", "NotAllowedError"),
+        ("{ 'text/other': 'x' }", "NotAllowedError"),
+        ("{ 'web text/plain': 'x' }", "NotAllowedError"),
+        // This host does not know of pictures.
+        ("{ 'image/png': png }", "NotAllowedError"),
+    ];
+    for (data, expected) in refused {
+        page.evaluate(&format!("said = ''; write({data})")).unwrap();
+        says(&mut page, expected);
+        assert_eq!(page.copied(), None, "{data}");
+    }
+    assert_eq!(page.evaluate("ClipboardItem.supports('image/png')").unwrap(), "false");
+    // The user has to do something first.
+    page.load_html("<p>", parse_address("http://localhost/"));
+    page.wait();
+    page.evaluate(
+        "said = ''; navigator.clipboard.write([new ClipboardItem({ 'text/plain': 'x' })])
+         .catch(error => said = error.name)",
+    )
+    .unwrap();
+    says(&mut page, "NotAllowedError");
+    assert_eq!(page.copied(), None);
+}
+
+#[test]
+fn scripts_copy_pictures_if_the_host_can() {
+    let mut page = copying_page();
+    page.set_has_clip_items(true);
+    assert_eq!(page.evaluate("ClipboardItem.supports('image/png')").unwrap(), "true");
+    page.evaluate("write({ 'image/png': Promise.resolve(png), 'text/plain': 'dots' })").unwrap();
+    says(&mut page, "yes");
+    let item = page.copied_item().unwrap();
+    assert_eq!((item.text.as_deref(), item.html.as_deref()), (Some("dots"), None));
+    assert!(item.png.unwrap().starts_with(b"\x89PNG"));
+    assert_eq!(page.copied(), None);
+    let broken = [("new Blob(['x'], { type: 'image/png' })", "DataError"), ("'x'", "TypeError")];
+    for (data, expected) in broken {
+        page.evaluate(&format!("said = ''; write({{ 'image/png': {data} }})")).unwrap();
+        says(&mut page, expected);
+        assert_eq!(page.copied_item(), None);
+    }
+}
+
+#[test]
+fn scripts_read_items_if_the_host_lets_them() {
+    let mut page = Page::new(300.0, 200.0);
+    page.load_html("<p>", parse_address("http://localhost/"));
+    page.wait();
+    page.evaluate("said = ''; navigator.clipboard.read().catch(error => said = error.name)").unwrap();
+    says(&mut page, "NotAllowedError");
+    assert!(page.clipboard_requests().is_empty());
+
+    // A host that only knows of text is asked for that.
+    let mut page = copying_page();
+    page.evaluate("read()").unwrap();
+    assert!(page.clip_item_requests().is_empty());
+    page.clipboard_requests().pop().unwrap()(Some("words".into()));
+    says(&mut page, "text/plain=words 1");
+    page.evaluate("said = ''; read()").unwrap();
+    page.clipboard_requests().pop().unwrap()(None);
+    says(&mut page, "NotAllowedError");
+
+    page.set_has_clip_items(true);
+    page.evaluate("said = ''; write({ 'image/png': png })").unwrap();
+    says(&mut page, "yes");
+    let item = ClipItem {
+        text: Some("words".into()),
+        html: Some("<b onclick=x()>words</b>".into()),
+        ..page.copied_item().unwrap()
+    };
+    page.evaluate("said = ''; read()").unwrap();
+    assert!(page.clipboard_requests().is_empty());
+    page.clip_item_requests().pop().unwrap()(Some(item));
+    says(&mut page, "text/plain=words text/html=<b>words</b> image/png=true 1");
+    page.evaluate("said = ''; read()").unwrap();
+    page.clip_item_requests().pop().unwrap()(Some(ClipItem::default()));
+    says(&mut page, "0");
 }
 
 /// A page that notes what it hears, at an address that others cannot change.

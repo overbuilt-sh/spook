@@ -459,3 +459,54 @@ fn late_clicks_go_to_what_showed() {
     page.pointed_at(then, [x, 15.0], |page| page.mouse_pressed(x, 15.0, 0, Default::default()));
     assert_eq!(page.evaluate("heard + ''").unwrap(), "t,t");
 }
+
+/// Says what `elementsFromPoint` finds at some points, by id or name.
+fn found_at(body: &str, points: &str) -> String {
+    let mut page = Page::new(SIZE[0] as f32, SIZE[1] as f32);
+    page.load_html(&format!("<!doctype html><style>body {{ margin: 0 }}</style>{body}"), None);
+    page.wait();
+    let script = format!(
+        "{points}.map(([x, y, root = document]) => root.elementsFromPoint(x, y)
+            .map(e => e.id || e.localName).join(' ')).join('|')"
+    );
+    page.evaluate(&script).unwrap()
+}
+
+#[test]
+fn everything_at_a_point() {
+    let boxes =
+        "<style>div { width: 60px; height: 60px } #b, #c, #d { position: absolute; top: 20px; left: 20px }
+        #c { pointer-events: none } #d { clip-path: inset(30px 0 0 0) }</style>
+        <div id=a></div><div id=b></div><div id=c></div><div id=d></div>";
+    // The body is as high as `a`, and the root element is there in any case.
+    assert_eq!(
+        found_at(boxes, "[[10, 10], [30, 30], [30, 55], [30, 70], [150, 150], [-1, 5], [5, 1000]]"),
+        "a body html|b a body html|d b a body html|d b html|html||"
+    );
+    // An element is there again if something else is between its boxes.
+    let around = "<style>#a, #b { position: absolute; width: 60px; height: 60px; top: 0; left: 0 }
+        #a::before { content: ''; position: absolute; inset: 0; z-index: 1 }</style>
+        <div id=a></div><div id=b></div>";
+    assert_eq!(found_at(around, "[[10, 10]]"), "a b a html");
+    let pictures = "<svg id=s width=100 height=100 style='display: block'><g id=g>
+        <rect id=a width=80 height=80 /><rect id=b x=20 y=20 width=80 height=80 pointer-events=none />
+        <rect id=c x=40 y=40 width=60 height=60 /></g></svg>";
+    assert_eq!(
+        found_at(pictures, "[[10, 10], [30, 30], [50, 50], [95, 10]]"),
+        "a s body html|a s body html|c a s body html|s body html"
+    );
+}
+
+#[test]
+fn what_is_in_shadow_trees_at_a_point() {
+    let body = "<div id=h><template shadowrootmode=open><style>div { height: 50px }</style>
+        <div id=a><div id=b></div></div></template></div>";
+    assert_eq!(found_at(body, "[[10, 10], [10, 10, h.shadowRoot]]"), "h body html|b a h body html");
+}
+
+#[test]
+fn the_table_is_between_its_cells() {
+    let table = "<style>table { border-spacing: 20px; pointer-events: auto } td { width: 40px; height: 30px; padding: 0 }
+        tr { background: blue }</style><table id=t><tr id=r><td id=a><td id=b></table>";
+    assert_eq!(found_at(table, "[[30, 30], [70, 30], [90, 30]]"), "a t body html|t body html|b t body html");
+}

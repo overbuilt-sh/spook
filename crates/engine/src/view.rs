@@ -45,11 +45,11 @@ use crate::web_fonts::WebFonts;
 use spook_animation::{Animations, Handle, Line, Target};
 use spook_bindings::media_controls::{Act, Look};
 use spook_bindings::{
-    Alignment, Behavior, BlobLoader, ChoiceRequest, Clip, Connect, Dialog, Embedder, FileRequest, FontState,
-    HighlightRegistry, LiveRange, Loader, MAX_STEPS, Navigation, NewTab, Notice, Permission, Permit,
-    Picture as PictureState, PictureChoice, PictureSource, Pixels, Point, Post, Rect, Region, Request,
-    Response, ScriptSheet, Scrolling, Seeker, ServiceWorkers, SessionAreas, SharedSurface, Side, Sight,
-    StorageArea, SvgLetter, Tab, Tell, TellPermit, TextPlace, TextStep, TextUnit,
+    Alignment, Behavior, BlobLoader, ChoiceRequest, Clip, ClipItem, Connect, Dialog, Embedder, FileRequest,
+    FontState, HighlightRegistry, LiveRange, Loader, MAX_STEPS, Navigation, NewTab, Notice, Permission,
+    Permit, Picture as PictureState, PictureChoice, PictureSource, Pixels, Point, Post, Rect, Region,
+    Request, Response, ScriptSheet, Scrolling, Seeker, ServiceWorkers, SessionAreas, SharedSurface, Side,
+    Sight, StorageArea, SvgLetter, Tab, Tell, TellItem, TellPermit, TextPlace, TextStep, TextUnit,
 };
 use spook_css::font::FontFace;
 use spook_css::link;
@@ -358,6 +358,8 @@ type Drawing = (Box<[Source]>, Arc<DisplayList>);
 
 /// Where a selection starts and ends.
 type Selection = (Point, Point);
+/// An element at a point, where that is in its box, and what a marker is for.
+type Hit = (NodeId, [f32; 2], Option<crate::hits::MarkerHit>);
 
 pub struct Frame {
     pub laid: Rc<Laid>,
@@ -1941,13 +1943,29 @@ impl View {
         self.hit_detail(x, y).map(|(node, point, _)| (node, point))
     }
 
-    pub(crate) fn hit_detail(
-        &self,
-        x: f32,
-        y: f32,
-    ) -> Option<(NodeId, [f32; 2], Option<crate::hits::MarkerHit>)> {
+    pub(crate) fn hit_detail(&self, x: f32, y: f32) -> Option<Hit> {
+        self.find_at(x, y, Some)
+    }
+
+    /// Everything at a point, from the top down. What is there with several
+    /// boxes in a row, like those of its text, counts once for these.
+    fn hit_all(&self, x: f32, y: f32) -> Vec<NodeId> {
+        let all = RefCell::new(Vec::new());
+        self.find_at(x, y, |(node, ..)| {
+            let mut all = all.borrow_mut();
+            if all.last() != Some(&node) {
+                all.push(node);
+            }
+            None::<()>
+        });
+        all.into_inner()
+    }
+
+    /// Goes through what is at a point, from the top down, until something is
+    /// made of it.
+    fn find_at<T>(&self, x: f32, y: f32, make: impl Fn(Hit) -> Option<T>) -> Option<T> {
         if let Some(root) = self.transition_hit([x, y]) {
-            return Some((root, [x, y], None));
+            return make((root, [x, y], None));
         }
         let above = self.shown_above();
         let frame = self.frame();
@@ -1972,20 +1990,27 @@ impl View {
             if marker.is_some()
                 || document.element(node).is_none_or(|e| e.name != "svg" || e.namespace != Namespace::Svg)
             {
-                return Some((node, point, marker));
+                return make((node, point, marker));
             }
             let fragment = frame.laid.find(&document, node)?;
-            let inside = match &fragment.content {
-                FragmentContent::Replaced { area, .. } => {
-                    let area = [area.x, area.y, area.width, area.height];
-                    self.with_scene(&document, |scene, _| {
-                        spook_svg::hit(scene, node, area, spook_svg::IDENTITY, point)
-                    })
+            if let FragmentContent::Replaced { area, .. } = &fragment.content {
+                let area = [area.x, area.y, area.width, area.height];
+                let made = Cell::new(None);
+                let take = |inside: NodeId| {
+                    let new = make((inside, point, marker));
+                    let is_enough = new.is_some();
+                    made.set(new);
+                    is_enough
+                };
+                self.with_scene(&document, |scene, _| {
+                    spook_svg::hit(scene, node, area, spook_svg::IDENTITY, point, &take)
+                });
+                if let Some(made) = made.into_inner() {
+                    return Some(made);
                 }
-                _ => None,
-            };
+            }
             let is_hit = fragment.style.pointer_events != PointerEvents::None;
-            inside.or(is_hit.then_some(node)).map(|node| (node, point, marker))
+            if is_hit { make((node, point, marker)) } else { None }
         })
     }
 
@@ -3605,8 +3630,30 @@ impl Embedder for View {
     }
 
     fn copy(&self, clip: Clip) {
+        self.tabs.asks.copied_item.take();
         self.tabs.asks.copied.replace(Some(clip));
         self.signal.wake();
+    }
+
+    fn has_clip_items(&self) -> bool {
+        self.tabs.asks.has_clip_items.get()
+    }
+
+    fn copy_item(&self, item: ClipItem) {
+        self.tabs.asks.copied.take();
+        self.tabs.asks.copied_item.replace(Some(item));
+        self.signal.wake();
+    }
+
+    fn read_clip_item(&self, tell: TellItem) {
+        if self.has_clip_items() {
+            self.tabs.asks.item_pastes.borrow_mut().push(tell);
+            self.signal.wake();
+        } else {
+            self.read_clipboard(Box::new(|text| {
+                tell(text.map(|text| ClipItem { text: Some(text), ..ClipItem::default() }));
+            }));
+        }
     }
 
     fn read_clipboard(&self, tell: Tell) {
@@ -4235,6 +4282,12 @@ impl Embedder for View {
         })
     }
 
+    fn elements_at(&self, x: f64, y: f64) -> Vec<NodeId> {
+        let [width, height] = Embedder::viewport(self);
+        let is_inside = x >= 0.0 && y >= 0.0 && x < width && y < height;
+        if is_inside { self.hit_all(x as f32, y as f32) } else { Vec::new() }
+    }
+
     fn target_at(&self, x: f64, y: f64) -> Option<NodeId> {
         let inside = self.element_at(x, y)?;
         let Some((child, [x, y])) = self.child_at(x as f32, y as f32) else { return Some(inside) };
@@ -4437,6 +4490,10 @@ impl Embedder for View {
 
     fn holds_absolute(&self, node: NodeId) -> bool {
         self.style_of(node).is_some_and(|style| style.contains_absolute())
+    }
+
+    fn holds_fixed(&self, node: NodeId) -> bool {
+        self.style_of(node).is_some_and(|style| style.contains_fixed())
     }
 
     fn animations(&self) -> Option<&RefCell<Animations>> {

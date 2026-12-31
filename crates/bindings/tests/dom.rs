@@ -324,6 +324,22 @@ fn move_before_preserves_focus_and_dispatches_move_reactions() {
 }
 
 #[test]
+fn text_events_are_made_the_old_way() {
+    let mut page = page("");
+    let log = page.run(
+        "const text = document.createEvent('TextEvent');
+         text.initTextEvent('foo');
+         console.log(text.type, text.bubbles, text.cancelable, text.view, text.data);
+         text.initTextEvent('bar', true, true, window, 'x');
+         console.log(text.type, text.bubbles, text.cancelable, text.view === window, text.data);
+         const composition = document.createEvent('CompositionEvent');
+         composition.initCompositionEvent('foo');
+         console.log(composition.data === '');",
+    );
+    assert_eq!(log, "foo false false null undefined\nbar true true true x\ntrue");
+}
+
+#[test]
 fn selectors_know_namespaces_and_the_host_of_a_shadow_tree() {
     let mut page = page("<svg id=pic xlink:href=a title=b></svg><div id=box><p></p></div>");
     let log = page.run(
@@ -332,6 +348,7 @@ fn selectors_know_namespaces_and_the_host_of_a_shadow_tree() {
          console.log(ids('[*|href]'), ids('[*|href=a]'), ids('[href]') === '', ids('[*|title]'), ids('*|svg'));
          const own = document.createElementNS('urn:a', 'x:item'), none = document.createElementNS(null, 'item');
          box.append(own, none);
+         // Without a default namespace, a name alone is for elements in any.
          own.setAttributeNS('urn:b', 'y:lang', 'en');
          console.log(box.querySelectorAll('item').length, box.querySelectorAll('*|item').length,
              box.querySelector('|item') === none, own.matches('[lang]'), own.matches('[*|lang|=en]'));
@@ -346,7 +363,7 @@ fn selectors_know_namespaces_and_the_host_of_a_shadow_tree() {
     );
     assert_eq!(
         log,
-        "pic pic true pic pic\n1 2 true false true\n\
+        "pic pic true pic pic\n2 2 true false true\n\
          SyntaxError,SyntaxError,SyntaxError,SyntaxError,SyntaxError,SyntaxError null undefined\n\
          true null true false true false null"
     );

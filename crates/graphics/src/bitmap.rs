@@ -138,6 +138,11 @@ impl Bitmap {
         }
     }
 
+    /// The picture as a PNG file, with nothing else in it.
+    pub fn to_png(&self) -> Option<Vec<u8>> {
+        self.full.encode_png().ok()
+    }
+
     /// Whether that is another one.
     pub fn is_turned(&self) -> bool {
         self.back != Orientation::NoTransforms

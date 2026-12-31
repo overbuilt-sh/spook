@@ -1,8 +1,10 @@
-//! Text for the clipboard of the system: <https://w3c.github.io/clipboard-apis/>.
-//! Pages can use it after the user did something, and the host asks before one
-//! gets to read what is there.
+//! The clipboard of the system: <https://w3c.github.io/clipboard-apis/>. Pages
+//! can use it after the user did something, and the host asks before one gets to
+//! read what is there.
 
-use crate::embedder::Clip;
+pub mod item;
+
+use crate::embedder::{Clip, ClipItem};
 use crate::fetch::body;
 use crate::jobs;
 use crate::webidl::Member::{self, Async, Get, Secure};
@@ -14,23 +16,46 @@ use url::Url;
 
 const REFUSED: &str = "The user did nothing to ask for this, or a policy forbids it";
 
-/// Whether a script may do it now.
+const TOO_LARGE: &str = "This is too large for the clipboard";
+
+/// How many bytes a text can have.
+const MOST_TEXT: usize = 64 << 20;
+
+/// Whether a script may do it now. A page that nobody sees may not, even if the
+/// user was there just before.
 fn may(cx: &Cx, feature: Feature) -> bool {
-    cx.window().user.is_active() && cx.policies().permits(feature, None)
+    cx.window().user.is_active() && !cx.world.embedder.is_hidden() && cx.policies().permits(feature, None)
+}
+
+/// Counts something that is copied. What was promised before is not written
+/// after it.
+fn started(cx: &Cx) -> u64 {
+    let number = cx.world.clips.get() + 1;
+    cx.world.clips.set(number);
+    number
 }
 
 /// Takes the text for a page, or nothing if it does not get any.
 pub type Tell = Box<dyn FnOnce(Option<String>) + Send>;
 
-fn read_text(cx: &mut Cx) -> JsResult {
+/// The same for all that is in the clipboard.
+pub type TellItem = Box<dyn FnOnce(Option<ClipItem>) + Send>;
+
+fn check_read(cx: &mut Cx) -> JsResult<()> {
     // The user is asked about the site of the page, not about others in frames.
     let is_own = cx.world.open_windows().first().is_some_and(|top| top.origin == cx.window().origin);
     if !is_own || !may(cx, Feature::CLIPBOARD_READ) {
         return cx.throw("NotAllowedError", REFUSED);
     }
+    Ok(())
+}
+
+fn read_text(cx: &mut Cx) -> JsResult {
+    check_read(cx)?;
     let promise = cx.vm.new_host_promise().into();
     let tell = jobs::expect(cx, vec![promise], |cx, values, text: Option<String>| {
         let result = match text {
+            Some(text) if text.len() > MOST_TEXT => cx.throw("DataError", TOO_LARGE),
             Some(text) => cx.new_string(&text),
             None => cx.throw("NotAllowedError", "The user does not want this"),
         };
@@ -45,6 +70,10 @@ fn write_text(cx: &mut Cx) -> JsResult {
     if !may(cx, Feature::CLIPBOARD_WRITE) {
         return cx.throw("NotAllowedError", REFUSED);
     }
+    if text.len() > MOST_TEXT {
+        return cx.throw("DataError", TOO_LARGE);
+    }
+    started(cx);
     cx.world.embedder.copy(Clip { text, html: None });
     Ok(Value::Undefined)
 }
@@ -64,6 +93,7 @@ pub fn put(cx: &mut Cx, items: Vec<(String, String)>) {
             _ => {}
         }
     }
+    started(cx);
     cx.world.embedder.copy(clip);
 }
 
@@ -184,10 +214,12 @@ pub fn clean(document: &mut Document, fragment: NodeId) {
     }
 }
 
-pub const CLIPBOARD: Interface = interface("Clipboard")
-    .extends("EventTarget")
-    .secure()
-    .members(&[Async("readText", 0, read_text), Async("writeText", 1, write_text)]);
+pub const CLIPBOARD: Interface = interface("Clipboard").extends("EventTarget").secure().members(&[
+    Async("read", 0, item::read),
+    Async("readText", 0, read_text),
+    Async("write", 1, item::write),
+    Async("writeText", 1, write_text),
+]);
 
 /// `navigator.clipboard`
 pub const OF_NAVIGATOR: Member =

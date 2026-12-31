@@ -6531,3 +6531,34 @@ fn what_closed_details_and_until_found_elements_hide_is_not_there() {
     assert_eq!(page.evaluate(state).as_deref(), Ok("true,true true,true true,true"));
     assert_eq!(page.evaluate("d.innerText").as_deref(), Ok("one\ntwo three"));
 }
+
+#[test]
+fn offset_parents_are_what_boxes_are_placed_in() {
+    let mut page = Page::new(300.0, 200.0);
+    page.load_html(
+        "<!doctype html><style>body { margin: 0 } .f { position: fixed; top: 5px; left: 6px }
+         .o { margin: 10px; border: 2px solid }</style>
+         <div class=o><i class=f></i></div>
+         <div class=o id=moved style='transform: translateX(10px)'><p><i class=f></i></p></div>
+         <div class=o id=faded style='filter: opacity(25%)'><p><i class=f></i></p></div>
+         <div class=o id=kept style='contain: paint'><p><i class=f></i></p></div>
+         <div class=o style='position: relative'><i class=f></i></div>",
+        None,
+    );
+    page.wait();
+    assert_eq!(
+        page.evaluate(
+            "[...document.querySelectorAll('i')]
+                .map(i => [i.offsetParent?.id, i.offsetTop, i.offsetLeft].join()).join('|')"
+        )
+        .unwrap(),
+        ",5,6|moved,5,6|faded,5,6|kept,5,6|,5,6"
+    );
+    // Only the root element has none for being `<html>`.
+    let html = "document.documentElement.style.position = 'relative';
+        const html = document.createElement('html'), body = document.createElement('body');
+        html.append(body); document.documentElement.append(html);
+        [document.documentElement.offsetParent === null, html.offsetParent === document.documentElement,
+            document.body.offsetParent === null, body.offsetParent === null].join()";
+    assert_eq!(page.evaluate(html).unwrap(), "true,true,true,true");
+}

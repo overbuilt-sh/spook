@@ -405,6 +405,7 @@ impl Page {
         self.signal.set_host(other.signal.host());
         self.set_asker(other.tabs.asks.asker.borrow().clone());
         self.set_saves_files(other.tabs.asks.saves_files.get());
+        self.set_has_clip_items(other.tabs.asks.has_clip_items.get());
     }
 
     /// The cookies that this page has, also those that scripts do not see.

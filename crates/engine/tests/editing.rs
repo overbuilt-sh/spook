@@ -1733,6 +1733,107 @@ fn composition_clipboard_and_menu_edits_end_the_previous_click_sequence() {
 }
 
 #[test]
+fn old_listeners_hear_of_what_is_typed() {
+    for control in ["<textarea id=q></textarea>", "<div id=q contenteditable></div>"] {
+        let mut page = load(control);
+        run(
+            &mut page,
+            "seen = []; blocks = false;
+             for (const type of ['beforeinput', 'textInput', 'input']) q.addEventListener(type, e => {
+                 const isText = e instanceof TextEvent && e.view === window && e.bubbles && e.cancelable;
+                 seen.push(type + (isText ? JSON.stringify(e.data) : ''));
+                 if (blocks && type === 'textInput') e.preventDefault();
+             });
+             text = () => q.value ?? q.textContent; q.focus()",
+        );
+        press(&mut page, "a", Modifiers::default());
+        assert_eq!(run(&mut page, "seen.splice(0).join()"), "beforeinput,textInput\"a\",input", "{control}");
+        press(&mut page, "Enter", Modifiers::default());
+        assert_eq!(
+            run(&mut page, "seen.splice(0).join()"),
+            "beforeinput,textInput\"\\n\",input",
+            "{control}"
+        );
+        let before = run(&mut page, "blocks = true; text()");
+        press(&mut page, "b", Modifiers::default());
+        assert_eq!(run(&mut page, "seen.splice(0).join()"), "beforeinput,textInput\"b\"", "{control}");
+        assert_eq!(run(&mut page, "text()"), before, "{control}");
+        // Deleting and pasting are no typing.
+        press(&mut page, "Backspace", Modifiers::default());
+        page.paste(&Clip::from("c".to_owned()));
+        assert_eq!(
+            run(&mut page, "seen.splice(0).join()"),
+            "beforeinput,input,beforeinput,input",
+            "{control}"
+        );
+    }
+    // Enter in an input only submits.
+    let mut page = load("<input id=q>");
+    run(&mut page, "seen = 0; q.addEventListener('textInput', () => seen++); q.focus()");
+    press(&mut page, "Enter", Modifiers::default());
+    assert_eq!(run(&mut page, "seen"), "0");
+}
+
+/// Presses and releases a button.
+fn press_button(page: &mut Page, [x, y]: [f32; 2], button: u8, modifiers: Modifiers) {
+    page.mouse_pressed(x, y, button, modifiers);
+    page.mouse_released(x, y, button, modifiers);
+}
+
+#[test]
+fn other_buttons_move_the_caret_in_editors() {
+    const STATE: &str = "s = getSelection();
+        [document.activeElement.id, s.anchorNode?.data, s.anchorOffset, s.focusNode?.data, s.focusOffset].join()";
+    let none = Modifiers::default();
+    for button in [1, 2] {
+        let mut page =
+            load("<div id=q contenteditable><p>one two</p><p>three</p><p><a href=#>link</a></p></div>");
+        // Links would open in a tab.
+        run(&mut page, "q.onauxclick = e => e.preventDefault()");
+        press_button(&mut page, [25.0, 15.0], button, none);
+        assert_eq!(run(&mut page, STATE), "q,one two,2,one two,2", "{button}");
+        // Moving selects nothing.
+        page.mouse_pressed(25.0, 45.0, button, none);
+        page.mouse_moved(49.0, 45.0, none);
+        page.mouse_released(49.0, 45.0, button, none);
+        assert_eq!(run(&mut page, STATE), "q,three,2,three,2", "{button}");
+        press_button(&mut page, [25.0, 15.0], button, SHIFT);
+        assert_eq!(run(&mut page, STATE), "q,three,2,one two,2", "{button}");
+        // What is selected stays, unless the button is pressed somewhere else.
+        press_button(&mut page, [49.0, 15.0], button, none);
+        assert_eq!(run(&mut page, STATE), "q,three,2,one two,2", "{button}");
+        press_button(&mut page, [1.0, 15.0], button, none);
+        assert_eq!(run(&mut page, STATE), "q,one two,0,one two,0", "{button}");
+        press_button(&mut page, [25.0, 75.0], button, SHIFT);
+        assert_eq!(run(&mut page, STATE), "q,link,2,link,2", "{button}");
+        run(&mut page, "q.onmousedown = e => e.preventDefault()");
+        press_button(&mut page, [25.0, 15.0], button, none);
+        assert_eq!(run(&mut page, STATE), "q,link,2,link,2", "{button}");
+    }
+}
+
+#[test]
+fn a_menu_is_for_the_field_under_the_mouse() {
+    const STATE: &str = "[document.activeElement.id, b.selectionStart, b.selectionEnd].join()";
+    let none = Modifiers::default();
+    let mut page = load(
+        "<style>input { border: 0; font: inherit; height: 30px; display: block }</style>
+         <input id=a value=first><input id=b value=second><p>text</p>",
+    );
+    run(&mut page, "a.focus()");
+    press_button(&mut page, [25.0, 45.0], 2, none);
+    assert_eq!(run(&mut page, STATE), "b,2,2");
+    page.paste(&Clip::from("X".to_owned()));
+    assert_eq!(run(&mut page, "[a.value, b.value].join()"), "first,seXcond");
+    run(&mut page, "b.select(); b.blur(); a.focus()");
+    press_button(&mut page, [25.0, 45.0], 2, none);
+    assert_eq!(run(&mut page, STATE), "b,0,7");
+    // Elsewhere, the field keeps the focus.
+    press_button(&mut page, [25.0, 75.0], 2, none);
+    assert_eq!(run(&mut page, STATE), "b,0,7");
+}
+
+#[test]
 fn click_counts_belong_to_the_pressed_target_and_button() {
     let mut page = load("<div id=a>First</div><div id=b>Second</div>");
     run(

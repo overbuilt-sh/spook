@@ -571,6 +571,8 @@ pub fn mouse_pressed(vm: &mut Vm, world: &Rc<World>, mouse: Mouse, offset: Optio
             if offset.is_none() && input.slider.get().is_none() {
                 start_selecting(cx, target, mouse, count);
             }
+        } else if goes_on && others == 0 && mouse.button != 0 {
+            press_aside(cx, target, mouse, offset);
         }
         goes_on
     })
@@ -676,6 +678,84 @@ fn press(cx: &mut Cx, target: NodeId, mouse: Mouse, count: u32, offset: Option<u
     };
     let changed = forms::move_selection(cx, node, start, end);
     cx.world.input.field_drag.set(Some(FieldDrag { node, anchor, changed }));
+}
+
+/// Another button than the first moves the focus and the caret to text that can
+/// be edited, which is what a menu or pasting is for then. It selects nothing by
+/// moving, and what is selected stays if it is pressed in that.
+fn press_aside(cx: &mut Cx, target: NodeId, mouse: Mouse, offset: Option<u32>) {
+    let around: Vec<NodeId> = {
+        let document = cx.world.document.borrow();
+        // Links in an editor are part of its text.
+        let is_text = |n: &NodeId| {
+            document.element(*n).is_some_and(|e| e.name == "a")
+                && document.is_content_editable(*n)
+                && !document.is_editing_host(*n)
+        };
+        document.flat_ancestors(target).filter(|n| !is_text(n)).collect()
+    };
+    let destination = around.into_iter().find_map(|n| focus::delegate(cx, n).map(|field| (n, field)));
+    let Some((owner, node)) = destination else { return };
+    let is_text = is_text(cx, node);
+    if !is_text && !cx.world.document.borrow().is_editing_host(node) {
+        return;
+    }
+    cx.world.input.focused_by_mouse.set(true);
+    let pending = Some(node).filter(|_| is_text);
+    let previous = cx.world.input.pending_caret.replace(pending);
+    focus::set(cx, Some(node), true);
+    let selected = cx.world.input.pending_caret.replace(previous) != pending;
+    // Listeners may have moved the focus or selected something themselves.
+    if cx.world.document.borrow().interaction().focused != Some(node) || owner != node || selected {
+        return;
+    }
+    if !is_text {
+        return move_caret_aside(cx, target, mouse);
+    }
+    if date::current(cx, node).is_some() {
+        return;
+    }
+    let limit = length(&forms::editing_value(&cx.world.document.borrow(), node));
+    let at = offset.unwrap_or(limit).min(limit);
+    let (start, end) = forms::selection(cx, node);
+    let is_extended = mouse.modifiers.shift;
+    if !is_extended && start != end && (start..=end).contains(&at) {
+        return;
+    }
+    let start = if is_extended { cx.world.input.anchor.get().unwrap_or(at) } else { at };
+    if forms::move_selection(cx, node, start, at) && start != at {
+        events::fire_at(cx, node, "select", true, false);
+    }
+}
+
+/// The same in an element whose contents can be edited.
+fn move_caret_aside(cx: &mut Cx, target: NodeId, mouse: Mouse) {
+    let Some(window) = cx.world.window_for(target) else { return };
+    if !cx.world.document.borrow().is_connected(target) || !window.view.can_select(target) {
+        return;
+    }
+    let document = window.document.get();
+    let Some(place) = text_at(cx, document, mouse) else { return };
+    let to = place.nearest;
+    let known = range::ends_of(cx, document);
+    let is_selected = known.is_some_and(|(anchor, focus)| {
+        let tree = cx.world.document.borrow();
+        let is_in_order = |a, b| range::compare_composed(&tree, a, b).is_le();
+        let is_between = is_in_order(anchor, to) && is_in_order(to, focus);
+        anchor != focus && (is_between || is_in_order(focus, to) && is_in_order(to, anchor))
+    });
+    let is_link = {
+        let tree = cx.world.document.borrow();
+        let is_link = |e: &Element| e.name == "a" && e.attr("href").is_some();
+        tree.flat_ancestors(target).filter_map(|node| tree.element(node)).any(is_link)
+    };
+    // In a link this is for the link, and not for all up to there.
+    let is_extended = mouse.modifiers.shift && !is_link;
+    if is_selected && !is_extended {
+        return;
+    }
+    let anchor = known.filter(|_| is_extended).map_or(to, |(anchor, _)| anchor);
+    select_text(cx, document, anchor, to);
 }
 
 /// Where the mouse is in the text of a document.
@@ -2054,6 +2134,15 @@ fn edit_event(cx: &mut Cx, target: Value, name: &str, kind: &str, new: &str) -> 
     events::dispatch(cx, target, event)
 }
 
+/// Tells old listeners what is typed, after `beforeinput`. Returns whether
+/// nothing canceled it: <https://w3c.github.io/uievents/#legacy-textevent-events>
+pub(crate) fn text_event(cx: &mut Cx, target: Value, text: &str) -> bool {
+    let data = cx.vm.new_string(text);
+    let fields = [("data", data), ("view", cx.window().this.into())];
+    let event = events::create(cx, "TextEvent", "textInput", [true; 3], &fields);
+    events::dispatch(cx, target, event)
+}
+
 /// Replaces a part of a control's value for the user.
 fn change(cx: &mut Cx, node: NodeId, range: (u32, u32), new: &str, kind: &'static str) {
     change_with_key(cx, node, range, new, kind, None, None);
@@ -2115,6 +2204,10 @@ fn change_with_key(
     let focus = cx.world.input.focus_revision.get();
     // compose dispatches beforeinput before installing the IME selection.
     if !is_composing && !edit_event(cx, target, "beforeinput", kind, new) {
+        return;
+    }
+    let is_typed = matches!(kind, "insertText" | "insertLineBreak") && allowed.is_none();
+    if is_typed && editable_part(cx, node).is_some() && !text_event(cx, target, new) {
         return;
     }
     let replacing = kind == "insertReplacementText" || allowed.is_some();

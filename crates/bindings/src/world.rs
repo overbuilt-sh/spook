@@ -157,6 +157,8 @@ pub struct World {
     pub requests: Requests,
     pub notices: Notices,
     pub statuses: Statuses,
+    /// How often scripts or users copied something here.
+    pub clips: Cell<u64>,
     pub frames: RefCell<Vec<(u32, Value)>>,
     /// Callbacks of the frame that is being made, the last first.
     pub running_frames: RefCell<Vec<(u32, Value)>>,
@@ -371,6 +373,7 @@ impl World {
             requests: Requests::default(),
             notices: Notices::default(),
             statuses: Statuses::default(),
+            clips: Cell::new(0),
             next_timer: Cell::new(1),
             timer_nesting: Cell::new(0),
             running_timer: Cell::new(0),
