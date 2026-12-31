@@ -542,16 +542,20 @@ impl Layout<'_> {
         // it is moved or seen through in another way.
         let mut last: Option<(usize, usize)> = None;
         let mut apart = false;
+        // Whether there is room between it and text that goes on to the right,
+        // or to the left.
+        let mut room = [false; 2];
         let mut some = false;
         for index in 0..pieces.len() {
             let (before, rest) = pieces.split_at_mut(index);
-            let (style, edge) = match &mut rest[0] {
+            let (style, [own, other]) = match &mut rest[0] {
                 Piece::Text { text, .. } if text.is_empty() => continue,
                 Piece::Text { text, style, level, joined, .. } => {
                     let mut length = text.len();
                     if let Some((at, all)) = last
                         && let Piece::Text { text: first, style: own, level: side, space, .. } = &before[at]
                         && *side == *level
+                        && !room[usize::from(*level % 2)]
                         && *space == 0.0
                         && all + length <= MAX_CUT
                         && *text != "\t"
@@ -579,7 +583,7 @@ impl Layout<'_> {
                             length += all;
                         }
                     }
-                    (last, apart) = (Some((index, length)), false);
+                    (last, apart, room) = (Some((index, length)), false, [false; 2]);
                     continue;
                 }
                 Piece::Atomic(_) => {
@@ -587,18 +591,22 @@ impl Layout<'_> {
                     continue;
                 }
                 Piece::OutOfFlow { .. } => continue,
-                Piece::Open { style, start, .. } => (&*style, start_edge(style, basis, *start)),
-                Piece::Close { style, end, .. } => (&*style, end_edge(style, basis, *end)),
+                Piece::Open { style, start, .. } => {
+                    (&*style, [start_edge(style, basis, *start), end_edge(style, basis, true)])
+                }
+                Piece::Close { style, end, .. } => {
+                    (&*style, [end_edge(style, basis, *end), start_edge(style, basis, true)])
+                }
             };
+            // Text in the other direction than the box starts at its far side.
+            let has_room = |edge: InlineEdge| edge.margin != 0.0 || edge.inset != 0.0;
+            room[usize::from(style.rtl)] |= has_room(own);
+            room[usize::from(!style.rtl)] |= has_room(other);
             let is_isolated = matches!(
                 style.unicode_bidi,
                 UnicodeBidi::Isolate | UnicodeBidi::IsolateOverride | UnicodeBidi::Plaintext
             );
-            if edge.margin != 0.0
-                || edge.inset != 0.0
-                || is_isolated
-                || style.vertical_align != VerticalAlign::default()
-            {
+            if is_isolated || style.vertical_align != VerticalAlign::default() {
                 last = None;
             }
             apart |= style.position != Position::Static || style.opacity < 1.0;

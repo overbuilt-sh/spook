@@ -1583,6 +1583,15 @@ fn text_is_shaped_across_the_edges_of_elements() {
     assert_eq!(places("a<bdi class=s>a</bdi>"), "40-80");
     assert_eq!(places("a<span class=s style='font-size:20px'>a</span>"), "40-60");
     assert_eq!(places("a<span class=s> a</span>").split('-').next(), Some("40"));
+    // In text that goes to the left, the next box is to the left as well, so
+    // only what is at its right is between.
+    let mut turned = |side: &str| {
+        places(&format!(
+            "<span class=s style='unicode-bidi:bidi-override;direction:rtl'>a\
+             <span style='direction:ltr;padding-{side}:1px'>a</span></span>"
+        ))
+    };
+    assert_eq!([turned("right"), turned("left")], ["0-81", "0-61"]);
     // Both have a part of the glyph, but it cannot have two colors.
     assert_eq!(places("0<span class=s>0</span>"), "20-40");
     assert_eq!(places("0<span class=s style='color:red'>0</span>"), "40-80");
