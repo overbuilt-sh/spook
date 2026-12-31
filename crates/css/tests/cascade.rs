@@ -1367,6 +1367,47 @@ fn counter_styles_that_extend_each_other_extend_decimal() {
 }
 
 #[test]
+fn accent_colors() {
+    let look = |css: &str, names: [&str; 3]| {
+        let css = format!("#p {{ color: #261200 }} {css}");
+        let style = style_of(&css, "<div id=p><div id=t>");
+        names.map(|name| style.value_text(name).unwrap()).join(" ")
+    };
+    let all = ["accent-color", "fill", "background-color"];
+    let uses = "fill: AccentColor; background-color: AccentColorText";
+    assert_eq!(look("#t { accent-color: auto auto }", all), "auto rgb(0, 0, 0) rgba(0, 0, 0, 0)");
+    assert_eq!(look(&format!("#t {{ {uses} }}"), all), "auto rgb(0, 117, 255) rgb(255, 255, 255)");
+    let orange = format!("#p {{ accent-color: orange }} #t {{ {uses} }}");
+    assert_eq!(look(&orange, all), "rgb(255, 165, 0) rgb(255, 165, 0) rgb(0, 0, 0)");
+    // In itself it is that of the parent, which may go by the text there.
+    let nested = |parent: &str, own: &str| {
+        look(
+            &format!("#p {{ accent-color: {parent} }} #t {{ color: red; accent-color: {own}; {uses} }}"),
+            all,
+        )
+    };
+    let brown = "rgb(38, 18, 0) rgb(38, 18, 0) rgb(255, 255, 255)";
+    assert_eq!(nested("currentcolor", "AccentColor"), brown);
+    assert_eq!(nested("#261200", "AccentColor"), brown);
+    assert_eq!(nested("#261200", "AccentColorText"), "rgb(255, 255, 255) rgb(255, 255, 255) rgb(0, 0, 0)");
+    assert_eq!(nested("blue", "currentcolor"), "rgb(255, 0, 0) rgb(255, 0, 0) rgb(0, 0, 0)");
+    // Each going by the other ends at the color of the parent.
+    let circle = format!(
+        "#p {{ accent-color: blue }} #t {{ color: AccentColor; accent-color: currentcolor; {uses} }}"
+    );
+    assert_eq!(
+        look(&circle, ["color", "fill", "accent-color"]),
+        "rgb(38, 18, 0) rgb(38, 18, 0) rgb(38, 18, 0)"
+    );
+    let typed = "@property --c { syntax: '<color>'; inherits: false; initial-value: red }
+        #t { accent-color: lime; --c: AccentColor; fill: var(--c) }";
+    assert_eq!(look(typed, ["--c", "fill", "color"]), "rgb(0, 255, 0) rgb(0, 255, 0) rgb(38, 18, 0)");
+    // Old names of colors know the scheme, too.
+    let dark = "#t { color-scheme: dark; fill: Menu; background-color: WindowText }";
+    assert_eq!(look(dark, all), "auto rgb(18, 18, 18) rgb(255, 255, 255)");
+}
+
+#[test]
 fn languages() {
     let color = |css: &str| style_of(css, "<div lang=de-Latn-CH><p id=t>").color;
     assert_eq!(color(":lang(de){color:red}"), RED);

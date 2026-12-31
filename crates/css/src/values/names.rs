@@ -12,6 +12,7 @@ pub const LONGHANDS: &[&str] = &[
     "-webkit-text-fill-color",
     "-webkit-text-stroke-color",
     "-webkit-text-stroke-width",
+    "accent-color",
     "align-content",
     "align-items",
     "align-self",

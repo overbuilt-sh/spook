@@ -1265,6 +1265,18 @@ fn canvases_keep_the_direction_of_the_element_that_gave_them_away() {
 }
 
 #[test]
+fn canvases_know_their_accent_color() {
+    let mut page = Page::new(300.0, 200.0);
+    page.load_html("<div style='accent-color: rgb(12, 34, 56)'><canvas id=c></canvas></div>", None);
+    let mut run = |script: &str| page.evaluate(script).unwrap();
+    run("var g = c.getContext('2d'); var set = color => (g.fillStyle = color, g.fillStyle)");
+    assert_eq!(run("set('AccentColor')"), "#0c2238");
+    assert_eq!(run("set('AccentColorText')"), "#ffffff");
+    assert_eq!(run("c.style.accentColor = 'red'; set('rgb(from AccentColor r 255 b)')"), "color(srgb 1 1 0)");
+    assert_eq!(run("c.style.accentColor = 'initial'; set('AccentColor')"), "#0075ff");
+}
+
+#[test]
 fn canvases_know_the_color_of_their_text() {
     let mut page = Page::new(300.0, 200.0);
     page.load_html("<canvas id=c width=100 height=100 style='color: magenta'></canvas>", None);

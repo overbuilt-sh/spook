@@ -8,6 +8,7 @@ use crate::dom::document::root_element;
 use crate::webidl::Member::{self, Attr, Get, Method};
 use crate::webidl::{Cx, Interface, State, interface};
 use spook_css::filter::{Filter, colored};
+use spook_css::scheme::with_accent;
 use spook_css::{
     Color, ComputedStyle, FontRequest, FontStyle, Language, font_style_with, is_canvas_filter, value_text,
 };
@@ -408,19 +409,26 @@ fn transform(cx: &mut Cx, inner: Option<Matrix>) -> JsResult {
     })
 }
 
-/// The color of the text in a canvas, as scripts may know it.
-fn text_color(cx: &Cx, context: &Context) -> Color {
-    let color = cx.node_of(context.canvas).and_then(|node| {
-        let color = cx.view_of(node).computed_value(node, None, "color")?;
-        Color::from_css(&color)
-    });
-    color.unwrap_or(Color::BLACK)
+/// A color that a canvas has, as scripts may know it.
+fn own_color(cx: &Cx, context: &Context, property: &str) -> Option<Color> {
+    let node = cx.node_of(context.canvas)?;
+    Color::from_css(&cx.view_of(node).computed_value(node, None, property)?)
 }
 
-/// A color as given for a canvas, where `currentcolor` is that of its text.
+fn text_color(cx: &Cx, context: &Context) -> Color {
+    own_color(cx, context, "color").unwrap_or(Color::BLACK)
+}
+
+/// A color as given for a canvas, where `currentcolor` is that of its text and
+/// `accentcolor` its `accent-color`.
 fn parse_color(cx: &Cx, context: &Context, text: &str) -> Option<Tint> {
-    let is_relative = text.to_ascii_lowercase().contains("currentcolor");
-    Tint::from_css(text, if is_relative { text_color(cx, context) } else { Color::BLACK })
+    let lower = text.to_ascii_lowercase();
+    let current = if lower.contains("currentcolor") { text_color(cx, context) } else { Color::BLACK };
+    let accent = if lower.contains("accentcolor") { own_color(cx, context, "accent-color") } else { None };
+    match accent {
+        Some(accent) => Tint::from_css(&with_accent(text, accent), current),
+        None => Tint::from_css(text, current),
+    }
 }
 
 /// <https://html.spec.whatwg.org/multipage/canvas.html#dom-context-2d-fillstyle>

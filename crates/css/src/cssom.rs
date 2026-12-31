@@ -2029,7 +2029,7 @@ impl ComputedStyle {
         Some(
             match name {
                 "resize" | "float-reference" => "none",
-                "caret-color" | "accent-color" | "columns" | "column-count" | "column-width" => "auto",
+                "caret-color" | "columns" | "column-count" | "column-width" => "auto",
                 _ => return None,
             }
             .to_owned(),

@@ -31,10 +31,10 @@ use crate::values::math::{self, MathStyle};
 use crate::values::mix::positive;
 use crate::values::motion::MotionStyle;
 use crate::values::route::Route;
-use crate::values::scheme::{ColorScheme, canvas};
+use crate::values::scheme::{ColorScheme, Sides, canvas};
 use crate::values::scroll::{ScrollPart, ScrollStyle, ScrollValue};
 use crate::values::shape::{ClipPath, FlowShape};
-use crate::values::svg::{SvgColor, SvgStyle};
+use crate::values::svg::{SvgColor, SvgProperty, SvgStyle, SvgValue};
 use crate::values::text::{TabSize, TextIndent};
 use crate::values::timeline;
 use crate::values::transform::{OffsetPosition, Origins, Transform, TransformStyle};
@@ -905,6 +905,19 @@ impl ComputedStyle {
         }
     }
 
+    /// The color for controls, or `None` for the usual one.
+    pub fn accent(&self) -> Option<Color> {
+        match self.svg.get(SvgProperty::AccentColor)? {
+            SvgValue::Color(color) => color.resolve(self.color),
+            _ => None,
+        }
+    }
+
+    /// What the colors of the system go by.
+    pub fn sides(&self) -> Sides {
+        Sides { dark: self.dark, accent: self.accent() }
+    }
+
     pub fn background_paint(&self) -> Color {
         if self.forced_colors && self.forced_color_adjust == "auto" && !self.system_background {
             Color { a: self.background_color.a, ..canvas(self.dark)[0] }
@@ -1231,7 +1244,11 @@ impl ComputedStyle {
         style.color_scheme = style.color_scheme.on_page_of(&page);
         if let Some(winner) = declarations.iter().rev().find(|d| d.property == Longhand::ColorScheme) {
             match &substitutions
-                .resolve(winner, &custom::Known { custom: &style.custom, parent: Some(outer), facts }, false)
+                .resolve(
+                    winner,
+                    &custom::Known { custom: &style.custom, parent: Some(outer), facts },
+                    Sides::default(),
+                )
                 .value
             {
                 Value::ColorScheme(scheme) => style.color_scheme = scheme.on_page_of(&page),
@@ -1247,7 +1264,7 @@ impl ComputedStyle {
             let resolved = substitutions.resolve(
                 winner,
                 &custom::Known { custom: &style.custom, parent: Some(outer), facts },
-                false,
+                Sides::default(),
             );
             let signed;
             let mut value = &resolved.value;
@@ -1299,15 +1316,58 @@ impl ComputedStyle {
             style.color = canvas(style.dark)[1];
             style.written_color = None;
         }
+        let mut context = Context {
+            parent,
+            font: parent.font(),
+            line_height: parent.line_height,
+            units,
+            root_font_size: root_font_size * style.scale,
+            zoom: style.scale,
+            root,
+            viewport,
+            is_vertical: false,
+            containers,
+        };
         let resolved: Vec<_>;
         let substituted: Vec<_>;
         if declarations.iter().any(|d| matches!(d.value, Value::Unparsed(_))) {
-            let known = custom::Known { custom: &style.custom, parent: Some(outer), facts };
-            let all = declarations.iter().map(|d| match &d.value {
-                Value::Unparsed(_) if own.invalid.contains(&d.property) => {
-                    Cow::Owned(Declaration { value: Value::Unset, ..**d })
+            let custom = style.custom.clone();
+            let known = custom::Known { custom: &custom, parent: Some(outer), facts };
+            let is_invalid =
+                |d: &Declaration| matches!(d.value, Value::Unparsed(_)) && own.invalid.contains(&d.property);
+            let settle = |style: &mut Self, property: Longhand, sides: Sides| {
+                let Some(winner) = declarations.iter().rev().find(|d| d.property == property) else { return };
+                let value = substitutions.resolve(winner, &known, sides);
+                if !is_invalid(winner) && !rollback::is_special(&value) {
+                    style.apply(&value, &context);
                 }
-                _ => substitutions.resolve(d, &known, style.dark),
+            };
+            // `AccentColor` is that of the parent in `accent-color` itself, and
+            // in `color` that has the parent's color where it goes by the text.
+            // Known gap: it does not know about animations of either.
+            let accent = Longhand::Svg(SvgProperty::AccentColor);
+            let of_accent = Sides { dark: style.dark, accent: parent.accent() };
+            settle(&mut style, accent, of_accent);
+            let of_color = style.sides();
+            let mut of_others = of_color;
+            if let Some(SvgValue::Color(SvgColor::Current | SvgColor::Derived(_))) =
+                style.svg.get(SvgProperty::AccentColor)
+            {
+                let mut own = style.clone();
+                settle(&mut own, Longhand::Color, of_color);
+                settle(&mut own, accent, of_accent);
+                of_others = own.sides();
+            }
+            let all = declarations.iter().map(|d| {
+                let sides = match d.property {
+                    Longhand::Color => of_color,
+                    property if property == accent => of_accent,
+                    _ => of_others,
+                };
+                match is_invalid(d) {
+                    true => Cow::Owned(Declaration { value: Value::Unset, ..**d }),
+                    false => substitutions.resolve(d, &known, sides),
+                }
             });
             resolved = all.collect();
             // Only now some may turn out to go back.
@@ -1321,18 +1381,6 @@ impl ComputedStyle {
             };
             declarations = &substituted;
         }
-        let mut context = Context {
-            parent,
-            font: parent.font(),
-            line_height: parent.line_height,
-            units,
-            root_font_size: root_font_size * style.scale,
-            zoom: style.scale,
-            root,
-            viewport,
-            is_vertical: false,
-            containers,
-        };
         let mirrored: Vec<_>;
         let mirrored_refs: Vec<_>;
         for property in [Longhand::Direction, Longhand::WritingMode, Longhand::TextOrientation] {

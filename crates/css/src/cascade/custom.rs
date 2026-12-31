@@ -14,7 +14,7 @@ use crate::syntax::{Cursor, Token};
 use crate::values::mix::How;
 use crate::values::motion::Composite;
 use crate::values::registered::Registration;
-use crate::values::svg::{SvgColor, SvgValue};
+use crate::values::svg::{SvgColor, SvgProperty, SvgValue};
 use crate::values::typed::{Measure, Needs, absolute_length, is_independent};
 use crate::values::{
     Declaration, Length, LengthPercentage, Longhand, Unparsed, Value, parse_property, scheme,
@@ -72,7 +72,7 @@ pub fn compute(ground: &Ground, facts: Facts, overlay: Option<&Overlay>) -> Own 
         place,
         done: FastMap::default(),
         path: Vec::new(),
-        stages: [None, None],
+        stages: [None, None, None],
         copies_parent: false,
         invalid: Vec::new(),
     };
@@ -101,8 +101,8 @@ struct Resolver<'a> {
     /// that are part of a cycle have the first one here that they lead to.
     path: Vec<(Rc<str>, Option<usize>)>,
     /// The style with only what the font takes, and the same with the height
-    /// of lines.
-    stages: [Option<Rc<ComputedStyle>>; 2],
+    /// of lines or with the colors of the text and of controls.
+    stages: [Option<Rc<ComputedStyle>>; 3],
     copies_parent: bool,
     invalid: Vec<Longhand>,
 }
@@ -118,7 +118,10 @@ struct Done {
 
 /// What stands for the stages among the names of properties. No page can use
 /// these.
-const STAGES: [&str; 2] = ["(font", "(line"];
+const STAGES: [&str; 3] = ["(font", "(line", "(accent"];
+const FONT: usize = 0;
+const LINE: usize = 1;
+const ACCENT: usize = 2;
 
 /// Whether units or colors depend on a property.
 pub fn is_in_stage(property: Longhand) -> bool {
@@ -286,24 +289,26 @@ impl<'a> Resolver<'a> {
         let counted = self.place.filter(|_| has_counts(value)).map(|place| with_counts(value, place()));
         let value = counted.as_deref().unwrap_or(value);
         let (needs, ground) = (Needs::of(value), self.ground);
-        let style = if needs.line || needs.root_line && ground.is_root {
-            Some(self.stage(true)?)
+        let style = if needs.accent {
+            Some(self.stage(ACCENT)?)
+        } else if needs.line || needs.root_line && ground.is_root {
+            Some(self.stage(LINE)?)
         } else if needs.font || needs.root_font && ground.is_root {
-            Some(self.stage(false)?)
+            Some(self.stage(FONT)?)
         } else {
             None
         };
         let style = style.as_deref().unwrap_or(ground.parent);
-        let measure = Measure { length: &|length| (ground.length)(style, length), is_dark: style.dark };
+        let measure = Measure { length: &|length| (ground.length)(style, length), sides: style.sides() };
         compute(value, &measure)
     }
 
     /// The style that units are relative to. `None` if it depends on what asks.
-    fn stage(&mut self, has_line: bool) -> Option<Rc<ComputedStyle>> {
-        let name = STAGES[usize::from(has_line)];
+    fn stage(&mut self, at: usize) -> Option<Rc<ComputedStyle>> {
+        let name = STAGES[at];
         if let Some(done) = self.done.get(name).cloned() {
             self.join_cycle(&done);
-            return self.stages[usize::from(has_line)].clone();
+            return self.stages[at].clone();
         }
         if self.path.iter().any(|(other, _)| **other == *name) {
             self.close_cycle(name);
@@ -317,8 +322,11 @@ impl<'a> Resolver<'a> {
         // What counts siblings is only kept for later in custom properties.
         let facts = self.facts;
         let ground = self.ground;
-        let is_wanted =
-            |d: &&&Declaration| is_in_stage(d.property) || has_line && d.property == Longhand::LineHeight;
+        let is_wanted = |d: &&&Declaration| match d.property {
+            Longhand::LineHeight => at == LINE,
+            Longhand::Color | Longhand::Svg(SvgProperty::AccentColor) => at == ACCENT,
+            property => is_in_stage(property),
+        };
         let mut own: Vec<Declaration> = Vec::new();
         for declaration in ground.declarations.iter().filter(is_wanted) {
             let Value::Unparsed(unparsed) = &declaration.value else {
@@ -349,7 +357,7 @@ impl<'a> Resolver<'a> {
         let is_first = self.path[start].1 == Some(start);
         let cycle = self.leave().filter(|_| !is_first).or(is_first.then(|| name.into()));
         let style = Rc::new((ground.style)(&own.iter().collect::<Vec<_>>()));
-        self.stages[usize::from(has_line)] = Some(style.clone());
+        self.stages[at] = Some(style.clone());
         self.done.insert(name.into(), Done { tokens: None, cycle, has_attributes: false });
         Some(style)
     }
@@ -496,7 +504,7 @@ impl Properties for Known<'_> {
         match self.custom.registered(name).filter(|registered| registered.is_typed()) {
             // Known gap: units of the font are not known here.
             Some(typed) => {
-                let measure = Measure { length: &absolute_length, is_dark: false };
+                let measure = Measure { length: &absolute_length, sides: Default::default() };
                 let counted =
                     self.facts.place.filter(|_| has_counts(value)).map(|place| with_counts(value, place()));
                 typed.syntax.compute(counted.as_deref().unwrap_or(value), &measure).map(Into::into)
@@ -522,7 +530,7 @@ type Parsed = (Rc<Unparsed>, CustomProperties, Rc<[Declaration]>);
 /// Parses declarations again once their `var()`s and the scheme are known. Elements that
 /// share custom properties and rules share the result.
 pub struct Substitutions {
-    parsed: RefCell<FastMap<(*const Unparsed, *const (), bool), Parsed>>,
+    parsed: RefCell<FastMap<(*const Unparsed, *const (), scheme::Sides), Parsed>>,
     /// Another number each time, for random choices.
     pub seed: u64,
 }
@@ -549,12 +557,12 @@ impl Substitutions {
         &self,
         declaration: &'a Declaration,
         known: &Known,
-        dark: bool,
+        sides: scheme::Sides,
     ) -> Cow<'a, Declaration> {
         let Value::Unparsed(unparsed) = &declaration.value else { return Cow::Borrowed(declaration) };
         let custom = known.custom;
         // Keeping both alive in the map keeps their addresses from being reused.
-        let key = (Rc::as_ptr(unparsed), custom.address(), dark);
+        let key = (Rc::as_ptr(unparsed), custom.address(), sides);
         let find = |longhands: &[Declaration]| {
             let value = longhands.iter().rev().find(|d| d.property == declaration.property);
             // Invalid at computed-value time is the same as `unset`.
@@ -577,9 +585,9 @@ impl Substitutions {
             let system = matches!(
                 unparsed.property.as_str(),
                 "color" | "background" | "background-color" | "fill" | "stroke"
-            ) && scheme::uses_system_color(&tokens, dark);
+            ) && scheme::uses_system_color(&tokens, sides.dark);
             let tokens = match scheme::has_two_sides(&unparsed.property, &tokens) {
-                true => scheme::one_side(&tokens, dark),
+                true => scheme::one_side(&tokens, sides),
                 false => tokens,
             };
             let tokens = if unparsed.is_plain { with_units(tokens) } else { tokens };

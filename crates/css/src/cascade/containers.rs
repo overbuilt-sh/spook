@@ -284,7 +284,7 @@ impl OwnStyle for Found<'_> {
                     let length = |length: &Length| {
                         self.style.plain_length(length, root, viewport, units, Some(&sizes))
                     };
-                    let measure = Measure { length: &length, is_dark: self.style.dark };
+                    let measure = Measure { length: &length, sides: self.style.sides() };
                     let value = typed.syntax.compute(value, &measure);
                     return value.is_some_and(|value| own.is_some_and(|own| **own == *value));
                 }

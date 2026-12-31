@@ -59,7 +59,7 @@ fn applies(tag: &str, name: &str) -> bool {
         "r" => tag == "circle",
         "rx" | "ry" => matches!(tag, "rect" | "ellipse"),
         "d" => tag == "path",
-        "path-length" => false,
+        "path-length" | "accent-color" => false,
         // How an animation ends, not what it paints with.
         "fill" => !matches!(tag, "animate" | "animateColor" | "animateMotion" | "animateTransform" | "set"),
         _ => SvgProperty::from_name(name).is_some() || OTHERS.contains(&name),

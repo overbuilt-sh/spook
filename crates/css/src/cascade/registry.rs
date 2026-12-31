@@ -21,7 +21,7 @@ impl Registry {
     pub fn new(all: impl Iterator<Item = Rc<Registration>>, viewport: Viewport) -> Self {
         let length = |length: &Length| viewport_length(length, [viewport.width, viewport.height]);
         // Nothing around the root element has a color scheme.
-        let measure = &Measure { length: &length, is_dark: false };
+        let measure = &Measure { length: &length, sides: Default::default() };
         let mut found = Self::default();
         for registration in all {
             let initial = registration.initial.as_deref();

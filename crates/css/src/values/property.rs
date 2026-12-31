@@ -668,7 +668,8 @@ pub fn parse_property(name: &str, mut cursor: Cursor, important: bool, out: &mut
         // Both sides have to be right.
         let is_valid = |dark: bool| {
             let mut all = Vec::new();
-            parse_property(name, Cursor::new(&scheme::one_side(cursor.tokens(), dark)), important, &mut all);
+            let side = scheme::one_side(cursor.tokens(), scheme::Sides { dark, accent: None });
+            parse_property(name, Cursor::new(&side), important, &mut all);
             !all.is_empty()
         };
         if is_valid(false) && is_valid(true) {
