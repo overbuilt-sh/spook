@@ -1851,6 +1851,30 @@ fn baseline_is_start_for_positioned_flex_children() {
 }
 
 #[test]
+fn inline_blocks_do_not_line_up_by_tables() {
+    // How far down the line starts that the inline block is in.
+    let line = |inner: &str| {
+        let css = "table{border-spacing:0} td{padding:0;height:20px;vertical-align:baseline} p{margin:0}\
+                   #i{display:inline-block;width:50px;height:80px} #b{display:inline-block;width:5px;height:5px}";
+        let body = format!("<div><div id=i>{inner}</div><i id=b></i></div>");
+        boxes(css, &body, "b")[0][1] - boxes(css, &body, "i")[0][1]
+    };
+    let (bottom, first) = (line(""), line("<p>a</p>"));
+    assert_eq!(bottom, 75.0);
+    assert!(first < 20.0);
+    for table in [
+        "<table><tr><td></table>",
+        "<table><tr><td>a</table>",
+        "<table><caption>a</caption><tr><td>a</table>",
+    ] {
+        assert_eq!(line(table), bottom, "{table}");
+        assert_eq!(line(&format!("<div>{table}</div>")), bottom, "{table}");
+        assert_eq!(line(&format!("<p>a</p>{table}")), first, "{table}");
+        assert!(line(&format!("<div style=display:flex>{table}</div>")) < bottom, "{table}");
+    }
+}
+
+#[test]
 fn flex_items_export_the_baselines_of_tables_and_grids() {
     let top = |align: &str, css: &str, inner: &str| {
         let css = format!(

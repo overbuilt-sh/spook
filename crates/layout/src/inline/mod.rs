@@ -237,6 +237,8 @@ fn as_atomic(
     }
     // <https://drafts.csswg.org/css2/visudet.html#propdef-vertical-align>
     let scrolls = node.style.overflow_y.scrolls();
+    // Tables have no line boxes that an inline block would line up by.
+    let last_baseline = laid.outside_tables.unwrap_or(laid.last_baseline);
     let baseline = match (node.style.vertical_align.source, node.style.display) {
         (BaselineSource::First, _)
         | (
@@ -247,11 +249,11 @@ fn as_atomic(
             | Display::InlineGridLanes
             | Display::InlineGridLanesPair,
         ) => laid.first_baseline,
-        (BaselineSource::Last, _) => laid.last_baseline,
+        (BaselineSource::Last, _) => last_baseline,
         // Buttons line up with their text even if they scroll.
-        _ => laid
-            .last_baseline
-            .filter(|_| !scrolls || node.is_button || node.style.display != Display::InlineBlock),
+        _ => {
+            last_baseline.filter(|_| !scrolls || node.is_button || node.style.display != Display::InlineBlock)
+        }
     };
     Atomic {
         width: margin.left + laid.fragment.rect.width + margin.right,
@@ -767,7 +769,8 @@ impl Layout<'_> {
             let height = height.filter(|_| !is_borrowed || passes_on);
             let mut laid = self.inline_block(node, width, height);
             let (size, scrolls) = (laid.fragment.rect.height, self.scrolls_down(node));
-            for baseline in [&mut laid.first_baseline, &mut laid.last_baseline] {
+            let outside = laid.outside_tables.as_mut();
+            for baseline in [&mut laid.first_baseline, &mut laid.last_baseline].into_iter().chain(outside) {
                 *baseline = baseline.map(|at| clamp_baseline(at, size, scrolls));
             }
             as_atomic(node, laid, (width, height), block)
