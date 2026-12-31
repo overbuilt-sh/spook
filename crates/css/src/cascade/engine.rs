@@ -1091,7 +1091,7 @@ impl StyleEngine {
                 style.used_user_select = UserSelect::Contain;
             }
             if let Some(language) = language {
-                style.text.language = language;
+                style.speak(language);
             }
             if is_on_top {
                 style.lift();
