@@ -214,10 +214,10 @@ fn is_part_of_picture(element: &Element) -> bool {
 }
 
 /// The style that a child inherits from. All in a `<details>` but its summary
-/// is in its `::details-content`.
+/// is in its `::details-content`, and options are in the `::picker()`.
 fn passed_on<'a>(document: &Document, parent: &'a Rc<ComputedStyle>, child: NodeId) -> &'a Rc<ComputedStyle> {
-    match parent.details_content() {
-        Some(content) if !document.is_main_summary(child) => content,
+    match parent.content_part() {
+        Some(content) if !document.is_first_part(child) => content,
         _ => parent,
     }
 }
@@ -250,10 +250,12 @@ impl ComputedStyle {
                 content.flat_map(|content| content.items.iter().chain(content.alternative.iter().flatten()));
             items.any(|item| matches!(item, ContentItem::Attribute(_)))
         };
-        let parts = self.parts.iter().flat_map(|parts| [&parts.before, &parts.after, &parts.marker]);
+        let parts = self.parts.iter().flat_map(|parts| {
+            [&parts.before, &parts.after, &parts.marker, &parts.picker_icon, &parts.checkmark]
+        });
         shows(self)
             || parts.flatten().any(|part| shows(part))
-            || self.details_content().is_some_and(|content| content.shows_attributes())
+            || self.content_part().is_some_and(|content| content.shows_attributes())
     }
 }
 

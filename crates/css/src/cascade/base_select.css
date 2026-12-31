@@ -1,0 +1,49 @@
+/* https://html.spec.whatwg.org/multipage/rendering.html#the-select-element-2
+   Only for a <select> with `appearance: base-select` and what is in it. The
+   engine leaves these out everywhere else, so nothing here has to ask. */
+
+select {
+  display: inline-flex; box-sizing: border-box; gap: .5em; min-inline-size: 24px;
+  min-block-size: max(24px, 1lh); padding-block: .25em; padding-inline: .5em;
+  border: 1px solid currentColor; border-radius: .5em; background-color: transparent;
+  color: inherit; font: inherit; letter-spacing: inherit; word-spacing: inherit; text-shadow: inherit;
+  white-space: normal; user-select: none; overflow: visible
+}
+select:enabled:hover { background-color: color-mix(currentColor 10%, transparent) }
+select:enabled:active { background-color: color-mix(currentColor 20%, transparent) }
+select:disabled { color: color-mix(currentColor 50%, transparent); cursor: not-allowed }
+
+/* Rules with an attribute are only for those that show all of their options. */
+select[size], select[multiple] {
+  display: inline-block; overflow: auto; padding: 0;
+  block-size: calc(max(24px, 1lh) * attr(size type(<integer>), 4))
+}
+select[size]:enabled:hover, select[multiple]:enabled:hover,
+select[size]:enabled:active, select[multiple]:enabled:active { background-color: transparent }
+
+select::picker(select) {
+  display: block; position: fixed; inset: auto; box-sizing: border-box; width: fit-content;
+  height: fit-content; min-inline-size: anchor-size(self-inline); min-block-size: 1lh;
+  max-block-size: stretch; margin: 0; padding: 0; border: 1px solid; overflow: auto;
+  color: CanvasText; background-color: Canvas; cursor: default;
+  position-area: block-end span-inline-end; position-try-order: most-block-size;
+  position-try-fallbacks: block-start span-inline-end, block-end span-inline-start, block-start span-inline-start
+}
+select:not(:open)::picker(select) { display: none !important }
+select::picker-icon {
+  content: counter(fake-counter-name, disclosure-open); display: block; margin-inline-start: auto
+}
+select > button:first-child { all: unset; display: contents; interactivity: inert !important }
+
+option {
+  display: flex; align-items: center; gap: .5em; min-inline-size: 24px; min-block-size: max(24px, 1lh);
+  padding-inline: .5em; white-space: nowrap
+}
+option:enabled:hover { background-color: color-mix(currentColor 10%, transparent) }
+option:enabled:active { background-color: color-mix(currentColor 20%, transparent) }
+option:disabled { color: color-mix(currentColor 50%, transparent) }
+option::checkmark { content: '\2713' / '' }
+option:not(:checked)::checkmark { visibility: hidden }
+optgroup { font-weight: bolder }
+optgroup option { font-weight: normal }
+optgroup > legend { min-block-size: 1lh; padding-inline: .5em }

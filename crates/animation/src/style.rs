@@ -228,7 +228,10 @@ impl Animations {
             let (before, after) = (of(before), of(after));
             if before.is_some() || after.is_some() {
                 let has_none = |style: &Rc<ComputedStyle>| match part {
-                    PseudoElement::Before | PseudoElement::After => style.generated.content.is_none(),
+                    PseudoElement::Before
+                    | PseudoElement::After
+                    | PseudoElement::PickerIcon
+                    | PseudoElement::Checkmark => style.generated.content.is_none(),
                     PseudoElement::Marker => !is_item,
                     _ => false,
                 };

@@ -154,6 +154,9 @@ pub struct ComputedStyle {
     pub user_select: UserSelect,
     pub used_user_select: UserSelect,
     pub(super) in_editor: bool,
+    /// Whether this holds options that pages can style, or is in what does: the
+    /// picker of a `<select>` with `appearance: base-select`, or the list itself.
+    pub in_base_list: bool,
     pub color_scheme: ColorScheme,
     pub(crate) forced_color_adjust: &'static str,
     forced_colors: bool,
@@ -452,6 +455,11 @@ pub struct Parts {
     pub backdrop: Option<Rc<ComputedStyle>>,
     /// Only of a `<details>`. Its own pseudo-elements are among its parts.
     pub details_content: Option<Rc<ComputedStyle>>,
+    /// Only of a `<select>` with a button, even if the host shows its options.
+    pub picker: Option<Rc<ComputedStyle>>,
+    pub picker_icon: Option<Rc<ComputedStyle>>,
+    /// Only of an `<option>`.
+    pub checkmark: Option<Rc<ComputedStyle>>,
     pub scroll_marker: Option<Rc<ComputedStyle>>,
     pub scroll_marker_group: Option<Rc<ComputedStyle>>,
     pub column_marker: Option<Rc<ComputedStyle>>,
@@ -559,6 +567,7 @@ impl Default for ComputedStyle {
             user_select: UserSelect::Auto,
             used_user_select: UserSelect::Text,
             in_editor: false,
+            in_base_list: false,
             color_scheme: ColorScheme::default(),
             forced_color_adjust: "auto",
             forced_colors: false,
@@ -982,6 +991,7 @@ impl ComputedStyle {
                 _ => UserSelect::Text,
             },
             in_editor: parent.in_editor,
+            in_base_list: parent.in_base_list,
             color_scheme: parent.color_scheme.clone(),
             forced_color_adjust: parent.forced_color_adjust,
             forced_colors: parent.forced_colors,
@@ -1162,8 +1172,9 @@ impl ComputedStyle {
         self.blockifies == other.blockifies
             && self.opens_space() == other.opens_space()
             && legacy(self) == legacy(other)
+            && self.is_base_select() == other.is_base_select()
             && Self::inheriting(self) == Self::inheriting(other)
-            && match (self.details_content(), other.details_content()) {
+            && match (self.content_part(), other.content_part()) {
                 (Some(own), Some(other)) => Rc::ptr_eq(own, other) || own.passes_on_same(other),
                 (own, other) => own.is_none() && other.is_none(),
             }
@@ -1172,6 +1183,25 @@ impl ComputedStyle {
     /// The style of what is around all in a `<details>` but its summary.
     pub fn details_content(&self) -> Option<&Rc<Self>> {
         self.parts.as_ref()?.details_content.as_ref()
+    }
+
+    /// Whether this is a `<select>` that pages can style:
+    /// <https://drafts.csswg.org/css-forms-1/#appearance>
+    pub fn is_base_select(&self) -> bool {
+        // For other elements the word means the same as `auto`.
+        self.appearance_name == "base-select" && !self.appearance
+    }
+
+    /// That of the picker of such a `<select>`, if it opts in as well. Otherwise
+    /// the host shows the options.
+    pub fn base_picker(&self) -> Option<&Rc<Self>> {
+        self.parts.as_ref()?.picker.as_ref().filter(|picker| picker.in_base_list)
+    }
+
+    /// The pseudo-element that has most of what is in an element inside of it.
+    /// [`Document::is_first_part`] says which child is not in there.
+    pub fn content_part(&self) -> Option<&Rc<Self>> {
+        self.details_content().or_else(|| self.base_picker())
     }
 
     /// The custom properties that are not the same in another style and may
@@ -1860,15 +1890,16 @@ impl ComputedStyle {
         self.content_visibility == ContentVisibility::Hidden && self.containment(false).paint
     }
 
-    /// Whether this is a `<details>` that only shows its summary.
+    /// Whether this is a `<details>` that only shows its summary, or a `<select>`
+    /// that only shows its button.
     pub fn is_folded(&self) -> bool {
         let is_hidden = |content: &Rc<Self>| content.display == Display::None || content.skips_content();
-        self.details_content().is_some_and(is_hidden)
+        self.content_part().is_some_and(is_hidden)
     }
 
     /// Whether a child does not show because this is one.
     pub fn folds_away(&self, document: &Document, child: NodeId) -> bool {
-        self.is_folded() && !document.is_main_summary(child)
+        self.is_folded() && !document.is_first_part(child)
     }
 
     /// The same for the picture or the like that a box shows.

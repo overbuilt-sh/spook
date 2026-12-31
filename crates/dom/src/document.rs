@@ -962,6 +962,21 @@ impl Document {
             && self.parent(id).and_then(|parent| self.main_summary(parent)) == Some(id)
     }
 
+    /// Whether this is the button that a `<select>` shows in place of the label
+    /// of its choice, if it is one that pages can style.
+    pub fn is_picker_button(&self, id: NodeId) -> bool {
+        let is = |id: NodeId, name: &str| self.element(id).is_some_and(|element| element.is_html(name));
+        is(id, "button")
+            && self.parent(id).is_some_and(|parent| is(parent, "select"))
+            && self.previous_element(id).is_none()
+    }
+
+    /// Whether a child is not in the `::details-content` or `::picker()` that its
+    /// parent has.
+    pub fn is_first_part(&self, id: NodeId) -> bool {
+        self.is_main_summary(id) || self.is_picker_button(id)
+    }
+
     /// `id`'s parent, then its parent, up to the document node.
     pub fn ancestors(&self, id: NodeId) -> Ancestors<'_> {
         Ancestors { document: self, next: self.parent(id) }

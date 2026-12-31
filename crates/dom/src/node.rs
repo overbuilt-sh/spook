@@ -536,6 +536,12 @@ impl Element {
         self.extra.as_ref().is_some_and(|extra| extra.form_associated)
     }
 
+    /// Whether this `<select>` shows all of its options without being opened.
+    pub fn is_list_box(&self) -> bool {
+        self.attr("multiple").is_some()
+            || self.attr("size").and_then(|size| size.trim().parse::<u32>().ok()).is_some_and(|size| size > 1)
+    }
+
     /// Which elements match either `:enabled` or `:disabled`.
     pub fn can_be_disabled(&self) -> bool {
         self.namespace == Namespace::Html

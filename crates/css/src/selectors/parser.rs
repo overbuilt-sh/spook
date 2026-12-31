@@ -242,7 +242,10 @@ fn parse_compound(cursor: &mut Cursor, place: Place, highlight: &mut Option<Rc<s
                     if matches!(compound.reach.as_deref(), Some(Reach::ViewTransition { .. })) {
                         return None;
                     }
-                    if compound.pseudo_element == Some(PseudoElement::DetailsContent) {
+                    if matches!(
+                        compound.pseudo_element,
+                        Some(PseudoElement::DetailsContent | PseudoElement::Picker)
+                    ) {
                         let nests = matches!(
                             element,
                             PseudoElement::Before
@@ -453,6 +456,8 @@ fn parse_pseudo_element(
             "scroll-marker-group" if double => PseudoElement::ScrollMarkerGroup,
             "backdrop" if double => PseudoElement::Backdrop,
             "details-content" if double => PseudoElement::DetailsContent,
+            "picker-icon" if double => PseudoElement::PickerIcon,
+            "checkmark" if double => PseudoElement::Checkmark,
             "placeholder" | "-webkit-input-placeholder" if double => PseudoElement::Placeholder,
             "selection" if double => PseudoElement::Selection,
             "cue" if double => PseudoElement::Cue,
@@ -467,6 +472,13 @@ fn parse_pseudo_element(
         Token::Function(name) if double => {
             let mut body = ahead.block(&Token::CloseParen);
             match name.to_ascii_lowercase().as_str() {
+                "picker" => {
+                    body.trim();
+                    match body.tokens() {
+                        [Token::Ident(name)] if name.eq_ignore_ascii_case("select") => PseudoElement::Picker,
+                        _ => return None,
+                    }
+                }
                 "highlight" => {
                     body.trim();
                     let name = custom_ident(&mut body)?;

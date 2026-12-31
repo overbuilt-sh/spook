@@ -274,7 +274,7 @@ fn send_styled(cx: &mut Cx, event: &Event) {
     events::dispatch(cx, target, event);
 }
 
-const PARTS: [(&str, PseudoElement); 9] = [
+const PARTS: [(&str, PseudoElement); 12] = [
     ("::view-transition", PseudoElement::ViewTransition),
     ("::before", PseudoElement::Before),
     ("::after", PseudoElement::After),
@@ -284,6 +284,9 @@ const PARTS: [(&str, PseudoElement); 9] = [
     ("::backdrop", PseudoElement::Backdrop),
     ("::first-letter", PseudoElement::FirstLetter),
     ("::details-content", PseudoElement::DetailsContent),
+    ("::picker(select)", PseudoElement::Picker),
+    ("::picker-icon", PseudoElement::PickerIcon),
+    ("::checkmark", PseudoElement::Checkmark),
 ];
 
 // Effects can outlive a transition and move between elements. Keep the
