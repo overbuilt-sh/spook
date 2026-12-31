@@ -71,23 +71,43 @@ fn sharing(node: &BoxNode, axis: usize) -> Option<&[Rc<BoxNode>]> {
     }
 }
 
+/// What boxes in a subgrid are searched for. Everything around them asks, so each
+/// box remembers the answer. The first two are for one axis or the other.
+#[derive(Clone, Copy)]
+enum Sought {
+    Turned = 0,
+    Shared = 2,
+    Baselines = 4,
+}
+
+fn search(node: &BoxNode, what: Sought, axis: usize, look: impl FnOnce() -> bool) -> bool {
+    let known = &node.cache.sought[what as usize + axis];
+    known.get().unwrap_or_else(|| {
+        counts::count(Work::Search);
+        let found = look();
+        known.set(Some(found));
+        found
+    })
+}
+
 /// Whether there are turned boxes among those that share these tracks.
 pub(super) fn has_turned(node: &BoxNode, axis: usize) -> bool {
     let Some(children) = sharing(node, axis) else { return false };
     let own = own_axis(node, axis);
-    matches!(node.content, BoxContent::Turned(..)) || children.iter().any(|child| has_turned(child, own))
+    let is_turned = matches!(node.content, BoxContent::Turned(..));
+    search(node, Sought::Turned, axis, || is_turned || children.iter().any(|child| has_turned(child, own)))
 }
 
 /// Whether items in there can share baselines with those outside.
 fn has_baselines_in(node: &BoxNode, axis: usize) -> bool {
-    counts::count(Work::Search);
+    let Some(children) = sharing(node, axis) else { return false };
     let own = own_axis(node, axis);
     let flex = &content(node).style.flex;
     let is_aligned = |child: &Rc<BoxNode>| {
         let how = [flex.align_of(&child.style.flex), flex.justify_of(&child.style.flex)][own];
         !child.style.position.leaves_flow() && (how.is_baseline() || has_baselines_in(child, own))
     };
-    sharing(node, axis).is_some_and(|children| children.iter().any(is_aligned))
+    search(node, Sought::Shared, axis, || children.iter().any(is_aligned))
 }
 
 /// Stands in for the tracks of the grid around, whose sizes are not known yet.
@@ -151,9 +171,6 @@ pub(super) struct Around<'a> {
     pub fills: bool,
     /// Whether the grid around has lanes, where turned boxes share nothing.
     pub in_lanes: bool,
-    /// Whether it is known that nothing in the item shares a baseline in its
-    /// column with what is outside.
-    pub lacks_baselines: bool,
 }
 
 impl Around<'_> {
@@ -244,7 +261,7 @@ pub(super) fn has_baselines(node: &BoxNode) -> bool {
         && !style.display.is_grid_lanes()
         && !style.containment(false).height
         && !independent(style)
-        && children.iter().any(is_aligned)
+        && search(node, Sought::Baselines, 0, || children.iter().any(is_aligned))
 }
 
 impl Layout<'_> {
@@ -547,10 +564,7 @@ impl Layout<'_> {
     ) {
         let style = &node.style;
         let is_turned = matches!(node.content, BoxContent::Turned(..));
-        if !around.in_lanes
-            && (is_turned && sharing(node, 1).is_some()
-                || !around.lacks_baselines && has_baselines_in(node, 1))
-        {
+        if !around.in_lanes && (is_turned && sharing(node, 1).is_some() || has_baselines_in(node, 1)) {
             let mut ends = edges;
             if root_rtl {
                 ends.reverse();
@@ -613,9 +627,7 @@ impl Layout<'_> {
                 let extra = [if at_left { left } else { half }, if at_right { right } else { half }];
                 let fills = child.node.replaced.is_none() && child.stretches_down();
                 let in_lanes = around.in_lanes || style.display.is_grid_lanes();
-                // That was looked for in all of the box, or does not matter in lanes.
-                let (rows, place) = (rows.as_ref(), &child.place[0]);
-                let around = Around { rows, place, fills, in_lanes, lacks_baselines: true };
+                let around = Around { rows: rows.as_ref(), place: &child.place[0], fills, in_lanes };
                 let span = span.start + start..span.start + end;
                 self.contribute(out, (child.node, span), extra, own_gap, root_rtl, around);
             }

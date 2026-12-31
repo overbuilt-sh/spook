@@ -992,7 +992,6 @@ impl Layout<'_> {
                     place: &item.place[0],
                     fills: item.node.replaced.is_none() && item.stretches_down(),
                     in_lanes,
-                    lacks_baselines: false,
                 };
                 own.push(contributions.len());
                 self.contribute(&mut contributions, (item.node, span), [0.0; 2], gap, style.rtl, around);

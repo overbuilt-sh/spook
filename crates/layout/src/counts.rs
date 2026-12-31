@@ -12,7 +12,7 @@ pub enum Work {
     Tracks,
     /// Finding a natural width that is not known yet.
     Width,
-    /// Looking into a box for what shares baselines with those outside.
+    /// Looking into a subgrid for what matters to the grid around it.
     Search,
     /// Handing the baseline of a track on to a subgrid.
     Baseline,
@@ -108,10 +108,14 @@ mod tests {
     }
 
     #[test]
-    fn nested_subgrids_are_searched_for_baselines_once() {
-        let css = "div,section{display:grid} section{grid-template-columns:subgrid}";
-        let growth = growth(Work::Search, css, &|depth| nested("", "<p>a</p>", depth), [5, 20]);
-        assert!(growth <= 24.0, "{growth} times as much");
+    fn nested_subgrids_are_searched_once() {
+        // Only the innermost has any.
+        let inside = "<section style=align-items:baseline><p>a</p></section>";
+        for tracks in ["columns:subgrid", "rows:subgrid", "rows:subgrid;grid-template-columns:subgrid"] {
+            let css = format!("div,section{{display:grid}} section{{grid-template-{tracks}}}");
+            let growth = growth(Work::Search, &css, &|depth| nested("", inside, depth), [5, 20]);
+            assert!(growth <= 6.0, "{growth} times as much for {tracks}");
+        }
     }
 
     #[test]

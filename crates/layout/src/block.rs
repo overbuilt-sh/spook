@@ -205,6 +205,8 @@ pub struct Cache {
     laid: RefCell<Vec<Kept>>,
     /// The same box in the tracks that it shares with the grid around it.
     pub bound: RefCell<Vec<Rc<BoxNode>>>,
+    /// What was looked for in a subgrid already.
+    pub sought: [Cell<Option<bool>>; 5],
 }
 
 /// The natural width of a box, along with the height of its content area if
