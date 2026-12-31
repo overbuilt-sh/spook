@@ -413,7 +413,7 @@ fn pages_get_the_files_that_are_dropped_on_them() {
     const SOURCE: &str = "<style>body { margin: 0 } input, div { display: block; width: 200px; height: 40px }
             iframe { display: block; border: 0; width: 200px; height: 40px }</style>
         <div id=zone></div><input type=file id=one><input type=file id=many multiple>
-        <input type=file id=locked disabled><div id=plain></div><div id=no></div><iframe id=inner srcdoc='
+        <input type=file id=locked disabled><div id=plain></div><div id=no><input type=file id=kept></div><iframe id=inner srcdoc='
             <body style=margin:0><input type=file style=width:200px;height:40px>'></iframe><script>
         const log = [];
         const note = event => log.push([event.type, event.dataTransfer.types.join(),
@@ -424,10 +424,17 @@ fn pages_get_the_files_that_are_dropped_on_them() {
             event.preventDefault();
             if (event.type == 'drop') event.dataTransfer.files[0].text().then(text => log.push(text));
         });
-        no.ondragover = event => { event.preventDefault(); event.dataTransfer.dropEffect = 'none' };
-        for (const input of [one, many]) input.onchange = () => log.push(input.id + input.files.length);
+        no.ondragover = event => {
+            event.preventDefault();
+            event.dataTransfer.dropEffect = 'none';
+            (no.seen ??= []).push([event.dataTransfer, event.dataTransfer.items[0]]);
+        };
+        no.ondrop = () => log.push('dropped');
+        for (const input of [one, many, kept]) input.onchange = () => log.push(input.id + input.files.length);
         </script>";
     let (mut page, _) = page(None);
+    // All of them have to be in the window.
+    page.resize(300.0, 400.0);
     page.load_html(SOURCE, None);
     page.wait();
     let file = |name: &str| ChosenFile {
@@ -464,6 +471,16 @@ fn pages_get_the_files_that_are_dropped_on_them() {
         assert_eq!(page.drop_files(10.0, y, none, vec![file("a.txt"), file("b.txt")]), landing, "{y}");
         assert_eq!(log(&mut page), expected, "{y}");
     }
+    // Neither the page nor a control there has any of those that it refused.
+    assert_eq!(
+        page.evaluate(
+            "[no.seen.length, kept.files.length,
+                no.seen.some(([all, item]) => all.files.length || all.items.length || item.getAsFile())].join()"
+        )
+        .unwrap(),
+        "2,0,false"
+    );
+    assert!(!page.has_files_over());
     let inner = "inner.contentDocument.querySelector('input').files.length";
     assert_eq!(page.evaluate(inner).unwrap(), "1");
     // The frame shows something else by the time that the files are read.
