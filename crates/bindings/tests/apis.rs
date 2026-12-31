@@ -1,7 +1,7 @@
 //! What a window has besides its document.
 
 mod common;
-use common::{Page, output};
+use common::{Page, output, sent};
 use spook_bindings::input::{self, Key, Modifiers, Mouse};
 use spook_bindings::{Mode, Navigation};
 
@@ -1796,7 +1796,7 @@ fn links_and_forms_navigate() {
     assert_eq!((request.url.path(), request.mode), ("/dir/next.html", Mode::Navigate));
     assert!(matches!(navigations[1], Navigation::SameDocument { .. }));
     let Navigation::To { request, .. } = &navigations[2] else { panic!("{navigations:?}") };
-    assert_eq!((request.method.as_str(), request.body.as_deref()), ("POST", Some(&b"q=1+2"[..])));
+    assert_eq!((request.method.as_str(), sent(request)), ("POST", Some(&b"q=1+2"[..])));
 }
 
 #[test]

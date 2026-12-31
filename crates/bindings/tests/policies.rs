@@ -285,7 +285,7 @@ fn servers_can_ask_for_the_hashes_of_scripts() {
     let seen = page.host.seen.borrow();
     let sent = seen.iter().filter(|request| request.url.path() == "/reports");
     let bodies: Vec<_> =
-        sent.map(|request| String::from_utf8(request.body.clone().unwrap()).unwrap()).collect();
+        sent.map(|request| String::from_utf8_lossy(common::sent(request).unwrap()).into_owned()).collect();
     let one = "sha256-a4ayc/80/OGda4BO/1o/V0etpOqiLx1JwB5S3beHW0s=";
     let expected = [
         ("https://example.org/dir/a.js?1", "sha256-ypeBEsobvcr6wjGzmiPcTaeG7/gUfE5yuYB3ha/uSLs="),

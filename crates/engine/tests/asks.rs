@@ -1,8 +1,8 @@
 //! What pages want from the user: dialogs, files, and names with passwords.
 
 use spook_engine::{
-    Choice, ChosenFile, ClipItem, Dialog, FileRequest, Key, Landing, Modifiers, NoPlace, NodeId, NoticeOrder,
-    Noticed, Page, Permission, Permit, Place, Url, parse_address,
+    Choice, ChosenFile, ClipItem, Contents, Dialog, FileRequest, Key, Landing, Modifiers, NoPlace, NodeId,
+    NoticeOrder, Noticed, Page, Permission, Permit, Place, Url, parse_address,
 };
 use std::cell::{Cell, RefCell};
 use std::io::{BufRead, BufReader, Read, Write};
@@ -128,7 +128,7 @@ fn resetting_a_form_clears_file_selection_without_changing_prior_snapshots() {
     page.give_files(vec![ChosenFile {
         name: "notes.txt".into(),
         kind: "text/plain".into(),
-        bytes: b"invoice".to_vec(),
+        bytes: b"invoice".to_vec().into(),
         modified: 1.0,
     }]);
     let check = "const previous = new FormData(f);
@@ -158,7 +158,7 @@ fn shared_upload_keeps_the_picked_file_after_reset_and_type_changes() {
     page.give_files(vec![ChosenFile {
         name: "receipt.txt".into(),
         kind: "text/plain".into(),
-        bytes: b"order".to_vec(),
+        bytes: b"order".to_vec().into(),
         modified: 8.0,
     }]);
     let check = "const picked = source.files, file = picked[0];
@@ -193,7 +193,7 @@ fn chosen_files_are_read_and_sent() {
     let file = |name: &str, text: &str| ChosenFile {
         name: name.into(),
         kind: "text/plain".into(),
-        bytes: text.into(),
+        bytes: text.as_bytes().into(),
         modified: 5.0,
     };
     page.give_files(vec![file("a.txt", "one"), file("b.txt", "three")]);
@@ -221,6 +221,74 @@ fn chosen_files_are_read_and_sent() {
 }
 
 #[test]
+fn files_stay_on_the_disk_until_a_page_reads_them() {
+    let path = std::env::temp_dir().join(format!("spook-chosen-{}", std::process::id()));
+    std::fs::write(&path, "0123456789").unwrap();
+    let (mut page, _) = page(None);
+    page.load_html(
+        "<body style=margin:0><input type=file style='display:block;width:200px;height:40px'><script>
+        const input = document.querySelector('input');
+        const load = (blob, log = []) => new Promise(done => {
+            const reader = new FileReader();
+            for (const kind of ['loadstart', 'progress', 'load', 'error']) {
+                reader.addEventListener(kind, event => log.push(kind + event.loaded));
+            }
+            reader.onloadend = () => done([...log, reader.result, reader.error?.name].join());
+            reader.readAsText(blob);
+        });
+        const whole = async stream => {
+            let text = '';
+            for await (const part of stream) text += new TextDecoder().decode(part);
+            return text;
+        };
+        const failure = promise => promise.then(() => 'none', error => error.name);
+        const tell = make => { document.title = ''; make().then(all => document.title = all.join('|'), String) };
+        </script>",
+        None,
+    );
+    page.wait();
+    page.click(100.0, 20.0);
+    assert!(page.file_request().is_some());
+    let bytes = Contents::file(path.clone(), &std::fs::metadata(&path).unwrap());
+    page.give_files(vec![ChosenFile {
+        name: "a.txt".into(),
+        kind: "text/plain".into(),
+        bytes,
+        modified: 5.0,
+    }]);
+    page.evaluate(
+        "file = input.files[0];
+         part = file.slice(2, 5);
+         joined = new Blob(['<', part, file.slice(-1), '>']);
+         tell(async () => [file.size, await file.text(), part.size, await part.text(), joined.size,
+            await joined.text(), (await joined.arrayBuffer()).byteLength, await load(part),
+            await whole(file.stream()), await new Response(joined).text(), await whole(new Response(part).body),
+            await (await fetch(URL.createObjectURL(joined))).text(), await structuredClone(file).text()])",
+    )
+    .unwrap();
+    page.wait();
+    assert_eq!(
+        page.title(),
+        "10|0123456789|3|234|6|<2349>|6|loadstart0,progress3,load3,234,|0123456789|<2349>|234|<2349>|0123456789"
+    );
+    // Whatever is there now is not what the user chose.
+    std::fs::write(&path, "something else").unwrap();
+    let check =
+        "tell(async () => [file.size, await failure(file.text()), await failure(joined.arrayBuffer()),
+        await load(part), await failure(whole(part.stream())), await failure(new Response(file).text()),
+        await failure(fetch(URL.createObjectURL(file)))])";
+    let expected = "10|NotReadableError|NotReadableError|loadstart0,error0,,NotReadableError|NotReadableError|\
+        NotReadableError|TypeError";
+    page.evaluate(check).unwrap();
+    page.wait();
+    assert_eq!(page.title(), expected);
+    std::fs::remove_file(&path).unwrap();
+    page.evaluate(check).unwrap();
+    page.wait();
+    assert_eq!(page.title(), expected);
+}
+
+#[test]
 fn pages_get_the_files_that_are_dropped_on_them() {
     const SOURCE: &str = "<style>body { margin: 0 } input, div { display: block; width: 200px; height: 40px }
             iframe { display: block; border: 0; width: 200px; height: 40px }</style>
@@ -245,7 +313,7 @@ fn pages_get_the_files_that_are_dropped_on_them() {
     let file = |name: &str| ChosenFile {
         name: name.into(),
         kind: "text/plain".into(),
-        bytes: b"inside".to_vec(),
+        bytes: b"inside".to_vec().into(),
         modified: 5.0,
     };
     let none = Modifiers::default();

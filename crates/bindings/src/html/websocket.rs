@@ -3,7 +3,7 @@
 use super::messaging::deliver;
 use super::{policy, websocket_stream};
 use crate::dom::events;
-use crate::fetch::blob::Blob;
+use crate::fetch::blob::{self, Blob};
 use crate::indexed_db::one_or_many;
 use crate::post::Rest;
 use crate::webidl::Member::{self, Attr, Const, Get, Handler, Method};
@@ -335,7 +335,7 @@ fn send_bytes(cx: &mut Cx, data: Value) -> JsResult<Option<Vec<u8>>> {
 fn send(cx: &mut Cx) -> JsResult {
     let data = cx.arg(0);
     let message = if let Some(blob) = cx.state_of::<Blob>(data) {
-        Message::Binary(blob.bytes.to_vec())
+        Message::Binary(blob::now(cx, &blob.bytes)?.to_vec())
     } else if let Some(bytes) = send_bytes(cx, data)? {
         Message::Binary(bytes)
     } else {

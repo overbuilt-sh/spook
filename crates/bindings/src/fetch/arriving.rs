@@ -52,11 +52,23 @@ pub struct Arriving {
     taker: RefCell<Option<Taker>>,
     /// Dropping this stops it.
     loading: RefCell<Option<Box<dyn Any>>>,
+    /// Has the next part come, once somebody waits for it.
+    more: Option<Rc<dyn Fn(&mut Cx, Rc<Arriving>)>>,
     /// Dropped at the end.
     until_end: RefCell<Option<Box<dyn Any>>>,
 }
 
 impl Arriving {
+    /// One that calls `more` each time that its stream has nothing left. The next
+    /// part has to come after that, and not during the call.
+    pub fn on_demand(more: impl Fn(&mut Cx, Rc<Self>) + 'static) -> Rc<Self> {
+        Rc::new(Self { more: Some(Rc::new(more)), ..Self::default() })
+    }
+
+    pub fn known_stream(&self) -> Value {
+        self.stream.get()
+    }
+
     pub fn trace(&self, tracer: &mut Tracer) {
         tracer.value(self.stream.get());
         tracer.add_bytes(self.bytes.borrow().len());
@@ -93,7 +105,7 @@ impl Arriving {
 
     // What the network says.
 
-    pub fn hear(&self, cx: &mut Cx, bytes: &[u8]) {
+    pub fn hear(self: &Rc<Self>, cx: &mut Cx, bytes: &[u8]) {
         if self.is_over() {
             return;
         }
@@ -240,10 +252,14 @@ impl Arriving {
     }
 
     /// Passes on what is there, now or once something is.
-    pub fn feed(&self, cx: &mut Cx) {
+    pub fn feed(self: &Rc<Self>, cx: &mut Cx) {
         let bytes = self.bytes.take();
         if bytes.is_empty() && !self.is_over() {
-            return self.is_wanted.set(true);
+            self.is_wanted.set(true);
+            if let Some(more) = &self.more {
+                more(cx, self.clone());
+            }
+            return;
         }
         let stream = self.stream.get();
         if !bytes.is_empty() {

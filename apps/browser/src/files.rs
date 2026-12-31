@@ -1,11 +1,8 @@
 //! Files that the user gives to pages.
 
-use spook_engine::{ChosenFile, Modifiers};
+use spook_engine::{ChosenFile, Contents, Modifiers};
 use std::path::{Path, PathBuf};
 use std::time::UNIX_EPOCH;
-
-/// All of them are in memory while they are sent.
-const MOST: u64 = 512 << 20;
 
 /// Files that the user drops on a page, and where.
 #[derive(Clone, Debug, PartialEq)]
@@ -97,19 +94,27 @@ pub fn endings(accept: &[String]) -> Vec<String> {
     endings
 }
 
-/// Reads what the user chose, or says why that is not possible.
+/// What the user chose, or why that cannot be read. What is in the files is read
+/// later, once a page wants it.
 pub fn read(paths: &[PathBuf]) -> Result<Vec<ChosenFile>, String> {
-    let mut left = MOST;
     let mut files = Vec::new();
     for path in paths {
         let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
         let failed = |error: std::io::Error| format!("“{name}” could not be read: {error}");
         let about = std::fs::metadata(path).map_err(failed)?;
-        left = left.checked_sub(about.len()).ok_or("These files are too large for Spook")?;
-        let bytes = std::fs::read(path).map_err(failed)?;
+        if !about.is_file() {
+            return Err(format!("“{name}” is not a file"));
+        }
+        // Now is the time to say so if that is not allowed.
+        std::fs::File::open(path).map_err(failed)?;
         let modified = about.modified().ok().and_then(|time| time.duration_since(UNIX_EPOCH).ok());
         let modified = modified.map_or(0.0, |time| time.as_millis() as f64);
-        files.push(ChosenFile { kind: kind(path).to_owned(), name, bytes, modified });
+        files.push(ChosenFile {
+            kind: kind(path).to_owned(),
+            name,
+            bytes: Contents::file(path.clone(), &about),
+            modified,
+        });
     }
     Ok(files)
 }
@@ -132,7 +137,8 @@ mod tests {
         let path = std::env::temp_dir().join(format!("spook-files-{}.PDF", std::process::id()));
         std::fs::write(&path, "hello").unwrap();
         let files = read(std::slice::from_ref(&path)).unwrap();
-        assert_eq!((files[0].kind.as_str(), files[0].bytes.as_slice()), ("application/pdf", &b"hello"[..]));
+        assert_eq!(files[0].kind, "application/pdf");
+        assert_eq!((files[0].bytes.len(), files[0].bytes.read().unwrap()), (5, b"hello".to_vec()));
         assert!(files[0].modified > 1.6e12);
         std::fs::remove_file(&path).unwrap();
         assert!(read(&[path]).is_err());

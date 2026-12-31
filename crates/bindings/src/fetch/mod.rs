@@ -48,7 +48,7 @@ pub fn fetch(cx: &mut Cx) -> JsResult {
     });
     let (has_body, window) = (!state.body.is_none(), cx.window());
     // The network takes only all of a body at once.
-    state.body.read(cx, vec![promise.into(), signal], move |cx, values, bytes| match bytes {
+    state.body.read_contents(cx, vec![promise.into(), signal], move |cx, values, bytes| match bytes {
         _ if abort::is_aborted(cx, values[1]) => {}
         Ok(bytes) => {
             request.body = has_body.then_some(bytes);

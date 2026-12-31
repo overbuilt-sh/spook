@@ -1,7 +1,7 @@
 //! The form entry list, including the submitter and files it was built with.
 
 mod common;
-use common::Page;
+use common::{Page, sent};
 use spook_bindings::Navigation;
 
 #[test]
@@ -182,7 +182,7 @@ fn textarea_dirname_follows_the_wrapped_entry_in_native_submission() {
         if method == "get" {
             assert_eq!(request.url.query(), Some(encoded));
         } else {
-            assert_eq!(request.body.as_deref(), Some(encoded.as_bytes()));
+            assert_eq!(sent(request), Some(encoded.as_bytes()));
         }
     }
 }
@@ -223,7 +223,7 @@ fn textarea_wrap_precedes_formdata_and_native_line_ending_conversion() {
         if method == "get" {
             assert_eq!(request.url.query(), Some(encoded));
         } else {
-            assert_eq!(request.body.as_deref(), Some(encoded.as_bytes()));
+            assert_eq!(sent(request), Some(encoded.as_bytes()));
         }
     }
 }
@@ -281,7 +281,7 @@ fn request_submit_rechecks_overrides_after_handlers_without_rebuilding_entries()
                 (_, "input type=image") => "q=one&mode.x=0&mode.y=0",
                 _ => "q=one&mode=publish",
             };
-            assert_eq!(request.body.as_deref(), Some(expected.as_bytes()));
+            assert_eq!(sent(request), Some(expected.as_bytes()));
         }
     }
 }
@@ -503,7 +503,7 @@ fn post_overrides_use_the_selected_charset_and_normalize_names_values_and_filena
         assert_eq!(request.method, "POST");
         assert_eq!(request.url.as_str(), "https://example.org/save?keep#end");
         assert!(request.headers.iter().any(|(k, v)| k == "Content-Type" && v == mime));
-        assert_eq!(request.body.as_deref(), Some(expected));
+        assert_eq!(sent(request), Some(expected));
     }
 }
 
@@ -533,7 +533,7 @@ fn multipart_escapes_encoded_header_bytes_without_normalizing_filenames_or_file_
          filename=\"{escaped}%0A%22%0D.txt\"\r\nContent-Type: application/octet-stream\r\n\r\n\
          raw\nbytes\r\n--{boundary}--\r\n"
     );
-    assert_eq!(request.body.as_deref(), Some(expected.as_bytes()));
+    assert_eq!(sent(request), Some(expected.as_bytes()));
 }
 
 #[test]

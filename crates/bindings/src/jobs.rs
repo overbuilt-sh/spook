@@ -131,7 +131,16 @@ pub fn expect<T: Send + 'static>(
     values: Vec<Value>,
     done: impl FnOnce(&mut Cx, &[Value], T) + 'static,
 ) -> impl FnOnce(T) + Send + 'static {
-    let jobs = &cx.world.jobs;
+    expect_for(&cx.world, Rc::downgrade(&cx.window()), values, done)
+}
+
+fn expect_for<T: Send + 'static>(
+    world: &World,
+    window: Weak<Window>,
+    values: Vec<Value>,
+    done: impl FnOnce(&mut Cx, &[Value], T) + 'static,
+) -> impl FnOnce(T) + Send + 'static {
+    let jobs = &world.jobs;
     let id = jobs.last.get() + 1;
     jobs.last.set(id);
     let done: Done = Box::new(move |cx, values, result| {
@@ -139,9 +148,9 @@ pub fn expect<T: Send + 'static>(
             done(cx, values, *result);
         }
     });
-    let waiting = Waiting { done, values, window: Rc::downgrade(&cx.window()) };
+    let waiting = Waiting { done, values, window };
     jobs.waiting.borrow_mut().insert(id, waiting);
-    let post: Arc<Post> = cx.world.post.clone();
+    let post: Arc<Post> = world.post.clone();
     move |result| {
         let result: Box<T> = Box::new(result);
         post.send(move |world, _| finish(world, id, result));
@@ -156,8 +165,19 @@ pub fn start<T: Send + 'static>(
     work: impl FnOnce() -> T + Send + 'static,
     done: impl FnOnce(&mut Cx, &[Value], Option<T>) + 'static,
 ) {
-    let tell = expect(cx, values, done);
-    cx.world.jobs.crew.add(Box::new(move || {
+    start_for(&cx.world, &cx.window(), values, work, done);
+}
+
+/// The same for a window that is not the one whose script runs.
+pub fn start_for<T: Send + 'static>(
+    world: &World,
+    window: &Rc<Window>,
+    values: Vec<Value>,
+    work: impl FnOnce() -> T + Send + 'static,
+    done: impl FnOnce(&mut Cx, &[Value], Option<T>) + 'static,
+) {
+    let tell = expect_for(world, Rc::downgrade(window), values, done);
+    world.jobs.crew.add(Box::new(move || {
         tell(std::panic::catch_unwind(std::panic::AssertUnwindSafe(work)).ok());
     }));
 }

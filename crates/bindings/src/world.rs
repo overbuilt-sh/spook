@@ -1158,9 +1158,21 @@ impl World {
         }
         if request.url.scheme() == "blob" {
             let result = self.open_blob(window.map(|window| &**window), request);
-            self.queue_for(window, values, move |cx, values| {
-                done(cx, values, result.map(BlobResponse::read))
-            });
+            match (result, window) {
+                (Ok(blob), Some(window)) if blob.is_on_disk() => {
+                    let work = move || blob.read();
+                    crate::jobs::start_for(self, window, values, work, move |cx, values, result| {
+                        done(
+                            cx,
+                            values,
+                            result.unwrap_or_else(|| Err("the file could not be read".to_owned())),
+                        );
+                    });
+                }
+                (result, _) => self.queue_for(window, values, move |cx, values| {
+                    done(cx, values, result.and_then(BlobResponse::read));
+                }),
+            }
             return id;
         }
         if let Some(window) = window {
@@ -1219,7 +1231,7 @@ impl World {
     /// The same for what is not a script.
     pub fn blob_loader(&self, who: Owner) -> BlobLoader {
         let commons = self.commons.clone();
-        Arc::new(move |request| open_blob(&commons, Some(&who), request.clone()).map(BlobResponse::read))
+        Arc::new(move |request| open_blob(&commons, Some(&who), request.clone()).and_then(BlobResponse::read))
     }
 
     /// Does something that is not the script's own time. Where the clock only
@@ -1246,7 +1258,7 @@ impl World {
         limit: Option<Duration>,
     ) -> Result<Response, String> {
         if request.url.scheme() == "blob" {
-            return self.open_blob(Some(window), request).map(BlobResponse::read);
+            return self.open_blob(Some(window), request).and_then(BlobResponse::read);
         }
         let (start, patience) = (Instant::now(), self.patience.get());
         let limit = limit.unwrap_or(patience).min(patience);

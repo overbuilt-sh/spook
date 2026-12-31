@@ -16,9 +16,8 @@ pub use body::Body;
 pub use connect::{Wire, trust_only};
 pub use pool::{Group, Key};
 
-use crate::{Error, Upload};
+use crate::{Contents, Error, Upload};
 use body::Once;
-use hyper::body::Bytes;
 use hyper::header::{
     ALT_SVC, CONTENT_LENGTH, HOST, HeaderMap, HeaderName, HeaderValue, IF_MODIFIED_SINCE, IF_NONE_MATCH,
     TRANSFER_ENCODING,
@@ -55,7 +54,7 @@ pub struct Message {
     pub method: Method,
     pub url: Url,
     pub headers: HeaderMap,
-    pub body: Option<Bytes>,
+    pub body: Option<Contents>,
     /// Hears how much of the body was sent.
     pub upload: Option<Upload>,
     /// From 0 for what is needed first to 7.
@@ -272,7 +271,7 @@ impl Message {
             Some(port) => format!("{}:{port}", self.url.host_str().unwrap_or("")),
             None => self.url.host_str().unwrap_or("").to_owned(),
         };
-        let mut request = hyper::Request::new(Once::new(self.body.clone(), self.upload.clone()));
+        let mut request = hyper::Request::new(Once::new(self.body.as_ref(), self.upload.clone()));
         *request.method_mut() = self.method.clone();
         *request.headers_mut() = self.headers.clone();
         if is_multiplexed {
@@ -291,7 +290,7 @@ impl Message {
         }
         // Without a body, these say that it is empty.
         let is_expected = matches!(self.method, Method::POST | Method::PUT);
-        let length = self.body.as_ref().map(Bytes::len).or(is_expected.then_some(0));
+        let length = self.body.as_ref().map(Contents::len).or(is_expected.then_some(0));
         if let Some(length) = length {
             request.headers_mut().insert(CONTENT_LENGTH, length.into());
         }

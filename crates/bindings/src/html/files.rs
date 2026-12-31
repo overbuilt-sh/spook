@@ -9,6 +9,7 @@ use crate::webidl::{Cx, Interface, State, interface, world_of};
 use crate::world::World;
 use spook_dom::{Document, NodeId};
 use spook_js::{Flags, HostClass, JsResult, ObjectId, PropertyKey, Tracer, Value, Vm};
+use spook_net::Contents;
 use std::cell::RefCell;
 use std::collections::HashSet;
 use std::rc::Rc;
@@ -27,7 +28,8 @@ pub struct FileRequest {
 pub struct ChosenFile {
     pub name: String,
     pub kind: String,
-    pub bytes: Vec<u8>,
+    /// Those on the disk are only read when a page wants them.
+    pub bytes: Contents,
     /// In milliseconds since 1970.
     pub modified: f64,
 }
@@ -52,7 +54,7 @@ pub fn choose(cx: &mut Cx, node: NodeId) {
 
 impl From<ChosenFile> for Blob {
     fn from(file: ChosenFile) -> Self {
-        Self { bytes: file.bytes.into(), kind: file.kind, name: Some(file.name), modified: file.modified }
+        Self { bytes: file.bytes, kind: file.kind, name: Some(file.name), modified: file.modified }
     }
 }
 

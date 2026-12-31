@@ -195,7 +195,7 @@ mod tests {
         let mut request = Request {
             method: "POST".into(),
             headers: vec![("X-A".into(), "ü".into())],
-            body: Some(vec![0, 255]),
+            body: Some(vec![0, 255].into()),
             mode: Mode::Cors,
             files: Files::Unshown,
             destination: Destination::Script,

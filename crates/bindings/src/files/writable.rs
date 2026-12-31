@@ -1,7 +1,7 @@
 //! <https://fs.spec.whatwg.org/#api-filesystemwritablefilestream>
 
 use super::{throw, work};
-use crate::fetch::blob::Blob;
+use crate::fetch::blob::{self, Blob};
 use crate::streams::writable::{self, Sink};
 use crate::streams::{promise_of, resolved, writer};
 use crate::webidl::Member::{Async, Get};
@@ -39,7 +39,7 @@ enum Command {
 /// The bytes of what is no dictionary.
 fn data(cx: &mut Cx, value: Value) -> JsResult<Option<Vec<u8>>> {
     if let Some(blob) = cx.state_of::<Blob>(value) {
-        return Ok(Some(blob.bytes.to_vec()));
+        return Ok(Some(blob::now(cx, &blob.bytes)?.to_vec()));
     }
     if let Some(bytes) = cx.vm.buffer_source_bytes(value) {
         return Ok(Some(bytes));

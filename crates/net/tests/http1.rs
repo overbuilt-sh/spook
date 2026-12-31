@@ -1,7 +1,9 @@
 //! Loading from a server that only knows HTTP/1.1.
 
 use spook_net::policies::{Destination, Space};
-use spook_net::{Client, Credentials, Event, Files, Redirect, Request, Response, Url};
+use spook_net::{
+    Client, Contents, ContentsBuilder, Credentials, Event, Files, Redirect, Request, Response, Url,
+};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -143,7 +145,8 @@ fn a_connection_may_end_right_after_an_answer() {
     });
     let client = Client::default();
     assert_eq!(get(&client, &url).body, b"one");
-    let post = Request { method: "POST".into(), body: Some(b"data".to_vec()), ..Request::get(url, None) };
+    let post =
+        Request { method: "POST".into(), body: Some(b"data".to_vec().into()), ..Request::get(url, None) };
     assert_eq!(client.fetch(&post).unwrap().body, b"two");
     server.join().unwrap();
 }
@@ -235,7 +238,7 @@ fn requests_are_complete() {
     let client = Client::default();
     let mut post = Request { method: "POST".into(), ..Request::get(url.join("/a?b=`").unwrap(), None) };
     client.fetch(&post).unwrap();
-    post.body = Some(b"text".to_vec());
+    post.body = Some(b"text".to_vec().into());
     post.headers.push(("X-Own".into(), "caf\u{e9}".into()));
     // The body would be read as the next request.
     let _ = client.fetch(&post);
@@ -400,7 +403,8 @@ fn whoever_watches_hears_how_much_was_sent() {
         false
     });
     let client = Client::default();
-    let post = Request { method: "POST".into(), body: Some(vec![b'a'; SIZE]), ..Request::get(url, None) };
+    let post =
+        Request { method: "POST".into(), body: Some(vec![b'a'; SIZE].into()), ..Request::get(url, None) };
     for asks_first in [true, false] {
         let (sender, events) = channel();
         let request = Request { asks_first, ..post.clone() };
@@ -417,6 +421,45 @@ fn whoever_watches_hears_how_much_was_sent() {
         }
         assert!(matches!(events.recv().unwrap(), Event::Data(_)));
     }
+}
+
+#[test]
+fn files_are_sent_from_the_disk() {
+    const SIZE: usize = 1_000_000;
+    let (url, seen) = serve(|head, _, stream| {
+        let length = head
+            .lines()
+            .find_map(|line| line.to_ascii_lowercase().strip_prefix("content-length: ")?.parse().ok());
+        // Bytes that came with the headers are in another buffer.
+        let mut left: usize = length.unwrap();
+        let mut sum = 0;
+        let mut bytes = [0; 1 << 16];
+        stream.set_read_timeout(Some(Duration::from_millis(500))).unwrap();
+        while let Ok(count @ 1..) = stream.read(&mut bytes) {
+            left = left.saturating_sub(count);
+            sum += bytes[..count].iter().filter(|byte| **byte == b'z').count();
+        }
+        let body = format!("{} {sum}", left < 1 << 16);
+        send(stream, &format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{body}", body.len()))
+    });
+    let path = std::env::temp_dir().join(format!("spook-sent-{}", std::process::id()));
+    let mut bytes = vec![b'a'; SIZE];
+    bytes[SIZE - 3..].fill(b'z');
+    std::fs::write(&path, &bytes).unwrap();
+    let file = Contents::file(path.clone(), &std::fs::metadata(&path).unwrap());
+    let mut body = ContentsBuilder::default();
+    body.add(&file.slice(0..SIZE - 1));
+    body.bytes().extend(b"--end");
+    let post = Request { method: "POST".into(), body: Some(body.finish()), ..Request::get(url, None) };
+    let client = Client::default();
+    assert_eq!(client.fetch(&post).unwrap().body, b"true 2");
+    let head = std::mem::take(&mut *seen.requests.lock().unwrap()).remove(0).to_ascii_lowercase();
+    assert!(head.contains(&format!("content-length: {}\r\n", SIZE + 4)), "{head}");
+    // Nothing is sent as if it was the file that the user chose.
+    std::fs::write(&path, b"something else").unwrap();
+    assert!(client.fetch(&post).is_err());
+    std::fs::remove_file(&path).unwrap();
+    assert!(client.fetch(&post).is_err());
 }
 
 #[test]

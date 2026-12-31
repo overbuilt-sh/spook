@@ -9,6 +9,7 @@
 mod cache;
 mod clear;
 mod client;
+mod contents;
 mod control;
 mod cookies;
 mod cors;
@@ -38,6 +39,7 @@ mod upload;
 pub mod wire;
 
 pub use client::{Client, Event, Loading};
+pub use contents::{Builder as ContentsBuilder, Contents, ContentsReader};
 pub use control::{Control, Controller, Reply, Writer};
 pub use cookies::{Access, Change, Cookie, Cookies, SameSite, default_path, registrable};
 pub use cors::is_simple;
