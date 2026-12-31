@@ -2285,6 +2285,8 @@ impl Page {
 fn what_nobody_observes_costs_nothing() {
     let mut page = Page::new(200.0, 100.0);
     page.load_html("<!doctype html><p id=p>text</p><script></script>", None);
+    // With scripts, the document is only read once the page goes on.
+    page.wait();
     let show = |page: &mut Page| {
         for step in 0..3 {
             page.evaluate(&format!("p.style.transform = 'translate({step}px)'")).unwrap();
@@ -2304,6 +2306,7 @@ fn what_nobody_observes_costs_nothing() {
     // Whoever comes late hears of what is there.
     let mut page = Page::new(200.0, 100.0);
     page.load_html("<!doctype html><p id=p>text</p><script></script>", None);
+    page.wait();
     show(&mut page);
     page.evaluate(
         "all = []; watch = new PerformanceObserver(list => all.push(...list.getEntries()));
