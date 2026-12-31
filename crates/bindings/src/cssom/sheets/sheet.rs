@@ -62,6 +62,19 @@ impl SheetObject {
         Ok(object)
     }
 
+    /// Loads what a rule imports that a script added.
+    fn import(&self, cx: &Cx, rule: &Rc<Rule>) {
+        let mut around = vec![self.sheet.clone()];
+        let (mut owner, mut importer) = (self.owner, self.importer(cx));
+        while let Some(outer) = importer.and_then(|rule| cx.state_of::<Self>(rule.sheet)) {
+            around.push(outer.sheet.clone());
+            (owner, importer) = (outer.owner, outer.importer(cx));
+        }
+        if let Some(node) = cx.node_of(owner) {
+            cx.view_of(node).import(around, rule);
+        }
+    }
+
     /// Lets the page show what has changed.
     pub fn changed(&self, cx: &mut Cx) {
         self.sheet.touch();
@@ -133,7 +146,15 @@ pub fn object_for(cx: &mut Cx, node: NodeId) -> JsResult {
             let sheet = sheet.unwrap_or_else(|| {
                 let media = crate::dom::mutation::attr(cx, node, "media").unwrap_or_default();
                 let base = Some(cx.world.base_url(node));
-                ScriptSheet::loaded(text.as_deref().unwrap_or("").into(), media, base, None, true, Vec::new())
+                ScriptSheet::loaded(
+                    text.as_deref().unwrap_or("").into(),
+                    media,
+                    base,
+                    None,
+                    None,
+                    true,
+                    Vec::new(),
+                )
             });
             let state = SheetObject { text, ..SheetObject::new(sheet, owner) };
             let object = cx.in_realm(realm, |cx| cx.create("CSSStyleSheet", state));
@@ -228,14 +249,17 @@ pub fn insert(
     }
     let rule = Rule::new(found);
     match group {
-        None => state.sheet.rules_mut().insert(index, rule),
+        None => state.sheet.rules_mut().insert(index, rule.clone()),
         Some(group) => {
             rule.set_parent(Some(group));
-            group.rules.borrow_mut().insert(index, rule);
+            group.rules.borrow_mut().insert(index, rule.clone());
             group.touch();
         }
     }
     state.changed(cx);
+    if rule.kind == RuleKind::Import {
+        state.import(cx, &rule);
+    }
     Ok(index.into())
 }
 

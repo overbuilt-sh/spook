@@ -192,21 +192,6 @@ pub(crate) fn of_url(mut cursor: Cursor) -> Option<(Vec<LinkParameter>, Modifier
     Some((parameters, modifiers))
 }
 
-/// Whether each address in a value is asked for in a way that is known.
-pub(crate) fn is_known(mut value: Cursor) -> bool {
-    while let Some(token) = value.next() {
-        if matches!(token, Token::Function(name) if name.eq_ignore_ascii_case("url")) {
-            let mut body = value.block(&Token::CloseParen);
-            body.skip_whitespace();
-            body.next();
-            if of_url(body).is_none() {
-                return false;
-            }
-        }
-    }
-    true
-}
-
 /// What comes after the address in a `url()` in the order it is written in.
 pub(crate) fn ordered(mut cursor: Cursor) -> Vec<Token> {
     let mut found: Vec<(usize, Vec<Token>)> = Vec::new();

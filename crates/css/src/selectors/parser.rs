@@ -389,6 +389,7 @@ fn parse_attribute(mut cursor: Cursor, place: Place) -> Option<AttributeSelector
         operator: AttributeMatch::Exists,
         value: String::new(),
         ignore_case: false,
+        ignore_case_in_html: false,
     };
     cursor.skip_whitespace();
     let Some(token) = cursor.next() else { return Some(selector) };
@@ -409,13 +410,69 @@ fn parse_attribute(mut cursor: Cursor, place: Place) -> Option<AttributeSelector
     selector.value.clone_from(value);
     cursor.skip_whitespace();
     match cursor.next() {
-        None => {}
+        None => {
+            let is_plain = matches!(selector.namespace, None | Some(Namespace::None));
+            let is_old = CASELESS.contains(&&*selector.name.to_ascii_lowercase());
+            selector.ignore_case_in_html = is_plain && is_old;
+        }
         Some(Token::Ident(flag)) if flag.eq_ignore_ascii_case("i") => selector.ignore_case = true,
         Some(Token::Ident(flag)) if flag.eq_ignore_ascii_case("s") => {}
         Some(_) => return None,
     }
     Some(selector)
 }
+
+/// Attributes of HTML elements whose values are the same in any case, unless a
+/// selector says otherwise:
+/// <https://html.spec.whatwg.org/multipage/semantics-other.html#case-sensitivity-of-selectors>
+const CASELESS: [&str; 46] = [
+    "accept",
+    "accept-charset",
+    "align",
+    "alink",
+    "axis",
+    "bgcolor",
+    "charset",
+    "checked",
+    "clear",
+    "codetype",
+    "color",
+    "compact",
+    "declare",
+    "defer",
+    "dir",
+    "direction",
+    "disabled",
+    "enctype",
+    "face",
+    "frame",
+    "hreflang",
+    "http-equiv",
+    "lang",
+    "language",
+    "link",
+    "media",
+    "method",
+    "multiple",
+    "nohref",
+    "noresize",
+    "noshade",
+    "nowrap",
+    "readonly",
+    "rel",
+    "rev",
+    "rules",
+    "scope",
+    "scrolling",
+    "selected",
+    "shape",
+    "target",
+    "text",
+    "type",
+    "valign",
+    "valuetype",
+    "vlink",
+];
 
 /// Whether a pseudo-class says nothing about what is around an element:
 /// <https://drafts.csswg.org/css-shadow-parts/#part>

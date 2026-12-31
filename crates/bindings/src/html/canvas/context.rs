@@ -703,8 +703,8 @@ fn font_text(style: &ComputedStyle) -> String {
     if style.value_text("font-variant-caps").is_some_and(|caps| caps == "small-caps") {
         out += "small-caps ";
     }
-    if style.font_weight != 400 {
-        out += &format!("{} ", style.font_weight);
+    if style.font_weight != 400.0 {
+        out += &format!("{} ", style.value_text("font-weight").unwrap_or_default());
     }
     let families = style.value_text("font-family").unwrap_or_default();
     format!("{out}{}px {families}", style.font_size)

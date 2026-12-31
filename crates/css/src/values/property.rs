@@ -45,7 +45,7 @@ use super::{
 use crate::cascade::{is_valid, waits, with_counts};
 use crate::corners;
 use crate::cssom::write_tokens;
-use crate::syntax::{Cursor, Token};
+use crate::syntax::{Cursor, Token, tokenize};
 use std::borrow::Cow;
 use std::rc::Rc;
 
@@ -335,8 +335,8 @@ pub enum Value {
     /// Any property that is either on or off.
     Flag(bool),
     FontStyle(FontStyle),
-    FontWeight(u16),
-    FontStretch(u16),
+    FontWeight(f32),
+    FontStretch(f32),
     FontSettings(Vec<Setting<u32>>),
     FontAlternates(Vec<Alternate>),
     FontPalette(Palette),
@@ -2980,9 +2980,25 @@ fn font_variant(mut cursor: Cursor) -> Parsed {
     )
 }
 
+/// The fonts of parts of the system, with their sizes on a Mac.
+const SYSTEM_FONTS: [(&str, f32); 6] = [
+    ("caption", 13.0),
+    ("icon", 13.0),
+    ("menu", 13.0),
+    ("message-box", 13.0),
+    ("small-caption", 11.0),
+    ("status-bar", 11.0),
+];
+
 fn font(mut cursor: Cursor) -> Parsed {
     let (mut style, mut weight, mut caps) = (Value::Initial, Value::Initial, Value::Initial);
     let mut stretch = Value::Initial;
+    cursor.trim();
+    if let [Token::Ident(word)] = cursor.tokens()
+        && let Some((_, size)) = SYSTEM_FONTS.iter().find(|(name, _)| word.eq_ignore_ascii_case(name))
+    {
+        return font(Cursor::new(&tokenize(&format!("{size}px system-ui"))));
+    }
     let size = loop {
         cursor.skip_whitespace();
         if keyword(&mut cursor, &[("normal", Value::Initial)]).is_some() {
@@ -3053,19 +3069,19 @@ fn font_weight(cursor: &mut Cursor) -> Option<Value> {
             return None;
         }
         cursor.next();
-        return Some(Value::FontWeight(*n as u16));
+        return Some(Value::FontWeight(*n));
     }
     // In the font shorthand a length calculation can be the size instead.
     let mut ahead = *cursor;
     if let Some(n) = calc::parse_number(&mut ahead) {
         *cursor = ahead;
-        return Some(Value::FontWeight(n.clamp(1.0, 1000.0) as u16));
+        return Some(Value::FontWeight(n.clamp(1.0, 1000.0)));
     }
     keyword(
         cursor,
         &[
-            ("normal", Value::FontWeight(400)),
-            ("bold", Value::FontWeight(700)),
+            ("normal", Value::FontWeight(400.0)),
+            ("bold", Value::FontWeight(700.0)),
             ("bolder", Value::Bolder),
             ("lighter", Value::Lighter),
         ],
@@ -3104,22 +3120,13 @@ fn font_family(cursor: Cursor) -> Option<Value> {
             return None;
         }
         let name = words.join(" ");
-        families.push(match name.to_ascii_lowercase().as_str() {
+        families.push(match font::generic(&name) {
             _ if quoted => FontFamily::Named(name),
-            "default" => return None,
-            _ if WIDE_KEYWORDS.contains(&&*name.to_ascii_lowercase()) => return None,
-            "serif" => FontFamily::Serif,
-            "sans-serif" => FontFamily::SansSerif,
-            "monospace" => FontFamily::Monospace,
-            "ui-serif" => FontFamily::UiSerif,
-            "ui-sans-serif" => FontFamily::UiSansSerif,
-            "ui-monospace" => FontFamily::UiMonospace,
-            "ui-rounded" => FontFamily::UiRounded,
-            "cursive" => FontFamily::Cursive,
-            "fantasy" => FontFamily::Fantasy,
-            "math" => FontFamily::Math,
-            "system-ui" | "-apple-system" | "blinkmacsystemfont" => FontFamily::SystemUi,
-            _ => FontFamily::Named(name),
+            Some(generic) => generic,
+            None if font::is_reserved(&name) => return None,
+            // Nothing can come after a word that is a whole family.
+            None if font::generic(words[0]).is_some() => return None,
+            None => FontFamily::Named(name),
         });
     }
     Some(Value::FontFamily(families.into()))

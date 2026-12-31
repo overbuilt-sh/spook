@@ -757,6 +757,12 @@ pub trait Embedder {
     /// Whether any style sheet that applies is on its way.
     fn has_pending_sheets(&self) -> bool;
 
+    /// Whether something is on its way that style sheets import, without which
+    /// the document is shown already.
+    fn is_importing(&self) -> bool {
+        false
+    }
+
     /// Whether scripts of the parser have to wait for style sheets before them.
     fn holds_scripts(&self) -> bool {
         self.has_pending_sheets()
@@ -847,6 +853,11 @@ pub trait Embedder {
 
     /// Tells that a script has changed a style sheet.
     fn rules_changed(&self, _sheet: &std::rc::Rc<crate::ScriptSheet>) {}
+
+    /// Loads what a rule imports that a script added to the first of these
+    /// sheets. The others are those that import that one, up to the one that an
+    /// element has.
+    fn import(&self, _around: Vec<std::rc::Rc<crate::ScriptSheet>>, _rule: &std::rc::Rc<crate::SheetRule>) {}
 
     /// Applies style sheets to a tree after those of its elements.
     fn adopt_sheets(&self, _root: NodeId, _sheets: Vec<std::rc::Rc<crate::ScriptSheet>>) {}

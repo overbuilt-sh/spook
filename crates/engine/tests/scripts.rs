@@ -905,6 +905,67 @@ fn scripts_can_change_what_a_sheet_imports() {
     }
 }
 
+/// Libraries for styles add web fonts like this.
+#[test]
+fn imports_that_scripts_insert_load_while_the_page_stays() {
+    let mut page = load(serve(&[
+        (
+            "/",
+            HTML,
+            "<!doctype html><style id=own>p { margin-top: 1px }</style><style id=empty></style><p id=p>a</p>",
+        ),
+        ("/slow.css", "text/css", "p { margin-top: 9px; margin-left: 2px }"),
+        ("/deep/slow.css", "text/css", "p { text-indent: 3px }"),
+        ("/deep/outer.css", "text/css", "p { margin-right: 4px }"),
+    ]));
+    page.evaluate(
+        "look = () => (s => [s.marginTop, s.marginLeft, s.textIndent, s.marginRight].map(parseFloat).join())
+            (getComputedStyle(p)); sheet = own.sheet; rules = sheet.cssRules; 0",
+    )
+    .unwrap();
+    for (script, now, later) in [
+        ("sheet.insertRule('@import \"slow.css\"')", "1,0,0,0", "1,2,0,0"),
+        // Those that are not there, or that nobody wants anymore, change nothing.
+        ("sheet.insertRule('@import \"missing.css\"')", "1,2,0,0", "1,2,0,0"),
+        ("sheet.insertRule('@import \"deep/slow.css\"'); sheet.deleteRule(0)", "1,2,0,0", "1,2,0,0"),
+        ("sheet.insertRule('@import \"deep/slow.css\" print')", "1,2,0,0", "1,2,0,0"),
+        ("empty.sheet.insertRule('@import \"deep/outer.css\"')", "1,2,0,0", "1,2,0,4"),
+        // The address is relative to the sheet that has the rule.
+        ("empty.sheet.cssRules[0].styleSheet.insertRule('@import \"slow.css\"')", "1,2,0,4", "1,2,3,4"),
+        ("sheet.media.mediaText = 'print'", "16,0,3,4", "16,0,3,4"),
+        ("sheet.media.mediaText = ''", "1,2,3,4", "1,2,3,4"),
+    ] {
+        page.evaluate(script).unwrap();
+        assert_eq!(page.evaluate("look()").as_deref(), Ok(now), "{script}");
+        page.wait();
+        assert_eq!(page.evaluate("look()").as_deref(), Ok(later), "{script}, later");
+    }
+    let script = "[...rules].map(rule => rule.styleSheet?.cssRules.length).join() + (own.sheet == sheet)";
+    assert_eq!(page.evaluate(script).as_deref(), Ok("1,,1,true"));
+}
+
+#[test]
+fn style_elements_have_their_sheet_before_what_it_imports() {
+    let mut page = load(serve(&[
+        ("/", HTML, "<!doctype html><p id=p>a</p>"),
+        ("/slow.css", "text/css", "p { margin-top: 9px; margin-left: 2px }"),
+    ]));
+    let script = "log = []; made = document.createElement('style');
+        look = () => (s => [s.marginTop, s.marginLeft, s.textIndent].map(parseFloat).join())(getComputedStyle(p));
+        made.textContent = '@import \"slow.css\"; @import \"missing.css\"; p { margin-top: 1px }';
+        made.onload = made.onerror = event => log.push(event.type);
+        document.head.append(made); sheet = made.sheet; rule = sheet.cssRules[0];
+        [document.styleSheets.length, sheet.cssRules.length, rule.styleSheet, look()].map(String).join('; ')";
+    assert_eq!(page.evaluate(script).as_deref(), Ok("1; 3; null; 1,0,0"));
+    // What a script does until then is not lost, and neither is what it moved.
+    let script = "sheet.insertRule('p { text-indent: 3px }', 3); sheet.deleteRule(1); look()";
+    assert_eq!(page.evaluate(script).as_deref(), Ok("1,0,3"));
+    page.wait();
+    let script = "[made.sheet == sheet, sheet.cssRules[0] == rule, rule.styleSheet.cssRules.length, look(),
+        log.join()].join('; ')";
+    assert_eq!(page.evaluate(script).as_deref(), Ok("true; true; 1; 1,2,3; error"));
+}
+
 #[test]
 fn only_the_first_title_applies() {
     let mut page = load(serve(&[
@@ -959,6 +1020,29 @@ fn titled(html: &'static str, script: &str) -> String {
         [color == 'rgb(1, 1, 1)' && 'a', marginTop == '2px' && 'b', paddingTop == '3px' && 'c', textIndent == '4px' && 'd']
             .filter(Boolean).join(''))(getComputedStyle(document.querySelector('p')))";
     page.evaluate(look).unwrap()
+}
+
+/// Pages without scripts leave out what does not apply, until one looks.
+#[test]
+fn sheets_that_are_off_are_there_for_a_script_that_comes_late() {
+    let mut page = load(serve(&[
+        (
+            "/",
+            HTML,
+            "<!doctype html><style title=a>p { color: rgb(1, 1, 1) }</style>
+             <style title=b>p { color: rgb(2, 2, 2) }</style>
+             <link rel='alternate stylesheet' title=c href=c.css><p id=p>a</p>",
+        ),
+        ("/c.css", "text/css", "p { color: rgb(3, 3, 3) }"),
+    ]));
+    let first = "all = document.styleSheets; [all.length > 1, all[0].disabled, all[1].disabled].join()";
+    assert_eq!(page.evaluate(first).as_deref(), Ok("true,false,true"));
+    page.run_until(Duration::from_secs(10), &mut |page| {
+        page.evaluate("all.length == 3").is_ok_and(|done| done == "true")
+    });
+    let look = "color = () => getComputedStyle(p).color.slice(4, -1);
+        [color(), all[2].disabled, (all[2].disabled = false, color())].join('; ')";
+    assert_eq!(page.evaluate(look).as_deref(), Ok("1, 1, 1; true; 3, 3, 3"));
 }
 
 #[test]

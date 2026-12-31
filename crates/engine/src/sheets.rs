@@ -3,7 +3,7 @@
 use crate::loader::{resolve, resolve_in};
 use crate::network::{Network, Signal};
 use crate::parsed::ParsedSheets;
-use spook_bindings::{ImportedSheet, ScriptSheet};
+use spook_bindings::{ImportedSheet, ScriptSheet, SheetRule};
 use spook_css::font::FontFace;
 use spook_css::registered::Registration;
 use spook_css::{
@@ -94,6 +94,7 @@ struct Loaded {
 struct Main {
     css: Arc<str>,
     base: Option<Url>,
+    referrer: Option<(Url, ReferrerPolicy)>,
     is_readable: bool,
     /// All texts, if the sheet is for certain media only. Pages change those to
     /// apply a sheet later than it loads.
@@ -144,8 +145,8 @@ impl Loading {
 impl Gathered {
     /// The sheet itself.
     fn main(&self) -> Option<Main> {
-        let StyleText { css, base, is_readable, .. } = self.texts.last()?;
-        Some(Main { css: css.as_str().into(), base: base.clone(), is_readable: *is_readable, texts: None })
+        let StyleText { css, base, referrer, is_readable } = self.texts.last()?.clone();
+        Some(Main { css: css.into(), base, referrer, is_readable, texts: None })
     }
 }
 
@@ -170,23 +171,26 @@ impl Source {
         content && is_same && rest(self) == rest(now)
     }
 
+    /// What is in a `<style>`, if the page may have that.
+    fn own_text(&self, css: &str, loading: &Loading) -> Option<StyleText> {
+        // The page itself reports this, and once is enough.
+        let may = loading.network.policies.would_allow_inline(Inline::Style, &self.nonce, css);
+        let (css, base) = (css.to_owned(), self.base.clone());
+        may.then_some(StyleText { css, base, referrer: None, is_readable: true })
+    }
+
+    /// What applies until the sheets that a `<style>` imports are there.
+    fn meanwhile(&self, loading: &Loading) -> Option<Loaded> {
+        let Content::Inline(css) = &self.content else { return None };
+        let texts = wrap(vec![self.own_text(css, loading)?], &[media_rule(&self.media)]);
+        Some(Loaded { texts, imports: Arc::new([]), main: None, is_whole: true })
+    }
+
     fn load(self, loading: &Loading) -> Option<Loaded> {
         let loading = &Loading { budget: budget(), has_failed: Arc::default(), ..loading.clone() };
         let mut main = None;
         let Gathered { texts, imports } = match &self.content {
-            Content::Inline(css) => {
-                // The page itself reports this, and once is enough.
-                if !loading.network.policies.would_allow_inline(Inline::Style, &self.nonce, css) {
-                    return None;
-                }
-                let style = StyleText {
-                    css: css.clone(),
-                    base: self.base.clone(),
-                    referrer: None,
-                    is_readable: true,
-                };
-                with_imports(style, loading, &[])
-            }
+            Content::Inline(css) => with_imports(self.own_text(css, loading)?, loading, &[]),
             Content::External(url) => {
                 let request = Request {
                     mode: if self.cors.is_some() { Mode::Cors } else { Mode::NoCors },
@@ -396,7 +400,8 @@ struct Sheet {
     state: State,
     /// Once a script has asked for it.
     script: Option<Rc<ScriptSheet>>,
-    /// What the same link asked for before, which applies until this is there.
+    /// What applies until this is there: what the same link asked for before, or
+    /// a `<style>` without what it imports.
     former: Option<Box<Sheet>>,
     /// Whether what is in the element changed, even if it says the same.
     is_stale: bool,
@@ -412,6 +417,17 @@ impl Sheet {
 
     fn is_loading(&self) -> bool {
         matches!(self.state, State::Loading(_))
+    }
+
+    /// Whether it is there but for what it imports.
+    fn is_importing(&self) -> bool {
+        let is_style = matches!(self.source.content, Content::Inline(_));
+        is_style && self.is_loading() && self.former.is_some()
+    }
+
+    fn has_script(&self, script: &Rc<ScriptSheet>) -> bool {
+        let mut known = self.script.iter().chain(self.former.iter().filter_map(|f| f.script.as_ref()));
+        known.any(|known| Rc::ptr_eq(known, script))
     }
 
     /// The one that the page has now.
@@ -431,6 +447,14 @@ impl Sheet {
     }
 }
 
+/// An import that a script added.
+struct Importing {
+    rule: Rc<SheetRule>,
+    /// The sheet that it is in, and those that import that one.
+    around: Vec<Rc<ScriptSheet>>,
+    result: Receiver<Gathered>,
+}
+
 /// The shadow root that a sheet is in, the element that it is in, and its rules.
 type Placed = (Option<NodeId>, Option<NodeId>, Rc<[Rc<Stylesheet>]>);
 
@@ -442,6 +466,7 @@ fn around(document: &Document, node: NodeId) -> Option<NodeId> {
 /// The sheets of a document that is shown, which scripts may change.
 pub struct Sheets {
     sheets: Vec<Sheet>,
+    importing: Vec<Importing>,
     /// Those that scripts gave to a document or a shadow root.
     adopted: Vec<(NodeId, Vec<Rc<ScriptSheet>>)>,
     /// The custom properties that scripts registered.
@@ -450,6 +475,9 @@ pub struct Sheets {
     preferred: String,
     /// Whether one of those was there. Until then others can take their place.
     is_settled: bool,
+    /// Whether sheets that do not apply can be missing, which only matter to
+    /// scripts.
+    is_partial: bool,
     loading: Loading,
     signal: Arc<Signal>,
     parsed: Rc<ParsedSheets>,
@@ -480,10 +508,12 @@ impl Sheets {
             .collect();
         Self {
             sheets,
+            importing: Vec::new(),
             adopted: Vec::new(),
             registrations: Vec::new(),
             preferred,
             is_settled: false,
+            is_partial: true,
             loading: loading(network, encoding),
             signal,
             parsed,
@@ -491,6 +521,11 @@ impl Sheets {
             is_current: false,
             generation: 0,
         }
+    }
+
+    /// A script looks at the sheets. Returns whether some can be missing.
+    pub fn complete(&mut self) -> bool {
+        std::mem::take(&mut self.is_partial)
     }
 
     /// The document has another encoding than it seemed to.
@@ -602,6 +637,14 @@ impl Sheets {
                     Err(_) => State::Failed,
                 }
             };
+            // The page has the rules of a `<style>` before those it imports.
+            let meanwhile = || {
+                let state = ready(source.meanwhile(&self.loading), &self.loading.network, &self.parsed);
+                let is_there = matches!(state, State::Ready { .. });
+                is_there.then(|| Sheet { state, ..Sheet::new(node, around, shadow, source.clone()) })
+            };
+            let former = if is_quick || is_link { former } else { meanwhile() };
+            changed |= former.is_some() && !is_link;
             let former = former.map(Box::new);
             self.sheets.push(Sheet {
                 state,
@@ -633,13 +676,75 @@ impl Sheets {
                     Err(TryRecvError::Empty) => continue,
                     Err(TryRecvError::Disconnected) => State::Failed,
                 };
-                sheet.former = None;
+                let former =
+                    sheet.former.take().filter(|_| !matches!(sheet.source.content, Content::External(_)));
+                // Scripts keep the sheet that they got before.
+                if let State::Ready { rules, imports, .. } = &sheet.state
+                    && let Some(script) = former.and_then(|former| former.script)
+                {
+                    script.arrive(for_scripts(imports, rules));
+                    sheet.script = Some(script);
+                }
                 changed = true;
             }
         }
+        changed |= self.poll_imports();
         if changed {
             self.settle();
             self.changed();
+        }
+    }
+
+    /// Takes in what scripts asked for with a rule. Returns whether there was any.
+    fn poll_imports(&mut self) -> bool {
+        let mut changed = false;
+        for import in std::mem::take(&mut self.importing) {
+            let Gathered { mut texts, imports } = match import.result.try_recv() {
+                Ok(gathered) => gathered,
+                Err(TryRecvError::Empty) => {
+                    self.importing.push(import);
+                    continue;
+                }
+                Err(TryRecvError::Disconnected) => continue,
+            };
+            let Some(page) = import.around.last().filter(|page| self.is_used(page)) else { continue };
+            // The last is the import itself.
+            texts.pop();
+            let texts = wrap(texts, &[media_rule(&page.first_media)]);
+            let rules: Vec<_> =
+                texts.iter().map(|text| self.parsed.parse(text, &self.loading.network)).collect();
+            let Some(imported) = for_scripts(&imports, &rules).pop() else { continue };
+            // What is around an inner sheet is only known along with its rules.
+            if imported.sheet.is_none() && import.around.len() > 1 {
+                continue;
+            }
+            _ = import.rule.imported.set(imported);
+            import.around.iter().for_each(|sheet| sheet.touch());
+            changed = true;
+        }
+        changed
+    }
+
+    /// Loads what a rule imports that a script added. The page stays as it is
+    /// until that is there.
+    pub fn import(&mut self, around: Vec<Rc<ScriptSheet>>, rule: &Rc<SheetRule>) {
+        let (Some(sheet), Some(page)) = (around.first(), around.last()) else { return };
+        if !self.is_used(page) {
+            return;
+        }
+        let (base, referrer) = (sheet.base.clone(), sheet.referrer.clone());
+        let style = StyleText { css: rule.text(), base, referrer, is_readable: true };
+        let addresses: Vec<Url> = around.iter().rev().filter_map(|sheet| sheet.address.clone()).collect();
+        let loading = Loading { budget: budget(), has_failed: Arc::default(), ..self.loading.clone() };
+        let (sender, result) = channel();
+        let signal = self.signal.clone();
+        let task = move || {
+            if sender.send(with_imports(style, &loading, &addresses)).is_ok() {
+                signal.wake();
+            }
+        };
+        if thread::Builder::new().spawn(task).is_ok() {
+            self.importing.push(Importing { rule: rule.clone(), around, result });
         }
     }
 
@@ -662,10 +767,15 @@ impl Sheets {
         let Some(next) = self.sheets.iter().find(can_decide) else { return false };
         self.preferred = next.source.title.clone();
         self.is_settled = matches!(next.state, State::Ready { .. });
-        for sheet in &mut self.sheets {
-            let is_off = sheet.source.is_off_with(&self.preferred);
-            if std::mem::replace(&mut sheet.source.is_off, is_off) != is_off
-                && let Some(script) = &sheet.script
+        let all = self.sheets.iter_mut().flat_map(|sheet| {
+            let Sheet { source, script, former, .. } = sheet;
+            let former = former.as_deref_mut().map(|former| (&mut former.source, &former.script));
+            std::iter::once((source, &*script)).chain(former)
+        });
+        for (source, script) in all {
+            let is_off = source.is_off_with(&self.preferred);
+            if std::mem::replace(&mut source.is_off, is_off) != is_off
+                && let Some(script) = script
             {
                 script.disable(is_off);
             }
@@ -673,9 +783,15 @@ impl Sheets {
         true
     }
 
-    /// Whether any sheet that applies is on its way.
+    /// Whether any sheet that applies is on its way. The page can be seen before
+    /// what the `<style>` of a script imports.
     pub fn is_pending(&self, viewport: impl FnOnce() -> Viewport) -> bool {
-        self.has_loading(viewport, |_| true)
+        self.has_loading(viewport, |sheet| sheet.is_parsed || !sheet.is_importing())
+    }
+
+    /// Whether anything is that those of scripts import.
+    pub fn is_importing(&self, viewport: impl FnOnce() -> Viewport) -> bool {
+        !self.importing.is_empty() || self.has_loading(viewport, Sheet::is_importing)
     }
 
     /// Whether one is that scripts of the parser wait for:
@@ -720,9 +836,11 @@ impl Sheets {
                 }
             };
             let is_readable = main.as_ref().is_none_or(|main| main.is_readable);
+            let referrer = main.as_ref().and_then(|main| main.referrer.clone());
             let imported = for_scripts(imports, rules);
             let media = source.media.clone();
-            let script = ScriptSheet::loaded(text.into(), media, base, address, is_readable, imported);
+            let script =
+                ScriptSheet::loaded(text.into(), media, base, address, referrer, is_readable, imported);
             if source.is_off {
                 script.disable(true);
             }
@@ -744,12 +862,15 @@ impl Sheets {
     }
 
     pub fn rules_changed(&mut self, script: &Rc<ScriptSheet>) {
-        let is_it = |other: &Rc<ScriptSheet>| Rc::ptr_eq(script, other);
-        let is_used = self.sheets.iter().any(|sheet| sheet.script.as_ref().is_some_and(is_it))
-            || self.adopted.iter().any(|(_, sheets)| sheets.iter().any(is_it));
-        if is_used {
+        if self.is_used(script) {
             self.changed();
         }
+    }
+
+    fn is_used(&self, script: &Rc<ScriptSheet>) -> bool {
+        let is_it = |other: &Rc<ScriptSheet>| Rc::ptr_eq(script, other);
+        self.sheets.iter().any(|sheet| sheet.has_script(script))
+            || self.adopted.iter().any(|(_, sheets)| sheets.iter().any(is_it))
     }
 
     /// Registers a custom property for a script, unless one did that already.
@@ -866,6 +987,7 @@ fn for_scripts(imports: &[Imported], rules: &[Rc<Stylesheet>]) -> Vec<Rc<Importe
                 media,
                 base,
                 address,
+                main.referrer.clone(),
                 main.is_readable,
                 for_scripts(imports, rules),
             )

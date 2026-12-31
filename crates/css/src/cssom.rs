@@ -41,7 +41,7 @@ use crate::values::contain;
 use crate::values::container::ContainerType;
 use crate::values::decoration::{self, Inset, LineStyle, Thickness};
 use crate::values::emphasis::{self, Style as EmphasisStyle};
-use crate::values::font::{Alternate, FeatureGroup, Smoothing, Synthesis};
+use crate::values::font::{self, Alternate, FeatureGroup, Smoothing, Synthesis};
 use crate::values::grid::GridLine;
 use crate::values::image::{Image, ImageSet, ObjectFit};
 use crate::values::inline::write as inline;
@@ -441,6 +441,21 @@ fn checked(name: &str, mut value: Cursor) -> Option<String> {
     }
     if let Some(Declaration { value: Value::ScrollMarkerGroup(group), .. }) = declarations.first() {
         return Some(group.text());
+    }
+    if let Some(Declaration { value: Value::FontFamily(families), .. }) = declarations.first()
+        && name == "font-family"
+    {
+        let one = |(own, mut written): (&FontFamily, Cursor)| {
+            written.trim();
+            match written.tokens() {
+                // Some systems have a word of their own for this.
+                [Token::Ident(word)] if *own == FontFamily::SystemUi && word.starts_with(['-', 'B', 'b']) => {
+                    word.clone()
+                }
+                _ => family(own),
+            }
+        };
+        return Some(list(families.iter().zip(value.split_commas()), one));
     }
     if name == "paint-order"
         && let Some(Declaration { value: Value::Svg(SvgValue::Word(order)), .. }) = declarations.first()
@@ -1129,7 +1144,7 @@ fn text_align(align: TextAlign) -> &'static str {
 
 fn family(family: &FontFamily) -> String {
     match family {
-        FontFamily::Named(name) if name.contains(|c: char| !c.is_alphanumeric() && c != '-') => quoted(name),
+        FontFamily::Named(name) if font::needs_quotes(name) => quoted(name),
         FontFamily::Named(name) => name.clone(),
         FontFamily::Serif => "serif".to_owned(),
         FontFamily::SansSerif => "sans-serif".to_owned(),
@@ -1461,7 +1476,7 @@ impl ComputedStyle {
             "offset-distance" => sums::coordinates([[&self.origins().distance]])?,
             "perspective-origin" => sums::coordinates([self.origins().perspective.each_ref()])?,
             "font-size" => px(self.font_size),
-            "font-weight" => self.font_weight.to_string(),
+            "font-weight" => number(self.font_weight),
             "font-style" => match self.font_style {
                 FontStyle::Normal => word("normal"),
                 FontStyle::Italic => word("italic"),
@@ -1832,11 +1847,7 @@ impl ComputedStyle {
             "outline-style" => word(self.outline.as_ref().map_or("none", |o| border_style(o.style))),
             "outline-color" => color_text(self.outline.as_ref().and_then(|o| o.color).unwrap_or(self.color)),
             "outline-offset" => px(self.outline.as_ref().map_or(0.0, |o| o.offset)),
-            "font-stretch" => match self.font_stretch {
-                // Some have half a percent more.
-                n @ (62 | 87 | 112) => format!("{n}.5%"),
-                n => format!("{n}%"),
-            },
+            "font-stretch" => format!("{}%", number(self.font_stretch)),
             "font-variant" => variant_text(FeatureGroup::VARIANTS.map(|group| self.features_text(group))),
             "font-kerning" => self.features_text(FeatureGroup::Kerning),
             "font-feature-settings" => {
@@ -2184,6 +2195,21 @@ mod tests {
         let reference = "calc(var(--Own-Name) + 1px)";
         assert_eq!(value_text("width", reference).as_deref(), Some(reference));
         assert_eq!(value_text("font-family", "Own Font, serif").as_deref(), Some("Own Font, serif"));
+        for (value, right) in [
+            ("Serif,  'New  Font', \"Own Font\"", Some("serif, \"New  Font\", Own Font")),
+            (
+                "'21st', 'serif', 'Initial', 'a.b', '-x'",
+                Some("\"21st\", \"serif\", \"Initial\", \"a.b\", -x"),
+            ),
+            (
+                "-apple-system, BlinkMacSystemFont, System-UI",
+                Some("-apple-system, BlinkMacSystemFont, system-ui"),
+            ),
+            ("cursive serif", None),
+            ("a, default", None),
+        ] {
+            assert_eq!(value_text("font-family", value).as_deref(), right, "{value}");
+        }
         assert_eq!(value_text("font-language-override", "' en '").as_deref(), Some("\" en\""));
         assert!(is_property("margin-top") && !is_property("margin-middle"));
     }

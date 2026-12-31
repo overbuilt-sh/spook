@@ -125,7 +125,7 @@ impl Pending {
     ) {
         let mut known: HashMap<_, bool> = HashMap::new();
         let mut is_other = |style: &ComputedStyle| {
-            let look = (style.font_weight, style.font_style, style.font_stretch);
+            let look = (style.font_weight as u16, style.font_style, style.font_stretch as u16);
             // The styles keep these lists where they are.
             let families = Rc::as_ptr(&style.font_family).cast::<()>();
             *known.entry((families, look)).or_insert_with(|| is_other(&style.font()))

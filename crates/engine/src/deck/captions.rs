@@ -1206,7 +1206,7 @@ impl Caption {
                 || [FontFamily::SystemUi, FontFamily::SansSerif].into(),
                 |c| c.font_family.clone(),
             ),
-            weight: cue.map_or(400, |c| c.font_weight),
+            weight: cue.map_or(400, |c| c.font_weight as u16),
             style: cue.map_or(FontStyle::Normal, |c| c.font_style),
             stretch: 100,
             options: None,
@@ -1651,9 +1651,9 @@ mod tests {
         let fonts = Fonts::new();
         let text = webvtt::Caption::parse("A<b>B</b><i>C</i>", Settings::default());
         let caption = Caption::new(vec![unstyled(text)]);
-        let draw = |weight, slant| {
+        let draw = |weight: u16, slant| {
             let mut cue = ComputedStyle::default();
-            cue.font_weight = weight;
+            cue.font_weight = f32::from(weight);
             cue.font_style = slant;
             let parts = spook_css::Parts { cue: Some(cue.into()), ..Default::default() };
             let mut style = ComputedStyle::default();

@@ -114,7 +114,7 @@ fn angle_factors_cancel_across_products_and_quotients() {
     );
     assert_eq!(style.width.resolve(100.0), Some(60.0));
     assert_eq!(style.width.resolve(200.0), Some(135.0));
-    assert_eq!(style.font_weight, 600);
+    assert_eq!(style.font_weight, 600.0);
     assert_eq!(style.opacity, 0.5);
     assert_eq!(style.transform, style_of("#t { transform: rotate(1.5rad) }", html).transform);
 }
@@ -1695,10 +1695,10 @@ fn oblique_letters_keep_their_angle() {
         assert_eq!(style.value_text("font-style").as_deref(), Some(wanted), "{value}");
     }
     for (value, wanted) in [
-        ("oblique 10deg 500", ("oblique 10deg", 500)),
-        ("oblique 50", ("oblique", 50)),
-        ("calc(200 + 300) oblique 45deg", ("oblique 45deg", 500)),
-        ("oblique 100deg", ("normal", 400)),
+        ("oblique 10deg 500", ("oblique 10deg", 500.0)),
+        ("oblique 50", ("oblique", 50.0)),
+        ("calc(200 + 300) oblique 45deg", ("oblique 45deg", 500.0)),
+        ("oblique 100deg", ("normal", 400.0)),
     ] {
         let style = style_of(&format!("p {{ font: {value} 24px a }}"), "<p id=t>");
         assert_eq!(
@@ -2561,5 +2561,92 @@ fn other_selects_and_elements_look_as_ever() {
     }
     for selector in ["::picker(select)", "::PICKER( Select )::before", "::picker-icon", "::checkmark"] {
         assert!(parse_selector_list(selector).is_some(), "{selector}");
+    }
+}
+
+#[test]
+fn values_of_old_attributes_have_no_case_in_html() {
+    let is_one = |selector: &str, html: &str| {
+        style_of(&format!("{selector} {{ text-indent: 1px }}"), html).value_text("text-indent").unwrap()
+            == "1px"
+    };
+    for (selector, html, expected) in [
+        ("[lang=es]", "<p id=t lang=ES>", true),
+        ("[lang|='EN']", "<p id=t lang=en-GB>", true),
+        ("[TYPE^=su]", "<input id=t type=SUBMIT>", true),
+        ("[*|type=a]", "<p id=t type=A>", true),
+        ("[type=a s]", "<p id=t type=A>", false),
+        ("[title=a]", "<p id=t title=A>", false),
+        ("[title=a i]", "<p id=t title=A>", true),
+        ("[type=a]", "<svg><g id=t type=A></g></svg>", false),
+        ("[type=a i]", "<svg><g id=t type=A></g></svg>", true),
+    ] {
+        assert_eq!(is_one(selector, html), expected, "{selector} {html}");
+    }
+}
+
+#[test]
+fn axes_of_fonts_are_in_order_and_the_last_of_each_wins() {
+    for (value, expected) in [
+        ("'wght' 700, 'wght' 500", "\"wght\" 500"),
+        ("'wght' 1, 'opsz' 2, 'wght' 3, 'XHGT' 4", "\"XHGT\" 4, \"opsz\" 2, \"wght\" 3"),
+        ("normal", "normal"),
+    ] {
+        let style = style_of(&format!("p {{ font-variation-settings: {value} }}"), "<p id=t>");
+        assert_eq!(style.value_text("font-variation-settings").as_deref(), Some(expected));
+    }
+}
+
+#[test]
+fn names_of_fonts_have_quotes_only_if_they_need_them() {
+    for (value, expected) in [
+        ("'New Century Schoolbook', Serif", "New Century Schoolbook, serif"),
+        ("'21st Century', 'inherit', 'serif'", "\"21st Century\", \"inherit\", \"serif\""),
+        ("'Serif Gothic', a\\+b", "\"Serif Gothic\", \"a+b\""),
+        // This is not valid.
+        ("cursive serif", "x"),
+    ] {
+        let style = style_of(&format!("p {{ font-family: x; font-family: {value} }}"), "<p id=t>");
+        assert_eq!(style.value_text("font-family").as_deref(), Some(expected), "{value}");
+    }
+}
+
+#[test]
+fn pages_can_use_the_fonts_of_the_system() {
+    let names = ["font-size", "font-family", "font-style", "font-weight", "line-height"];
+    for (value, expected) in [
+        ("caption", "13px system-ui normal 400 normal"),
+        ("Status-Bar", "11px system-ui normal 400 normal"),
+        // These are not valid.
+        ("bold menu", "20px x italic 700 30px"),
+        ("20px", "20px x italic 700 30px"),
+    ] {
+        let style = style_of(&format!("p {{ font: italic bold 20px/30px x; font: {value} }}"), "<p id=t>");
+        let texts = names.map(|name| style.value_text(name).unwrap());
+        assert_eq!(texts.join(" "), expected, "{value}");
+    }
+    // A font can have such a name, too.
+    let style = style_of("p { font: 20px menu }", "<p id=t>");
+    assert_eq!(style.value_text("font-family").as_deref(), Some("menu"));
+}
+
+#[test]
+fn weights_and_widths_of_fonts_can_have_fractions() {
+    for (name, value, expected) in [
+        ("font-weight", "150.25", "150.25"),
+        ("font-weight", "calc(100.5 * 3 + 50.5)", "352"),
+        ("font-weight", "0.9", "400"),
+        ("font", "700.5 24px a", "700.5"),
+        ("font-stretch", "semi-condensed", "87.5%"),
+        ("font-stretch", "33.5%", "33.5%"),
+        ("font-stretch", "calc(50% * 2 - 20%)", "80%"),
+        ("font-stretch", "calc(-1%)", "0%"),
+        ("font-stretch", "calc(sign(2rem - 1px) * 180%)", "180%"),
+        ("font-stretch", "calc(10px)", "100%"),
+        ("font-stretch", "calc(100%) 100%", "100%"),
+    ] {
+        let style = style_of(&format!("p {{ {name}: {value} }}"), "<p id=t>");
+        let name = if name == "font" { "font-weight" } else { name };
+        assert_eq!(style.value_text(name).as_deref(), Some(expected), "{value}");
     }
 }

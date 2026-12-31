@@ -12,7 +12,7 @@ pub use alternates::{
 
 use super::calc;
 use super::property::{keyword, non_negative_number, number};
-use super::{Color, FontStyle, link};
+use super::{Color, FontFamily, FontStyle, Length, WIDE_KEYWORDS, link};
 use crate::syntax::{Cursor, Token};
 use std::rc::Rc;
 
@@ -445,6 +445,41 @@ fn index(cursor: &mut Cursor) -> Option<u32> {
     number(cursor).filter(|n| *n >= 0.0 && n.fract() == 0.0).map(|n| n as u32)
 }
 
+/// The family that a word stands for in any language.
+pub(crate) fn generic(word: &str) -> Option<FontFamily> {
+    Some(match word.to_ascii_lowercase().as_str() {
+        "serif" => FontFamily::Serif,
+        "sans-serif" => FontFamily::SansSerif,
+        "monospace" => FontFamily::Monospace,
+        "ui-serif" => FontFamily::UiSerif,
+        "ui-sans-serif" => FontFamily::UiSansSerif,
+        "ui-monospace" => FontFamily::UiMonospace,
+        "ui-rounded" => FontFamily::UiRounded,
+        "cursive" => FontFamily::Cursive,
+        "fantasy" => FontFamily::Fantasy,
+        "math" => FontFamily::Math,
+        "system-ui" | "-apple-system" | "blinkmacsystemfont" => FontFamily::SystemUi,
+        _ => return None,
+    })
+}
+
+/// Whether a name has to be in quotes to be read as the same again.
+pub(crate) fn needs_quotes(name: &str) -> bool {
+    let is_word = |word: &str| {
+        let is_start = |c: char| c.is_ascii_alphabetic() || c == '_' || !c.is_ascii();
+        word.trim_start_matches('-').starts_with(is_start)
+            && word.chars().all(|c| is_start(c) || c.is_ascii_digit() || c == '-')
+    };
+    let first = name.split(' ').next().unwrap_or_default();
+    !name.split(' ').all(is_word) || is_reserved(name) || generic(first).is_some()
+}
+
+/// Whether a word is no name, as it means something for every property.
+pub(crate) fn is_reserved(word: &str) -> bool {
+    let word = word.to_ascii_lowercase();
+    word == "default" || WIDE_KEYWORDS.contains(&&*word)
+}
+
 /// The name of a font, in lower case.
 fn family(cursor: Cursor) -> Option<String> {
     family_name(cursor).map(|name| name.to_lowercase())
@@ -578,6 +613,25 @@ pub struct FontFace {
 }
 
 impl FontFace {
+    fn empty() -> Self {
+        Self {
+            family: String::new(),
+            name: String::new(),
+            sources: Vec::new(),
+            weight: None,
+            style: None,
+            stretch: None,
+            ranges: Vec::new(),
+            size_adjust: 1.0,
+            ascent: None,
+            descent: None,
+            line_gap: None,
+            features: Vec::new(),
+            variations: Vec::new(),
+            written: Vec::new(),
+        }
+    }
+
     pub fn is_for(&self, c: char) -> bool {
         let c = u32::from(c);
         self.ranges.is_empty() || self.ranges.iter().any(|[start, end]| (*start..=*end).contains(&c))
@@ -605,13 +659,17 @@ impl FontFace {
                 self.name = family_name(value)?;
                 self.family = self.name.to_lowercase();
             }
-            "src" => self.sources = value.split_commas().into_iter().filter_map(source).collect(),
+            // It is only wrong if nothing in there can be used.
+            "src" => {
+                let sources: Vec<_> = value.split_commas().into_iter().filter_map(source).collect();
+                self.sources = Some(sources).filter(|sources| !sources.is_empty())?;
+            }
             "font-weight" => {
                 self.weight = range(&mut value, weight)?;
                 whole(value)?;
             }
             "font-stretch" | "font-width" => {
-                self.stretch = range(&mut value, stretch)?;
+                self.stretch = range(&mut value, |value| stretch(value).map(|percent| percent as u16))?;
                 whole(value)?;
             }
             "font-style" => {
@@ -655,24 +713,36 @@ fn range(cursor: &mut Cursor, one: fn(&mut Cursor) -> Option<u16>) -> Option<Opt
     Some(Some([start.min(end), start.max(end)]))
 }
 
-pub const STRETCHES: [(&str, u16); 8] = [
-    ("ultra-condensed", 50),
-    ("extra-condensed", 62),
-    ("condensed", 75),
-    ("semi-condensed", 87),
-    ("semi-expanded", 112),
-    ("expanded", 125),
-    ("extra-expanded", 150),
-    ("ultra-expanded", 200),
+pub const STRETCHES: [(&str, f32); 8] = [
+    ("ultra-condensed", 50.0),
+    ("extra-condensed", 62.5),
+    ("condensed", 75.0),
+    ("semi-condensed", 87.5),
+    ("semi-expanded", 112.5),
+    ("expanded", 125.0),
+    ("extra-expanded", 150.0),
+    ("ultra-expanded", 200.0),
 ];
 
+/// Nobody has fonts that are wider, in percent.
+const MAX_STRETCH: f32 = 1000.0;
+
 /// How wide letters are, in percent.
-pub fn stretch(cursor: &mut Cursor) -> Option<u16> {
+pub fn stretch(cursor: &mut Cursor) -> Option<f32> {
     if let Some(Token::Percentage(n)) = cursor.peek() {
         cursor.next();
-        return (*n >= 0.0).then_some(n.min(1000.0) as u16);
+        return (*n >= 0.0).then_some(n.min(MAX_STRETCH));
     }
-    keyword(cursor, &[("normal", 100)]).or_else(|| keyword(cursor, &STRETCHES))
+    if let Some(Token::Function(_)) = cursor.peek() {
+        let percent = |leaf: &Length| if let Length::Percent(percent) = leaf { *percent } else { 0.0 };
+        let percent = match calc::parse_length(cursor)? {
+            Length::Percent(percent) => percent,
+            Length::Calc(calc) if calc.is_percentage() => calc.evaluate(&percent),
+            _ => return None,
+        };
+        return Some(percent.clamp(0.0, MAX_STRETCH));
+    }
+    keyword(cursor, &[("normal", 100.0)]).or_else(|| keyword(cursor, &STRETCHES))
 }
 
 fn weight(cursor: &mut Cursor) -> Option<u16> {
@@ -704,15 +774,13 @@ fn source(mut cursor: Cursor) -> Option<FontSource> {
                 link::of_url(body)?;
                 FontSource::Url(address.clone())
             } else if name.eq_ignore_ascii_case("local") {
-                let mut words = Vec::new();
-                while let Some(token) = body.next() {
-                    match token {
-                        Token::String(word) | Token::Ident(word) => words.push(word.as_str()),
-                        Token::Whitespace => {}
-                        _ => return None,
-                    }
+                if matches!(body.tokens(), [Token::Ident(word)] if is_reserved(word)) {
+                    return None;
                 }
-                FontSource::Local(words.join(" "))
+                let name = family_name(body)?;
+                cursor.trim();
+                // What it is like is up to the system.
+                return cursor.is_empty().then_some(FontSource::Local(name));
             } else {
                 return None;
             }
@@ -754,24 +822,15 @@ pub fn is_known_tech(cursor: Cursor) -> bool {
     })
 }
 
+/// Whether a `@font-face` rule can have a descriptor with this value. Those
+/// that nobody knows count, too.
+pub(crate) fn is_descriptor(name: &str, value: Cursor) -> bool {
+    FontFace::empty().set(name, value).is_some()
+}
+
 /// Reads the block of a `@font-face` rule.
 pub fn font_face(body: Cursor) -> Option<FontFace> {
-    let mut face = FontFace {
-        family: String::new(),
-        name: String::new(),
-        sources: Vec::new(),
-        weight: None,
-        style: None,
-        stretch: None,
-        ranges: Vec::new(),
-        size_adjust: 1.0,
-        ascent: None,
-        descent: None,
-        line_gap: None,
-        features: Vec::new(),
-        variations: Vec::new(),
-        written: Vec::new(),
-    };
+    let mut face = FontFace::empty();
     descriptors(body, |descriptor, value| {
         face.set(descriptor, value)?;
         let text = match descriptor {
