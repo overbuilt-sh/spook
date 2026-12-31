@@ -7306,6 +7306,35 @@ fn lines_that_are_joined_keep_their_spaces() {
 }
 
 #[test]
+fn lines_that_are_joined_keep_the_spaces_that_rules_give_them() {
+    let kept = "style=\"white-space: pre;\"";
+    let cases = [
+        // What a class says is also said where the line goes.
+        (
+            ".k { white-space: pre }",
+            "<p>a</p><span id=o class=k>b</span>",
+            format!("<p>a<span id=\"o\" class=\"k\" {kept}>b</span></p>"),
+        ),
+        // Unless the line that it joins does the same.
+        (
+            ".k, p { white-space: pre }",
+            "<p>a</p><span id=o class=k>b</span>",
+            "<p>a<span id=\"o\" class=\"k\">b</span></p>".to_owned(),
+        ),
+        // `<pre>` only counts if the page itself says something about it.
+        ("", "<p>a</p><pre id=o>b</pre>", "<p>ab</p>".to_owned()),
+        ("pre { white-space: pre }", "<p>a</p><pre id=o>b</pre>", format!("<p>a<span {kept}>b</span></p>")),
+        ("pre { color: red }", "<p>a</p><pre id=o>b</pre>", "<p>ab</p>".to_owned()),
+    ];
+    for (rules, before, after) in cases {
+        let mut page = load(&format!("<style>{rules}</style><div id=e contenteditable>{before}</div>"));
+        run(&mut page, "getSelection().collapse(o.firstChild, 0)");
+        keys(&mut page, "Backspace");
+        assert_eq!(run(&mut page, "e.innerHTML"), after, "{rules} {before}");
+    }
+}
+
+#[test]
 fn enter_splits_what_looks_like_a_block() {
     let cases = [
         ("<span style='display: block'>a|b</span>", "<span>a</span><span>b</span>"),

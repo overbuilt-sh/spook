@@ -14,7 +14,7 @@ use crate::selectors::names::{Filter, Name};
 use crate::selectors::{Facts, Having, Known, Sought, State, Tree, having_state};
 use crate::values::background::Shadow;
 use crate::values::content::ContentItem;
-use crate::values::{Color, Declaration, Display};
+use crate::values::{Color, Declaration, Display, Longhand};
 use spook_dom::{Change, Document, Element, Namespace, NodeData, NodeId, Selects};
 use std::cell::RefCell;
 use std::ops::Index;
@@ -778,6 +778,12 @@ impl Styles {
         };
         let top = self.top.filter(|top| *top != node).and_then(|top| self.map.get(&top));
         Some(engine.compute((&context, &self.map), node, &entry.matches, parent, top.map(|top| &**top)).0)
+    }
+
+    /// Whether a rule of the page that matches an element sets a property.
+    pub fn is_set_by_page(&self, node: NodeId, property: Longhand) -> bool {
+        let (Some(engine), Some(entry)) = (&self.engine, self.map.entry(node)) else { return false };
+        engine.page_sets(&entry.matches, property)
     }
 
     /// How selected text in an element looks if the page says so: the color

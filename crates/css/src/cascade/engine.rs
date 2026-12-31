@@ -466,6 +466,13 @@ impl StyleEngine {
             .any(|rule| matches!(part(rule), Some(PseudoElement::Selection | PseudoElement::Highlight)))
     }
 
+    /// Whether any of these rules that are from the page sets a property.
+    pub(super) fn page_sets(&self, matches: &Matches, property: Longhand) -> bool {
+        matches.own.iter().map(|rule| &self.rules[rule.0 as usize]).any(|rule| {
+            matches!(rule.origin, Origin::Author) && rule.declarations.iter().any(|d| d.property == property)
+        })
+    }
+
     /// Sets the encoding of the document, before anything has a style.
     pub fn set_encoding(&mut self, encoding: Encoding) {
         self.encoding = encoding;

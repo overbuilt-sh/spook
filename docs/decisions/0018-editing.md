@@ -32,5 +32,7 @@ them:
 - `join_1_1` and `join_2_1` for `<dl>` have ranges that are not those of their selection and result, and the test for
   `<dl>` beside other lists has a tag with one `}` too many.
 
-Known gaps: the white space styles of paragraphs that are joined are not kept with extra `<span>` elements, target
-ranges do not tell of shadow trees, and arrow keys go the wrong way in text from right to left.
+Lines that join another one keep what their white space did, in a `style` attribute and with a `<span>` for plain text.
+That is not so for a `<pre>` which the page has no rule for, as in other browsers.
+
+Known gaps: target ranges do not tell of shadow trees, and arrow keys go the wrong way in text from right to left.
