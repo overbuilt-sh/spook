@@ -16,6 +16,17 @@ pub enum Repeat {
     Round,
 }
 
+/// What a background moves along with.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Attachment {
+    /// The box that it is in.
+    Scroll,
+    /// What is in the box, if that scrolls.
+    Local,
+    /// The window.
+    Fixed,
+}
+
 /// Which part of a box something covers.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BoxArea {
@@ -98,8 +109,7 @@ pub enum LayerValues {
     Offsets(Vec<Length>),
     Sizes(Vec<BackgroundSize<Length>>),
     Repeats(Vec<[Repeat; 2]>),
-    /// Whether the picture stays put when the page scrolls.
-    Fixed(Vec<bool>),
+    Attachments(Vec<Attachment>),
     Areas(Vec<BoxArea>),
     Modes(Vec<MaskMode>),
     Composites(Vec<Composite>),
@@ -115,7 +125,7 @@ pub struct BackgroundStyle {
     pub y: Vec<LengthPercentage>,
     pub sizes: Vec<BackgroundSize<LengthPercentage>>,
     pub repeats: Vec<[Repeat; 2]>,
-    pub fixed: Vec<bool>,
+    pub attachments: Vec<Attachment>,
     pub origins: Vec<BoxArea>,
     pub clips: Vec<BoxArea>,
     /// Only for masks, like `composites`.
@@ -133,7 +143,7 @@ impl Default for BackgroundStyle {
             y: vec![LengthPercentage::Percent(0.0)],
             sizes: vec![BackgroundSize::Sizes([None, None])],
             repeats: vec![[Repeat::Repeat; 2]],
-            fixed: vec![false],
+            attachments: vec![Attachment::Scroll],
             origins: vec![BoxArea::Padding],
             clips: vec![BoxArea::Border],
             modes: vec![MaskMode::MatchSource],
@@ -148,7 +158,7 @@ pub struct Layer<'a> {
     pub at: [&'a LengthPercentage; 2],
     pub size: &'a BackgroundSize<LengthPercentage>,
     pub repeat: [Repeat; 2],
-    pub fixed: bool,
+    pub attachment: Attachment,
     pub origin: BoxArea,
     pub clip: BoxArea,
     pub mode: MaskMode,
@@ -170,7 +180,7 @@ impl BackgroundStyle {
             LayerPart::Y => self.y.clone_from(&from.y),
             LayerPart::Size => self.sizes.clone_from(&from.sizes),
             LayerPart::Repeat => self.repeats.clone_from(&from.repeats),
-            LayerPart::Attachment => self.fixed.clone_from(&from.fixed),
+            LayerPart::Attachment => self.attachments.clone_from(&from.attachments),
             LayerPart::Origin => self.origins.clone_from(&from.origins),
             LayerPart::Clip => self.clips.clone_from(&from.clips),
             LayerPart::Mode => self.modes.clone_from(&from.modes),
@@ -206,7 +216,7 @@ impl BackgroundStyle {
                 self.sizes = list.iter().map(size).collect();
             }
             LayerValues::Repeats(list) => self.repeats.clone_from(list),
-            LayerValues::Fixed(list) => self.fixed.clone_from(list),
+            LayerValues::Attachments(list) => self.attachments.clone_from(list),
             LayerValues::Areas(list) => {
                 *(if part == LayerPart::Origin { &mut self.origins } else { &mut self.clips }) = list.clone();
             }
@@ -225,7 +235,7 @@ impl BackgroundStyle {
             at: [pick(&self.x, index)?, pick(&self.y, index)?],
             size: pick(&self.sizes, index)?,
             repeat: *pick(&self.repeats, index)?,
-            fixed: *pick(&self.fixed, index)?,
+            attachment: *pick(&self.attachments, index)?,
             origin: *pick(&self.origins, index)?,
             clip: *pick(&self.clips, index)?,
             mode: *pick(&self.modes, index)?,
@@ -243,6 +253,12 @@ impl BackgroundStyle {
     pub fn color_clip(&self) -> BoxArea {
         let last = self.images.len().max(1) - 1;
         self.clips.get(last % self.clips.len().max(1)).copied().unwrap_or(BoxArea::Border)
+    }
+
+    /// What the color moves along with, which also is that of the last layer.
+    pub fn color_attachment(&self) -> Attachment {
+        let last = self.images.len().max(1) - 1;
+        self.attachments.get(last % self.attachments.len().max(1)).copied().unwrap_or(Attachment::Scroll)
     }
 }
 
@@ -290,8 +306,9 @@ fn repeat(cursor: &mut Cursor) -> Option<[Repeat; 2]> {
     Some([across, down.unwrap_or(across)])
 }
 
-fn attachment(cursor: &mut Cursor) -> Option<bool> {
-    keyword(cursor, &[("scroll", false), ("local", false), ("fixed", true)])
+fn attachment(cursor: &mut Cursor) -> Option<Attachment> {
+    let words = [("scroll", Attachment::Scroll), ("local", Attachment::Local), ("fixed", Attachment::Fixed)];
+    keyword(cursor, &words)
 }
 
 fn area(cursor: &mut Cursor) -> Option<BoxArea> {
@@ -368,7 +385,7 @@ pub fn longhand(cursor: Cursor, part: LayerPart, is_mask: bool) -> Option<Value>
         LayerPart::Y => LayerValues::Offsets(list(cursor, |c| offset(c, "top", "bottom"))?),
         LayerPart::Size => LayerValues::Sizes(list(cursor, size)?),
         LayerPart::Repeat => LayerValues::Repeats(list(cursor, repeat)?),
-        LayerPart::Attachment => LayerValues::Fixed(list(cursor, attachment)?),
+        LayerPart::Attachment => LayerValues::Attachments(list(cursor, attachment)?),
         LayerPart::Origin => LayerValues::Areas(list(cursor, if is_mask { mask_area } else { area })?),
         LayerPart::Clip => LayerValues::Areas(list(cursor, if is_mask { mask_clip } else { clip })?),
         LayerPart::Mode => LayerValues::Modes(list(cursor, mode)?),
@@ -424,7 +441,8 @@ pub(crate) fn layer_tokens(tokens: &[Token]) -> Option<Vec<LayerTokens<'_>>> {
 
 fn read_shorthand<'a>(cursor: Cursor<'a>, mut record: impl FnMut(LayerTokens<'a>)) -> Parsed {
     let (mut images, mut x, mut y, mut sizes) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
-    let (mut repeats, mut fixed, mut origins, mut clips) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+    let (mut repeats, mut attachments, mut origins, mut clips) =
+        (Vec::new(), Vec::new(), Vec::new(), Vec::new());
     let mut last_color = Value::Initial;
     let layers = cursor.split_commas();
     let count = layers.len();
@@ -493,7 +511,7 @@ fn read_shorthand<'a>(cursor: Cursor<'a>, mut record: impl FnMut(LayerTokens<'a>
         y.push(down);
         sizes.push(extent.unwrap_or(BackgroundSize::Sizes([None, None])));
         repeats.push(tiling.unwrap_or([Repeat::Repeat; 2]));
-        fixed.push(attached.unwrap_or(false));
+        attachments.push(attached.unwrap_or(Attachment::Scroll));
         // One box is for both, unless it is only valid for clipping.
         let (origin, clip) = match areas.as_slice() {
             [] => (BoxArea::Padding, BoxArea::Border),
@@ -513,7 +531,7 @@ fn read_shorthand<'a>(cursor: Cursor<'a>, mut record: impl FnMut(LayerTokens<'a>
         (Longhand::Background(LayerPart::Y), value(LayerValues::Offsets(y))),
         (Longhand::Background(LayerPart::Size), value(LayerValues::Sizes(sizes))),
         (Longhand::Background(LayerPart::Repeat), value(LayerValues::Repeats(repeats))),
-        (Longhand::Background(LayerPart::Attachment), value(LayerValues::Fixed(fixed))),
+        (Longhand::Background(LayerPart::Attachment), value(LayerValues::Attachments(attachments))),
         (Longhand::Background(LayerPart::Origin), value(LayerValues::Areas(origins))),
         (Longhand::Background(LayerPart::Clip), value(LayerValues::Areas(clips))),
     ])

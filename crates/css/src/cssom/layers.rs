@@ -5,7 +5,8 @@ use super::{image, length, list, two, value_text, write_tokens};
 use crate::syntax::{Cursor, Token, tokenize};
 use crate::values::LengthPercentage;
 use crate::values::background::{
-    BackgroundSize, BackgroundStyle, BoxArea, Composite, LayerTokens, MaskMode, Repeat, layer_tokens,
+    Attachment, BackgroundSize, BackgroundStyle, BoxArea, Composite, LayerTokens, MaskMode, Repeat,
+    layer_tokens,
 };
 
 /// The longhands of `mask`, in the order that they are kept in here.
@@ -388,7 +389,14 @@ pub fn computed(style: &BackgroundStyle, part: &str) -> Option<String> {
                 two(x.to_owned(), y.to_owned())
             }
         }),
-        "attachment" => list(&style.fixed, |fixed| (if *fixed { "fixed" } else { "scroll" }).to_owned()),
+        "attachment" => list(&style.attachments, |attachment| {
+            (match attachment {
+                Attachment::Scroll => "scroll",
+                Attachment::Local => "local",
+                Attachment::Fixed => "fixed",
+            })
+            .to_owned()
+        }),
         "origin" => list(&style.origins, |area| area_name(*area).to_owned()),
         "clip" => list(&style.clips, |area| area_name(*area).to_owned()),
         "blend-mode" => list(&style.blends, |mode| mode.name().to_owned()),

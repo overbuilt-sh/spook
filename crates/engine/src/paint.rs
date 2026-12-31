@@ -17,7 +17,7 @@ use crate::scroll::Tree;
 use crate::selecting::{Mark, OwnLines, SELECTION, Selected};
 use crate::shapes;
 use crate::turning::{Group, Groups, Turning, on_page};
-use spook_css::background::{BackgroundStyle, BoxArea, MaskMode, Shadow};
+use spook_css::background::{Attachment, BackgroundStyle, BoxArea, MaskMode, Shadow};
 use spook_css::filter::{BlendMode, Filter, colored};
 use spook_css::hash::FastMap;
 use spook_css::image;
@@ -365,6 +365,10 @@ struct Around {
     /// Whether something other than the window contains fixed boxes.
     holds_fixed: bool,
 }
+
+/// The link of what is in a box, and the least and greatest offsets that it
+/// scrolls by, across and down.
+type Attached = (Option<u32>, [[f32; 2]; 2]);
 
 /// A fragment and where its parent is.
 #[derive(Clone, Copy)]
@@ -992,19 +996,40 @@ impl<'a> Painter<'a, '_> {
         let blends = visible && style.background.blends.iter().any(|mode| *mode != BlendMode::Normal);
         self.list.items.extend(blends.then_some(DisplayItem::PushBlend(BlendMode::Normal)));
         if color.a > 0 {
+            let local = self.attached(placed, style.background.color_attachment());
+            if let Some((link, _)) = local {
+                self.use_link(link);
+            }
             let text = clip == BoxArea::Text;
             if text {
                 self.push_text(placed);
             }
             let clip = if text { BoxArea::Border } else { clip };
-            let (rect, radii) = (sides(areas.rect(clip)), areas.radii(clip));
+            let (rect, radii) = match local {
+                Some((_, range)) => (scrolled(areas.rect(clip), range), Radii::default()),
+                None => (areas.rect(clip), areas.radii(clip)),
+            };
+            let rect = sides(rect);
             self.list.items.push(DisplayItem::Rect { rect, radii, color });
             self.list.items.extend(text.then_some(DisplayItem::Pop));
         }
         if visible {
             self.layers_of(placed, &areas, None);
         }
+        self.use_link(around.flow);
         self.list.items.extend(blends.then_some(DisplayItem::Pop));
+    }
+
+    /// The link of a background that moves along with what is in its box, and
+    /// how far that scrolls: <https://drafts.csswg.org/css-backgrounds/#local0>
+    fn attached(&mut self, placed: Placed<'a>, attachment: Attachment) -> Option<Attached> {
+        let style = &placed.fragment.style;
+        if attachment != Attachment::Local || !(style.overflow_x.scrolls() || style.overflow_y.scrolls()) {
+            return None;
+        }
+        let scroller = self.movers.scroller(placed.fragment);
+        let range = scroller.and_then(|index| Some(self.movers.scroller_at(index)?.range));
+        Some((self.inside(placed).1.flow, range.unwrap_or_default()))
     }
 
     /// Shows what follows only through the letters inside a box.
@@ -1022,6 +1047,10 @@ impl<'a> Painter<'a, '_> {
         let background = &source.fragment.style.background;
         for index in (0..background.images.len()).rev() {
             let Some(mut layer) = background.layer(index) else { continue };
+            let local = self.attached(source, layer.attachment).filter(|_| whole.is_none());
+            if whole.is_none() {
+                self.use_link(local.map_or(source.around.flow, |(link, _)| link));
+            }
             let text = layer.clip == BoxArea::Text && whole.is_none();
             if text {
                 self.push_text(source);
@@ -1031,13 +1060,18 @@ impl<'a> Painter<'a, '_> {
             let blend = Some(layer.blend).filter(|mode| *mode != BlendMode::Normal);
             items.extend(blend.map(DisplayItem::PushBlend));
             let mut clip = whole.unwrap_or_else(|| areas.rect(layer.clip));
-            let radii = if whole.is_some() { Radii::default() } else { areas.radii(layer.clip) };
-            let clipped = layer.fixed || radii != Radii::default();
+            let is_plain = whole.is_some() || local.is_some();
+            let radii = if is_plain { Radii::default() } else { areas.radii(layer.clip) };
+            let is_fixed = layer.attachment == Attachment::Fixed;
+            let clipped = is_fixed || radii != Radii::default();
             let mut origin = areas.rect(layer.origin);
+            if let Some((_, range)) = local {
+                (origin, clip) = (scrolled(origin, range), scrolled(clip, range));
+            }
             if clipped {
                 items.push(DisplayItem::PushClip { rect: sides(clip), radii });
             }
-            if layer.fixed {
+            if is_fixed {
                 let Viewport { width, height, .. } = self.viewport;
                 (origin, clip) =
                     (Rect { x: 0.0, y: 0.0, width, height }, Rect { x: 0.0, y: 0.0, width, height });
@@ -1046,7 +1080,7 @@ impl<'a> Painter<'a, '_> {
             backgrounds::layer(&layer, &source.fragment.style, origin, clip, self.pictures, items);
             items.extend(
                 (0..usize::from(clipped)
-                    + usize::from(layer.fixed)
+                    + usize::from(is_fixed)
                     + usize::from(text)
                     + usize::from(blend.is_some()))
                     .map(|_| DisplayItem::Pop),
@@ -1922,6 +1956,16 @@ fn gather_text(fragment: &Fragment, x: f32, y: f32, out: &mut Vec<TextRun>) {
         if is_text || !child.style.position.leaves_flow() {
             gather_text(child, x, y, out);
         }
+    }
+}
+
+/// An area with all that is reached by scrolling in it.
+fn scrolled(area: Rect, [across, down]: [[f32; 2]; 2]) -> Rect {
+    Rect {
+        x: area.x + across[0],
+        y: area.y + down[0],
+        width: area.width + across[1] - across[0],
+        height: area.height + down[1] - down[0],
     }
 }
 

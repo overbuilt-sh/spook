@@ -864,6 +864,25 @@ fn backgrounds_cut_to_text_have_the_edges_of_text() {
 }
 
 #[test]
+fn local_backgrounds_scroll_with_the_content() {
+    let mut page = Page::new(200.0, 100.0);
+    let html = "<style>body{margin:0} #a{overflow:hidden;width:60px;height:60px;border:10px solid #0000;\
+                background:linear-gradient(red 50%,blue 50%) local border-box,lime local}\
+                #b{height:120px}</style><div id=a><div id=b></div></div>";
+    page.load_html(html, None);
+    let (red, blue) = ([255, 0, 0, 255], [0, 0, 255, 255]);
+    // It covers all that can be scrolled to, but nothing behind the border.
+    assert_eq!([12, 68].map(|y| pixel(&mut page, 40, y)), [red; 2]);
+    assert_eq!(pixel(&mut page, 40, 5), [255; 4]);
+    page.evaluate("a.scrollTop = 30; ''").unwrap();
+    assert_eq!([12, 36, 44, 68].map(|y| pixel(&mut page, 40, y)), [red, red, blue, blue]);
+    page.evaluate("a.style.overflow = 'visible'; ''").unwrap();
+    assert_eq!([5, 36, 44, 75].map(|y| pixel(&mut page, 40, y)), [red, red, blue, blue]);
+    let script = "getComputedStyle(a).backgroundAttachment";
+    assert_eq!(page.evaluate(script).as_deref(), Ok("local, local"));
+}
+
+#[test]
 fn absurd_values_do_no_harm() {
     let huge = "transform:matrix3d(1,1,1,1,7e40,1,1,1,1,1,1,1,1,1,1,1)";
     for css in [

@@ -2,8 +2,7 @@
 //! <https://drafts.csswg.org/css-backgrounds/#layering>
 //!
 //! Known gap: percentages in the padding are only right for `content-box`
-//! backgrounds if the box is as wide as the one around it, and
-//! `background-attachment: local` is `scroll`.
+//! backgrounds if the box is as wide as the one around it.
 
 use crate::images::Image;
 use crate::paint::Pictures;
