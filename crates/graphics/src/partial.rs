@@ -20,8 +20,7 @@ pub fn read(bytes: &[u8], most: usize) -> Option<(RgbaImage, Option<Profile>)> {
     let (color, depth) = reader.output_color_type();
     let line = reader.output_line_size(width).filter(|line| *line > 0)?;
     let size = reader.output_buffer_size().filter(|size| *size <= most)?;
-    let is_gray = matches!(color, ColorType::Grayscale | ColorType::GrayscaleAlpha);
-    let profile = reader.info().icc_profile.as_deref().filter(|_| !is_gray).and_then(Profile::read);
+    let profile = Profile::of_png(reader.info());
     let bits = color.samples() as u8 * depth as u8;
     let (mut samples, mut count) = (vec![0; size], 0);
     // An error is where it ends.
