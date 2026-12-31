@@ -461,6 +461,16 @@ impl Vm {
         self.heap.new_object(Some(prototype), Kind::Host(Box::new(Host { class, id, data })))
     }
 
+    /// Has the host decide about the indexes of the global object, which gets its
+    /// prototype after this.
+    pub fn set_global_class(&mut self, class: Rc<dyn HostClass>) {
+        debug_assert!(class.only_indexes(), "scripts read its names all the time");
+        let global = self.global();
+        self.heap[global].kind = Kind::Host(Box::new(Host { class: Some(class), id: 0, data: None }));
+        // What was remembered about it does not hold anymore.
+        self.heap.own_shape(global);
+    }
+
     /// Gives a new host object all that it will ever have by index. Its class
     /// has to say so, and to keep scripts from changing any of it.
     pub fn set_host_elements(&mut self, object: ObjectId, values: Vec<Value>) {

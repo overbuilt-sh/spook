@@ -304,6 +304,13 @@ impl Vm {
                     return self.define_own_property(target, key, descriptor);
                 }
                 if descriptor.is_accessor() {
+                    // No index of a list takes any.
+                    if class.only_indexes()
+                        && matches!(key, PropertyKey::Index(_))
+                        && let Some(done) = class.set(self, object, key, Value::Undefined)?
+                    {
+                        return Ok(done);
+                    }
                     if class.get(self, object, key)?.is_some() {
                         return Ok(false);
                     }
@@ -579,7 +586,7 @@ impl Vm {
             // Most properties are ordinary values, or not there.
             if let PropertyKey::Atom(atom) = key
                 && atom != self.names.length
-                && !self.heap[object].is_exotic()
+                && self.heap[object].has_only_usual_names()
             {
                 match self.heap.find_property(object, atom) {
                     Some((slot, flags)) => {

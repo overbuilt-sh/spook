@@ -39,7 +39,7 @@ impl Vm {
             site.cache.set(Cache { slot: index, epoch: LEXICAL, ..Cache::EMPTY });
             return Ok(Some(value));
         }
-        if !self.heap[global].is_exotic()
+        if self.heap[global].has_only_usual_names()
             && let Some((slot, flags)) = self.heap.find_property(global, name)
             && !flags.is_accessor()
         {
@@ -67,7 +67,7 @@ impl Vm {
             return Ok(());
         }
         let global = realm.global;
-        if !self.heap[global].is_exotic()
+        if self.heap[global].has_only_usual_names()
             && let Some((slot, flags)) = self.heap.find_property(global, name)
             && flags.writable()
         {

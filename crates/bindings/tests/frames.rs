@@ -1420,6 +1420,59 @@ fn others_find_what_is_in_a_window() {
 }
 
 #[test]
+fn windows_have_their_frames_by_number() {
+    let markup = "<p id=0></p><p id=4></p><iframe name=3></iframe><iframe name=0></iframe>";
+    let mut page = Page::new(markup, &[("child.html", "<iframe></iframe>")]);
+    page.run(
+        "'use strict'; globalThis.all = document.querySelectorAll('iframe');
+         globalThis.fails = act => { try { act(); return 'none' } catch (error) { return error.name } };
+         all[1].src = 'child.html'",
+    );
+    for (source, expected) in [
+        ("[window[0] === all[0].contentWindow, window['1'] === all[1].contentWindow]", "true,true"),
+        // Names only count where no frame has that number.
+        ("[window[3] === window[0], window[4].id, 2 in window, 4294967294 in window]", "true,4,false,false"),
+        (
+            "[Window.prototype[4].id, Window.prototype[3] === window[0], 1 in Window.prototype]",
+            "4,true,false",
+        ),
+        (
+            "Object.entries(Object.getOwnPropertyDescriptor(window, 0)).slice(1)",
+            "writable,false,enumerable,true,configurable,true",
+        ),
+        ("[Object.getOwnPropertyDescriptor(window, 2), Object.keys(window).slice(0, 2)]", ",0,1"),
+        ("[0, 2, 4294967294].map(at => Reflect.set(window, at, 1))", "false,false,false"),
+        (
+            "[0, 2, 4294967294].map(at => Reflect.defineProperty(window, at, { value: 1 }))",
+            "false,false,false",
+        ),
+        (
+            "[0, 2, 4294967294].map(at => Reflect.defineProperty(window, at, { get() {} }))",
+            "false,false,false",
+        ),
+        ("[0, 2, 4294967294].map(at => Reflect.deleteProperty(window, at))", "false,true,true"),
+        ("[fails(() => { 'use strict'; window[2] = 1 }), window[2] = 1, window[2]]", "TypeError,1,"),
+        // These are no indexes.
+        (
+            "[window[4294967295] = 1, window[4294967295], delete window[4294967295], 4294967295 in window]",
+            "1,1,true,false",
+        ),
+        ("[window[-1] = 2, window[-1], delete window[-1]]", "2,2,true"),
+        // The same goes for the windows of frames.
+        (
+            "[frames[1][0] === frames[1].frames[0], frames[1].length, Reflect.set(frames[1], 0, 1), Reflect.set(frames[1], 1, 1), Object.keys(frames[1])[0]]",
+            "true,1,false,false,0",
+        ),
+        (
+            "[Reflect.deleteProperty(frames[1], 0), all[1].contentDocument.querySelector('iframe').remove(), Reflect.deleteProperty(frames[1], 0), 0 in frames[1]]",
+            "false,,true,false",
+        ),
+    ] {
+        assert_eq!(page.eval(source), expected, "{source}");
+    }
+}
+
+#[test]
 fn windows_have_what_is_in_them_by_name() {
     let markup = "<iframe name=one></iframe><iframe name=constructor></iframe><iframe name=addEventListener></iframe>
         <p id=7></p><p name=a></p><form name=a></form><img name=a><a name=a></a><b id=a></b><p id=toString></p>";
