@@ -7,7 +7,7 @@ use std::collections::VecDeque;
 use std::fs::{File, Metadata};
 use std::io::{self, Read, Seek, SeekFrom};
 use std::ops::Range;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::SystemTime;
 
@@ -49,6 +49,8 @@ struct Known {
     path: PathBuf,
     size: u64,
     modified: Option<SystemTime>,
+    /// Then nobody can read it, but look into it.
+    is_directory: bool,
 }
 
 impl Known {
@@ -99,11 +101,24 @@ impl<const N: usize> From<[u8; N]> for Contents {
 }
 
 impl Contents {
-    /// A whole file, as `about` says that it is now.
+    /// A whole file, as `about` says that it is now. Directories are never
+    /// readable, see [`Self::directory`].
     pub fn file(path: PathBuf, about: &Metadata) -> Self {
-        let known = Known { path, size: about.len(), modified: about.modified().ok() };
+        let (size, modified) = (about.len(), about.modified().ok());
+        let known = Known { path, size, modified, is_directory: about.is_dir() };
         let part = Part { start: 0, size: known.size, of: Arc::new(known) };
         Self(Inside::Mixed([Piece::File(part)].into()))
+    }
+
+    /// Where the directory is that this stands for, if it is one.
+    pub fn directory(&self) -> Option<&Path> {
+        match &self.0 {
+            Inside::Mixed(pieces) => match &**pieces {
+                [Piece::File(part)] if part.of.is_directory => Some(&part.of.path),
+                _ => None,
+            },
+            Inside::Memory(_) => None,
+        }
     }
 
     pub fn len(&self) -> usize {

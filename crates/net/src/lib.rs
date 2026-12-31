@@ -45,7 +45,7 @@ pub use cookies::{Access, Change, Cookie, Cookies, SameSite, default_path, regis
 pub use cors::is_simple;
 pub use data::{base64 as from_base64, fetch as read_data};
 pub use events::{EventStream, StreamMessage, StreamNews};
-pub use file::kind_of;
+pub use file::{FILE_KINDS, kind_of, kind_of_file};
 pub use files::Files;
 pub use message::{
     CacheMode, Credentials, KeptBlob, Load, Mode, Priority, Redirect, Request, Response, ResponseKind, Rest,

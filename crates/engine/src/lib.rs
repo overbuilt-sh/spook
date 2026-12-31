@@ -100,7 +100,9 @@ pub use thread::spawn_for_pages;
 pub mod media {
     pub use spook_media::{Mixer, Output, RATE};
 }
-pub use spook_net::{Contents, Cookie, Distrust, SameSite, Url, is_local, trace, trust_only};
+pub use spook_net::{
+    Contents, Cookie, Distrust, FILE_KINDS, SameSite, Url, is_local, kind_of_file, trace, trust_only,
+};
 pub use view::{Message, Sheet};
 
 /// Turns what someone typed into an address: a URL, a path to an existing

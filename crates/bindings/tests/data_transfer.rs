@@ -83,3 +83,19 @@ fn indexed_items_survive_collection_until_removed_and_release_their_files() {
         "null undefined undefined"
     );
 }
+
+#[test]
+fn files_of_scripts_have_entries_side_by_side() {
+    let mut page = Page::new("", &[]);
+    let log = page.run(
+        "const items = new DataTransfer().items;
+         items.add('hello', 'text/plain');
+         for (const name of ['a.txt', 'b.txt']) items.add(new File([name], name));
+         const [text, first, second] = [...items].map(item => item.webkitGetAsEntry());
+         console.log(text, first.isFile, first.isDirectory, second.name, second.fullPath,
+             first instanceof FileSystemFileEntry && first instanceof FileSystemEntry,
+             first.filesystem.root.fullPath, first.filesystem.root.name === '',
+             first !== items[1].webkitGetAsEntry());",
+    );
+    assert_eq!(log, "null true false b.txt /b.txt true / true true");
+}

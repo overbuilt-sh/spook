@@ -1,6 +1,7 @@
 //! What is copied, pasted or dragged, as pages see it:
 //! <https://html.spec.whatwg.org/multipage/dnd.html#the-datatransfer-interface>
 
+use super::entries;
 use super::files;
 use super::input::Carried;
 use crate::fetch::blob::{self, Blob};
@@ -524,6 +525,19 @@ pub const DATA_TRANSFER_ITEM: Interface = interface("DataTransferItem").members(
             });
         }
         Ok(Value::Undefined)
+    }),
+    Method("webkitGetAsEntry", 0, |cx| {
+        let item = cx.state::<Item>()?;
+        let entry = item.entry.upgrade().zip(cx.state_of::<Transfer>(item.transfer));
+        let Some((entry, transfer)) = entry else { return Ok(Value::Null) };
+        let Entry::File(own) = entry.data else { return Ok(Value::Null) };
+        // There are none while the files are only dragged around.
+        let files = transfer.files();
+        let Some(index) = files.iter().position(|file| *file == own) else { return Ok(Value::Null) };
+        let files =
+            files.into_iter().filter_map(|file| cx.state_of::<Blob>(file).map(|file| (*file).clone()));
+        let files: Vec<_> = files.collect();
+        entries::entry(cx, files, index)
     }),
     Method("getAsFile", 0, |cx| {
         let item = cx.state::<Item>()?;

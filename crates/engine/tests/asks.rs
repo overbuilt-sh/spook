@@ -289,6 +289,70 @@ fn files_stay_on_the_disk_until_a_page_reads_them() {
 }
 
 #[test]
+fn pages_look_into_directories_that_are_dropped_on_them() {
+    const SOURCE: &str = "<style>body { margin: 0 } input, div { display: block; width: 200px; height: 40px }</style>
+        <div id=zone></div><input type=file id=control multiple><script>
+        const log = [], first = event => event.dataTransfer.items[0].webkitGetAsEntry();
+        const entry = (from, name, ...rest) => new Promise((done, fail) => from[name](...rest, done, fail));
+        const list = async (reader, found = []) => {
+            for (;;) {
+                const some = await entry(reader, 'readEntries');
+                if (!some.length) return found;
+                found.push(...some);
+            }
+        };
+        const walk = async from => {
+            if (from.isDirectory) return [from.fullPath + '/', ...await Promise.all((await list(from.createReader())).map(walk))].join(' ');
+            const file = await entry(from, 'file');
+            return [from.fullPath, file.name, file.type, await file.text()].join(':');
+        };
+        const failure = promise => promise.then(found => found.fullPath, error => error.name);
+        zone.ondragover = event => { event.preventDefault(); log.push(String(first(event))) };
+        zone.ondrop = async event => {
+            event.preventDefault();
+            const from = first(event), whole = event.dataTransfer.files[0];
+            const reader = from.createReader();
+            log.push(from.name, await walk(from), (await entry(from, 'getParent')).fullPath);
+            for (const path of ['sub/../a.txt', '/up/sub/b.json', 'sub', 'none', 'link', 'sub/../../..', 'a\\\\b']) {
+                log.push(await failure(entry(from, 'getFile', path, {})));
+            }
+            log.push(await failure(entry(from, 'getDirectory', 'sub', {})));
+            log.push(await failure(entry(from, 'getFile', 'new', { create: true })));
+            log.push(...await Promise.all([entry(reader, 'readEntries').then(some => some.length),
+                failure(entry(reader, 'readEntries'))]), await failure(whole.text()));
+            document.title = 'done';
+        };
+        control.onchange = () => log.push('change');
+        </script>";
+    let base = std::env::temp_dir().join(format!("spook-dropped-{}", std::process::id()));
+    let up = base.join("up");
+    std::fs::create_dir_all(up.join("sub")).unwrap();
+    std::fs::write(up.join("a.txt"), "one").unwrap();
+    std::fs::write(up.join("sub/b.json"), "two").unwrap();
+    std::fs::write(base.join("private.txt"), "private").unwrap();
+    // Nobody drops what is only linked.
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(base.join("private.txt"), up.join("link")).unwrap();
+    let (mut page, _) = page(None);
+    page.load_html(SOURCE, None);
+    page.wait();
+    let none = Modifiers::default();
+    let files = || vec![ChosenFile::at(&up).unwrap()];
+    assert_eq!(page.drop_files(10.0, 20.0, none, files()), Landing::Taken);
+    page.wait();
+    assert_eq!(
+        page.evaluate("log.splice(0).join('|')").unwrap(),
+        "null|up|/up/ /up/a.txt:a.txt:text/plain:one /up/sub/ /up/sub/b.json:b.json:application/json:two|/|\
+         /up/a.txt|/up/sub/b.json|TypeMismatchError|NotFoundError|NotFoundError|TypeMismatchError|\
+         TypeMismatchError|/up/sub|SecurityError|2|InvalidStateError|NotReadableError"
+    );
+    assert_eq!(page.title(), "done");
+    assert_eq!(page.drop_files(10.0, 60.0, none, files()), Landing::Refused);
+    assert_eq!(page.evaluate("[log.splice(0), control.files.length].join()").unwrap(), ",0");
+    std::fs::remove_dir_all(&base).unwrap();
+}
+
+#[test]
 fn pages_get_the_files_that_are_dropped_on_them() {
     const SOURCE: &str = "<style>body { margin: 0 } input, div { display: block; width: 200px; height: 40px }
             iframe { display: block; border: 0; width: 200px; height: 40px }</style>

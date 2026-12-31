@@ -17,6 +17,7 @@ pub mod data_transfer;
 pub mod dataset;
 pub mod elements;
 pub mod encoding;
+pub mod entries;
 pub mod error;
 pub mod event_source;
 mod factories;
