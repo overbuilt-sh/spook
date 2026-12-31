@@ -172,8 +172,14 @@ impl Parts {
 }
 
 #[cfg(test)]
-mod tests {
+pub mod tests {
     use crate::Page;
+    use std::cell::Cell;
+
+    thread_local! {
+        /// In how many boxes those on top of the page were looked for.
+        pub static LOOKED: Cell<usize> = const { Cell::new(0) };
+    }
 
     const PAGE: &str = r#"<!doctype html><style>
             * { margin: 0 } body { font: 10px sans-serif; width: 200px } p { background: #eef }
@@ -297,6 +303,26 @@ mod tests {
         draw(&mut page);
         let (kept, all) = texts(&page);
         assert!(kept * 3 > all * 2, "{kept} of {all}");
+    }
+
+    #[test]
+    fn boxes_on_top_are_only_looked_for_where_they_can_be() {
+        let mut page = Page::new(200.0, 400.0);
+        let row = "<div><p>some <b>text</b></p></div>";
+        let html = format!(
+            "<!doctype html><p id=field>first</p>{}<div><dialog id=dialog><p>on top</p></dialog></div>",
+            row.repeat(100)
+        );
+        page.load_html(&html, None);
+        page.evaluate("dialog.showModal()").unwrap();
+        draw(&mut page);
+        let count = page.frame().painting.list.items.len();
+        LOOKED.set(0);
+        page.evaluate("field.textContent = 'other'").unwrap();
+        draw(&mut page);
+        assert_eq!(page.frame().painting.list.items.len(), count);
+        let most = if crate::view::is_checking() { 1000 } else { 130 };
+        assert!((1..most).contains(&LOOKED.get()), "{}", LOOKED.get());
     }
 
     /// Lists often have an icon or a control in each row.

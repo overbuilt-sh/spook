@@ -438,8 +438,13 @@ fn on_top<'a>(document: &Document, root: &'a Fragment, movers: &Tree) -> Vec<Pla
             found.push((at, Placed { fragment, x, y, around: Around::default() }));
             inside = Some(at);
         }
+        #[cfg(test)]
+        crate::kept_parts::tests::LOOKED.set(crate::kept_parts::tests::LOOKED.get() + 1);
+        // Most of a long page has none of these.
+        let children = Some(&fragment.children).filter(|children| children.summary().has_layers);
         let Rect { x, y, .. } = fragment.rect.translate(x, y);
-        open.extend(fragment.children.iter().rev().map(|child| (child, x, y, inside)));
+        let children = children.into_iter().flat_map(|children| children.iter().rev());
+        open.extend(children.map(|child| (child, x, y, inside)));
     }
     // The sort is stable, so backdrops stay first.
     found.sort_by_key(|(at, _)| *at);
