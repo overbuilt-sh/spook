@@ -4,10 +4,17 @@ use spook_animation::{Animation, Animations, Event, Watch};
 use spook_css::{Changes, ComputedStyle, Display, StyleInput, Styles};
 use spook_dom::NodeId;
 use std::cell::{Cell, RefCell};
+use std::collections::HashSet;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 pub const FRAME: Duration = Duration::from_millis(16);
+
+#[cfg(test)]
+thread_local! {
+    /// How often something was looked at because what it is in shows or hides.
+    static LOOKED: Cell<usize> = const { Cell::new(0) };
+}
 
 pub struct Motion {
     pub animations: RefCell<Animations>,
@@ -83,6 +90,9 @@ impl Motion {
             now.is_some_and(|now| before.as_ref().is_some_and(|before| look(before) != look(now)))
         };
         let mut inside = Vec::new();
+        // All of a page may show at once.
+        let mut seen: HashSet<NodeId> = HashSet::new();
+        let own: HashSet<NodeId> = moving.iter().map(|moving| moving.node).collect();
         for (top, before) in changes.styles.iter().filter(|change| is_turned(change)) {
             let now = styles.map().get(top);
             // The summary shows whether a `<details>` is open or not, and so does
@@ -91,9 +101,14 @@ impl Motion {
             let turns = |child: &NodeId| !is_same || !document.is_first_part(*child);
             let mut open: Vec<NodeId> = document.flat_children(*top).filter(turns).collect();
             while let Some(node) = open.pop() {
+                if !seen.insert(node) {
+                    continue;
+                }
+                #[cfg(test)]
+                LOOKED.set(LOOKED.get() + 1);
                 open.extend(document.flat_children(node));
                 let Some(style) = styles.map().get(&node) else { continue };
-                if style.moves() && !inside.contains(&node) && !moving.iter().any(|m| m.node == node) {
+                if style.moves() && !own.contains(&node) {
                     inside.push(node);
                 }
             }
@@ -172,6 +187,24 @@ mod tests {
         opacity(&mut page, "t.style.transition = 'none'");
         let there = opacity(&mut page, "t.style.transition = ''; t.className = 'late'");
         assert!(near(there, 0.9), "{there}");
+    }
+
+    #[test]
+    fn what_shows_with_all_around_it_is_looked_at_once() {
+        let mut page = Page::new(100.0, 100.0);
+        let html = format!(
+            "<!doctype html><style>div {{ transition: opacity 100s }} .off div {{ display: none }}
+            </style><body>{}<script></script>",
+            "<div>".repeat(40)
+        );
+        page.load_html(&html, None);
+        page.wait();
+        let script = |name| format!("document.body.className = '{name}'; document.body.offsetWidth");
+        page.evaluate(&script("off")).unwrap();
+        super::LOOKED.set(0);
+        page.evaluate(&script("")).unwrap();
+        let looked = super::LOOKED.get();
+        assert!((39..=100).contains(&looked), "{looked}");
     }
 
     /// What a script has put into `log` until that has a last `done`.
