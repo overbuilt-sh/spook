@@ -549,6 +549,7 @@ pub enum Op {
         count: u16,
     },
     ReturnRegister(u16),
+    ReturnConstant(u32),
 
     NotRegister {
         to: u16,

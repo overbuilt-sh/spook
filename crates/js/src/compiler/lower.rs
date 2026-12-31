@@ -726,8 +726,13 @@ impl Lowering<'_> {
                 self.push(Entry::Home);
             }
             Op::Return => {
-                let value = self.operand(0);
-                self.emit_on_registers(Op::ReturnRegister(value));
+                if let Some(Entry::Constant(index)) = self.stack.last() {
+                    let index = *index;
+                    self.emit_on_registers(Op::ReturnConstant(index));
+                } else {
+                    let value = self.operand(0);
+                    self.emit_on_registers(Op::ReturnRegister(value));
+                }
                 return (false, 0);
             }
             _ => return (self.on_stack(op), 0),

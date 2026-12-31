@@ -278,6 +278,45 @@ impl Vm {
                     call_at!(count, Packed::UNDEFINED);
                 }};
             }
+            // Ends the running function with a result.
+            macro_rules! leave {
+                ($value:expr) => {{
+                    let mut value: Packed = $value;
+                    let frame = frame!();
+                    let (coroutine, caller_realm) = (frame.coroutine, frame.caller_realm);
+                    if frame.is_construct() {
+                        if value.as_object().is_none() {
+                            value = self.stack[base - 1];
+                        }
+                        // The next instance will need as much room.
+                        if let Some(instance) = value.as_object() {
+                            code.instance_slots.set(self.heap[instance].slots.len().min(256) as u32);
+                        }
+                    }
+                    self.realm = caller_realm as u32;
+                    self.frames.leave();
+                    if let Some(coroutine) = coroutine {
+                        self.stack.truncate(base - 2);
+                        let value = value.get();
+                        self.heap.recent.push(value.into());
+                        match self.finish_coroutine(coroutine, Ok(value)) {
+                            Ok(value) => deliver!(value),
+                            Err(error) => {
+                                pending = Some(error);
+                                continue 'frame;
+                            }
+                        }
+                    }
+                    if self.frames.len() <= depth {
+                        self.stack.truncate(base - 2);
+                        return Ok(value);
+                    }
+                    // What is behind it are places for operands of the caller,
+                    // which writes them before it reads them.
+                    self.stack[base - 2] = value;
+                    continue 'frame;
+                }};
+            }
             macro_rules! numbers {
                 ($to:expr, $left:expr, $right:expr, $op:tt, $slow:expr) => {{
                     let (left, right): (Packed, Packed) = ($left, $right);
@@ -555,42 +594,8 @@ impl Vm {
                         tail_call!(count);
                         call_at!(count, Packed::UNDEFINED);
                     }
-                    Op::ReturnRegister(value) => {
-                        let mut value = get!(value);
-                        let frame = frame!();
-                        let (coroutine, caller_realm) = (frame.coroutine, frame.caller_realm);
-                        if frame.is_construct() {
-                            if value.as_object().is_none() {
-                                value = self.stack[base - 1];
-                            }
-                            // The next instance will need as much room.
-                            if let Some(instance) = value.as_object() {
-                                code.instance_slots.set(self.heap[instance].slots.len().min(256) as u32);
-                            }
-                        }
-                        self.realm = caller_realm as u32;
-                        self.frames.leave();
-                        if let Some(coroutine) = coroutine {
-                            self.stack.truncate(base - 2);
-                            let value = value.get();
-                            self.heap.recent.push(value.into());
-                            match self.finish_coroutine(coroutine, Ok(value)) {
-                                Ok(value) => deliver!(value),
-                                Err(error) => {
-                                    pending = Some(error);
-                                    continue 'frame;
-                                }
-                            }
-                        }
-                        if self.frames.len() <= depth {
-                            self.stack.truncate(base - 2);
-                            return Ok(value);
-                        }
-                        // What is behind it are places for operands of the caller,
-                        // which writes them before it reads them.
-                        self.stack[base - 2] = value;
-                        continue 'frame;
-                    }
+                    Op::ReturnRegister(value) => leave!(get!(value)),
+                    Op::ReturnConstant(index) => leave!(code.constants[index as usize]),
 
                     // Operators.
                     Op::NotRegister { to, from } => {
