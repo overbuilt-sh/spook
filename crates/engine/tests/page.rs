@@ -1681,6 +1681,11 @@ fn names_of_features_can_be_changed() {
             is(&format!("getComputedStyle(p).{name}"), computed);
         }
     }
+    let mixed = "super tabular-nums swash(a) historical-forms small-caps no-contextual";
+    let wanted = "no-contextual small-caps historical-forms swash(a) tabular-nums super";
+    is(&format!("p.style.fontVariant = '{mixed}'; p.style.fontVariant"), wanted);
+    is("p.style.fontVariant = 'none'; p.style.fontVariant", "none");
+    is("p.style.fontVariant = 'inherit'; p.style.fontVariant", "inherit");
 }
 
 #[test]
