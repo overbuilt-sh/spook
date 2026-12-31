@@ -830,6 +830,9 @@ pub trait Embedder {
     /// The viewport's size.
     fn viewport(&self) -> [f64; 2];
 
+    /// Changes the size of a window that a script opened.
+    fn resize(&self, _size: [f64; 2]) {}
+
     fn device_pixel_ratio(&self) -> f64;
 
     /// A number that no other layout of any document has, and how often anything

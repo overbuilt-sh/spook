@@ -11,7 +11,7 @@ use crate::fetch::streaming;
 use crate::html::feed::Input;
 use crate::html::loads::Loads;
 use crate::html::markup::Markup;
-use crate::html::navigable::{self, Navigable};
+use crate::html::navigable::{self, Navigable, Shape};
 use crate::html::overlays::close_watcher::Manager;
 use crate::html::refresh::{self, Refresh};
 use crate::html::reporting::Reports;
@@ -227,6 +227,20 @@ impl Window {
                 false
             }
         }
+    }
+
+    /// Gives a window that a script opened the size that it asked for.
+    pub fn take_shape(&self, shape: Shape) {
+        if shape.size.iter().any(Option::is_some) {
+            let usual = self.view.viewport();
+            self.view.resize([0, 1].map(|axis| shape.size[axis].unwrap_or(usual[axis])));
+        }
+    }
+
+    /// Tells the page about its size, even if that stays the same.
+    pub fn expect_resize(&self) {
+        let (_, scroll, scale, preferences) = self.view_state();
+        self.seen.set(Some(([0.0; 2], scroll, scale, preferences)));
     }
 
     /// Changes count from now on, if not before.
@@ -549,6 +563,7 @@ pub fn create(cx: &mut Cx, slot: Slot, origin: Origin) -> Rc<Window> {
         cx.in_realm(realm, hide_memory);
         window
     };
+    window.take_shape(navigable.shape.get());
     window.timeline.began(name, origin.load);
     *navigable.window.borrow_mut() = Rc::downgrade(&window);
     session::enter(cx, &window, origin.coming);
@@ -971,6 +986,10 @@ fn view_size(cx: &mut Cx, axis: usize) -> JsResult {
     Ok(cx.view().viewport()[axis].into())
 }
 
+fn screen_place(cx: &mut Cx, axis: usize) -> JsResult {
+    Ok(cx.window().navigable.top().shape.get().place[axis].into())
+}
+
 /// Whether scripts may do what is only safe among those who agreed to it:
 /// <https://html.spec.whatwg.org/multipage/webappapis.html#concept-settings-object-cross-origin-isolated-capability>
 pub fn is_isolated(cx: &Cx) -> bool {
@@ -1145,10 +1164,10 @@ pub const WINDOW: Interface = interface("Window")
         replaceable!("scrollY", |cx| page_offset(cx, 1)),
         replaceable!("pageXOffset", |cx| page_offset(cx, 0)),
         replaceable!("pageYOffset", |cx| page_offset(cx, 1)),
-        replaceable!("screenX", |_| Ok(0.0.into())),
-        replaceable!("screenY", |_| Ok(0.0.into())),
-        replaceable!("screenLeft", |_| Ok(0.0.into())),
-        replaceable!("screenTop", |_| Ok(0.0.into())),
+        replaceable!("screenX", |cx| screen_place(cx, 0)),
+        replaceable!("screenY", |cx| screen_place(cx, 1)),
+        replaceable!("screenLeft", |cx| screen_place(cx, 0)),
+        replaceable!("screenTop", |cx| screen_place(cx, 1)),
         replaceable!("devicePixelRatio", |cx| Ok(cx.view().device_pixel_ratio().into())),
         Method("scroll", 0, |cx| view::scroll_page(cx, false)),
         Method("scrollTo", 0, |cx| view::scroll_page(cx, false)),
@@ -1234,8 +1253,9 @@ fn bar(cx: &mut Cx, name: &'static str) -> JsResult {
 }
 
 pub const BAR: Interface = interface("BarProp").members(&[Get("visible", |cx| {
-    let window = cx.state::<Bar>()?.0.window();
-    Ok(window.is_some_and(|window| !window.is_closed.get()).into())
+    let navigable = cx.state::<Bar>()?.0.clone();
+    let is_open = navigable.window().is_some_and(|window| !window.is_closed.get());
+    Ok((is_open && !navigable.top().shape.get().is_popup).into())
 })]);
 
 /// The element that stands for the viewport when a page is scrolled.

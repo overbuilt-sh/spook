@@ -1091,6 +1091,32 @@ fn windows_do_not_know_pages_that_want_to_be_alone() {
 }
 
 #[test]
+fn windows_look_like_scripts_ask_for() {
+    let mut page = Page::new(300.0, 200.0);
+    page.set_opens_windows(true);
+    page.load_html("<iframe name=inside></iframe>", None);
+    let mut run = |script: &str| page.evaluate(script).unwrap();
+    let popups = "'popup', 'popup=0', 'left=1', 'location,menubar,status,scrollbars',
+        'location,menubar,status,scrollbars,resizable=no', 'split,width=300', 'split=0', ' , '";
+    let bars =
+        "features => { const w = open('', '', features), is = w.menubar.visible; w.close(); return is }";
+    assert_eq!(run(&format!("[{popups}].map({bars}).join()")), "false,true,false,true,false,true,false,true");
+    let shape = "[w.screenX, w.screenTop, w.innerWidth, w.innerHeight, screenX].join()";
+    assert_eq!(
+        run(&format!("var w = open('', '', 'screenX=5,top=-3,innerWidth=250,height=9'); {shape}")),
+        "5,0,250,100,0"
+    );
+    // These are known here, whatever the features say.
+    assert_eq!(run("String(open('', '_self', 'noopener') === window)"), "true");
+    assert_eq!(
+        run("[inside.opener, open('', 'inside') === inside, inside.opener === window].join()"),
+        ",true,true"
+    );
+    // Nobody finds a window by its name that was opened alone.
+    assert_eq!(run("open('', 'alone', 'noopener'); String(open('', 'alone').opener === window)"), "true");
+}
+
+#[test]
 fn pages_do_not_become_scripts() {
     const CERTAIN: &str = "text/html\r\nX-Content-Type-Options: nosniff";
     let source = "<script>const log = []</script>

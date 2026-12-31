@@ -3760,6 +3760,11 @@ impl Embedder for View {
         [width.into(), height.into()]
     }
 
+    fn resize(&self, [width, height]: [f64; 2]) {
+        let size = Viewport { width: width as f32, height: height as f32, ..self.viewport.get() };
+        self.viewport.set(size);
+    }
+
     fn device_pixel_ratio(&self) -> f64 {
         match self.around.as_ref().and_then(|(around, node)| Some((around.upgrade()?, *node))) {
             Some((around, node)) => around.device_pixel_ratio() * f64::from(around.zoom_of(node)),
