@@ -1282,6 +1282,32 @@ impl Vm {
         self.collect_iterable(iterable)
     }
 
+    /// Puts what the iterable on the stack gives in its place, and says how many
+    /// values that is.
+    pub(super) fn spread_in_place(&mut self) -> JsResult<usize> {
+        let iterable = self.peek();
+        let height = self.stack.len() - 1;
+        if let Value::Object(id) = iterable
+            && let Kind::Array { length, .. } = self.heap[id].kind
+            && self.array_iteration_is_untouched(id)
+            && let Elements::Dense(values, _) = &self.heap[id].elements
+            && values.len() == length as usize
+            && values.len() <= super::call::MAX_ARGUMENTS
+            && !values.iter().any(|v| v.is_empty())
+        {
+            self.stack.truncate(height);
+            self.stack.extend_from_slice(values);
+            return Ok(self.stack.len() - height);
+        }
+        let values = self.spread(iterable)?;
+        if values.len() > super::call::MAX_ARGUMENTS {
+            return self.throw_range("Too many arguments");
+        }
+        self.stack.truncate(height);
+        self.stack.extend(values.iter().map(|v| Packed::new(*v)));
+        Ok(values.len())
+    }
+
     /// Whether iterating this array gives its elements without running scripts.
     pub(crate) fn array_iteration_is_untouched(&self, array: ObjectId) -> bool {
         let intrinsics = self.intrinsics();

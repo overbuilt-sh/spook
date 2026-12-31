@@ -781,6 +781,8 @@ fn effect(op: Op) -> Effect {
 
         Op::CallSpread | Op::SuperCall | Op::ApplyArguments(_) | Op::CallEvalSpread(_) => Leaves(-2),
         Op::NewSpread => Leaves(-1),
+        Op::CallSpreadLast(before) => Leaves(-(before as i32 + 2)),
+        Op::NewSpreadLast(before) => Leaves(-(before as i32 + 1)),
         Op::DefaultSuperCall | Op::Yield | Op::YieldResult => Leaves(1),
         Op::CallEval { count, .. } => Leaves(-(i32::from(count) + 1)),
         Op::InitialYield | Op::Await => Leaves(0),

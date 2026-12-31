@@ -204,6 +204,11 @@ impl Compiler<'_> {
                 if !has_spread(arguments) {
                     self.emit(Op::Empty);
                 }
+                if self.last_spread(arguments)? {
+                    self.at(at);
+                    self.emit(Op::NewSpreadLast(arguments.len() as u32 - 1));
+                    return Ok(());
+                }
                 let spread = self.arguments(arguments)?;
                 self.at(at);
                 self.emit(if spread { Op::NewSpread } else { Op::New(arguments.len() as u32) });
@@ -585,7 +590,24 @@ impl Compiler<'_> {
         Ok(false)
     }
 
+    /// Pushes arguments of which only the last is a spread, and then what is
+    /// spread. Does nothing and says so if they are others.
+    fn last_spread(&mut self, arguments: &[Element]) -> Result<bool> {
+        let Some((Element::Spread(list), before)) = arguments.split_last() else { return Ok(false) };
+        if has_spread(before) {
+            return Ok(false);
+        }
+        self.arguments(before)?;
+        self.expr(*list)?;
+        Ok(true)
+    }
+
     fn call(&mut self, arguments: &[Element], is_eval: bool, at: u32) -> Result<()> {
+        if !is_eval && self.last_spread(arguments)? {
+            self.at(at);
+            self.emit(Op::CallSpreadLast(arguments.len() as u32 - 1));
+            return Ok(());
+        }
         let spread = self.arguments(arguments)?;
         self.at(at);
         let count = arguments.len();

@@ -214,6 +214,11 @@ pub enum Op {
     TailCall(u32),
     /// `function this array -> value`
     CallSpread,
+    /// The same with a list only at the end, after as many arguments:
+    /// `function this argument... iterable -> value`
+    CallSpreadLast(u32),
+    /// `function argument... iterable -> object`
+    NewSpreadLast(u32),
     /// `function Empty argument... -> object`
     New(u32),
     /// `function array -> object`
