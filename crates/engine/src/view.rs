@@ -661,6 +661,13 @@ impl View {
         self.children.borrow().iter().filter_map(|(_, view)| view.upgrade()).collect()
     }
 
+    /// Sets how many device pixels there are per CSS pixel, also for the
+    /// documents inside, which choose pictures and places to scroll to by it.
+    pub fn set_scale(&self, scale: f32) {
+        self.scale.set(scale);
+        self.children().iter().for_each(|child| child.set_scale(scale));
+    }
+
     pub fn child(&self, container: NodeId) -> Option<Rc<Self>> {
         self.children.borrow().iter().find(|(node, _)| *node == Some(container))?.1.upgrade()
     }
