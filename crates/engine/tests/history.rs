@@ -614,6 +614,21 @@ fn pages_can_stop_what_they_load_but_not_what_the_user_asked_for() {
 }
 
 #[test]
+fn pages_from_the_web_stay_when_they_ask_for_local_files() {
+    let mut page = load("/web");
+    page.evaluate(
+        "navigation.onnavigate = () => log.push('navigate');
+         const {committed, finished} = navigation.navigate('file:///');
+         committed.catch(e => log.push(e.name));
+         finished.catch(e => log.push(e.name));
+         location = 'file:///'; 0",
+    )
+    .unwrap();
+    page.wait();
+    assert_eq!(page.evaluate("log.join() + document.title").unwrap(), "AbortError,AbortError/web");
+}
+
+#[test]
 fn intercepted_fragments_fire_neither_popstate_nor_hashchange() {
     let mut page = load("/start");
     let script = "history.replaceState({n:1}, '');

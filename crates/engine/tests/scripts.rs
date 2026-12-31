@@ -192,7 +192,8 @@ fn origins_are_kept_apart() {
 
     page.evaluate("localStorage.a = 1; sessionStorage.b = 2; location = 'file:///etc/hosts'").unwrap();
     page.wait();
-    assert!(text(&mut page).ends_with("a web page may not open local files"));
+    // The page stays, instead of one that says why the other did not open.
+    assert_eq!(page.evaluate("location.protocol + localStorage.a").as_deref(), Ok("http:1"));
     let mut second = page.sibling();
     second.navigate(url);
     second.wait();

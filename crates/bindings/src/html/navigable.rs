@@ -1123,6 +1123,11 @@ pub fn send_form(cx: &mut Cx, navigable: &Rc<Navigable>, request: Request, trip:
 
 /// Loads the document that answers a request.
 pub fn send(cx: &mut Cx, navigable: &Rc<Navigable>, mut request: Request, trip: Trip) {
+    // As in other browsers, nothing happens then. It would not be opened anyway.
+    let is_local = |url: &Url| url.scheme() == "file";
+    if is_local(&request.url) && request.client.as_ref().is_some_and(|client| !is_local(client)) {
+        return;
+    }
     request.place = navigable.parent.as_ref().and_then(|parent| parent.window()).map(|w| w.view.place());
     let source = cx.window();
     let mut text = TextRequest {
