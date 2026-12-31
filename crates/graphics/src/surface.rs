@@ -1,5 +1,6 @@
 //! A picture that is drawn on step by step, as by a `<canvas>`.
 
+use crate::effects::blend;
 use crate::rasterizer::path;
 use crate::shadow::{blurred, soften};
 use crate::trim::{stroked, trimmed};
@@ -413,13 +414,13 @@ impl Surface {
         let Some(path) = trimmed(path, self.width, self.height) else { return };
         let clip = pen.clip.map(|clip| &*clip.0);
         let here = Transform::identity();
-        if pen.blend.is_global() {
+        if pen.blend.is_global() || blend::joint(pen.blend.0).is_some() {
             let Some(mut layer) = Pixmap::new(pixels.width(), pixels.height()) else { return };
             if fill_with_ink(&mut layer, &path, even_odd, pen, here, BlendMode::SourceOver, None).is_none() {
                 return;
             }
             let paint = PixmapPaint { blend_mode: pen.blend.0, ..PixmapPaint::default() };
-            pixels.draw_pixmap(0, 0, layer.as_ref(), &paint, here, clip);
+            blend::draw(&mut pixels.as_mut(), &layer, [0, 0], &paint, clip);
             return self.settle();
         }
         if fill_with_ink(pixels, &path, even_odd, pen, here, pen.blend.0, clip).is_some()
@@ -641,7 +642,7 @@ fn draw_shadow(pixels: &mut Pixmap, path: &Path, even_odd: bool, pen: &Pen, shad
     }
     let paint = PixmapPaint { blend_mode: pen.blend.0, ..PixmapPaint::default() };
     let clip = pen.clip.map(|clip| &*clip.0);
-    pixels.draw_pixmap(left as i32, top as i32, layer.as_ref(), &paint, Transform::identity(), clip);
+    blend::draw(&mut pixels.as_mut(), &layer, [left as i32, top as i32], &paint, clip);
 }
 
 /// How much of a shadow is in each pixel of `[left, top, width, height]`. `draw` draws the shape into a mask,

@@ -1,6 +1,6 @@
 //! Filters made of several steps: <https://drafts.fxtf.org/filter-effects/>
 
-mod blend;
+pub(crate) mod blend;
 mod color;
 mod light;
 mod noise;

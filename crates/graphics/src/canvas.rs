@@ -572,13 +572,12 @@ impl<'a> Canvas<'a> {
                     Effect::Blend(mode) => paint.blend_mode = blend_mode(*mode),
                     Effect::Mask(mask) => layer.pixmap.apply_mask(mask),
                 }
-                let picture = layer.pixmap.as_ref();
                 let draw = |target: &mut PixmapMut, left, top| {
                     let (x, y) = (layer.left - left, layer.top - top);
                     if paint.blend_mode == tiny_skia::BlendMode::SourceOver {
                         return put_over(target, &layer.pixmap, [x, y], EVERYTHING, paint.opacity, None);
                     }
-                    target.draw_pixmap(x, y, picture, &paint, Transform::identity(), None);
+                    crate::effects::blend::draw(target, &layer.pixmap, [x, y], &paint, None);
                 };
                 match self.layers.last_mut() {
                     Some(below) => draw(&mut below.pixmap.as_mut(), below.left, below.top),
