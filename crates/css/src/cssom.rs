@@ -1776,16 +1776,14 @@ impl ComputedStyle {
             ),
             "opacity" => number(self.opacity),
             "zoom" => number(self.zoom),
-            "float" => word(match self.float {
+            "float" => word(match self.told_float {
                 Float::None => "none",
-                Float::Left => "left",
-                Float::Right => "right",
+                float => self.side_text(0, float == Float::Right),
             }),
             "clear" => word(match (self.clear.left, self.clear.right) {
                 (false, false) => "none",
-                (true, false) => "left",
-                (false, true) => "right",
                 (true, true) => "both",
+                (_, is_right) => self.side_text(1, is_right),
             }),
             "box-shadow" => shadows(self.shadows.as_deref(), self.color, false),
             "column-count" => self.columns().count.map_or_else(|| word("auto"), |n| n.to_string()),
@@ -2151,6 +2149,16 @@ impl ComputedStyle {
                 sides("border", "style", &|side| border_style(*self.border_style.get(side)).to_owned())
             })
             .or_else(|| sides("border", "color", &|side| self.made_color_text(Longhand::BorderColor(side))))
+    }
+
+    /// The name of the left or the right for `float` (0) or `clear` (1).
+    fn side_text(&self, which: usize, is_right: bool) -> &'static str {
+        match (self.told_by_lines[which], is_right != (self.told_by_lines[which] && self.rtl)) {
+            (true, false) => "inline-start",
+            (true, true) => "inline-end",
+            (false, false) => "left",
+            (false, true) => "right",
+        }
     }
 
     fn features_text(&self, group: FeatureGroup) -> String {

@@ -295,7 +295,7 @@ impl Default for Reach {
 /// out what is positioned.
 fn reach(fragment: &Fragment, area: Rect, [x, y]: [f32; 2]) -> Rect {
     let (width, style) = (fragment.rect.width, &fragment.style);
-    let padding = style.padding.map(|side| side.resolve(width));
+    let padding = style.padding.map(|side| side.resolve_size(width));
     let mut all = [area.x, area.y, area.x + area.width, area.y + area.height];
     for child in &fragment.children {
         if child.style.position.leaves_flow()

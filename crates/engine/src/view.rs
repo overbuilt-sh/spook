@@ -390,7 +390,7 @@ const MAX_CONTAINER_ROUNDS: usize = 32;
 /// The width and height of the content box of an element.
 fn content_size(place: &Placed, style: &ComputedStyle) -> [f32; 2] {
     let (border, padding) = (place.border, &style.padding);
-    let resolve = |length: &LengthPercentage| length.resolve(place.around);
+    let resolve = |length: &LengthPercentage| length.resolve_size(place.around);
     let across = resolve(&padding.left) + border.left + resolve(&padding.right) + border.right;
     let down = resolve(&padding.top) + border.top + resolve(&padding.bottom) + border.bottom;
     [place.size[0] - across, place.size[1] - down].map(|length| length.max(0.0))
@@ -3392,7 +3392,7 @@ impl View {
             return self.used_inset(node, style, property).map(|inset| used_pixels(inset / style.scale));
         }
         let place = self.laid_for(node).place(&self.document.borrow(), node)?;
-        let resolve = |length: &LengthPercentage| length.resolve(place.around);
+        let resolve = |length: &LengthPercentage| length.resolve_size(place.around);
         let (padding, margin) = (&style.padding, &style.margin);
         let value = match property {
             // Buttons and the like are never just a part of a line.
@@ -3618,7 +3618,7 @@ pub(crate) fn leads_somewhere(element: &Element) -> bool {
 /// The corner of the content box of an element in its border box, and its size.
 fn content_box(place: &Placed, style: &ComputedStyle) -> ([f32; 2], [f32; 2]) {
     let padding = &style.padding;
-    let resolve = |length: &LengthPercentage| length.resolve(place.around);
+    let resolve = |length: &LengthPercentage| length.resolve_size(place.around);
     let [left, top] = [resolve(&padding.left) + place.border.left, resolve(&padding.top) + place.border.top];
     let [right, bottom] =
         [resolve(&padding.right) + place.border.right, resolve(&padding.bottom) + place.border.bottom];
@@ -4869,7 +4869,11 @@ impl Embedder for View {
 
     fn computed_value(&self, node: NodeId, pseudo: Option<&str>, property: &str) -> Option<String> {
         let style = &self.style_of(node)?;
-        if let Some(sides) = side_names(property).filter(|sides| sides.len() == 2) {
+        let has_used = |sides: &Vec<String>| {
+            // What layout makes of these is known for each side.
+            sides.len() == 2 || matches!(property, "margin" | "padding" | "inset")
+        };
+        if let Some(sides) = side_names(property).filter(has_used) {
             let values: Option<_> =
                 sides.iter().map(|side| self.computed_value(node, pseudo, side)).collect();
             return values.map(|values| join_values(property, values));

@@ -207,7 +207,7 @@ impl Overlay {
     ) -> Self {
         let (mut layers, mut moves) = (Vec::new(), Vec::new());
         let place = |declaration: &Declaration| match declaration.logical {
-            true => declaration.placed(base.writing, base.rtl),
+            true => Declaration { logical: false, ..declaration.placed(base.writing, base.rtl) },
             false => declaration.clone(),
         };
         let important: Vec<Property> =

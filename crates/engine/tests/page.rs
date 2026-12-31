@@ -1926,6 +1926,29 @@ fn text_is_shaped_across_the_edges_of_elements() {
 }
 
 #[test]
+fn computed_styles_tell_sides_as_browsers_do() {
+    let mut page = Page::new(200.0, 100.0);
+    page.load_html(
+        "<style>body{margin:0;font-size:20px} #t{padding:20% calc(10px - 1em) 10px;margin:0 10%}
+         .f{display:flex} .f>i{float:left} #r{direction:rtl;float:inline-start;clear:inline-end}
+         #a{float:right;position:absolute}</style>
+         <div id=t><span id=s style='padding-left:calc(10px - 1em)'>a</span></div>
+         <div class=f><i id=i></i></div><p id=r></p><p id=a></p>",
+        None,
+    );
+    let mut get = |id: &str, name: &str| page.evaluate(&format!("getComputedStyle({id}).{name}")).unwrap();
+    assert_eq!(get("t", "padding"), "40px 0px 10px");
+    assert_eq!(get("t", "margin"), "0px 20px");
+    assert_eq!(get("s", "paddingLeft"), "0px");
+    assert_eq!(get("i", "cssFloat"), "left");
+    assert_eq!([get("r", "cssFloat"), get("r", "clear")], ["inline-start", "inline-end"]);
+    assert_eq!(get("a", "cssFloat"), "none");
+    // Padding that math makes negative moves nothing.
+    let left = "s.getBoundingClientRect().left - t.getBoundingClientRect().left";
+    assert_eq!(page.evaluate(left).unwrap(), "0");
+}
+
+#[test]
 fn style_objects_keep_the_order_of_what_scripts_set() {
     let mut page = Page::new(200.0, 100.0);
     page.load_html("<div id=t></div>", None);

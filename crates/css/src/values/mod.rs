@@ -276,6 +276,22 @@ impl LengthPercentage {
         }
     }
 
+    /// The same for what cannot be negative, like padding. Only literal values
+    /// that are negative are not valid, and math ends at zero.
+    pub fn resolve_size(&self, basis: f32) -> f32 {
+        self.resolve(basis).max(0.0)
+    }
+
+    /// What is computed for something that cannot be negative. With percentages
+    /// only layout can tell.
+    pub(crate) fn as_size(self) -> Self {
+        match self {
+            Self::Px(px) => Self::Px(px.max(0.0)),
+            Self::Percent(percent) => Self::Percent(percent.max(0.0)),
+            calc => calc,
+        }
+    }
+
     /// Whether layout has to resolve this.
     pub fn has_percentage(&self) -> bool {
         match self {

@@ -273,7 +273,7 @@ fn walk(
             around.fixed = padded;
         }
         if style.display != Display::Inline || style.is_item {
-            around.width = padded - padding.map(|side| side.resolve(width)).iter().sum::<f32>();
+            around.width = padded - padding.map(|side| side.resolve_size(width)).iter().sum::<f32>();
         }
     }
     for child in fragment.children.iter().filter(|child| leads(child)) {
@@ -398,7 +398,7 @@ pub fn scroll_size(fragment: &Fragment) -> [f32; 2] {
         if !is_text && !is_nothing && !child.style.position.leaves_flow() {
             let width = fragment.rect.width;
             let (padding, margin) = (&fragment.style.padding, &child.style.margin);
-            let (right, bottom) = (padding.right.resolve(width), padding.bottom.resolve(width));
+            let (right, bottom) = (padding.right.resolve_size(width), padding.bottom.resolve_size(width));
             let end = [child.rect.x + child.rect.width, child.rect.y + child.rect.height];
             size[0] = size[0]
                 .max(end[0] - border.left + margin.right.resolve(width).unwrap_or(0.0).min(0.0) + right);

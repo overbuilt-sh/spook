@@ -2138,7 +2138,7 @@ impl Layout<'_> {
     /// of yet.
     pub fn outer_width(&self, node: &BoxNode, intrinsic: Intrinsic, content: impl Fn(f32) -> f32) -> f32 {
         let style = &node.style;
-        let padding = style.padding.map(|p| p.resolve(0.0));
+        let padding = style.padding.map(|p| p.resolve_size(0.0));
         let margin = style.margin.map(|m| m.resolve(0.0).unwrap_or(0.0));
         let inset = style.border_width.left + style.border_width.right + padding.left + padding.right;
         let specified = |size: &Size, cyclic| match size {

@@ -557,7 +557,9 @@ impl Declaration {
             Value::Clear(clear) if rtl => Value::Clear(Clear { left: clear.right, right: clear.left }),
             value => value.clone(),
         };
-        Self { property, value, important: self.important, logical: false }
+        // Styles tell these the way they were written.
+        let logical = matches!(property, Longhand::Float | Longhand::Clear);
+        Self { property, value, important: self.important, logical }
     }
 }
 

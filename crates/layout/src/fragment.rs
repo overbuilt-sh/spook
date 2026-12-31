@@ -680,10 +680,10 @@ impl Fragment {
     pub fn content_area(&self) -> [f32; 4] {
         let Rect { width, height, .. } = self.rect;
         let (border, padding) = (self.border, &self.style.padding);
-        let left = border.left + padding.left.resolve(width);
-        let top = border.top + padding.top.resolve(width);
-        let right = border.right + padding.right.resolve(width);
-        let bottom = border.bottom + padding.bottom.resolve(width);
+        let left = border.left + padding.left.resolve_size(width);
+        let top = border.top + padding.top.resolve_size(width);
+        let right = border.right + padding.right.resolve_size(width);
+        let bottom = border.bottom + padding.bottom.resolve_size(width);
         [left, top, (width - left - right).max(0.0), (height - top - bottom).max(0.0)]
     }
 
