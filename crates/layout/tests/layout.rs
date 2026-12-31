@@ -2905,6 +2905,14 @@ fn breaks_are_avoided_around_nested_boxes() {
     assert_eq!(boxes(&css, html, "t"), [[100.0, 0.0, 100.0, 40.0]]);
     let html = "<div id=m><div><b></b><b id=t></b></div><div><b></b></div></div>";
     assert_eq!(boxes(&css, html, "t"), [[0.0, 40.0, 100.0, 40.0]]);
+    // Even if all of the first one would fit in the next column with that.
+    let html = "<div id=m><p style=height:40px></p><div><p style=height:20px></p><p id=t style=height:20px></p>\
+                </div><b class=a></b></div>";
+    assert_eq!(boxes(&css, html, "t"), [[100.0, 0.0, 100.0, 20.0]]);
+    // What goes past the end of a box is not above what follows.
+    let html = "<div id=m><p style=height:50px></p><div style=height:10px><p style=height:20px></p>\
+                <p id=t style=height:20px></p></div><b class=a style=height:60px></b></div>";
+    assert_eq!(boxes(&css, html, "t"), [[100.0, 20.0, 100.0, 20.0]]);
     // It could be cut anywhere, but would only begin where the column ends.
     let html = "<div id=m><b></b><b id=t style='height:60px'></b><p class=a style='height:9px'></p></div>";
     assert_eq!(boxes(&css, html, "t")[0], [100.0, 0.0, 100.0, 60.0]);
