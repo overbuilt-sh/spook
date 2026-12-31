@@ -167,7 +167,11 @@ pub fn split_background(value: &str) -> Option<[String; 8]> {
         list(&layers, |layer| text(layer.size, "auto")),
         list(&layers, |layer| text(layer.repeat, "repeat")),
         list(&layers, |layer| text(layer.attachment, "scroll")),
-        list(&layers, |layer| text(layer.origin, "padding-box")),
+        list(&layers, |layer| {
+            let is_area = |token: &Token| matches!(token, Token::Ident(word) if word.eq_ignore_ascii_case("border-area"));
+            let with_border = layer.clip.iter().any(is_area);
+            text(layer.origin, if with_border { "border-box" } else { "padding-box" })
+        }),
         list(&layers, |layer| text(layer.clip, "border-box")),
         text(layers.last()?.color, "transparent"),
     ])
@@ -257,6 +261,13 @@ pub fn longhand(name: &str, text: &str) -> Option<String> {
     match name {
         "mask-repeat" | "background-repeat" => each(text, repeat),
         "mask-size" | "background-size" => each(text, size),
+        "background-clip" => each(text, |words| {
+            Some(if *words == ["text", "border-area"] {
+                "border-area text".to_owned()
+            } else {
+                words.join(" ")
+            })
+        }),
         "mask" => Some(join(&layers(text)?)),
         _ => None,
     }
@@ -450,6 +461,8 @@ fn area_name(area: BoxArea) -> &'static str {
         BoxArea::Stroke => "stroke-box",
         BoxArea::View => "view-box",
         BoxArea::Text => "text",
+        BoxArea::BorderArea => "border-area",
+        BoxArea::BorderAreaText => "border-area text",
         BoxArea::All => "no-clip",
     }
 }

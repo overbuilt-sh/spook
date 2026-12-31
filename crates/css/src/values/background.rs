@@ -40,6 +40,10 @@ pub enum BoxArea {
     View,
     /// The shapes of its letters.
     Text,
+    /// What its border covers, as if that had solid colors.
+    BorderArea,
+    /// Both of these.
+    BorderAreaText,
     /// Everything, in and around the box.
     All,
 }
@@ -164,6 +168,21 @@ pub struct Layer<'a> {
     pub mode: MaskMode,
     pub composite: Composite,
     pub blend: BlendMode,
+}
+
+impl BoxArea {
+    /// Whether it is the shape of something, which only is valid for clipping.
+    pub fn is_shape(self) -> bool {
+        self.has_letters() || self.has_border()
+    }
+
+    pub fn has_letters(self) -> bool {
+        matches!(self, Self::Text | Self::BorderAreaText)
+    }
+
+    pub fn has_border(self) -> bool {
+        matches!(self, Self::BorderArea | Self::BorderAreaText)
+    }
 }
 
 impl BackgroundStyle {
@@ -323,7 +342,20 @@ fn area(cursor: &mut Cursor) -> Option<BoxArea> {
 }
 
 fn clip(cursor: &mut Cursor) -> Option<BoxArea> {
-    area(cursor).or_else(|| keyword(cursor, &[("text", BoxArea::Text)]))
+    let shape = |cursor: &mut Cursor| {
+        keyword(cursor, &[("text", BoxArea::Text), ("border-area", BoxArea::BorderArea)])
+    };
+    if let Some(area) = area(cursor) {
+        return Some(area);
+    }
+    let first = shape(cursor)?;
+    let mut ahead = *cursor;
+    ahead.skip_whitespace();
+    if shape(&mut ahead).is_some_and(|second| second != first) {
+        *cursor = ahead;
+        return Some(BoxArea::BorderAreaText);
+    }
+    Some(first)
 }
 
 /// The boxes of masks, which also have names from SVG.
@@ -488,10 +520,16 @@ fn read_shorthand<'a>(cursor: Cursor<'a>, mut record: impl FnMut(LayerTokens<'a>
             } else if areas.len() < 2
                 && let Some(value) = clip(&mut part)
             {
-                if areas.is_empty() && value != BoxArea::Text {
+                let is_clipped = areas.first().is_some_and(|area: &BoxArea| area.is_shape());
+                if is_clipped && value.is_shape() {
+                    return None;
+                }
+                if !value.is_shape() && (areas.is_empty() || is_clipped) {
                     layer.origin = used(part);
                 }
-                layer.clip = used(part);
+                if !is_clipped {
+                    layer.clip = used(part);
+                }
                 areas.push(value);
             } else if shade.is_none()
                 && index + 1 == count
@@ -516,7 +554,9 @@ fn read_shorthand<'a>(cursor: Cursor<'a>, mut record: impl FnMut(LayerTokens<'a>
         let (origin, clip) = match areas.as_slice() {
             [] => (BoxArea::Padding, BoxArea::Border),
             [BoxArea::Text] => (BoxArea::Padding, BoxArea::Text),
+            [one] if one.is_shape() => (BoxArea::Border, *one),
             [one] => (*one, *one),
+            [first, second, ..] if first.is_shape() => (*second, *first),
             [first, second, ..] => (*first, *second),
         };
         origins.push(origin);

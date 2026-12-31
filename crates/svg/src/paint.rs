@@ -392,7 +392,7 @@ impl<'a, 's> Painter<'a, 's> {
     fn picture_layer(&self, layer: &Layer, node: NodeId, view: View) -> (Vec<DisplayItem>, bool) {
         let bounds = |strokes: bool| self.scene.bounds(node, view, strokes).unwrap_or_default();
         let area = |area: BoxArea| match area {
-            BoxArea::Border | BoxArea::Stroke => bounds(true),
+            BoxArea::Border | BoxArea::Stroke | BoxArea::BorderArea | BoxArea::BorderAreaText => bounds(true),
             BoxArea::Padding | BoxArea::Content | BoxArea::Fill => bounds(false),
             BoxArea::View => [0.0, 0.0, view.viewport[0], view.viewport[1]],
             // Larger than anything that shows.

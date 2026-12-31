@@ -864,6 +864,40 @@ fn backgrounds_cut_to_text_have_the_edges_of_text() {
 }
 
 #[test]
+fn backgrounds_can_be_cut_to_the_border() {
+    let page = |css: &str| {
+        format!(
+            "<body style='margin:10px;font:23px serif'><div style='height:40px;padding:4px;{css}'>Text</div>"
+        )
+    };
+    for border in ["12px solid", "12px double", "8px dashed", "8px dotted", "12px solid;border-radius:20px"] {
+        let clipped = |clip: &str, text: &str| {
+            page(&format!(
+                "color:{text};background:green;background-clip:{clip};border:{border};border-color:transparent"
+            ))
+        };
+        let is = |text: &str| page(&format!("color:{text};border:{border};border-color:green"));
+        assert_same(&clipped("border-area", "black"), &is("black"));
+        assert_same(&clipped("text border-area", "transparent"), &is("green"));
+    }
+    let mut page =
+        styled("color:transparent;border:10px solid #0000;background:border-area linear-gradient(red,red)");
+    assert_eq!(pixel(&mut page, 60, 60), [255; 4]);
+    for (script, value) in [
+        ("getComputedStyle(t).backgroundOrigin", "border-box"),
+        ("getComputedStyle(t).backgroundClip", "border-area"),
+        ("t.style.backgroundOrigin", "border-box"),
+        (
+            "t.style.backgroundClip = 'text  border-area, text'; t.style.backgroundClip",
+            "border-area text, text",
+        ),
+        ("t.style.backgroundClip = 'text text'; t.style.backgroundClip", "border-area text, text"),
+    ] {
+        assert_eq!(page.evaluate(script).as_deref(), Ok(value), "{script}");
+    }
+}
+
+#[test]
 fn local_backgrounds_scroll_with_the_content() {
     let mut page = Page::new(200.0, 100.0);
     let html = "<style>body{margin:0} #a{overflow:hidden;width:60px;height:60px;border:10px solid #0000;\

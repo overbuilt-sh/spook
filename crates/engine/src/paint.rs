@@ -17,7 +17,7 @@ use crate::scroll::Tree;
 use crate::selecting::{Mark, OwnLines, SELECTION, Selected};
 use crate::shapes;
 use crate::turning::{Group, Groups, Turning, on_page};
-use spook_css::background::{Attachment, BackgroundStyle, BoxArea, MaskMode, Shadow};
+use spook_css::background::{Attachment, BackgroundStyle, BoxArea, Composite, MaskMode, Shadow};
 use spook_css::filter::{BlendMode, Filter, colored};
 use spook_css::hash::FastMap;
 use spook_css::image;
@@ -1000,18 +1000,15 @@ impl<'a> Painter<'a, '_> {
             if let Some((link, _)) = local {
                 self.use_link(link);
             }
-            let text = clip == BoxArea::Text;
-            if text {
-                self.push_text(placed);
-            }
-            let clip = if text { BoxArea::Border } else { clip };
-            let (rect, radii) = match local {
-                Some((_, range)) => (scrolled(areas.rect(clip), range), Radii::default()),
-                None => (areas.rect(clip), areas.radii(clip)),
-            };
+            let shaped = self.push_shape(placed, &areas, clip);
+            // The edges of the border are only drawn once.
+            let is_plain = local.is_some() || clip.has_border();
+            let clip = if shaped { BoxArea::Border } else { clip };
+            let rect = local.map_or(areas.rect(clip), |(_, range)| scrolled(areas.rect(clip), range));
+            let radii = if is_plain { Radii::default() } else { areas.radii(clip) };
             let rect = sides(rect);
             self.list.items.push(DisplayItem::Rect { rect, radii, color });
-            self.list.items.extend(text.then_some(DisplayItem::Pop));
+            self.list.items.extend(shaped.then_some(DisplayItem::Pop));
         }
         if visible {
             self.layers_of(placed, &areas, None);
@@ -1032,14 +1029,39 @@ impl<'a> Painter<'a, '_> {
         Some((self.inside(placed).1.flow, range.unwrap_or_default()))
     }
 
-    /// Shows what follows only through the letters inside a box.
-    fn push_text(&mut self, placed: Placed<'a>) {
+    /// Shows what follows only through the letters inside a box, the border
+    /// around it or both, if that is what `clip` says.
+    fn push_shape(&mut self, placed: Placed<'a>, areas: &Areas, clip: BoxArea) -> bool {
+        let letters = clip.has_letters().then(|| DisplayItem::PushClipText(self.letters(placed)));
+        if !clip.has_border() {
+            self.list.items.extend(letters);
+            return clip.has_letters();
+        }
+        let Areas { fragment, border_box } = areas;
+        let (rect, widths, styles) = (sides(*border_box), fragment.border, fragment.style.border_style);
+        let mut items = vec![DisplayItem::Border {
+            rect,
+            radii: fragment.corner_radii(),
+            widths: [widths.top, widths.right, widths.bottom, widths.left],
+            colors: [Color::BLACK; 4],
+            styles: [styles.top, styles.right, styles.bottom, styles.left],
+        }];
+        if let Some(letters) = letters {
+            let inside = DisplayItem::Rect { rect, radii: Radii::default(), color: Color::BLACK };
+            items.extend([letters, inside, DisplayItem::Pop]);
+        }
+        let mask = MaskLayer { items, luminance: false, composite: Composite::Add };
+        self.list.items.push(DisplayItem::PushMask([mask].into()));
+        true
+    }
+
+    fn letters(&self, placed: Placed<'a>) -> Arc<[TextRun]> {
         let mut runs = Vec::new();
         // A box that is cut has its text in the pieces.
         let piece = self.piece.filter(|(whole, _)| std::ptr::eq(*whole, placed.fragment));
         let Placed { fragment, x, y, .. } = piece.map_or(placed, |(_, piece)| piece);
         gather_text(fragment, x, y, &mut runs);
-        self.list.items.push(DisplayItem::PushClipText(runs.into()));
+        runs.into()
     }
 
     /// Draws the pictures in the background of `source`.
@@ -1051,16 +1073,15 @@ impl<'a> Painter<'a, '_> {
             if whole.is_none() {
                 self.use_link(local.map_or(source.around.flow, |(link, _)| link));
             }
-            let text = layer.clip == BoxArea::Text && whole.is_none();
-            if text {
-                self.push_text(source);
+            let is_plain = whole.is_some() || local.is_some() || layer.clip.has_border();
+            let shaped = whole.is_none() && self.push_shape(source, areas, layer.clip);
+            if shaped {
                 layer.clip = BoxArea::Border;
             }
             let items = &mut self.list.items;
             let blend = Some(layer.blend).filter(|mode| *mode != BlendMode::Normal);
             items.extend(blend.map(DisplayItem::PushBlend));
             let mut clip = whole.unwrap_or_else(|| areas.rect(layer.clip));
-            let is_plain = whole.is_some() || local.is_some();
             let radii = if is_plain { Radii::default() } else { areas.radii(layer.clip) };
             let is_fixed = layer.attachment == Attachment::Fixed;
             let clipped = is_fixed || radii != Radii::default();
@@ -1081,7 +1102,7 @@ impl<'a> Painter<'a, '_> {
             items.extend(
                 (0..usize::from(clipped)
                     + usize::from(is_fixed)
-                    + usize::from(text)
+                    + usize::from(shaped)
                     + usize::from(blend.is_some()))
                     .map(|_| DisplayItem::Pop),
             );

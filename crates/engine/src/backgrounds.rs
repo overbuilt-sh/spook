@@ -27,7 +27,11 @@ impl Areas<'_> {
     fn inset(&self, area: BoxArea) -> Edges<f32> {
         let border = self.fragment.border;
         match area {
-            BoxArea::Border | BoxArea::Stroke | BoxArea::View => Edges::all(0.0),
+            BoxArea::Border
+            | BoxArea::Stroke
+            | BoxArea::View
+            | BoxArea::BorderArea
+            | BoxArea::BorderAreaText => Edges::all(0.0),
             // Larger than anything that shows.
             BoxArea::All => Edges::all(-1e5),
             BoxArea::Padding | BoxArea::Text => border,
