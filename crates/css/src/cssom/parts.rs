@@ -504,6 +504,13 @@ impl DeclarationText {
 
     /// The value of a property that this shorthand also sets.
     pub fn value_of(&self, name: &str) -> Option<Self> {
+        if self.name == "background" && !is_background_position(name) {
+            let at = layers::BACKGROUND.iter().position(|part| *part == name)?;
+            if !self.is_plain() {
+                return Some(self.undivided());
+            }
+            return Some(self.with(&layers::split_background(&self.value)?[at]));
+        }
         if matches!(self.name.as_str(), "background" | "background-position") {
             if !is_background_position(name) || self.name == name {
                 return None;
@@ -839,6 +846,18 @@ mod tests {
         assert_eq!(read(&list, "background-repeat"), "no-repeat, repeat");
         assert_eq!(read(&declaration_texts("background: red"), pair), "0% 0%");
         assert_eq!(read(&declaration_texts("background: inherit"), pair), "inherit");
+        // The other parts can be read as well, whatever is left out.
+        let list = declaration_texts("background: border-area linear-gradient(red, blue), text red");
+        assert_eq!(read(&list, "background-image"), "linear-gradient(red, blue), none");
+        assert_eq!(read(&list, "background-origin"), "border-box, padding-box");
+        assert_eq!(read(&list, "background-clip"), "border-area, text");
+        assert_eq!(read(&list, "background-color"), "red");
+        let list = declaration_texts("background: linear-gradient(red, blue)");
+        assert_eq!(read(&list, "background-color"), "transparent");
+        assert_eq!(read(&declaration_texts("background: inherit"), "background-size"), "inherit");
+        assert_eq!(read(&declaration_texts("background: var(--a) red"), "background-color"), "");
+        let list = declaration_texts("background: red; background-color: blue");
+        assert_eq!(read(&list, "background-color"), "blue");
         let mixed =
             declaration_texts("background-position-x: left; background-position-y: bottom !important");
         assert!(find_sided(&mixed, pair).is_none());

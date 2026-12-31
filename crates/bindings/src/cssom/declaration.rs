@@ -355,12 +355,6 @@ fn find(list: &[DeclarationText], name: &str) -> Option<DeclarationText> {
         "overflow-y" => ("overflow", 1),
         "row-gap" => ("gap", 0),
         "column-gap" => ("gap", 1),
-        "background-color" => {
-            let known = list.iter().find(|d| d.name == "background")?;
-            let is_color = value_text("background-color", &known.value).is_some();
-            let value = if is_color { known.value.clone() } else { "initial".to_owned() };
-            return Some(DeclarationText { value, ..known.clone() });
-        }
         "overflow" if list.iter().all(|d| d.name != name) => {
             let [x, y] = ["overflow-x", "overflow-y"].map(|part| list.iter().find(|d| d.name == part));
             let (x, y) = x.zip(y).filter(|(x, y)| x.important == y.important)?;
