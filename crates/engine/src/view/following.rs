@@ -5,7 +5,7 @@
 //! nothing here ever asks for one.
 
 use super::View;
-use crate::laid::Laid;
+use crate::laid::{Laid, all_around};
 use crate::scroll::{Bounds, Hold, ends, join};
 use spook_animation::{Line, LineKind, LineSource, Place, Stuck, Subject, Target};
 use spook_css::timeline::{Axis, Declared, Extent, Timeline};
@@ -13,6 +13,7 @@ use spook_css::{ComputedStyle, StyleMap, WritingMode};
 use spook_dom::{Document, NodeId};
 use spook_layout::Fragment;
 use std::cell::OnceCell;
+use std::collections::HashSet;
 use std::rc::Rc;
 
 /// A box that scrolls, along one axis. All places are from where its content
@@ -173,14 +174,19 @@ impl View {
 
     /// The elements that give timelines a name, in the order of the tree.
     fn with_names(&self, document: &Document, styles: &StyleMap) -> Vec<NodeId> {
+        let all: HashSet<NodeId> = styles.timeline_namers().collect();
+        // Scrolling can ask for this in each frame, so the rest is left out.
+        let around = all_around(document, &all);
         let mut found = Vec::new();
         let mut open = vec![self.root];
         while let Some(node) = open.pop() {
-            if declared(styles.get(&node)).is_some_and(|own| own.has_names()) {
+            #[cfg(test)]
+            tests::VISITED.set(tests::VISITED.get() + 1);
+            if all.contains(&node) {
                 found.push(node);
             }
             let start = open.len();
-            open.extend(document.flat_children(node));
+            open.extend(document.flat_children(node).filter(|child| around.contains(child)));
             open[start..].reverse();
         }
         found
@@ -331,5 +337,46 @@ impl View {
         // Parts are in the element, so that this can scroll them.
         let mover = laid.movers.scroller(fragment).or(link.mover);
         Some(Seen { bounds: bounds(at, [own.rect.width, own.rect.height]), mover })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::Page;
+    use std::cell::Cell;
+
+    thread_local! {
+        /// How many nodes were looked at for the names of timelines.
+        pub static VISITED: Cell<usize> = const { Cell::new(0) };
+    }
+
+    #[test]
+    fn names_of_timelines_are_not_looked_for_in_the_whole_page() {
+        let mut page = Page::new(200.0, 200.0);
+        page.load_html(
+            "<!doctype html><style>
+            @keyframes k { from { opacity: 0 } to { opacity: 1 } }
+            body { margin: 0; timeline-scope: --it }
+            #box { height: 100px; overflow: auto; scroll-timeline: --it }
+            #in { height: 1100px }
+            #t { animation: k linear both; animation-timeline: --it }
+            </style><p id=t>text</p><section><div id=box><div id=in></div></div></section>
+            <main></main><script>
+                document.querySelector('main').innerHTML = '<p>row</p>'.repeat(3000);
+            </script>",
+            None,
+        );
+        page.wait();
+        page.scene(1.0);
+        VISITED.set(0);
+        for step in 1..5 {
+            page.evaluate(&format!("box.scrollTop = {step}00; 0")).unwrap();
+            page.wait();
+            page.scene(1.0);
+            let now: f32 = page.evaluate("getComputedStyle(t).opacity").unwrap().parse().unwrap();
+            assert!((now - step as f32 / 10.0).abs() < 0.01, "{now} at {step}");
+        }
+        let visited = VISITED.get();
+        assert!(visited > 0 && visited < 200, "{visited} nodes for four steps");
     }
 }
