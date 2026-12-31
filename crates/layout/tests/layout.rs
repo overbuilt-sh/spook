@@ -6004,3 +6004,25 @@ fn far_away_lanes_and_gap_rules_have_a_limit() {
     let css = css.replace("9000", "50");
     assert_eq!(gap_lines(&css, one).len(), 2 * 49 * 50);
 }
+
+#[test]
+fn markers_can_have_other_cases() {
+    let first = |css: &str| {
+        let (_, tree) = run(css, "<ol><li>b</ol>");
+        let mut found = String::new();
+        first_text(tree.root.as_ref().unwrap(), &mut found);
+        found.trim_end().to_owned()
+    };
+    let css = "ol { list-style: inside lower-alpha }";
+    assert_eq!(first(css), "a.");
+    assert_eq!(first(&format!("{css} ol {{ text-transform: uppercase }}")), "a.");
+    assert_eq!(first(&format!("{css} li::marker {{ text-transform: uppercase }}")), "A.");
+}
+
+/// The first text in a fragment.
+fn first_text(fragment: &Fragment, found: &mut String) {
+    if let (FragmentContent::Text { text, .. }, true) = (&fragment.content, found.is_empty()) {
+        found.push_str(text);
+    }
+    fragment.children.iter().for_each(|child| first_text(child, found));
+}

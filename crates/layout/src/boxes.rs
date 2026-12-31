@@ -1520,13 +1520,14 @@ impl Builder<'_> {
         });
         style.change_on_lines(|style| {
             style.display = Display::Inline;
-            style.white_space = WhiteSpace::PRE;
-            style.text.transform = TextTransform::default();
             style.text_indent = TextIndent::default();
             style.text_align = TextAlign::Start;
             style.text.align_last = None;
+            // Style sheets can change these.
             if own.is_none() {
                 style.unicode_bidi = UnicodeBidi::Isolate;
+                style.white_space = WhiteSpace::PRE;
+                style.text.transform = TextTransform::default();
             }
             if is_symbol && style.generated.content.is_none() {
                 Rc::make_mut(&mut style.generated).is_symbol = true;
@@ -1591,6 +1592,8 @@ fn default_summary(details: &Rc<ComputedStyle>, is_open: bool) -> Rc<ComputedSty
     style.list_style = ListStyle::Named(triangle.into());
     let mut marker = ComputedStyle::inheriting(&style);
     marker.unicode_bidi = UnicodeBidi::Isolate;
+    marker.white_space = WhiteSpace::PRE;
+    marker.text.transform = TextTransform::default();
     Rc::make_mut(&mut marker.generated).is_default_summary = true;
     style.parts = Some(Parts { marker: Some(marker.into()), ..Parts::default() }.into());
     let generated = Rc::make_mut(&mut style.generated);

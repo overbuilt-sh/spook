@@ -3124,3 +3124,37 @@ fn scrollbars_and_arrows_of_numbers_can_be_hidden_as_in_webkit() {
     let css = "#t::-webkit-outer-spin-button, #t::-webkit-inner-spin-button { -webkit-appearance: none }";
     assert_eq!(hides(css), [false, false, true]);
 }
+
+#[test]
+fn only_some_properties_apply_to_markers_and_first_letters() {
+    let of = |css: &str, html: &str, part: PseudoElement, name: &str| {
+        let style = style_of(css, html);
+        let own = style.parts.as_ref().and_then(|parts| parts.get(part)).expect("no such part");
+        own.value_text(name).unwrap()
+    };
+    let marker = |css: &str, name: &str| {
+        of(&format!("::marker {{ {css} }}"), "<ul><li id=t>a", PseudoElement::Marker, name)
+    };
+    for (css, name, value) in [
+        ("text-transform: uppercase", "text-transform", "uppercase"),
+        ("letter-spacing: 2px", "letter-spacing", "2px"),
+        ("white-space: nowrap", "white-space", "nowrap"),
+        ("color: red", "white-space", "pre"),
+        ("opacity: 0.5; position: absolute", "opacity", "1"),
+        ("opacity: 0.5; position: absolute", "position", "static"),
+        ("list-style-type: decimal", "list-style-type", "disc"),
+        ("text-indent: 5px", "text-indent", "0px"),
+        ("display: none", "display", "block"),
+        ("margin-left: 5px", "margin-left", "0px"),
+    ] {
+        assert_eq!(marker(css, name), value, "{css}");
+    }
+    let css = "p { display: list-item; text-transform: uppercase } ::marker { color: red }";
+    assert_eq!(of(css, "<p id=t>a", PseudoElement::Marker, "text-transform"), "none");
+    let css = "p::first-letter { position: absolute; transform: scale(2); float: left; padding: 3px }";
+    for (name, value) in
+        [("position", "static"), ("transform", "none"), ("float", "left"), ("padding-top", "3px")]
+    {
+        assert_eq!(of(css, "<p id=t>a", PseudoElement::FirstLetter, name), value, "{name}");
+    }
+}

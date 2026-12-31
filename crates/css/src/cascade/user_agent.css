@@ -37,7 +37,11 @@ dir, ul, ol, menu { padding-inline-start: 40px }
 :is(dir, dl, menu, ol, ul) dir, :is(dir, dl, menu, ol, ul) dl, :is(dir, dl, menu, ol, ul) menu,
 :is(dir, dl, menu, ol, ul) ol, :is(dir, dl, menu, ol, ul) ul { margin-block: 0 }
 li { display: list-item; text-align: match-parent }
-li::marker { unicode-bidi: isolate; font-variant-numeric: tabular-nums; text-transform: none }
+/* Those of other elements have the same, see default_marker(). */
+li::marker {
+    unicode-bidi: isolate; font-variant-numeric: tabular-nums; white-space: pre; text-transform: none;
+    text-indent: 0;
+}
 ol, ul, menu { counter-reset: list-item }
 dir, ul, menu { list-style-type: disc }
 ol { list-style-type: decimal }

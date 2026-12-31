@@ -1417,6 +1417,7 @@ impl StyleEngine {
         }
 
         let cue_defaults = std::cell::OnceCell::new();
+        let marker_defaults = std::cell::OnceCell::new();
         let mut rules: Vec<super::cue::Rule> = Vec::new();
         type CueRules<'a> = (&'a CueSelector, Vec<(Key, &'a Declaration)>);
         let mut classes: Vec<CueRules<'_>> = Vec::new();
@@ -1545,16 +1546,23 @@ impl StyleEngine {
                         matched.extend(defaults.iter().map(|d| (ua, d)));
                     }
                 }
-                if *part == PseudoElement::FirstLine {
-                    matched.retain(|(_, d)| is_for_first_line(d.property));
+                if is_limited(*part) {
+                    // What the browser says itself is always right.
+                    matched.retain(|(key, d)| matches!(key.0, 0 | 3) || applies(*part, d.property));
                 }
                 if matched.is_empty() {
                     return None;
                 }
+                // Those of list items are among the rules, as most markers are.
+                if *part == PseudoElement::Marker && !element.is_html("li") {
+                    let ua = key(Origin::UserAgent, false, 0, false, 0, Specificity::default(), 0);
+                    let defaults = marker_defaults.get_or_init(default_marker);
+                    matched.extend(defaults.iter().map(|d| (ua, d)));
+                }
                 let effects = effects.map_or(&[][..], |effects| effects.of(*part));
                 let on_line;
-                let effects = if *part == PseudoElement::FirstLine && !effects.is_empty() {
-                    on_line = effects_on_first_line(effects);
+                let effects = if is_limited(*part) && !effects.is_empty() {
+                    on_line = effects_that_apply(effects, *part);
                     &on_line[..]
                 } else {
                     effects
@@ -1589,6 +1597,12 @@ impl StyleEngine {
                 }
                 for result in std::iter::once(&mut computed).chain(&mut own) {
                     settle(result, Some(*part));
+                    if *part == PseudoElement::Marker
+                        && style.display == Display::ListItem
+                        && !style.list_inside
+                    {
+                        result.display = Display::Block;
+                    }
                     // The video's own text shadow is outside the cue tree.
                     if *part == PseudoElement::Cue && !rules.iter().any(|r| r.2 == Longhand::TextShadow) {
                         result.text_shadows = None;
@@ -1666,7 +1680,7 @@ impl StyleEngine {
                         let mut matched: Vec<_> = rules[index].iter().map(|(key, d)| (*key, d)).collect();
                         let effects = effects.filter(|_| index == 0 && own.is_some());
                         let effects = effects.map_or(&[][..], |effects| effects.of(PseudoElement::FirstLine));
-                        let effects = effects_on_first_line(effects);
+                        let effects = effects_that_apply(effects, PseudoElement::FirstLine);
                         let (mut next, _) =
                             compute(&mut matched, Some(&normal), &line, root, &effects, other);
                         settle(&mut next, Some(PseudoElement::FirstLine));
@@ -2088,19 +2102,85 @@ fn is_for_first_line(property: Longhand) -> bool {
     }
 }
 
+/// Whether only some properties apply to a pseudo-element.
+fn is_limited(part: PseudoElement) -> bool {
+    matches!(part, PseudoElement::FirstLine | PseudoElement::FirstLetter | PseudoElement::Marker)
+}
+
+/// Whether a property applies to one of these:
+/// <https://drafts.csswg.org/css-pseudo-4/#first-letter-styling>,
+/// <https://drafts.csswg.org/css-lists-3/#marker-properties>
+fn applies(part: PseudoElement, property: Longhand) -> bool {
+    match part {
+        PseudoElement::FirstLine => is_for_first_line(property),
+        PseudoElement::FirstLetter => {
+            is_for_first_line(property)
+                || matches!(
+                    property,
+                    Longhand::FontSizeAdjust
+                        | Longhand::Margin(_)
+                        | Longhand::Padding(_)
+                        | Longhand::BorderWidth(_)
+                        | Longhand::BorderStyle(_)
+                        | Longhand::BorderColor(_)
+                        | Longhand::BorderRadius(_)
+                        | Longhand::CornerShape(_)
+                        | Longhand::BorderImage(_)
+                        | Longhand::BoxShadow
+                        | Longhand::DecorationBreak
+                        | Longhand::Float
+                        | Longhand::TextBoxTrim
+                        | Longhand::TextBoxEdge
+                        | Longhand::Svg(_)
+                        | Longhand::Named(_)
+                        | Longhand::All
+                )
+        }
+        PseudoElement::Marker => match property {
+            Longhand::ListStyle
+            | Longhand::ListInside
+            | Longhand::ListImage
+            | Longhand::TextIndent
+            | Longhand::TextAlign
+            | Longhand::TextAlignLast => false,
+            Longhand::Content
+            | Longhand::UnicodeBidi
+            | Longhand::Motion(_)
+            | Longhand::Custom
+            | Longhand::Named(_)
+            | Longhand::All => true,
+            property => property.is_inherited(),
+        },
+        _ => true,
+    }
+}
+
+/// What the markers of elements other than `<li>` look like:
+/// <https://drafts.csswg.org/css-lists-3/#ua-stylesheet>
+fn default_marker() -> Vec<Declaration> {
+    const DEFAULTS: [(&str, &str); 5] = [
+        ("unicode-bidi", "isolate"),
+        ("font-variant-numeric", "tabular-nums"),
+        ("white-space", "pre"),
+        ("text-transform", "none"),
+        ("text-indent", "0"),
+    ];
+    DEFAULTS.iter().flat_map(|(name, value)| crate::cssom::declarations_for(name, value)).collect()
+}
+
 /// The same for what animations change.
-fn effects_on_first_line(effects: &[Effect]) -> Vec<Effect> {
+fn effects_that_apply(effects: &[Effect], part: PseudoElement) -> Vec<Effect> {
     let mut effects = effects.to_vec();
     effects.retain_mut(|effect| match effect {
         Effect::Keyframes { frames, .. } => {
             let own = frames.iter().map(|frame| {
-                let kept = frame.declarations.iter().filter(|d| is_for_first_line(d.property));
+                let kept = frame.declarations.iter().filter(|d| applies(part, d.property));
                 Keyframe { declarations: kept.cloned().collect(), ..frame.clone() }
             });
             *frames = own.collect();
             true
         }
-        Effect::Transition { property, .. } => is_for_first_line(*property),
+        Effect::Transition { property, .. } => applies(part, *property),
     });
     effects
 }
