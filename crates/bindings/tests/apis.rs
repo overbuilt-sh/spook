@@ -1837,6 +1837,45 @@ fn keys_can_type_more_than_one_letter() {
 }
 
 #[test]
+fn keys_have_their_old_numbers_on_all_keyboards() {
+    let mut page = Page::new("<body>", &[]);
+    page.run("onkeydown = e => console.log(e.keyCode, e.which, e.location)");
+    let world = page.world.clone();
+    let mut told = |key: &str, code: &str| {
+        let key = Key { key: key.to_owned(), code: code.to_owned(), ..Key::default() };
+        input::key_pressed(&mut page.vm, &world, &key);
+        let told = page.log();
+        page.host.log.borrow_mut().clear();
+        told
+    };
+    for (key, code, expected) in [
+        ("a", "KeyA", "65 65 0"),
+        // The letter counts where that is Latin, and not the place.
+        ("a", "KeyQ", "65 65 0"),
+        ("1", "Digit1", "49 49 0"),
+        ("!", "Digit1", "49 49 0"),
+        ("?", "Slash", "191 191 0"),
+        // Russian, Arabic and French keyboards.
+        ("и", "KeyB", "66 66 0"),
+        ("ش", "KeyA", "65 65 0"),
+        ("لا", "KeyB", "66 66 0"),
+        ("é", "Digit2", "50 50 0"),
+        ("%", "Quote", "222 222 0"),
+        ("5", "Numpad5", "101 101 3"),
+        ("+", "NumpadAdd", "107 107 3"),
+        ("Enter", "NumpadEnter", "13 13 3"),
+        ("Home", "Numpad7", "36 36 3"),
+        ("Shift", "ShiftLeft", "16 16 1"),
+        ("Shift", "ShiftRight", "16 16 2"),
+        ("ArrowLeft", "ArrowLeft", "37 37 0"),
+        ("Dead", "Quote", "229 229 0"),
+        ("F5", "F5", "116 116 0"),
+    ] {
+        assert_eq!(told(key, code), expected, "{key} {code}");
+    }
+}
+
+#[test]
 fn elements_capture_the_mouse() {
     let mut page = Page::new("<body><p id=a>x</p><p id=b>y</p>", &[]);
     page.run(

@@ -1288,28 +1288,37 @@ pub(super) fn types_text(key: &str) -> bool {
 /// The number that `keyCode` had: <https://w3c.github.io/uievents/#legacy-key-models>
 fn key_code(key: &Key) -> u32 {
     let mut chars = key.key.chars();
-    if let (Some(c), None) = (chars.next(), chars.next()) {
-        return match c {
-            ';' | ':' => 186,
-            '=' | '+' => 187,
-            ',' | '<' => 188,
-            '-' | '_' => 189,
-            '.' | '>' => 190,
-            '/' | '?' => 191,
-            '`' | '~' => 192,
-            '[' | '{' => 219,
-            '\\' | '|' => 220,
-            ']' | '}' => 221,
-            '\'' | '"' => 222,
-            _ => match key.code.strip_prefix("Digit").and_then(|d| d.chars().next()) {
-                Some(digit) => digit.into(),
-                None => c.to_ascii_uppercase().into(),
-            },
+    let first = chars.next();
+    if types_text(&key.key)
+        && let Some(c) = first
+    {
+        if let Some(code) = pad_code(&key.code) {
+            return code;
+        }
+        let own: Option<u32> = match c {
+            _ if chars.next().is_some() => None,
+            ' ' | '0'..='9' | 'A'..='Z' | 'a'..='z' => Some(c.to_ascii_uppercase().into()),
+            ';' | ':' => Some(186),
+            '=' | '+' => Some(187),
+            ',' | '<' => Some(188),
+            '-' | '_' => Some(189),
+            '.' | '>' => Some(190),
+            '/' | '?' => Some(191),
+            '`' | '~' => Some(192),
+            '[' | '{' => Some(219),
+            '\\' | '|' => Some(220),
+            ']' | '}' => Some(221),
+            '\'' | '"' => Some(222),
+            _ => None,
         };
+        // Others count as what is there on an American keyboard. The numbers of
+        // their characters are those of other keys: "%" would be the left arrow.
+        return own.or_else(|| place_code(&key.code)).unwrap_or(0);
     }
     match key.key.as_str() {
         "Backspace" => 8,
         "Tab" => 9,
+        "Clear" => 12,
         "Enter" => 13,
         "Shift" => 16,
         "Control" => 17,
@@ -1328,7 +1337,59 @@ fn key_code(key: &Key) -> u32 {
         "Insert" => 45,
         "Delete" => 46,
         "Meta" => 91,
+        "ContextMenu" => 93,
+        "NumLock" => 144,
+        "ScrollLock" => 145,
+        "Dead" | "Process" => 229,
         other => other.strip_prefix('F').and_then(|n| n.parse::<u32>().ok()).map_or(0, |n| 111 + n),
+    }
+}
+
+/// The number of a key of the number pad that types something.
+fn pad_code(code: &str) -> Option<u32> {
+    let name = code.strip_prefix("Numpad")?;
+    Some(match name {
+        "Multiply" => 106,
+        "Add" => 107,
+        "Subtract" => 109,
+        "Decimal" => 110,
+        "Divide" => 111,
+        _ => 96 + name.parse::<u32>().ok().filter(|digit| *digit < 10)?,
+    })
+}
+
+/// The number of the key that is there on an American keyboard.
+fn place_code(code: &str) -> Option<u32> {
+    let name = code.strip_prefix("Key").or_else(|| code.strip_prefix("Digit"));
+    if let Some(c) = name.and_then(|name| name.chars().next()) {
+        return Some(c.into());
+    }
+    Some(match code {
+        "Space" => 32,
+        "Semicolon" => 186,
+        "Equal" => 187,
+        "Comma" => 188,
+        "Minus" => 189,
+        "Period" => 190,
+        "Slash" => 191,
+        "Backquote" => 192,
+        "BracketLeft" => 219,
+        "Backslash" => 220,
+        "BracketRight" => 221,
+        "Quote" => 222,
+        "IntlBackslash" => 226,
+        _ => return None,
+    })
+}
+
+/// Which one it is of keys that are there more than once:
+/// <https://w3c.github.io/uievents/#dom-keyboardevent-location>
+fn key_location(code: &str) -> u32 {
+    match code {
+        "ShiftLeft" | "ControlLeft" | "AltLeft" | "MetaLeft" => 1,
+        "ShiftRight" | "ControlRight" | "AltRight" | "MetaRight" => 2,
+        _ if code.starts_with("Numpad") => 3,
+        _ => 0,
     }
 }
 
@@ -1363,6 +1424,7 @@ fn send_key_to(cx: &mut Cx, target: NodeId, kind: &str, key: &Key) -> bool {
         ("view", cx.window().this.into()),
         ("key", cx.vm.new_string(&key.key)),
         ("code", cx.vm.new_string(&key.code)),
+        ("location", key_location(&key.code).into()),
         ("repeat", key.repeat.into()),
         ("keyCode", code.into()),
         ("which", code.into()),
