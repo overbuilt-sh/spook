@@ -1257,6 +1257,61 @@ fn frames_that_take_too_long_only_stop_themselves() {
 }
 
 #[test]
+fn documents_that_nobody_shows_can_be_written() {
+    let mut page = Page::new("<iframe id=f></iframe>", &[]);
+    let log = page.run(
+        "const gone = f.contentDocument, w = f.contentWindow; f.remove();
+         w.addEventListener('x', () => console.log('never'));
+         for (const doc of [document.implementation.createHTMLDocument('old'), gone]) {
+             doc.write('<!doctype html><p>one<script>console.log(1)</' + 'script>');
+             doc.write('<p>two');
+             console.log(doc.readyState, doc.compatMode, doc.querySelectorAll('p').length, doc.title);
+             doc.close(); doc.open(); doc.close();
+             console.log(doc.readyState, doc.compatMode, doc.body.childNodes.length);
+         }
+         w.dispatchEvent(new Event('x'))",
+    );
+    let each = "loading CSS1Compat 2 \ncomplete BackCompat 0";
+    assert_eq!(log, format!("{each}\n{each}"));
+}
+
+#[test]
+fn opening_a_document_starts_without_quirks_and_ends_at_once() {
+    let mut page = Page::new("<iframe id=f></iframe>", &[]);
+    let log = page.run(
+        "const doc = f.contentDocument, say = () => console.log(doc.compatMode, doc.readyState);
+         say(); doc.open(); say(); doc.write('text'); doc.close(); say()",
+    );
+    assert_eq!(log, "BackCompat complete\nCSS1Compat loading\nBackCompat interactive");
+}
+
+#[test]
+fn a_frame_that_is_opened_while_it_loads_does_not_load_again() {
+    let mut page = Page::new(LOG, &[]);
+    page.run(
+        "let count = 0;
+         frame({}, f => {
+             count++;
+             const doc = f.contentDocument;
+             doc.open(); doc.write('<body onload=\"parent.log.push(1)\">' + count); doc.close();
+         })",
+    );
+    page.settle();
+    assert_eq!(page.eval("[count, log.length, frames[0].document.body.textContent].join()"), "1,1,1");
+}
+
+#[test]
+fn opening_a_document_stops_the_script_address_it_waits_for() {
+    let mut page = Page::new(LOG, &[]);
+    page.run(
+        "const doc = frame({ src: `javascript:'old'` }).contentDocument;
+         doc.open(); doc.write('new'); doc.close()",
+    );
+    page.settle();
+    assert_eq!(page.eval("frames[0].document.body.textContent"), "new");
+}
+
+#[test]
 fn documents_that_go_away_are_hidden() {
     let mut page = Page::new("<iframe id=f></iframe>", &[]);
     let log = page.run(

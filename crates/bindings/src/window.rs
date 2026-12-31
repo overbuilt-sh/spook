@@ -293,6 +293,8 @@ pub struct DocumentInfo {
     pub content_type: RefCell<String>,
     pub last_modified: RefCell<String>,
     pub ready: Cell<ReadyState>,
+    /// What `document.write` adds to while no window shows the document.
+    pub stream: RefCell<Option<Box<spook_html::Parser>>>,
     pub refresh: RefCell<Refresh>,
     /// The native field representing the document selection, if any.
     pub field_selection: RefCell<Option<range::FieldSelection>>,
@@ -314,6 +316,7 @@ impl Default for DocumentInfo {
             content_type: RefCell::new("text/html".to_owned()),
             last_modified: RefCell::new("01/01/1970 00:00:00".to_owned()),
             ready: Cell::default(),
+            stream: RefCell::default(),
             refresh: RefCell::default(),
             field_selection: RefCell::default(),
             state: RefCell::default(),

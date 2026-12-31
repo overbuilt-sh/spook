@@ -402,6 +402,31 @@ fn rectangles_are_filled_the_same_in_any_way() {
 }
 
 #[test]
+fn a_script_that_a_loaded_script_writes_runs_before_the_rest() {
+    let markup = "<script src=a.js></script><script>console.log('c', document.querySelectorAll('meta').length)</script>";
+    let resources = [
+        ("a.js", "console.log('a'); document.write('<script src=b.js><\\/script><meta>')"),
+        ("b.js", "console.log('b', document.querySelectorAll('meta').length)"),
+    ];
+    assert_eq!(output(markup, &resources), "a\nb 0\nc 1");
+}
+
+#[test]
+fn an_observer_can_replace_the_document_before_a_script_runs() {
+    let markup = "<script>new MutationObserver((records, observer) => {
+            if (!records.some(r => [...r.addedNodes].some(n => n.id === 'never'))) return;
+            observer.disconnect();
+            document.write('new');
+            document.close();
+        }).observe(document, { childList: true, subtree: true })</script>
+        old<script id=never>console.log('ran')</script>";
+    let mut page = Page::new(markup, &[]);
+    page.settle();
+    assert_eq!(page.log(), "");
+    assert_eq!(page.eval("document.body.textContent"), "new");
+}
+
+#[test]
 fn rejections_can_be_handled_late() {
     let mut page = Page::new("<body>", &[]);
     let log = page.run(

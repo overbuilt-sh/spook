@@ -94,6 +94,11 @@ pub struct Scripts {
     /// Each document.open() replaces the stream without replacing the Window
     /// or Document. Unlike `opened`, this survives document.close().
     pub(super) rewrites: Cell<u64>,
+    /// Whether the frame around the document hears right now that it loaded.
+    pub(super) is_announced: Cell<bool>,
+    /// Whether that frame hears nothing more of it, as a listener for its load
+    /// opened the document: "mute iframe load".
+    pub(super) is_muted: Cell<bool>,
     /// An unfinished token is a GC root. Neither the parser document nor
     /// the node document may have its stream changed during construction.
     constructing: Cell<Option<NodeId>>,
@@ -343,6 +348,31 @@ impl Scripts {
 
     pub fn is_parsing(&self) -> bool {
         self.parsing.get()
+    }
+
+    /// Whether the parser goes on once a script that is running is over: its
+    /// "script nesting level".
+    pub fn is_nested(&self) -> bool {
+        let Ok(parser) = self.parser.try_borrow() else { return true };
+        matches!(&*parser, Some(AnyParser::Html(parser)) if parser.has_insertion_point())
+    }
+
+    /// Forgets the input that `document.open()` replaces, and the scripts that
+    /// its parser would have run:
+    /// <https://html.spec.whatwg.org/multipage/parsing.html#abort-a-parser>
+    pub(super) fn abandon(&self, world: &World) {
+        if !self.is_parsing() {
+            return;
+        }
+        if let Some(id) = self.frame_load.take() {
+            world.cancel(id);
+        }
+        self.parser.take();
+        self.feed.take();
+        self.restore.set(None);
+        self.parsing.set(false);
+        self.blocking.take();
+        self.deferred.take();
     }
 
     /// Give controls created by load handlers one last chance. Nothing left
@@ -1027,6 +1057,8 @@ fn parse(cx: &mut Cx) {
             enter(cx, true);
             advance(cx, &script);
             enter(cx, false);
+            // It may have written another one that has to run first.
+            continue;
         }
         match step(cx) {
             Some(Step::Construct { node, parent, before, form }) => {
@@ -1034,8 +1066,13 @@ fn parse(cx: &mut Cx) {
             }
             Some(Step::Script(node)) => {
                 let document = cx.world.info_document(node);
+                let stream = scripts.rewrites.get();
                 find_new(cx, document);
                 cx.checkpoint_if_done();
+                // An observer may have replaced the document with its scripts.
+                if scripts.rewrites.get() != stream {
+                    continue;
+                }
                 // Scripts may have moved it to another document before it ended.
                 if cx.world.window_for(node).is_some_and(|own| Rc::ptr_eq(&own, &window)) {
                     enter(cx, true);
@@ -1284,16 +1321,7 @@ fn finish(cx: &mut Cx) {
     if info.ready.get() == ReadyState::Complete {
         return;
     }
-    if info.ready.get() == ReadyState::Loading {
-        find_new(cx, document);
-        let is_parsing = |window: &Rc<Window>| window.scripts.parser.borrow().is_some();
-        if !world.open_windows().iter().any(is_parsing) {
-            world.document.borrow_mut().note_created(false);
-        }
-        watch_parsed(cx, document);
-        window.timeline.reached(performance::Step::Interactive, window.now());
-        set_ready(cx, document, ReadyState::Interactive);
-    }
+    parsed(cx, document);
     if !scripts.content_loaded.get() {
         loop {
             let next = scripts.deferred.borrow().front().cloned();
@@ -1351,6 +1379,23 @@ fn finish(cx: &mut Cx) {
     scripts.is_showing.set(false);
     super::refresh::start(cx, document);
     super::navigable::loaded(cx, &window.navigable, is_leaving);
+}
+
+/// There is nothing left to parse, which the document says before anything else
+/// that comes at its end.
+fn parsed(cx: &mut Cx, document: NodeId) {
+    if cx.world.info(document).ready.get() != ReadyState::Loading {
+        return;
+    }
+    find_new(cx, document);
+    let is_parsing = |window: &Rc<Window>| window.scripts.parser.borrow().is_some();
+    if !cx.world.open_windows().iter().any(is_parsing) {
+        cx.world.document.borrow_mut().note_created(false);
+    }
+    watch_parsed(cx, document);
+    let window = cx.window();
+    window.timeline.reached(performance::Step::Interactive, window.now());
+    set_ready(cx, document, ReadyState::Interactive);
 }
 
 /// <https://svgwg.org/svg2-draft/interact.html#EventLoad>
@@ -1454,5 +1499,9 @@ pub fn close(cx: &mut Cx) {
     }
     parse(cx);
     scripts.content_loaded.set(false);
+    // Callers can see that at once. The rest comes later.
+    if !scripts.is_parsing() && !window.is_closed.get() {
+        parsed(cx, window.document.get());
+    }
     cx.world.embedder.wake_after(std::time::Duration::ZERO);
 }

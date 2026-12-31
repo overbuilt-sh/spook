@@ -845,11 +845,21 @@ pub fn loaded(cx: &mut Cx, navigable: &Rc<Navigable>, was_leaving: bool) {
         }
     }
     let Some(container) = navigable.container else { return };
+    let window = navigable.window();
+    if window.as_ref().is_some_and(|window| window.scripts.is_muted.get()) {
+        cx.world.embedder.wake_after(std::time::Duration::ZERO);
+        return;
+    }
     if let Some(around) = cx.world.window_for(container)
         && !navigable.is_closed.get()
         && !was_leaving
     {
+        let announce = |is_announced| {
+            window.iter().for_each(|window| window.scripts.is_announced.set(is_announced));
+        };
+        announce(true);
         cx.in_realm(around.realm, |cx| events::fire_at(cx, container, "load", false, false));
+        announce(false);
         cx.world.embedder.wake_after(std::time::Duration::ZERO);
     }
 }
@@ -1283,6 +1293,7 @@ fn run_address(cx: &mut Cx, navigable: &Rc<Navigable>, url: Url, element: Option
         return;
     }
     let navigable = navigable.clone();
+    let stream = target.scripts.rewrites.get();
     // Something else may be in the target by then, but who asks still has to
     // hear that this is not allowed.
     cx.world.clone().queue_for(Some(&initiator.clone()), Vec::new(), move |cx, _| {
@@ -1299,7 +1310,8 @@ fn run_address(cx: &mut Cx, navigable: &Rc<Navigable>, url: Url, element: Option
         if is_elsewhere && !allows(&cx.world.info(target.document.get()).policies(), &Cause::default()) {
             return;
         }
-        if target.is_closed.get() {
+        // `document.open()` also stops this.
+        if target.is_closed.get() || target.scripts.rewrites.get() != stream {
             return;
         }
         let source = location::percent_decode(url.as_str().strip_prefix("javascript:").unwrap_or(""));
