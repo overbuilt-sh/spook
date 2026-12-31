@@ -258,6 +258,8 @@ pub struct View {
     contained: Cell<(u64, u64)>,
     /// When it was last seen which boxes are near.
     looked_near: Cell<Option<nearness::Look>>,
+    /// What something was scrolled to, until it is there.
+    sought: Cell<Option<NodeId>>,
     /// The last layout whose sizes boxes remember.
     sized: Cell<u64>,
     marker_stamp: Cell<Option<(u64, u64, u64)>>,
@@ -472,6 +474,7 @@ impl View {
             container_changes: Cell::new(0),
             contained: Cell::default(),
             looked_near: Cell::default(),
+            sought: Cell::default(),
             sized: Cell::default(),
             marker_stamp: Cell::default(),
             marker_targets: RefCell::default(),
@@ -1460,6 +1463,9 @@ impl View {
             // Scripts hear of it.
             self.wake_for_frame();
         }
+        if !self.styles.borrow().has_near_changes() {
+            self.stop_seeking();
+        }
         let mut laid = self.lay_out(true);
         self.remembered.borrow_mut().values_mut().for_each(Known::show);
         let (focused, animated) = {
@@ -1690,6 +1696,10 @@ impl View {
         let Some(root) = frame.laid.tree.root.as_ref() else { return false };
         let found = find::find(root, &frame.laid.movers, &self.fonts, search);
         let Some(place) = found.places.first() else { return false };
+        if found.holders.first().copied().flatten().is_some_and(|holder| self.bring_near(holder)) {
+            // Now nothing around it is in the way of the next look.
+            return self.show_text(search);
+        }
         if let Some(article) = Article::capture(&self.document.borrow(), &frame.laid, &found) {
             self.article.replace(Some(article));
             self.frame.take();
@@ -1710,7 +1720,11 @@ impl View {
 
     /// Scrolls until a find is seen, in all documents around this one too.
     pub fn show_find(&self, index: usize) {
-        let frame = self.frame();
+        let mut frame = self.frame();
+        let holder = frame.finds.as_ref().and_then(|finds| finds.holders.get(index).copied().flatten());
+        if holder.is_some_and(|holder| self.bring_near(holder)) {
+            frame = self.frame();
+        }
         let Some(place) = frame.finds.as_ref().and_then(|finds| finds.places.get(index)) else { return };
         let rect = || frame.laid.on_window(place, self.scroll.get());
         // In the middle, unless it is seen already.
@@ -2669,6 +2683,7 @@ impl View {
     /// Scrolls everything around a node until it is seen:
     /// <https://drafts.csswg.org/cssom-view/#scroll-a-target-into-view>
     fn bring_into_view(&self, node: NodeId, placement: Placement, behavior: Behavior, frames: &[NodeId]) {
+        self.bring_near(node);
         let style = self.style_of(node);
         let snaps = style.as_ref().is_some_and(|style| style.scroll.snap_align != [None; 2]);
         // A transform may have moved the snap area since the last layout.
@@ -2702,6 +2717,7 @@ impl View {
                 return;
             }
             let Some(parent) = parent.upgrade() else { return };
+            parent.bring_near(frame);
             let laid = parent.laid();
             let Some(place) = laid.place(&parent.document.borrow(), frame) else { return };
             let Some(style) = parent.style_of(frame) else { return };
@@ -3913,6 +3929,7 @@ impl Embedder for View {
     }
 
     fn reveal_text(&self, at: Point) {
+        self.bring_near(at.0);
         let laid = self.laid();
         if let Some((_, link)) = self.text_rect(&laid, at) {
             let rect = || self.text_rect(&laid, at).map_or(Rect::default(), |(rect, _)| rect);
@@ -4064,6 +4081,7 @@ impl Embedder for View {
     }
 
     fn take_near_changes(&self) -> Vec<(NodeId, bool)> {
+        self.stop_seeking();
         if self.styles.borrow().has_near_changes() {
             self.styles.borrow_mut().take_near_changes()
         } else {

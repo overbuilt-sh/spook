@@ -4,6 +4,7 @@ use crate::geometry::{Around, Placed};
 use crate::scroll::{Link, Tree};
 use spook_css::Color;
 use spook_css::{Display, WritingMode};
+use spook_dom::NodeId;
 use spook_layout::{Fragment, FragmentContent};
 use spook_text::{Fonts, TextShaper};
 use std::collections::HashMap;
@@ -131,6 +132,8 @@ pub struct Finds {
     pub matched: HashMap<*const Fragment, Range<usize>>,
     /// The first piece of each find, in the order of the text.
     pub places: Vec<Placed>,
+    /// The element that each find starts in.
+    pub holders: Vec<Option<NodeId>>,
     /// By the address of the text.
     marks: HashMap<*const Fragment, Vec<Mark>>,
 }
@@ -207,10 +210,13 @@ struct Run<'a> {
     start: usize,
     around: Around,
     link: Link,
+    holder: Option<NodeId>,
 }
 
 struct Finder<'a> {
     remaining: usize,
+    /// The innermost element around what is looked at.
+    holder: Option<NodeId>,
     movers: &'a Tree,
     fonts: &'a Fonts,
     search: &'a Search,
@@ -224,7 +230,7 @@ struct Finder<'a> {
 pub fn find(root: &Fragment, movers: &Tree, fonts: &Fonts, search: &Search) -> Finds {
     let (runs, folded, finds) = Default::default();
     let remaining = if search.directive.is_some() { 1024 * 1024 } else { usize::MAX };
-    let mut finder = Finder { movers, fonts, search, runs, folded, end: 0, finds, remaining };
+    let mut finder = Finder { movers, fonts, search, runs, folded, end: 0, finds, remaining, holder: None };
     finder.walk(root, Around::default());
     if finder.remaining != 0 {
         finder.finish_block();
@@ -266,7 +272,7 @@ impl<'a> Finder<'a> {
                         return;
                     }
                 }
-                self.add(Run { fragment, text, start: self.end, around, link });
+                self.add(Run { fragment, text, start: self.end, around, link, holder: self.holder });
             }
             return;
         }
@@ -275,12 +281,15 @@ impl<'a> Finder<'a> {
         if is_apart {
             self.block_edge();
         }
+        let outer = self.holder;
+        self.holder = fragment.node.or(outer);
         for child in &fragment.children {
             self.walk(child, around);
             if self.remaining == 0 {
                 return;
             }
         }
+        self.holder = outer;
         if is_apart {
             self.block_edge();
         }
@@ -337,6 +346,9 @@ impl<'a> Finder<'a> {
                 let mark = Mark { from, to, is_active };
                 self.finds.marks.entry(run.fragment).or_default().push(mark);
                 place = place.or_else(|| Some(run.around.place(run.fragment, [from, to], run.link)));
+            }
+            if place.is_some() {
+                self.finds.holders.push(self.runs.get(first).and_then(|run| run.holder));
             }
             self.finds.places.extend(place);
         }

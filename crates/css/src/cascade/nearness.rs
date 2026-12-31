@@ -13,8 +13,8 @@ pub(super) struct Nearness {
     /// The elements with `content-visibility: auto`, and whether they are near.
     /// Until someone looked, they count as far.
     autos: FastMap<NodeId, Option<bool>>,
-    /// Those that became far or near, and which of the two.
-    news: FastMap<NodeId, bool>,
+    /// Those that became far or near, and what was last told about them.
+    news: FastMap<NodeId, Option<bool>>,
     /// The elements with an `auto` in `contain-intrinsic-size`.
     remembering: FastSet<NodeId>,
     sizes: FastMap<NodeId, [f32; 2]>,
@@ -73,8 +73,8 @@ impl Nearness {
             if *known == Some(true) || is_near {
                 changed.push(id);
             }
+            self.news.entry(id).or_insert(*known);
             *known = Some(is_near);
-            self.news.insert(id, !is_near);
         }
         changed
     }
@@ -83,8 +83,14 @@ impl Nearness {
         !self.news.is_empty()
     }
 
+    /// The elements that are not as they were the last time, and whether they
+    /// are far. One that left and came back is no news.
     pub fn take_news(&mut self) -> Vec<(NodeId, bool)> {
-        std::mem::take(&mut self.news).into_iter().collect()
+        let changed = |(id, told): (NodeId, Option<bool>)| {
+            let is_near = self.autos.get(&id).copied().flatten()?;
+            (told != Some(is_near)).then_some((id, !is_near))
+        };
+        std::mem::take(&mut self.news).into_iter().filter_map(changed).collect()
     }
 
     pub fn rememberers(&self) -> Vec<NodeId> {
