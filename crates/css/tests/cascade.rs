@@ -1456,6 +1456,21 @@ fn old_gradients_come_from_where_they_say() {
 }
 
 #[test]
+fn tables_have_the_color_of_the_body_in_quirks_mode() {
+    let html = "<div><table id=t><td>x</table></div>";
+    let color = |mode: &str, css: &str| {
+        style_of(&format!("body{{color:green}} div{{color:red}} {css}"), &format!("{mode}{html}")).color
+    };
+    assert_eq!(color("<!doctype html>", ""), RED);
+    assert_eq!(color("", ""), GREEN);
+    // Whatever a page says about it counts.
+    assert_eq!(color("", "table{color:inherit}"), RED);
+    assert_eq!(color("", "table{color:blue}"), Color::rgb(0, 0, 255));
+    let cell = style_of("body{color:green} div{color:red}", "<div><table><td id=t>x</table></div>");
+    assert_eq!(cell.color, GREEN);
+}
+
+#[test]
 fn transforms() {
     let matrix = |css: &str| {
         let style = style_of(&format!("#t{{{css}}}"), "<p id=t>");

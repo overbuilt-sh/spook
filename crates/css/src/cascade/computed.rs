@@ -118,6 +118,9 @@ pub struct ComputedStyle {
     pub color: Color,
     /// How scripts see it, if that says more than the color as it is shown.
     pub(super) written_color: Option<Rc<str>>,
+    /// The color of the `<body>` around this in quirks mode, which tables have:
+    /// <https://quirks.spec.whatwg.org/#the-tables-inherit-color-from-body-quirk>
+    pub(super) body_color: Option<Color>,
     pub font_size: f32,
     /// Whether the size comes from a keyword, however far up.
     pub keyword_size: bool,
@@ -567,6 +570,7 @@ impl Default for ComputedStyle {
             forced_colors: false,
             system_text: false,
             written_color: None,
+            body_color: None,
             system_background: false,
             dark: false,
             cursor: MouseCursor::Auto,
@@ -956,6 +960,7 @@ impl ComputedStyle {
         Self {
             color: parent.color,
             written_color: parent.written_color.clone(),
+            body_color: parent.body_color,
             system_text: parent.system_text,
             font_size: parent.font_size,
             keyword_size: parent.keyword_size,
