@@ -146,6 +146,11 @@ pub enum Op {
 
     /// With room for this many properties.
     NewObject(u16),
+    /// `value... -> object`, with the names of a literal.
+    NewObjectOf {
+        count: u16,
+        literal: u16,
+    },
     /// With room for this many elements.
     NewArray(u16),
     /// `object value -> object`
@@ -505,6 +510,12 @@ pub enum Op {
         to: u16,
         count: u16,
     },
+    /// Makes the object of a literal from the values from `first` on.
+    NewObjectFrom {
+        to: u16,
+        first: u16,
+        literal: u16,
+    },
     /// Joins the strings in as many registers.
     JoinRegisters {
         to: u16,
@@ -752,6 +763,7 @@ impl Op {
             | Self::LoadArgument { to, .. }
             | Self::GetPrivateTo { to, .. }
             | Self::NewObjectTo { to, .. }
+            | Self::NewObjectFrom { to, .. }
             | Self::JoinRegisters { to, .. }
             | Self::NewArrayTo { to, .. }
             | Self::NewFunction { to, .. }

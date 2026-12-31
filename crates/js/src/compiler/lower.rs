@@ -630,6 +630,13 @@ impl Lowering<'_> {
             }
 
             Op::NewObject(count) => self.define(|to| Op::NewObjectTo { to, count }),
+            Op::NewObjectOf { count, literal } => {
+                let first = height - usize::from(count);
+                (first..height).for_each(|place| self.bring_home(place));
+                self.drop_entries(usize::from(count));
+                let first = self.home(first);
+                self.define(|to| Op::NewObjectFrom { to, first, literal });
+            }
             Op::JoinStrings(count) => {
                 let first = height - count as usize;
                 (first..height).for_each(|place| self.bring_home(place));

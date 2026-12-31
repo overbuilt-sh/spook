@@ -774,6 +774,55 @@ fn large_switches_find_the_first_equal_case() {
 }
 
 #[test]
+fn literals_make_objects() {
+    check(&[
+        (
+            "const log = [], see = v => (log.push(v), v);
+             const f = i => ({ b: see(i), a: see(i + 1), 'c d': see(i + 2), e: { b: see(i + 3) } });
+             [JSON.stringify(f(1)), JSON.stringify(f(5)), log].join()",
+            r#"{"b":1,"a":2,"c d":3,"e":{"b":4}},{"b":5,"a":6,"c d":7,"e":{"b":8}},1,2,3,4,5,6,7,8"#,
+        ),
+        // Each object is one of its own.
+        ("const f = () => ({ a: 1, b: 2 }); const x = f(), y = f(); x.a = 5; delete x.b; x.c = 3; [JSON.stringify([x, y, f()])].join()",
+            r#"[{"a":5,"c":3},{"a":1,"b":2},{"a":1,"b":2}]"#),
+        ("const f = () => ({ a: 1, b: 2 }); const x = Object.freeze(f()); [Object.isFrozen(x), Object.isFrozen(f()), Object.isExtensible(f())]",
+            "true,false,true"),
+        ("Object.getOwnPropertyNames({ b: 1, 2: 2, a: 3, 1: 4 }).join('')", "12ba"),
+        ("JSON.stringify([{ a: 1, b: 2, a: 3 }, { a: 1, get a() { return 2 } }, { a: 1, ['a']: 4 }])",
+            r#"[{"a":3,"b":2},{"a":2},{"a":4}]"#),
+        ("const { f, g, C, h } = { f: () => 1, g: function () {}, C: class {}, h: (() => 1) }; [f.name, g.name, C.name, h.name]", "f,g,C,h"),
+        // Setters of what it inherits from do not see it, nor does its prototype change.
+        ("Object.defineProperty(Object.prototype, 'k', { set() { throw 1 }, configurable: true });
+          const o = { k: 1, l: 2 }; delete Object.prototype.k; [o.k, Object.hasOwn(o, 'k')]", "1,true"),
+        ("const __proto__ = null, o = { a: 1, __proto__ }, p = { a: 1, __proto__: null };
+          [Object.getPrototypeOf(o) === Object.prototype, Object.hasOwn(o, '__proto__'), Object.getPrototypeOf(p)]", "true,true,"),
+        ("const f = x => { try { return { a: 1, b: x.y } } catch (e) { return { a: e.name } } }; [f({ y: 2 }).b, f().a]", "2,TypeError"),
+        ("function* g() { return { a: yield 1, b: yield 2 } } const i = g(); i.next(); i.next('x'); JSON.stringify(i.next('y').value)",
+            r#"{"a":"x","b":"y"}"#),
+        ("(async () => JSON.stringify({ a: await 1, b: await 2, c: [await 3] }))()", r#"{"a":1,"b":2,"c":[3]}"#),
+        ("const f = n => ({ n, inner: n ? f(n - 1) : null }); JSON.stringify(f(2))",
+            r#"{"n":2,"inner":{"n":1,"inner":{"n":0,"inner":null}}}"#),
+        ("const o = { a: 1, b: 2, c: 3, d: 4, e: 5, f: 6 }; o.g = 7; Object.values(o).join('')", "1234567"),
+    ]);
+}
+
+#[test]
+fn literals_make_objects_while_garbage_is_collected() {
+    let source = "const f = i => ({ id: i, text: 'x' + i, inner: { list: [i, 'y' + i] } });
+        let all = []; for (let i = 0; i < 40; i++) { all.push(f(i)); if (i % 9 === 0) all = all.slice(-3) }
+        JSON.stringify(all.slice(-1))";
+    for stress_gc in [1, 2, 3] {
+        let limits = spook_js::Limits { stress_gc, ..spook_js::Limits::default() };
+        let mut vm = spook_js::Vm::new(Box::new(spook_js::NoHooks), limits);
+        assert_eq!(
+            common::run_in(&mut vm, source),
+            r#"[{"id":39,"text":"x39","inner":{"list":[39,"y39"]}}]"#,
+            "{stress_gc}"
+        );
+    }
+}
+
+#[test]
 fn conditions_look_at_properties() {
     let values = "[0, -0, NaN, 1, '', 'a', null, undefined, false, true, 0n, 1n, {}, [], Symbol()]";
     let yes = "false,false,false,true,false,true,false,false,false,true,false,true,true,true,true";

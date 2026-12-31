@@ -168,6 +168,14 @@ pub struct Site {
     pub cache: Cell<Cache>,
 }
 
+/// An object literal that has nothing but names with values.
+#[derive(Debug)]
+pub struct Literal {
+    pub keys: Vec<Atom>,
+    /// The prototype and the shape of the last object that was made from it.
+    pub made: Cell<Option<(ObjectId, ShapeId)>>,
+}
+
 #[derive(Debug)]
 pub struct Template {
     pub cooked: Vec<Value>,
@@ -391,6 +399,7 @@ pub struct Code {
     pub functions: Vec<Rc<LazyCode>>,
     pub environments: Vec<Vec<Packed>>,
     pub templates: Vec<Template>,
+    pub literals: Vec<Literal>,
     pub regexps: Vec<(JsString, JsString, Rc<regexp::Program>)>,
     pub dynamic: Vec<Dynamic>,
     pub evals: Vec<EvalContext>,
@@ -452,6 +461,7 @@ impl Trace for Code {
         self.names.iter().for_each(|n| m.atom(*n));
         self.functions.iter().for_each(|f| f.trace(m));
         self.dynamic.iter().for_each(|d| m.atom(d.name));
+        self.literals.iter().flat_map(|literal| &literal.keys).for_each(|key| m.atom(*key));
         for template in &self.templates {
             m.values(&template.cooked);
             m.values(&template.raw);

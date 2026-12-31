@@ -4,7 +4,7 @@ use std::cell::Cell;
 
 use super::sites::SharedSites;
 use super::*;
-use crate::compiler::{Cache, Op, RESUME_NEXT, RESUME_THROW, Site, Switch};
+use crate::compiler::{Cache, Literal, Op, RESUME_NEXT, RESUME_THROW, Site, Switch};
 use crate::heap::{ArrayIterator, Atom, Elements, Host, IterationKind, Object, PropertyKey, Slots};
 use crate::numeric::to_int32;
 use crate::syntax::ast::{BinaryOp, MethodKind};
@@ -545,6 +545,11 @@ impl Vm {
                         let prototype = self.intrinsics().object_prototype;
                         let slots = Slots::with_capacity(count.into());
                         let object = self.heap.new_object_with(Some(prototype), Kind::Ordinary, slots);
+                        set!(to, Packed::object(object));
+                    }
+                    Op::NewObjectFrom { to, first, literal } => {
+                        let first = registers + usize::from(first);
+                        let object = self.object_from(&code.literals[usize::from(literal)], first);
                         set!(to, Packed::object(object));
                     }
                     Op::JoinRegisters { to, first, count } => {
@@ -1184,6 +1189,36 @@ impl Vm {
             return self.throw_type(&format!("Cannot create property '{name}' on {what}"));
         }
         Ok(())
+    }
+
+    /// Makes the object of a literal from the values from `first` on the stack on.
+    #[inline]
+    fn object_from(&mut self, literal: &Literal, first: usize) -> ObjectId {
+        let prototype = self.intrinsics().object_prototype;
+        if let Some((known, shape)) = literal.made.get()
+            && known == prototype
+            // The collector frees shapes that no object has.
+            && self.heap.shapes.contains(shape)
+        {
+            let slots = Slots::from(&self.stack[first..first + literal.keys.len()]);
+            return self.heap.new_object_like(shape, slots);
+        }
+        self.first_object_from(literal, first, prototype)
+    }
+
+    #[inline(never)]
+    fn first_object_from(&mut self, literal: &Literal, first: usize, prototype: ObjectId) -> ObjectId {
+        let slots = Slots::with_capacity(literal.keys.len());
+        let object = self.heap.new_object_with(Some(prototype), Kind::Ordinary, slots);
+        for (at, key) in literal.keys.iter().enumerate() {
+            let value = self.stack[first + at].get();
+            self.heap.add_property(object, *key, value, Flags::ALL);
+        }
+        let shape = self.heap[object].shape;
+        if self.heap.shapes[shape].is_shared {
+            literal.made.set(Some((prototype, shape)));
+        }
+        object
     }
 
     pub(super) fn define_field(&mut self, object: Packed, site: &Site, value: Packed) {
