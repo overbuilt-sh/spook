@@ -349,12 +349,13 @@ impl Cutter {
             let above = (from + y - start - kept).max(0.0);
             let past = fragment.breaking.iter().flat_map(|breaking| &breaking.over);
             let past = past.map(|[end, by]| (self.index(end - 3.0 * SLACK), *by));
-            let over = past.clone().filter(|(at, _)| *at == index).map(|(_, by)| by).fold(0.0, f32::max);
+            let over = past.clone().filter(|(at, _)| *at == index).map(|(_, by)| by);
+            let over = over.reduce(f32::max).unwrap_or(0.0);
             let over_before: f32 = past.filter(|(at, _)| *at < index).map(|(_, by)| by).sum();
             let mut piece = Fragment {
                 rect: Rect {
                     y,
-                    height: if is_outside { 0.0 } else { (until - y).max(0.0) + over },
+                    height: if is_outside { 0.0 } else { ((until - y).max(0.0) + over).max(0.0) },
                     ..fragment.rect
                 },
                 children: crate::fragment::Fragments::with_grid(
@@ -385,6 +386,7 @@ impl Cutter {
             }
             if let Some(breaking) = &mut piece.breaking {
                 (breaking.lines, breaking.groups) = (spans, groups);
+                breaking.over.retain(|[_, by]| *by > 0.0);
                 if !is_whole {
                     breaking.repeats = None;
                 }

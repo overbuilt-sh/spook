@@ -1095,9 +1095,17 @@ impl Layout<'_> {
             if let Some(end) = flow.end(style.clear, top) {
                 (top, y, pending, at_top) = (end, end, MarginStrut::default(), false);
             }
+            let across = flow.span.filter(|_| style.breaks.spans);
+            if across.is_some() {
+                // The floats before it are in the columns above it.
+                let above = style.margin.top.resolve(width).unwrap_or(0.0);
+                if let Some(end) = flow.end(Clear { left: true, right: true }, top - above) {
+                    (top, at_top) = (end + above, false);
+                }
+            }
             let mut laid;
             self.trims.set(trimmed.map(|which| which == Some(index)));
-            if let Some(span) = flow.span.filter(|_| style.breaks.spans) {
+            if let Some(span) = across {
                 laid = self.block(block, block_space(block, parent, (span, height), true));
                 laid.fragment.rect.x = laid.margin.left;
                 if let Some(breaking) = &mut laid.fragment.breaking {
@@ -1109,12 +1117,25 @@ impl Layout<'_> {
                 let before = flow.enter(0.0, top);
                 let mut space = block_space(block, parent, (width, height), false);
                 space.is_borrowed = is_borrowed;
+                // Nothing in what contains fixed boxes goes across:
+                // <https://drafts.csswg.org/css-multicol/#column-span>
+                let span = flow.span;
+                flow.span = span.filter(|_| !style.contains_fixed());
                 laid = self.block_in(block, space, Some(flow));
+                flow.span = span;
                 flow.leave(before);
                 laid.fragment.rect.x = laid.margin.left;
             }
             laid.fragment.rect.y = top;
-            if margins.through {
+            if across.is_some() {
+                // Its margins only collapse with those of others that go across.
+                at_top = false;
+                contents.first_baseline = contents.first_baseline.or(laid.first_baseline.map(|b| b + top));
+                contents.last_baseline = laid.last_baseline.map(|b| b + top).or(contents.last_baseline);
+                y = top + laid.fragment.rect.height + laid.margin.bottom;
+                pending = MarginStrut::default();
+                flow.block(y, progress);
+            } else if margins.through {
                 pending = pending.join(margins.bottom);
             } else {
                 at_top = false;

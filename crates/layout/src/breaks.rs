@@ -2216,7 +2216,7 @@ pub fn hoist(fragment: &mut Fragment, is_whole: bool, is_moved: bool) -> Vec<Fra
 }
 
 /// Whether a box has a place of its own, which does not depend on the flow.
-fn is_placed(fragment: &Fragment) -> bool {
+pub fn is_placed(fragment: &Fragment) -> bool {
     let inset = &fragment.style.inset;
     fragment.style.position.leaves_flow()
         && !matches!(fragment.content, FragmentContent::OutOfFlow(_))

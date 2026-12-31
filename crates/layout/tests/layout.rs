@@ -577,6 +577,31 @@ fn columns() {
 }
 
 #[test]
+fn boxes_across_all_columns_go_below_what_is_before_them() {
+    let place = |body: &str| {
+        let css = "#m{columns:2;column-gap:0;width:200px} s{display:block;column-span:all;height:10px}";
+        boxes(css, &format!("<div id=m>{body}</div>"), "t")
+    };
+    // Only the margins of two in a row collapse.
+    let two = "<s style=margin-bottom:20px></s><s id=t style=margin-top:30px></s>";
+    assert_eq!(place(two), [[0.0, 40.0, 200.0, 10.0]]);
+    // The first one takes nothing from the height of the box around it.
+    let two =
+        "<div style=height:80px><s style=margin-bottom:20px></s></div><s id=t style=margin-top:20px></s>";
+    assert_eq!(place(two), [[0.0, 90.0, 200.0, 10.0]]);
+    assert_eq!(place("<p style=float:left;width:50px;height:180px></p><div><s id=t></s></div>")[0][1], 90.0);
+    // Content that is too tall for its box counts too, and the next box is below.
+    let after = "<div style=height:0><p style=height:60px></p><s></s></div><p id=t style=height:40px></p>";
+    assert_eq!(place(after), [[0.0, 40.0, 100.0, 20.0], [100.0, 40.0, 100.0, 20.0]]);
+    // What is after it starts in the columns below even if it is higher up.
+    let after = "<p style=height:60px></p><s></s><p id=t style=margin-top:-40px;height:100px></p>";
+    assert_eq!(place(after), [[0.0, 0.0, 100.0, 70.0], [100.0, 40.0, 100.0, 30.0]]);
+    // What contains fixed boxes keeps it in the columns.
+    let inside = "<div style=transform:scale(1)><s id=t style=height:80px></s></div>";
+    assert_eq!(place(inside), [[0.0, 0.0, 100.0, 40.0], [100.0, 0.0, 100.0, 40.0]]);
+}
+
+#[test]
 fn rows_in_columns_know_what_was_taken_out() {
     let css = "#a{columns:2} #b{display:flex;break-inside:avoid} p{position:absolute;top:0}";
     for display in ["flex", "grid"] {
