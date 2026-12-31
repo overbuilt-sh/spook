@@ -998,6 +998,10 @@ impl Layout<'_> {
         }
         while high - low > 0.5 {
             let middle = (low + high) / 2.0;
+            // Numbers this large can be further apart than that.
+            if middle <= low || middle >= high {
+                break;
+            }
             if count(middle) > lines { low = middle } else { high = middle }
         }
         high

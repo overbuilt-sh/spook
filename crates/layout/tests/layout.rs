@@ -3206,6 +3206,16 @@ fn balanced_lines_are_about_equally_long() {
 }
 
 #[test]
+fn balancing_absurdly_long_lines_ends() {
+    let css = "p{text-wrap:balance;letter-spacing:1e7px;width:1e9px}";
+    assert_eq!(texts(css, "<p>a b<br>c").len(), 3);
+    // Each of these is ten million times as wide as the one around it.
+    let css = "div{width:1e9%} p{text-wrap:balance}";
+    let html = format!("{}<p>a b<br>c", "<div>".repeat(9));
+    assert!(fragments(css, &html) > 9);
+}
+
+#[test]
 fn ratios_give_the_missing_size() {
     let size = |css: &str, html: &str| {
         let [_, _, width, height] = boxes(css, html, "t")[0];
