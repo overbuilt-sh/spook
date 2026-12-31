@@ -14,7 +14,7 @@ use popover::Mode;
 use spook_dom::{Document, NodeId};
 use spook_js::{JsResult, Value};
 use std::cell::{Cell, RefCell};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 #[derive(Default)]
@@ -26,7 +26,12 @@ pub struct Overlays {
     toggles: RefCell<HashMap<(NodeId, Kind), (String, u64)>>,
     count: Cell<u64>,
     /// Open `<details>` that were added to a document and wait for their turn.
-    pub arriving: RefCell<Vec<NodeId>>,
+    pub arriving: RefCell<HashSet<NodeId>>,
+    /// One of the open `<details>` with a name, by the root of their tree and
+    /// that name. It may have changed since.
+    pub open_details: RefCell<HashMap<(NodeId, String), NodeId>>,
+    /// How often all with a name were looked at.
+    pub group_lookups: Cell<u32>,
     /// Fullscreen events that wait for the next frame.
     fullscreen: RefCell<Vec<fullscreen::Pending>>,
 }
@@ -181,12 +186,18 @@ impl Overlays {
         gone.into_iter().for_each(|node| tree.remove_from_top_layer(node));
         self.elements.borrow_mut().retain(|n, _| !is_own(&tree, *n));
         self.toggles.borrow_mut().retain(|(n, _), _| !is_own(&tree, *n));
+        self.open_details.borrow_mut().retain(|_, n| !is_own(&tree, *n));
+        self.arriving.borrow_mut().retain(|n| !is_own(&tree, *n));
     }
 
     /// Forgets about nodes that are gone.
     pub fn sweep(&self, tree: &Document) {
         self.elements.borrow_mut().retain(|n, _| tree.data(*n).is_some());
         self.toggles.borrow_mut().retain(|(n, _), _| tree.data(*n).is_some());
+        let has_name = |n: NodeId, name: &str| tree.element(n).is_some_and(|e| e.attr("name") == Some(name));
+        let is_there = |root: NodeId, n: NodeId| tree.data(root).is_some() && tree.root_of(n) == root;
+        self.open_details.borrow_mut().retain(|(root, name), n| has_name(*n, name) && is_there(*root, *n));
+        self.arriving.borrow_mut().retain(|n| tree.data(*n).is_some());
         self.documents.borrow_mut().retain(|n, _| tree.data(*n).is_some());
     }
 }
