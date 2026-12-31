@@ -34,7 +34,7 @@ use crate::values::motion::MotionStyle;
 use crate::values::route::Route;
 use crate::values::ruby::Role;
 use crate::values::scheme::{ColorScheme, Sides, canvas};
-use crate::values::scroll::{ScrollPart, ScrollStyle, ScrollValue};
+use crate::values::scroll::{BarWidth, ScrollPart, ScrollStyle, ScrollValue};
 use crate::values::shape::{ClipPath, FlowShape};
 use crate::values::svg::{SvgColor, SvgProperty, SvgStyle, SvgValue};
 use crate::values::text::{TabSize, TextIndent};
@@ -194,6 +194,9 @@ pub struct ComputedStyle {
     pub zoom: f32,
     /// Whether a control looks like the system's.
     pub appearance: bool,
+    /// Whether all scrollbars, the one on the side, the one at the bottom, or the
+    /// arrows of a number are hidden by `::-webkit-scrollbar` and the like.
+    pub(crate) hidden_parts: [bool; 4],
     /// Whether round corners are only part of that look, and no style that
     /// scripts hear of.
     pub has_native_corners: bool,
@@ -634,6 +637,7 @@ impl Default for ComputedStyle {
             cursor: MouseCursor::Auto,
             cursor_pictures: None,
             appearance: false,
+            hidden_parts: [false; 4],
             has_native_corners: false,
             gauge: Gauge::None,
             appearance_name: "none",
@@ -2048,6 +2052,19 @@ impl ComputedStyle {
         }
     }
 
+    /// Whether `::-webkit-scrollbar` hides a scrollbar. It does not count where
+    /// the standard properties say how they look.
+    pub fn hides_scrollbar(&self, is_vertical: bool) -> bool {
+        let [all, down, across, _] = self.hidden_parts;
+        let is_own = self.scroll.bar_width == BarWidth::Auto && self.scrollbar_color.is_none();
+        is_own && (all || if is_vertical { down } else { across })
+    }
+
+    /// Whether a field for numbers has no arrows.
+    pub fn hides_steps(&self) -> bool {
+        self.hidden_parts[3]
+    }
+
     pub fn is_inert(&self) -> bool {
         self.interactivity_inert == Some(true)
     }
@@ -3007,6 +3024,9 @@ impl ComputedStyle {
                 };
                 self.scrollbar_color = colors.as_ref().map(|colors| colors.each_ref().map(used).into());
             }
+            (Longhand::Scroll(part), Value::Flag(hides)) if let Some(at) = part.hidden() => {
+                self.hidden_parts[at] = *hides;
+            }
             (Longhand::Scroll(part), value) => {
                 Rc::make_mut(&mut self.scroll).set(part, value, &|l| context.length(l, font_size));
             }
@@ -3486,6 +3506,9 @@ impl ComputedStyle {
             Longhand::Svg(property) => self.svg.set(property, from.svg.get(property).cloned()),
             Longhand::Scroll(ScrollPart::BarColor) => {
                 self.scrollbar_color.clone_from(&from.scrollbar_color);
+            }
+            Longhand::Scroll(part) if let Some(at) = part.hidden() => {
+                self.hidden_parts[at] = from.hidden_parts[at];
             }
             Longhand::Scroll(part) => Rc::make_mut(&mut self.scroll).copy(part, &from.scroll),
             Longhand::Padding(side) => *self.padding.side(side) = from.padding.get(side).clone(),

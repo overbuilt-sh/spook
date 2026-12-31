@@ -180,6 +180,7 @@ pub fn stepper(fragment: &Fragment) -> Option<Rect> {
     let width = 16.0 * style.scale;
     let height = fragment.rect.height - border.top - border.bottom;
     if !style.appearance
+        || style.hides_steps()
         || style.writing.is_vertical()
         || height < 12.0 * style.scale
         || fragment.rect.width - border.left - border.right < 2.0 * width

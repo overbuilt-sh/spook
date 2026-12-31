@@ -301,11 +301,15 @@ fn parse_compound(cursor: &mut Cursor, place: Place, highlight: &mut Option<Rc<s
                                 | PseudoElement::FirstLetter
                                 | PseudoElement::FirstLine
                                 | PseudoElement::TargetText
+                                | PseudoElement::Scrollbar
+                                | PseudoElement::SpinButton
                                 | PseudoElement::Other
                         );
                         // This does not show there yet.
                         let nested = match element {
-                            PseudoElement::TargetText => PseudoElement::Other,
+                            PseudoElement::TargetText
+                            | PseudoElement::Scrollbar
+                            | PseudoElement::SpinButton => PseudoElement::Other,
                             element => element,
                         };
                         if !nests || compound.nested.replace(nested).is_some() {
@@ -593,6 +597,8 @@ fn parse_pseudo_element(
             {
                 PseudoElement::Other
             }
+            "-webkit-scrollbar" if double => PseudoElement::Scrollbar,
+            "-webkit-inner-spin-button" if double => PseudoElement::SpinButton,
             // Nothing shows these, but they do not make selectors wrong.
             name if double && name.starts_with("-webkit-") && !place.is_strict => PseudoElement::Other,
             _ => return if double { None } else { Some(None) },

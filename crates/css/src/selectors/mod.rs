@@ -231,6 +231,11 @@ pub enum PseudoElement {
     ViewPair(u16),
     ViewOld(u16),
     ViewNew(u16),
+    /// What WebKit has for the scrollbars of an element. It only says whether
+    /// there are any, as a part of the style of the element.
+    Scrollbar,
+    /// The same for the arrows in fields for numbers.
+    SpinButton,
     /// Valid, but not supported yet, including more complex cue selectors.
     Other,
 }

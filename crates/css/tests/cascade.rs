@@ -3102,3 +3102,25 @@ fn old_names_of_pseudo_classes_leave_the_other_selectors_of_a_rule_valid() {
         assert!(!is_red(selector), "{selector}");
     }
 }
+
+#[test]
+fn scrollbars_and_arrows_of_numbers_can_be_hidden_as_in_webkit() {
+    let hides = |css: &str| {
+        let style = style_of(css, "<div class=c><input id=t></div>");
+        [style.hides_scrollbar(true), style.hides_scrollbar(false), style.hides_steps()]
+    };
+    assert_eq!(hides("::-webkit-scrollbar { display: none }"), [true, true, false]);
+    assert_eq!(hides(".c ::-webkit-scrollbar { width: 0 }"), [true, false, false]);
+    assert_eq!(hides("#t::-webkit-scrollbar { height: 0px; width: 8px }"), [false, true, false]);
+    assert_eq!(hides(".c::-webkit-scrollbar { display: none }"), [false; 3]);
+    // The strongest rule counts, and the element itself stays as it is.
+    let css = "#t::-webkit-scrollbar { display: block } ::-webkit-scrollbar { display: none }";
+    assert_eq!(hides(css), [false; 3]);
+    let style = style_of("#t::-webkit-scrollbar { display: none; width: 3px; color: red }", "<p id=t>");
+    assert_eq!((style.display, style.color), (Display::Block, Color::BLACK));
+    // What the standard has for this comes before it.
+    let css = "#t { scrollbar-width: thin } #t::-webkit-scrollbar { display: none }";
+    assert_eq!(hides(css), [false; 3]);
+    let css = "#t::-webkit-outer-spin-button, #t::-webkit-inner-spin-button { -webkit-appearance: none }";
+    assert_eq!(hides(css), [false, false, true]);
+}

@@ -96,6 +96,14 @@ impl Bar {
         let on_page = |[x, y, width, height]: Area| [x + window[0], y + window[1], width, height];
         let (port, clip) = (on_page(area), intersect(clip, on_page(seen)));
         let width = style.scroll.bar_width;
+        // That of the body counts for the page too.
+        let is_vertical = axis == 1;
+        let is_hidden = style.hides_scrollbar(is_vertical)
+            || recent.node.is_none()
+                && view.body_style().is_some_and(|style| style.hides_scrollbar(is_vertical));
+        if is_hidden {
+            return None;
+        }
         let [least, most] = range[axis];
         if width == BarWidth::None || most <= least || clip[2] <= 0.0 || clip[3] <= 0.0 {
             return None;

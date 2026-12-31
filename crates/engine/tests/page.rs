@@ -3739,6 +3739,21 @@ fn scrollbars_show_while_scrolling_and_can_be_dragged() {
 }
 
 #[test]
+fn pages_can_hide_scrollbars_as_in_webkit() {
+    for (css, is_hidden) in [
+        ("body::-webkit-scrollbar { display: none }", true),
+        ("html::-webkit-scrollbar { width: 0 }", true),
+        ("::-webkit-scrollbar { height: 0 }", false),
+    ] {
+        let mut page = Page::new(200.0, 100.0);
+        page.set_shows_scrollbars(true);
+        page.load_html(&format!("<style>{css}</style><body style='margin:0;height:1000px'>"), None);
+        wheel(&mut page, 50.0, 50.0, 1.0);
+        assert_eq!(pixel(&mut page, 195, 10) == [255; 4], is_hidden, "{css}");
+    }
+}
+
+#[test]
 fn gestures_stay_with_what_they_started_on() {
     let mut page = Page::new(200.0, 200.0);
     page.load_html(TALL, None);

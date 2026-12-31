@@ -2969,6 +2969,15 @@ impl View {
         Some((own, seen, scroller.range, self.offset(Some(node)), self.style_of(node)?))
     }
 
+    pub fn body_style(&self) -> Option<Rc<ComputedStyle>> {
+        let body = {
+            let document = self.document.borrow();
+            let root = document.children(document.root()).find(|n| document.element(*n).is_some())?;
+            document.children(root).find(|n| document.element(*n).is_some_and(|e| e.is_html("body")))?
+        };
+        self.style_of(body)
+    }
+
     /// Changes when something scrolls or stops.
     fn scroll_state(&self) -> (u64, bool) {
         (self.scrolls.get(), self.is_at_rest())
