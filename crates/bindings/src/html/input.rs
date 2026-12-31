@@ -723,7 +723,7 @@ pub fn mouse_pressed(vm: &mut Vm, world: &Rc<World>, mouse: Mouse, offset: Optio
             && mouse.button == 2
             && let Some(target) = still(cx, target).filter(|target| hears_clicks(cx, *target))
         {
-            let allowed = ask_for_menu(cx, target, mouse, count);
+            let allowed = overlays::ask_for_menu(cx, |cx| ask_for_menu(cx, target, mouse, count));
             input.allows_menu.set(Some(allowed));
         }
         goes_on

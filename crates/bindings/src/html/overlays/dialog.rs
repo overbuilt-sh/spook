@@ -232,6 +232,7 @@ pub fn close_requested(cx: &mut Cx, node: NodeId) {
 
 fn set_up(cx: &mut Cx, node: NodeId) {
     let document = owner(cx, node);
+    super::count_opening(cx);
     within(cx, document, |within| {
         within.open_dialogs.retain(|n| *n != node);
         within.open_dialogs.push(node);

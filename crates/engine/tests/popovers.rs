@@ -446,3 +446,35 @@ fn dialogs_open_and_close_with_what_is_around_and_in_them() {
         "true,false",
     );
 }
+
+#[cfg(not(windows))]
+#[test]
+fn releasing_the_button_does_not_close_the_menu_that_pressing_it_opened() {
+    let none = Modifiers::default();
+    for (show, is_open) in [
+        ("menu.showPopover()", "menu.matches(':popover-open')"),
+        ("menu.hidePopover(); menu.showPopover()", "menu.matches(':popover-open')"),
+        ("box.showModal()", "box.open"),
+    ] {
+        let mut page = Page::new(400.0, 240.0);
+        page.load_html(
+            "<style>#menu,#box{inset:100px auto auto 200px;margin:0}</style>
+             <div id=target style='height:40px'>Target</div><div id=menu popover>Menu</div>
+             <dialog id=box closedby=any>Box</dialog>",
+            None,
+        );
+        page.wait();
+        let listen = format!("target.oncontextmenu = e => {{ e.preventDefault(); {show} }}; 0");
+        page.evaluate(&listen).unwrap();
+        // Showing it again at another place opens it as well.
+        for _ in 0..if show.contains("hide") { 2 } else { 1 } {
+            page.mouse_pressed(20.0, 20.0, 2, none);
+            assert_eq!(page.evaluate(is_open).as_deref(), Ok("true"), "{show}");
+            page.mouse_released(20.0, 20.0, 2, none);
+            assert_eq!(page.evaluate(is_open).as_deref(), Ok("true"), "{show}");
+        }
+        // The next click beside it does.
+        page.click(20.0, 200.0);
+        assert_eq!(page.evaluate(is_open).as_deref(), Ok("false"), "{show}");
+    }
+}

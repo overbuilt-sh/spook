@@ -32,6 +32,11 @@ pub struct Overlays {
     pub open_details: RefCell<HashMap<(NodeId, String), NodeId>>,
     /// How often all with a name were looked at.
     pub group_lookups: Cell<u32>,
+    /// How often popovers and dialogs were opened that a click beside them closes.
+    openings: Cell<u64>,
+    /// Whether one was opened as the menu that the user pressed the button for,
+    /// so that releasing it does not close that again.
+    has_menu: Cell<bool>,
     /// Fullscreen events that wait for the next frame.
     fullscreen: RefCell<Vec<fullscreen::Pending>>,
 }
@@ -202,9 +207,26 @@ impl Overlays {
     }
 }
 
+/// Lets the page answer that the user wants a menu, which it may show itself.
+pub fn ask_for_menu(cx: &mut Cx, ask: impl FnOnce(&mut Cx) -> bool) -> bool {
+    let before = cx.world.overlays.openings.get();
+    let allowed = ask(cx);
+    let overlays = &cx.world.overlays;
+    overlays.has_menu.set(overlays.openings.get() != before);
+    allowed
+}
+
+fn count_opening(cx: &Cx) {
+    let openings = &cx.world.overlays.openings;
+    openings.set(openings.get() + 1);
+}
+
 /// The user pressed or let go of the mouse on a node:
 /// <https://html.spec.whatwg.org/multipage/interactive-elements.html#run-light-dismiss-activities>
 pub fn light_dismiss(cx: &mut Cx, target: NodeId, is_press: bool, is_outside: impl Fn(&Cx, NodeId) -> bool) {
+    if cx.world.overlays.has_menu.take() && !is_press {
+        return;
+    }
     popover::light_dismiss(cx, target, is_press);
     dialog::light_dismiss(cx, target, is_press, is_outside);
 }
