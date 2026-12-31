@@ -15,6 +15,8 @@ const FEW: usize = 8;
 #[derive(Clone, Debug, Default)]
 pub struct Names {
     known: HashMap<Box<str>, BTreeSet<NodeId>>,
+    /// How many elements there are in all of these.
+    entries: usize,
     /// Two ways a field outside a form can still refer to it. The caller
     /// checks ownership against the current tree (including duplicate IDs).
     by_form_id: HashMap<Box<str>, BTreeSet<NodeId>>,
@@ -65,17 +67,23 @@ impl Document {
                 names.references += usize::from(inserted);
             }
             for name in ["id", "name"].iter().filter_map(|attribute| element.attr(attribute)) {
-                match names.known.get_mut(name) {
-                    Some(elements) => _ = elements.insert(id),
-                    None => _ = names.known.insert(name.into(), BTreeSet::from([id])),
-                }
+                let elements = match names.known.get_mut(name) {
+                    Some(elements) => elements,
+                    None => names.known.entry(name.into()).or_default(),
+                };
+                let inserted = elements.insert(id);
+                names.entries += usize::from(inserted);
             }
         }
-        if names.known.len() > 2 * self.len() + MANY {
+        // Few names can have many elements, most of them gone.
+        if names.entries > 2 * self.len() + MANY {
+            let mut count = 0;
             names.known.retain(|name, elements| {
                 elements.retain(|id| self.element(*id).is_some_and(|element| has_name(element, name)));
+                count += elements.len();
                 !elements.is_empty()
             });
+            names.entries = count;
         }
         // Repeatedly changing `form` must not keep an unbounded history of
         // references. As with names, stale handles never keep nodes alive.
@@ -102,6 +110,30 @@ impl Document {
             for id in gone {
                 names.checked_radios.remove(id);
             }
+        }
+    }
+
+    /// Drops the links between forms and their fields where either is about to
+    /// go. Those of closed documents would make each removal walk its tree.
+    pub(crate) fn forget_parser_links(&mut self, gone: &[NodeId]) {
+        // Some may have come since anyone asked.
+        self.with_names(|_| ());
+        if self.names.get_mut().unwrap_or_else(PoisonError::into_inner).by_parser.is_empty() {
+            return;
+        }
+        let form_of = |id: &NodeId| self.element(*id)?.extra.as_ref()?.form;
+        let links: Vec<_> = gone.iter().filter_map(|id| Some((form_of(id)?, *id))).collect();
+        let names = self.names.get_mut().unwrap_or_else(PoisonError::into_inner);
+        for (form, field) in links {
+            if let Some(fields) = names.by_parser.get_mut(&form) {
+                names.references -= usize::from(fields.remove(&field));
+                if fields.is_empty() {
+                    names.by_parser.remove(&form);
+                }
+            }
+        }
+        for form in gone {
+            names.references -= names.by_parser.remove(form).map_or(0, |fields| fields.len());
         }
     }
 
@@ -137,9 +169,15 @@ impl Document {
     /// cheaper to check their roots than to visit every node in the subtree.
     /// Many links or a stale candidate can fall back to the tree walk.
     pub fn may_split_parser_form(&self, subtree: NodeId) -> bool {
+        let owner = self.owner(subtree);
         self.with_names(|names| {
             let mut count = 0;
             names.by_parser.iter().any(|(&form, controls)| {
+                // The parser only links what is in one tree, and a link does not
+                // outlast being taken apart. So other documents do not matter.
+                if self.contains(form) && self.owner(form) != owner {
+                    return false;
+                }
                 count += controls.len();
                 if count > FEW {
                     return true;
@@ -170,7 +208,9 @@ impl Document {
     pub fn named_in_any_order(&self, scope: NodeId, name: &str) -> Vec<NodeId> {
         self.with_names(|names| {
             let Some(elements) = names.known.get_mut(name) else { return Vec::new() };
+            let before = elements.len();
             elements.retain(|id| self.element(*id).is_some_and(|element| has_name(element, name)));
+            names.entries -= before - elements.len();
             elements.iter().copied().filter(|id| self.ancestors(*id).any(|outer| outer == scope)).collect()
         })
     }
@@ -263,6 +303,35 @@ mod tests {
     }
 
     #[test]
+    fn forms_of_other_documents_do_not_make_removals_slow() {
+        use crate::{DocumentKind, NodeData};
+
+        let mut doc = Document::new();
+        let root = doc.root();
+        let row = doc.create_element("p", vec![]);
+        doc.append(root, row);
+        let mut frames = Vec::new();
+        for _ in 0..50 {
+            let frame = doc.create(NodeData::Document(DocumentKind::default()));
+            let before = doc.set_current(frame);
+            let form = doc.create_element("form", vec![]);
+            doc.append(frame, form);
+            for _ in 0..2 * FEW {
+                let field = doc.create_element("input", vec![]);
+                doc.element_mut(field).unwrap().extra_mut().form = Some(form);
+                doc.append(form, field);
+            }
+            doc.set_current(before);
+            frames.push(frame);
+        }
+        doc.detach(row);
+        assert!(!doc.may_split_parser_form(row));
+        assert_eq!(doc.with_names(|names| names.by_parser.len()), frames.len());
+        frames.into_iter().for_each(|frame| doc.remove(frame));
+        doc.with_names(|names| assert_eq!((names.by_parser.len(), names.references), (0, 0)));
+    }
+
+    #[test]
     fn radio_candidates_follow_changes_copies_and_reused_slots() {
         use crate::{NodeData, ShadowOptions, forms::radio};
 
@@ -323,6 +392,26 @@ mod tests {
     }
 
     #[test]
+    fn elements_that_are_gone_do_not_pile_up_under_their_names() {
+        let mut doc = Document::new();
+        let root = doc.root();
+        for _ in 0..50 {
+            let list = doc.create_element("ul", vec![Attribute::new("id", "list")]);
+            doc.append(root, list);
+            for _ in 0..200 {
+                let row = doc.create_element("input", vec![Attribute::new("name", "row")]);
+                doc.append(list, row);
+            }
+            assert_eq!(doc.element_by_id(root, "list"), Some(list));
+            doc.remove(list);
+        }
+        doc.with_names(|names| {
+            assert_eq!(names.entries, names.known.values().map(BTreeSet::len).sum::<usize>());
+            assert!(names.entries <= 2 * MANY, "{} are left", names.entries);
+        });
+    }
+
+    #[test]
     fn the_first_base_counts() {
         let mut document = Document::new();
         let root = document.root();
@@ -344,6 +433,9 @@ mod tests {
             document.element_mut(base).unwrap().attributes.push(Attribute::new("target", target));
         }
         assert_eq!((document.base(root), document.base_target(root)), (Some("second"), Some("a")));
+        document.remove(second);
+        assert_eq!(document.base(root), Some("first"));
+        assert_eq!(document.bases, [empty, first]);
     }
 
     #[test]

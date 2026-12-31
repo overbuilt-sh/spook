@@ -113,6 +113,9 @@ struct Slot<T> {
 #[derive(Debug)]
 pub struct Arena<T> {
     slots: Vec<Slot<T>>,
+    /// The places that nothing is in, the next one to use last. After a full
+    /// collection they are in order, so that what is made together stays
+    /// together however often things came and went.
     free: Vec<u32>,
     /// What came since the last collection.
     young: Vec<u32>,
@@ -210,31 +213,40 @@ impl<T: Default> Arena<T> {
 
     /// Drops everything unmarked. What is left is old from now on.
     pub fn sweep(&mut self, marks: &Marks) {
-        for index in 0..self.slots.len() {
+        self.free.clear();
+        for index in (0..self.slots.len()).rev() {
             self.release(index, marks);
+            if !self.slots[index].live {
+                self.free.push(index as u32);
+            }
         }
         self.settle();
     }
 
     /// Drops what is new and unmarked. What is left is old from now on.
     pub fn sweep_young(&mut self, marks: &Marks) {
-        for index in 0..self.young.len() {
-            self.release(self.young[index] as usize, marks);
+        for place in (0..self.young.len()).rev() {
+            let index = self.young[place];
+            if self.release(index as usize, marks) {
+                self.free.push(index);
+            }
         }
         self.settle();
     }
 
+    /// Empties a place unless what is there is marked. Returns whether it did.
     #[inline]
-    fn release(&mut self, index: usize, marks: &Marks) {
+    fn release(&mut self, index: usize, marks: &Marks) -> bool {
         let slot = &mut self.slots[index];
-        if slot.live && !marks.0.get(index).copied().unwrap_or(true) {
+        let is_garbage = slot.live && !marks.0.get(index).copied().unwrap_or(true);
+        if is_garbage {
             slot.live = false;
             slot.old = false;
             slot.unchanged = false;
             slot.value = T::default();
             slot.generation = next_generation(slot.generation, self.last_generation);
-            self.free.push(index as u32);
         }
+        is_garbage
     }
 
     /// Takes everything there is for old.
@@ -302,6 +314,55 @@ impl<T> IndexMut<Handle<T>> for Arena<T> {
                 debug_assert!(false, "stale handle {handle:?} to {}", std::any::type_name::<T>());
                 &mut self.dead
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Marks all but every `apart`th of these.
+    fn keep_most(arena: &Arena<u32>, all: &[Handle<u32>], apart: usize) -> Marks {
+        let mut marks = arena.marks();
+        for (_, handle) in all.iter().enumerate().filter(|(at, _)| at % apart != 0) {
+            marks.insert(*handle);
+        }
+        marks
+    }
+
+    #[test]
+    fn places_are_in_order_however_often_things_came_and_went() {
+        let mut arena = Arena::default();
+        for round in 0..20 {
+            let mut all: Vec<_> = (0..1000).map(|value| arena.insert(value)).collect();
+            assert!(all.is_sorted_by_key(|handle| handle.index()), "{round}");
+            // New things go in between, and then some of what is older.
+            let marks = keep_most(&arena, &all, 3);
+            arena.sweep_young(&marks);
+            all.retain(|handle| arena.contains(*handle));
+            all.extend((0..500).map(|value| arena.insert(value)));
+            let marks = keep_most(&arena, &all, 2);
+            arena.sweep(&marks);
+            let live = arena.handles().count();
+            assert_eq!(live + arena.free.len(), arena.slots.len());
+            assert!(arena.free.is_sorted_by(|a, b| a > b));
+            let nothing = arena.marks();
+            arena.sweep(&nothing);
+            assert_eq!(arena.free.len(), arena.slots.len());
+        }
+        assert!(arena.slots.len() <= 1500);
+    }
+
+    #[test]
+    fn what_was_new_leaves_its_places_in_the_same_order() {
+        let mut arena = Arena::default();
+        let first: Vec<_> = (0..100).map(|value| arena.insert(value).index()).collect();
+        for _ in 0..5 {
+            let nothing = arena.marks();
+            arena.sweep_young(&nothing);
+            let again: Vec<_> = (0..100).map(|value| arena.insert(value).index()).collect();
+            assert_eq!(again, first);
         }
     }
 }

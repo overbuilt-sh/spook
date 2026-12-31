@@ -65,6 +65,38 @@ fn stale_handles_do_not_resolve_after_slot_reuse() {
     assert_eq!(doc.len(), 2);
 }
 
+/// Style tables are as long as the last place of their nodes, and what is read
+/// one after the other should be near each other.
+#[test]
+fn trees_get_the_first_places_in_order_however_many_came_and_went() {
+    let mut doc = Document::new();
+    let root = doc.root();
+    let tree = |doc: &mut Document| {
+        let mut all = vec![doc.create_element("section", vec![])];
+        for _ in 0..50 {
+            let row = doc.create_element("p", vec![]);
+            doc.append(all[0], row);
+            let text = doc.create_text("text");
+            doc.append(row, text);
+            all.extend([row, text]);
+        }
+        all
+    };
+    let kept = tree(&mut doc);
+    doc.append(root, kept[0]);
+    let mut open = vec![tree(&mut doc), tree(&mut doc)];
+    let most = open.iter().flatten().map(|node| node.index()).max().unwrap();
+    for _ in 0..50 {
+        // The first one goes first, and then the other.
+        open.drain(..).for_each(|all| doc.remove(all[0]));
+        doc.sort_places();
+        open.extend([tree(&mut doc), tree(&mut doc)]);
+        let places: Vec<usize> = open.iter().flatten().map(|node| node.index()).collect();
+        assert!(places.is_sorted());
+        assert_eq!((places[0], *places.last().unwrap()), (kept.len() + 1, most));
+    }
+}
+
 #[test]
 fn upgrade_candidates_track_copies_owner_changes_and_reused_slots() {
     use spook_dom::{DocumentKind, NodeData};

@@ -1502,6 +1502,10 @@ pub trait Embedder {
     /// Says what the controls of a `<video>` or `<audio>` show, if it has any.
     fn show_controls(&self, _node: NodeId, _look: Option<crate::media_controls::Look>) {}
 
+    /// The window that this is for was closed. Scripts may still have it, but
+    /// nobody sees it again.
+    fn closed(&self) {}
+
     /// Whether nobody can see the page.
     fn is_hidden(&self) -> bool {
         false

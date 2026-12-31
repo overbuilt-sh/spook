@@ -316,6 +316,58 @@ fn pages_hear_what_comes_under_a_mouse_that_rests() {
 }
 
 #[test]
+fn pages_hear_what_comes_under_a_pressed_mouse() {
+    let markup = "<style>div { height: 40px }</style><body style='margin: 0'><div id=a></div><div id=b></div>
+        <div id=c></div><script>
+        const log = [];
+        for (const type of ['pointerover', 'pointerout', 'pointermove', 'mouseover', 'mouseout', 'mousemove'])
+            for (const node of [a, b, c])
+                node.addEventListener(type, e => log.push([type, node.id, e.button, e.buttons].join(' ')))</script>";
+    let mut page = load(serve(Vec::leak(vec![("/", HTML, markup)])));
+    let limit = Duration::from_secs(10);
+    page.mouse_moved(10.0, 10.0, Default::default());
+    page.mouse_pressed(10.0, 10.0, 0, Default::default());
+    page.evaluate("log.length = 0; a.remove()").unwrap();
+    let over = "pointerover b -1 1,mouseover b 0 1";
+    page.run_until(limit, &mut |page| page.evaluate("log.join()").as_deref() == Ok(over));
+    assert_eq!(page.evaluate("log.join()").as_deref(), Ok(over));
+    page.mouse_released(10.0, 10.0, 0, Default::default());
+    // What has the mouse keeps it.
+    page.evaluate("b.onpointerdown = e => b.setPointerCapture(e.pointerId); 0").unwrap();
+    page.mouse_pressed(10.0, 10.0, 0, Default::default());
+    page.mouse_moved(11.0, 10.0, Default::default());
+    page.evaluate("log.length = 0; b.style.marginTop = '60px'; 0").unwrap();
+    page.wait();
+    assert_eq!(page.evaluate("log.join()").as_deref(), Ok(""));
+}
+
+#[test]
+fn a_mouse_that_rests_tells_of_the_keys_that_are_held_now() {
+    let markup = "<style>div { position: absolute; inset: 0 } #b { display: none }</style>
+        <body><div id=a>a</div><div id=b>b</div><script>
+        const log = [];
+        for (const type of ['pointerover', 'mouseover'])
+            document.addEventListener(type, e => log.push([type, e.target.id, e.shiftKey, e.altKey].join(' ')))</script>";
+    let mut page = load(serve(Vec::leak(vec![("/", HTML, markup)])));
+    let limit = Duration::from_secs(10);
+    page.mouse_moved(10.0, 10.0, Default::default());
+    let shift = spook_engine::Modifiers { shift: true, ..Default::default() };
+    let mut key =
+        spook_engine::Key { key: "Shift".into(), code: "ShiftLeft".into(), modifiers: shift, repeat: false };
+    page.key_pressed(&key);
+    page.evaluate("log.length = 0; b.style.display = 'block'; 0").unwrap();
+    let over = "pointerover b true false,mouseover b true false";
+    page.run_until(limit, &mut |page| page.evaluate("log.join()").as_deref() == Ok(over));
+    assert_eq!(page.evaluate("log.join()").as_deref(), Ok(over));
+    key.modifiers = Default::default();
+    page.key_released(&key);
+    page.evaluate("log.length = 0; b.style.display = 'none'; 0").unwrap();
+    let back = "pointerover a false false,mouseover a false false";
+    page.run_until(limit, &mut |page| page.evaluate("log.join()").as_deref() == Ok(back));
+    assert_eq!(page.evaluate("log.join()").as_deref(), Ok(back));
+}
+
+#[test]
 fn pages_without_a_doctype_can_leave_out_units() {
     const BODY: &str = "<link rel=stylesheet href=a.css><style>
         #a { width: 100; color: ffcc00; line-height: 2 } @media (max-width: 1) { #a { color: red } }</style>
