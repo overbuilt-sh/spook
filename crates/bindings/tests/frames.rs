@@ -1536,6 +1536,20 @@ fn frames_made_with_a_script_address_load_once_it_ran() {
 }
 
 #[test]
+fn pages_wait_for_the_script_addresses_that_they_send_frames_to() {
+    let markup = "<iframe name=f></iframe><iframe name=g></iframe><a id=a target=f href=\"javascript:parent.told('link')\"></a>
+        <form id=s target=f action=\"javascript:parent.told('form')\"></form>
+        <a id=b target=g href=other.html onclick=\"frames[1].location = `javascript:'script'`\"></a>
+        <script>var log = [], told = text => { log.push(text) };
+        onload = () => log.push('load'); a.click(); s.submit(); b.click(); log.push('end')</script>";
+    let mut page = Page::new(markup, &[("other.html", "other")]);
+    page.settle();
+    // What came last is what shows.
+    assert_eq!(page.eval("frames[1].document.body.textContent"), "other");
+    assert_eq!(page.eval("[log[0], log.at(-1), log.slice(1, -1).sort()].join()"), "end,load,form,link");
+}
+
+#[test]
 fn documents_that_scripts_in_addresses_make_keep_the_referrer() {
     // The test server tells every document the whole address, as policies are for
     // the network to apply. Asking again would give each of them something else.
