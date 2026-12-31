@@ -347,6 +347,11 @@ fn computed_colors_keep_their_space() {
     let style = style_of(&format!("#t {{ color: {color} }}"), "<p id=t>");
     assert_eq!(style.value_text("color").as_deref(), Some("color(srgb 1.6 0.8 1.4)"));
     assert_eq!(Color::from_css("lab(none 50 50)"), Color::from_css("lab(0 50 50)"));
+    // Without another alpha there is no point in this.
+    assert!(Color::from_css("alpha(from red / 1)").is_some());
+    for wrong in ["alpha(from red)", "alpha(from red /)", "alpha(from alpha(from red) / 0.5)"] {
+        assert_eq!(Color::from_css(wrong), None, "{wrong}");
+    }
 }
 
 #[test]
