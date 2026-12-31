@@ -44,11 +44,11 @@ use crate::web_fonts::WebFonts;
 use spook_animation::{Animations, Handle, Line, Target};
 use spook_bindings::media_controls::{Act, Look};
 use spook_bindings::{
-    Alignment, Behavior, BlobLoader, ChoiceRequest, Clip, Connect, Dialog, Embedder, FileRequest, FontState,
-    HighlightRegistry, LiveRange, Loader, MAX_STEPS, Navigation, NewTab, Notice, Permission, Permit,
-    Picture as PictureState, PictureChoice, PictureSource, Pixels, Point, Post, Rect, Region, Request,
-    Response, ScriptSheet, Scrolling, Seeker, ServiceWorkers, SessionAreas, SharedSurface, Side, Sight,
-    StorageArea, SvgLetter, Tab, Tell, TellPermit, TextPlace, TextStep, TextUnit,
+    Alignment, Behavior, BlobLoader, ChoiceRequest, Clip, ClipItem, Connect, Dialog, Embedder, FileRequest,
+    FontState, HighlightRegistry, LiveRange, Loader, MAX_STEPS, Navigation, NewTab, Notice, Permission,
+    Permit, Picture as PictureState, PictureChoice, PictureSource, Pixels, Point, Post, Rect, Region,
+    Request, Response, ScriptSheet, Scrolling, Seeker, ServiceWorkers, SessionAreas, SharedSurface, Side,
+    Sight, StorageArea, SvgLetter, Tab, Tell, TellItem, TellPermit, TextPlace, TextStep, TextUnit,
 };
 use spook_css::font::FontFace;
 use spook_css::link;
@@ -3551,8 +3551,30 @@ impl Embedder for View {
     }
 
     fn copy(&self, clip: Clip) {
+        self.tabs.asks.copied_item.take();
         self.tabs.asks.copied.replace(Some(clip));
         self.signal.wake();
+    }
+
+    fn has_clip_items(&self) -> bool {
+        self.tabs.asks.has_clip_items.get()
+    }
+
+    fn copy_item(&self, item: ClipItem) {
+        self.tabs.asks.copied.take();
+        self.tabs.asks.copied_item.replace(Some(item));
+        self.signal.wake();
+    }
+
+    fn read_clip_item(&self, tell: TellItem) {
+        if self.has_clip_items() {
+            self.tabs.asks.item_pastes.borrow_mut().push(tell);
+            self.signal.wake();
+        } else {
+            self.read_clipboard(Box::new(|text| {
+                tell(text.map(|text| ClipItem { text: Some(text), ..ClipItem::default() }));
+            }));
+        }
     }
 
     fn read_clipboard(&self, tell: Tell) {

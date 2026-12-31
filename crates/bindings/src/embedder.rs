@@ -2,7 +2,7 @@
 
 use crate::dom::range::{LiveRange, Point};
 use crate::html::choices::ChoiceRequest;
-use crate::html::clipboard::Tell;
+use crate::html::clipboard::{Tell, TellItem};
 use crate::html::files::FileRequest;
 use crate::html::geolocation::{NoPlace, Seeker};
 use crate::html::notifications::Notice;
@@ -88,6 +88,15 @@ impl From<String> for Clip {
     fn from(text: String) -> Self {
         Self { text, html: None }
     }
+}
+
+/// All that pages can write to the clipboard at once, or get from it.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ClipItem {
+    pub text: Option<String>,
+    pub html: Option<String>,
+    /// The file of a picture.
+    pub png: Option<Vec<u8>>,
 }
 
 /// Values that a script stored with a history entry.
@@ -598,6 +607,21 @@ pub trait Embedder {
 
     /// Tells what is in the clipboard, or nothing if the user minds that.
     fn read_clipboard(&self, tell: Tell) {
+        tell(None);
+    }
+
+    /// Whether [`Embedder::copy_item`] and [`Embedder::read_clip_item`] know of
+    /// more than text.
+    fn has_clip_items(&self) -> bool {
+        false
+    }
+
+    /// Puts something with a picture into the clipboard of the system, in place
+    /// of all that is there. This is only used if there are items.
+    fn copy_item(&self, _item: ClipItem) {}
+
+    /// Tells all that is in the clipboard, or nothing if the user minds that.
+    fn read_clip_item(&self, tell: TellItem) {
         tell(None);
     }
 

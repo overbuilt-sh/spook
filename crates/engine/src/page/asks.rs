@@ -4,8 +4,9 @@ use super::{NavigationKind, Page, navigation_to};
 use crate::downloads::Download;
 use crate::network::{Network, Signal, lock};
 use spook_bindings::{
-    ChoiceRequest, ChosenFile, Clip, Dialog, FileRequest, Notice, Noticed, Permission, Permit, Seeker, Tell,
-    TellPermit, give_files, may_object, noticed, objects, permits_changed, pick_choice,
+    ChoiceRequest, ChosenFile, Clip, ClipItem, Dialog, FileRequest, Notice, Noticed, Permission, Permit,
+    Seeker, Tell, TellItem, TellPermit, give_files, may_object, noticed, objects, permits_changed,
+    pick_choice,
 };
 use spook_dom::NodeId;
 use spook_net::{Files, Request, Response, Url};
@@ -36,6 +37,10 @@ pub struct Asks {
     pub choices: RefCell<Option<ChoiceRequest>>,
     /// Who wants to know what is in the clipboard.
     pub pastes: RefCell<Vec<Tell>>,
+    /// The same for those who want more than text.
+    pub item_pastes: RefCell<Vec<TellItem>>,
+    /// Whether the host knows of more than text.
+    pub has_clip_items: Cell<bool>,
     /// What the host knows of permissions, by which all pages of the tab go.
     pub permits: RefCell<Option<Permits>>,
     pub questions: RefCell<Vec<(Permission, TellPermit)>>,
@@ -44,6 +49,8 @@ pub struct Asks {
     pub notices: RefCell<Vec<NoticeOrder>>,
     /// Text for the clipboard.
     pub copied: RefCell<Option<Clip>>,
+    /// Something with a picture instead of it.
+    pub copied_item: RefCell<Option<ClipItem>>,
     /// Whether a script wants the page to be printed.
     pub wants_print: Cell<bool>,
     /// Also filled by other threads.
@@ -56,6 +63,7 @@ impl Asks {
         Self {
             asker: self.asker.clone(),
             saves_files: self.saves_files.clone(),
+            has_clip_items: self.has_clip_items.clone(),
             permits: self.permits.clone(),
             ..Self::default()
         }
@@ -164,6 +172,25 @@ impl Page {
     /// or nothing if the user minds.
     pub fn clipboard_requests(&mut self) -> Vec<Tell> {
         self.tabs.asks.pastes.take()
+    }
+
+    /// Lets scripts copy pictures, and read them and markup. The host then has
+    /// to look at [`Page::copied_item`] and [`Page::clip_item_requests`] as well.
+    /// Without this, pictures are refused, and scripts only read text.
+    pub fn set_has_clip_items(&mut self, has_clip_items: bool) {
+        self.tabs.asks.has_clip_items.set(has_clip_items);
+    }
+
+    /// The same as [`Page::clipboard_requests`], for scripts that want all that
+    /// is in the clipboard. The user has to be asked just the same.
+    pub fn clip_item_requests(&mut self) -> Vec<TellItem> {
+        self.tabs.asks.item_pastes.take()
+    }
+
+    /// What a script put into the clipboard since the last call, if a picture is
+    /// in it. It takes the place of what [`Page::copied`] tells.
+    pub fn copied_item(&mut self) -> Option<ClipItem> {
+        self.tabs.asks.copied_item.take()
     }
 
     /// Lets pages do what needs a permission, if this says so. Without it, they
