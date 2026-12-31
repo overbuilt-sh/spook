@@ -2,7 +2,7 @@
 //! <https://html.spec.whatwg.org/multipage/rendering.html#presentational-hints>
 
 use crate::syntax::parse_declarations;
-use crate::values::{Declaration, Longhand};
+use crate::values::{Declaration, Longhand, Value};
 use spook_dom::{Document, Element, Mode, Namespace, NodeId};
 use spook_encoding::Encoding;
 use std::borrow::Cow;
@@ -37,15 +37,20 @@ pub fn hints(
     if tag == "html" {
         // https://html.spec.whatwg.org/multipage/semantics.html#meta-color-scheme
         let of = |meta: NodeId| {
-            let meta = document.element(meta).filter(|e| e.is_html("meta"))?;
-            let is_it = meta.attr("name").is_some_and(|name| name.eq_ignore_ascii_case("color-scheme"));
-            let all =
-                parse_declarations(&format!("color-scheme:{}", meta.attr("content").filter(|_| is_it)?));
-            all.into_iter().next().filter(|d| d.property == Longhand::ColorScheme)
+            let meta = document.element(meta).filter(|meta| meta.is_color_scheme())?;
+            let mut all = parse_declarations(&format!("color-scheme:{}", meta.attr("content")?));
+            let mut only = all.pop().filter(|only| all.is_empty() && !only.important)?;
+            // It does not set the property, but says what `normal` means.
+            let Value::ColorScheme(scheme) = &only.value else { return None };
+            only.value = Value::ColorScheme(scheme.of_page());
+            Some(only)
         };
         let head =
             document.children(id).find(|child| document.element(*child).is_some_and(|e| e.is_html("head")));
-        return head.and_then(|head| document.children(head).find_map(of)).into_iter().collect();
+        let found = head.and_then(|head| document.children(head).find_map(of));
+        let is_scattered = document.parent(id).is_some_and(|page| document.has_scattered_schemes(page));
+        let found = found.or_else(|| document.descendants(id).filter(|_| is_scattered).find_map(of));
+        return found.into_iter().collect();
     }
     if tag == "body" {
         // https://html.spec.whatwg.org/multipage/rendering.html#the-page

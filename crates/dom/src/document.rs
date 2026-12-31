@@ -3,7 +3,7 @@ use crate::flat::Slots;
 use crate::names::Names;
 use crate::{Animated, Attribute, DocumentKind, Element, Mode, Namespace, NodeData, NodeId};
 use std::cmp::Ordering;
-use std::collections::{BTreeSet, HashMap, VecDeque};
+use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 use std::sync::{Arc, Mutex, PoisonError};
 
 #[derive(Debug)]
@@ -113,6 +113,8 @@ pub struct Document {
     template_documents: HashMap<NodeId, NodeId>,
     /// The languages of documents that have one of their own.
     pub(crate) languages: HashMap<NodeId, String>,
+    /// The documents where a `<meta>` for the color scheme was seen outside of the head.
+    pub(crate) scattered_schemes: HashSet<NodeId>,
     pub(crate) names: Mutex<Names>,
     /// Avoid group maintenance on pages that have never had a radio input.
     pub(crate) has_radios: bool,
@@ -160,6 +162,7 @@ impl Document {
             candidates: None,
             template_documents: HashMap::new(),
             languages: HashMap::new(),
+            scattered_schemes: HashSet::new(),
             names: Mutex::default(),
             has_radios: false,
             has_options: false,
@@ -208,6 +211,7 @@ impl Document {
             candidates: None,
             template_documents: self.template_documents.clone(),
             languages: self.languages.clone(),
+            scattered_schemes: self.scattered_schemes.clone(),
             created: None,
             ..*self
         }
@@ -1066,6 +1070,7 @@ impl Document {
             if matches!(self.data(id), Some(NodeData::Document(_))) {
                 self.definitions.remove(&id);
                 self.languages.remove(&id);
+                self.scattered_schemes.remove(&id);
                 if self.template_documents.remove(&id) == Some(id) {
                     self.template_documents.retain(|_, inert| *inert != id);
                 }

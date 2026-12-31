@@ -11,9 +11,25 @@ pub struct ColorScheme {
     words: Option<Rc<str>>,
     light: bool,
     dark: bool,
+    /// Whether the page supports light and dark, which counts where this is `normal`. It is inherited.
+    page: [bool; 2],
 }
 
 impl ColorScheme {
+    /// What an element has that says nothing, on a page that supports these schemes.
+    pub fn of_page(&self) -> Self {
+        Self { page: [self.light, self.dark], ..Self::default() }
+    }
+
+    /// The same on the page of another one.
+    pub fn on_page_of(&self, other: &Self) -> Self {
+        Self { page: other.page, ..self.clone() }
+    }
+
+    pub fn is_of_page(&self) -> bool {
+        self.page != [false; 2]
+    }
+
     pub fn parse(cursor: &mut Cursor) -> Option<Self> {
         let mut words: Vec<String> = Vec::new();
         cursor.skip_whitespace();
@@ -47,6 +63,7 @@ impl ColorScheme {
             words: Some(words.join(" ").into()),
             light,
             dark,
+            page: [false; 2],
         })
     }
 
@@ -57,7 +74,8 @@ impl ColorScheme {
     /// Whether something with this value is dark, for a user who prefers that
     /// or not.
     pub fn is_dark(&self, prefers_dark: bool) -> bool {
-        self.dark && (prefers_dark || !self.light)
+        let [light, dark] = if self.words.is_some() { [self.light, self.dark] } else { self.page };
+        dark && (prefers_dark || !light)
     }
 }
 

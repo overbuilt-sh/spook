@@ -1064,6 +1064,27 @@ fn canvases_show_what_scripts_draw() {
 }
 
 #[test]
+fn pages_say_whether_they_can_be_dark() {
+    let mut page = Page::new(200.0, 100.0);
+    page.load_html(
+        "<body><p id=p style='color-scheme: light'><script>
+        const meta = document.createElement('meta'), box = document.createElement('div');
+        meta.name = 'color-scheme'; meta.content = 'dark'; box.append(meta);
+        const look = () => [document.documentElement, p].map(e => getComputedStyle(e).colorScheme + getComputedStyle(e).color);
+        const looks = [];
+        const see = () => looks.push(look().join().replaceAll('rgb(255, 255, 255)', ' dark').replaceAll('rgb(0, 0, 0)', ' light'));
+        see(); document.body.append(box); see(); meta.content = 'dark; color: red'; see(); meta.content = 'dark';
+        see(); box.remove(); see(); document.title = looks.join('|');
+        </script>",
+        None,
+    );
+    page.wait();
+    // The color of `p` is inherited from the root element.
+    let (light, dark) = ("normal light,light light", "normal dark,light dark");
+    assert_eq!(page.title(), format!("{light}|{dark}|{light}|{dark}|{light}"));
+}
+
+#[test]
 fn canvas_filters_can_be_elements() {
     let html = "<body><a href=''><svg width=0 height=0>\
         <filter id=green color-interpolation-filters=sRGB>\

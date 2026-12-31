@@ -1180,6 +1180,16 @@ fn elements_are_light_or_dark() {
         assert_eq!(look(&css, false), (light, color(light)), "{scheme}");
         assert_eq!(look(&css, true), (dark, color(dark)), "{scheme}");
     }
+    // A page says what `normal` means everywhere in it.
+    let markup = "<meta name=color-scheme content=dark><div style='color-scheme: light'><p id=t>";
+    let of_page =
+        |css: &str| (style_of(css, markup).dark, style_of(css, markup).value_text("color-scheme").unwrap());
+    assert_eq!(of_page("#t { color-scheme: normal }"), (true, "normal".into()));
+    assert_eq!(
+        of_page("#t { color-scheme: initial } :root { color-scheme: only light }"),
+        (true, "normal".into())
+    );
+    assert_eq!(of_page("#t { color: red }"), (false, "light".into()));
     // Colors know where they are, also in other values and through variables.
     let sides = "#t { color-scheme: dark; --c: light-dark(red, green); color: var(--c);
         background: linear-gradient(light-dark(red, green), Canvas); box-shadow: 0 0 1px light-dark(red, green) }";

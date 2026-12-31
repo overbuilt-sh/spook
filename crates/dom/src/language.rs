@@ -1,7 +1,7 @@
-//! The language of text:
+//! What documents say for all of their elements. The language of text:
 //! <https://html.spec.whatwg.org/multipage/dom.html#the-lang-and-xml:lang-attributes>
 
-use crate::{Document, NodeId};
+use crate::{Document, Element, NodeId};
 
 impl Document {
     /// The language of a node: that of the nearest element around it that says
@@ -46,5 +46,28 @@ impl Document {
         if is_language && let Some(languages) = element.attr("content").map(str::to_owned) {
             self.set_default_language(self.owner(meta), &languages);
         }
+    }
+
+    /// Looks whether a `<meta>` outside of the head tells whether its document can be dark.
+    /// <https://html.spec.whatwg.org/multipage/semantics.html#meta-color-scheme>
+    pub fn read_scheme(&mut self, meta: NodeId) {
+        let is_scheme = self.element(meta).is_some_and(Element::is_color_scheme);
+        let is_in_head =
+            self.parent(meta).and_then(|id| self.element(id)).is_some_and(|parent| parent.is_html("head"));
+        if is_scheme && !is_in_head {
+            self.scattered_schemes.insert(self.owner(meta));
+        }
+    }
+
+    /// Whether a `<meta>` outside of the head may tell, or did once.
+    pub fn has_scattered_schemes(&self, document: NodeId) -> bool {
+        !self.scattered_schemes.is_empty() && self.scattered_schemes.contains(&document)
+    }
+}
+
+impl Element {
+    pub fn is_color_scheme(&self) -> bool {
+        self.is_html("meta")
+            && self.attr("name").is_some_and(|name| name.eq_ignore_ascii_case("color-scheme"))
     }
 }

@@ -1381,13 +1381,19 @@ impl Styles {
         events.controls.extend(events.selects.around(document, parent));
     }
 
-    /// A `<meta>` in the head may say whether the page can be dark.
+    /// A `<meta>` may say whether the page can be dark, which nearly always is in the head.
     fn scheme_changed(document: &Document, parent: NodeId, child: NodeId, events: &mut Events) {
         // What was removed may be gone.
         let is = |id, name| document.element(id).is_none_or(|element| element.is_html(name));
         let page = match document.element(parent) {
             Some(element) if element.is_html("head") && is(child, "meta") => document.parent(parent),
             Some(element) if element.is_html("html") && is(child, "head") => Some(parent),
+            Some(_) if document.has_scattered_schemes(document.owner(parent)) => {
+                let is_meta = |id| is(id, "meta");
+                let is_near = is_meta(child) || document.descendants(child).any(is_meta);
+                let is_page = |id: &NodeId| document.element(*id).is_some_and(|e| e.is_html("html"));
+                document.children(document.owner(parent)).find(|id| is_near && is_page(id))
+            }
             _ => None,
         };
         events.tasks.extend(page.filter(|_| document.text(child).is_none()).map(|page| (page, Task::Rules)));

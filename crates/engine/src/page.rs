@@ -1304,10 +1304,13 @@ impl Page {
                     document.set_default_language(root, &language);
                 }
                 let metas = document.descendants(root).filter(|id| {
-                    document.element(*id).is_some_and(|e| e.is_html("meta") && e.attr("http-equiv").is_some())
+                    document.element(*id).is_some_and(|e| {
+                        e.is_html("meta") && (e.attr("http-equiv").is_some() || e.is_color_scheme())
+                    })
                 });
                 for meta in metas.collect::<Vec<_>>() {
                     document.read_language(meta);
+                    document.read_scheme(meta);
                 }
                 Shown::new(id, View::new(setup, *document, sheets, url, network), goal, coming)
             }
