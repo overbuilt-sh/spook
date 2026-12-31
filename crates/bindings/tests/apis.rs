@@ -1691,6 +1691,17 @@ fn media_keep_what_is_set() {
 }
 
 #[test]
+fn only_the_muted_property_tells_of_a_change() {
+    let source = "const v = document.createElement('video'), seen = [v.muted];
+        v.addEventListener('volumechange', () => console.log('volume', v.muted));
+        v.setAttribute('muted', ''); seen.push(v.muted);
+        v.removeAttribute('muted'); seen.push(v.muted);
+        console.log(seen.join());
+        setTimeout(() => { console.log('property'); v.muted = true }, 0)";
+    assert_eq!(Page::new("", &[]).run(source), "false,true,false\nproperty\nvolume true");
+}
+
+#[test]
 fn track_elements_have_tracks() {
     let html = "<video><track kind=captions srclang=en label=English src=a.vtt></video>";
     let script = "const v = document.querySelector('video'), t = document.querySelector('track').track;
