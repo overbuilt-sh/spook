@@ -38,6 +38,33 @@ fn press(page: &mut Page, key: &str, modifiers: Modifiers) {
 }
 
 #[test]
+fn keys_open_details_from_the_summary_that_they_show() {
+    let mut page = load("<input id=before><details id=q><p>a</p></details><input id=after>");
+    let focus = "document.activeElement.id";
+    // Only the user gets there, and only with keys.
+    run(&mut page, "before.focus(); q.focus()");
+    assert_eq!(run(&mut page, focus), "before");
+    keys(&mut page, "Tab");
+    assert_eq!(run(&mut page, focus), "q");
+    run(&mut page, "clicks = []; q.onclick = e => clicks.push(e.isTrusted, e.target === q)");
+    keys(&mut page, "Enter");
+    assert_eq!(run(&mut page, "[q.open, clicks.splice(0)].join()"), "true,true,true");
+    let space = Key { key: " ".into(), code: "Space".into(), ..Key::default() };
+    page.key_pressed(&space);
+    assert_eq!(run(&mut page, "q.open"), "true");
+    page.key_released(&space);
+    assert_eq!(run(&mut page, "q.open"), "false");
+    run(&mut page, "q.onclick = e => e.preventDefault()");
+    keys(&mut page, "Enter");
+    assert_eq!(run(&mut page, "q.open"), "false");
+    // A click that a script makes is on the element around the summary.
+    run(&mut page, "q.onclick = null; q.click()");
+    assert_eq!(run(&mut page, "q.open"), "false");
+    keys(&mut page, "Tab");
+    assert_eq!(run(&mut page, focus), "after");
+}
+
+#[test]
 fn beforeinput_keeps_the_original_range_after_deletion() {
     let mut page = load("<div contenteditable id=q>abc</div>");
     run(

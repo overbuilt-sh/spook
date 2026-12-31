@@ -873,6 +873,11 @@ fn what_is_dragged_shows_at_the_mouse() {
     }
     page.mouse_released(205.0, 155.0, 0, none);
     assert!(drawn(&mut page) == before);
+    // It is told where the mouse was pressed, not how far it went since.
+    page.evaluate("var from; a.ondragstart = e => from = [e.clientX, e.clientY].join()").unwrap();
+    hold(&mut page, (5.0, 5.0));
+    page.mouse_released(205.0, 155.0, 0, none);
+    assert_eq!(page.evaluate("from").as_deref(), Ok("5,5"));
     // The page can have something else there, or nothing.
     page.evaluate("a.ondragstart = e => e.dataTransfer.setDragImage(b, 2, 2)").unwrap();
     hold(&mut page, (5.0, 5.0));

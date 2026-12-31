@@ -1529,6 +1529,7 @@ fn presses_with_space(cx: &Cx, node: NodeId) -> bool {
         || cx.world.document.borrow().element(node).is_some_and(|e| {
             e.is_html("summary") || (e.is_html("input") && matches!(e.input_type(), "checkbox" | "radio"))
         })
+        || focus::has_default_summary(&cx.world.document.borrow(), node)
 }
 
 /// What a key does by default. Returns whether it did anything.
@@ -1619,7 +1620,9 @@ fn act(cx: &mut Cx, key: &Key) -> bool {
             };
             if is_field {
                 submit_implicitly(cx, node);
-            } else if activation::has_behavior(cx, node) {
+            } else if activation::has_behavior(cx, node)
+                || focus::has_default_summary(&cx.world.document.borrow(), node)
+            {
                 activation::press(cx, node);
             } else {
                 return false;

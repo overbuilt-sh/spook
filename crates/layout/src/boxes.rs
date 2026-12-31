@@ -489,9 +489,12 @@ impl Builder<'_> {
         // Without a placeholder there is still the line where the text begins.
         let is_line = text.chars().eq([EMPTY]);
         let style = match part.filter(|_| is_placeholder && !is_line) {
-            Some(part) if part.opacity < 1.0 => {
+            // How high its line is does not apply to a placeholder:
+            // <https://github.com/w3c/csswg-drafts/issues/5379>
+            Some(part) if part.opacity < 1.0 || part.line_height != style.line_height => {
                 let mut part = (**part).clone();
-                part.color.a = (f32::from(part.color.a) * part.opacity).round() as u8;
+                part.line_height = style.line_height;
+                part.color.a = (f32::from(part.color.a) * part.opacity.min(1.0)).round() as u8;
                 part.into()
             }
             part => part.unwrap_or(style).clone(),
@@ -1466,6 +1469,8 @@ impl Builder<'_> {
     /// goes inside: <https://drafts.csswg.org/css-lists/#markers>
     #[inline(never)]
     fn marker(&mut self, id: NodeId, item: &Rc<ComputedStyle>, items: &mut Vec<Item>) -> Option<Marker> {
+        const SYMBOLS: [&str; 5] = ["disc", "circle", "square", "disclosure-open", "disclosure-closed"];
+        let is_symbol = matches!(&item.list_style, ListStyle::Named(name) if SYMBOLS.contains(&&**name));
         let own = item.parts.as_ref().and_then(|parts| parts.marker.as_deref());
         let mut style = own.cloned().unwrap_or_else(|| {
             let mut style = ComputedStyle::inheriting(item);
@@ -1481,6 +1486,9 @@ impl Builder<'_> {
             style.text.align_last = None;
             if own.is_none() {
                 style.unicode_bidi = UnicodeBidi::Isolate;
+            }
+            if is_symbol && style.generated.content.is_none() {
+                Rc::make_mut(&mut style.generated).is_symbol = true;
             }
         });
         let style = Rc::new(style);

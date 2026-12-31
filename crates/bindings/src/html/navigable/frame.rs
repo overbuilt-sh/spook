@@ -103,8 +103,9 @@ impl FrameStream {
             Event::Start(response) => {
                 cx.world.embedder.clear_as_asked();
                 // The player asks for what it needs itself, and files are not shown.
+                let kind = response.mime_type();
                 if response.is_ok()
-                    && (markup::is_film(&response.mime_type()) || files::is_attached(&response))
+                    && (markup::is_film(&kind) || !files::is_shown(&kind) || files::is_attached(&response))
                     && let Some(arrived) = self.arrived.take()
                 {
                     arrived(cx, Ok(*response), None);

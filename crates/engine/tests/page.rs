@@ -7483,6 +7483,25 @@ fn details_have_a_box_around_all_but_their_summary() {
 }
 
 #[test]
+fn bullets_and_triangles_from_other_fonts_make_no_line_higher() {
+    let mut page = Page::new(400.0, 300.0);
+    let html = format!(
+        "<style>@font-face{{font-family:Square;src:url('data:font/woff,{}')}}\
+         *{{margin:0}} body{{font:20px square}}</style><p id=p>aa</p>\
+         <details id=d><summary id=s>aa</summary></details>\
+         <ul><li id=a>aa</li><li id=b style='list-style:circle inside'>aa</li>\
+         <li id=c style='list-style:square inside'>aa</li></ul>",
+        square_font()
+    );
+    page.load_html(&html, None);
+    page.wait();
+    let heights = "[p, s, a, b, c].map(e => e.offsetHeight).join()";
+    assert_eq!(page.evaluate(heights).as_deref(), Ok("20,20,20,20,20"));
+    page.evaluate("d.open = true").unwrap();
+    assert_eq!(page.evaluate(heights).as_deref(), Ok("20,20,20,20,20"));
+}
+
+#[test]
 fn details_without_a_summary_open_from_the_one_they_show() {
     let mut page = Page::new(200.0, 100.0);
     let html = "<style>body{margin:0;font-size:10px;line-height:20px}</style>\
@@ -7501,6 +7520,13 @@ fn details_without_a_summary_open_from_the_one_they_show() {
     page.evaluate("a.onclick = null").unwrap();
     page.click(100.0, 10.0);
     assert_eq!(page.evaluate(state).as_deref(), Ok("false,20"));
+    // All of it counts, up to its edges, and also where nothing is written.
+    for (x, y, expected) in [(100.0, 0.0, "true,40"), (199.0, 19.5, "false,20")] {
+        page.mouse_moved(x, y, Modifiers::default());
+        page.mouse_pressed(x, y, 0, Modifiers::default());
+        assert!(!page.mouse_released(x, y, 0, Modifiers::default()));
+        assert_eq!(page.evaluate(state).as_deref(), Ok(expected));
+    }
 }
 
 #[test]
