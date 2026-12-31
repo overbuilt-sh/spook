@@ -911,7 +911,7 @@ impl Painter<'_, '_> {
         let Some(layout) = scene.text_layout(node, view) else { return };
         // Paint servers go by the box of all of the text.
         let area = || layout.bounds(node);
-        let highlights = scene.host().highlights();
+        let highlights = scene.highlights();
         // Elements in it that are seen through, from the outside in.
         let mut faded: Vec<NodeId> = Vec::new();
         for piece in layout.pieces.iter().filter(|piece| piece.style.visible) {

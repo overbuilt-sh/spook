@@ -36,7 +36,7 @@ use spook_graphics::{
 use spook_layout::{
     Fragment, FragmentContent, LayoutTree, Painted, Picture, Rect, Segment, TextLine, TextLines,
 };
-use spook_svg::Scene;
+use spook_svg::{Scene, Source as Origin};
 use spook_text::{Clustered, Fonts, GlyphRun, ShapedText, takes_emphasis};
 use std::cell::{Cell, OnceCell};
 use std::collections::{BTreeSet, HashSet};
@@ -45,7 +45,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 use unicode_segmentation::UnicodeSegmentation;
 
-use crate::kept_parts::{Parts, Pass, Places, Setting};
+use crate::kept_parts::{Parts, Pass, Places, Setting, Touched};
 use crate::laid::around;
 use crate::responsive;
 
@@ -92,6 +92,8 @@ struct Drawing {
     deck: Option<DeckDrawing>,
     area: [f32; 4],
     items: Range<usize>,
+    /// What an `<svg>` shows of others.
+    sources: Vec<Origin>,
 }
 
 /// Whether something in there blends with what is below.
@@ -164,6 +166,26 @@ impl Painting {
             && Rasterizer::default().is_same(&scene(self), &scene(other), [4096, 1 << 15], 1.0)
     }
 
+    /// Which drawings show something of others that is not like that anymore.
+    fn stale(
+        &self,
+        document: &Document,
+        scene: &Scene,
+        touched: Option<&Touched>,
+        now: &Parts,
+    ) -> Vec<usize> {
+        let is_other = |source: &Origin| match source {
+            Origin::Id(from, id, found) => {
+                scene.look_up(*from, id) != *found
+                    || touched.is_none_or(|all| all.all || found.is_some_and(|it| all.has(document, it)))
+            }
+            Origin::Loaded => self.parts.loaded != now.loaded,
+            Origin::Text => scene.has_highlights() || touched.is_none_or(|touched| touched.all),
+        };
+        let all = self.drawings.iter().enumerate();
+        all.filter(|(_, drawing)| drawing.sources.iter().any(is_other)).map(|(index, _)| index).collect()
+    }
+
     /// Draws some `<svg>` elements again, or all, and the controls of films. Returns whether that could be
     /// done without the rest of the page.
     pub fn redraw(&mut self, scene: &Scene, nodes: Option<&[NodeId]>, decks: &Decks, fonts: &Fonts) -> bool {
@@ -185,7 +207,12 @@ impl Painting {
                     decks.draw(drawing.node, drawing.area, style, *film, fonts, &mut items);
                 }
                 None => {
-                    spook_svg::draw(scene, drawing.node, drawing.area, [spook_svg::IDENTITY; 2], &mut items)
+                    scene.sources();
+                    spook_svg::draw(scene, drawing.node, drawing.area, [spook_svg::IDENTITY; 2], &mut items);
+                    match scene.sources() {
+                        Some(sources) => drawing.sources = sources,
+                        None => self.parts.clear(),
+                    }
                 }
             }
             if blends(&items) != blends(&list.items[old.clone()]) {
@@ -228,6 +255,8 @@ pub struct Source<'a> {
     pub loaded: (u64, f32),
     /// The one before this, some of which may stay.
     pub old: Option<&'a Painting>,
+    /// What is different since then.
+    pub touched: Option<&'a Touched>,
 }
 
 /// What is special about printed pages.
@@ -253,7 +282,7 @@ pub fn canvas_source<'a>(document: &Document, root: &'a Fragment) -> Option<&'a 
 
 pub fn paint(
     document: &Document,
-    Source { tree, movers, finds, selected, turning, paper, decks, loaded, old }: Source,
+    Source { tree, movers, finds, selected, turning, paper, decks, loaded, old, touched }: Source,
     viewport: Viewport,
     pictures: Pictures,
     fonts: &Fonts,
@@ -292,6 +321,7 @@ pub fn paint(
     let setting = Setting { viewport, scale: loaded.1, canvas: source.and_then(|source| source.node) };
     let parts = Parts::new(keeps.then_some(setting), [loaded.0, document.animation_version()]);
     let old = old.filter(|old| keeps && old.parts.setting == parts.setting);
+    let stale = old.map_or_else(Vec::new, |old| old.stale(document, scene, touched, &parts));
     let (odd, waiting) = (Cell::new(0), Cell::new(0));
     let pictures = |picture: Picture| {
         let image = pictures(picture);
@@ -333,6 +363,7 @@ pub fn paint(
         hits,
         parts,
         old: old.map(|old| (old, old.parts.places())),
+        stale,
         marked,
         odd: &odd,
         waiting: &waiting,
@@ -542,6 +573,8 @@ struct Painter<'a, 's> {
     parts: Parts,
     /// What was there before, and where its parts are.
     old: Option<(&'a Painting, Places)>,
+    /// Which of its drawings are out of date although their own boxes are not.
+    stale: Vec<usize>,
     /// The addresses of fragments with parts of the selection or the caret.
     marked: HashSet<usize>,
     /// Counts what cannot be copied from one painting to the next.
@@ -710,7 +743,7 @@ impl<'a> Painter<'a, '_> {
         let (at, Around { flow: link, .. }) = self.inside(parent);
         if let Some((old, places)) = &self.old
             && let Some(index) = places.get(&(address, pass)).copied()
-            && let Some([items, areas, drawings]) = old.parts.find(index, at, &self.parts)
+            && let Some([items, areas, drawings]) = old.parts.find(index, at, &self.parts, &self.stale)
             && !self.marked.contains(&address)
         {
             let old = *old;
@@ -723,7 +756,13 @@ impl<'a> Painter<'a, '_> {
                 let moved = |at: usize| at - items.start + start;
                 let own = moved(old.items.start)..moved(old.items.end);
                 // Films are not kept.
-                Drawing { node: old.node, deck: None, area: old.area, items: own }
+                Drawing {
+                    node: old.node,
+                    deck: None,
+                    area: old.area,
+                    items: own,
+                    sources: old.sources.clone(),
+                }
             }));
             self.list.items.extend_from_slice(&old.list.items[items]);
             self.hits.copy(&old.hits, areas, link, self.space);
@@ -1527,20 +1566,21 @@ impl<'a> Painter<'a, '_> {
             };
             items.extend(clip.map(|(rect, radii)| DisplayItem::PushClip { rect, radii }));
             let start = items.len();
-            self.scene.reached_out();
+            self.scene.sources();
             spook_svg::draw(self.scene, node, area, [spook_svg::IDENTITY; 2], items);
-            let depends = is_whole || !is_svg || self.scene.reached_out();
+            let sources = self.scene.sources().filter(|_| !is_whole && is_svg);
             // Blending reaches out of this unless it is a group by itself.
             let has_blends = blends(&items[start..]);
             let has_backdrops =
                 items[start..].iter().any(|item| matches!(item, DisplayItem::Backdrop { .. }));
             self.blends |= has_blends;
             self.backdrops |= has_backdrops;
-            if depends || has_blends || has_backdrops || !fragment.children.is_empty() {
+            if sources.is_none() || has_blends || has_backdrops || !fragment.children.is_empty() {
                 self.odd.set(self.odd.get() + 1);
             }
             if fragment.children.is_empty() {
-                self.drawings.push(Drawing { node, deck: None, area, items: start..items.len() });
+                let sources = sources.unwrap_or_default();
+                self.drawings.push(Drawing { node, deck: None, area, items: start..items.len(), sources });
             } else {
                 self.strangers(placed, start);
             }
@@ -1553,7 +1593,7 @@ impl<'a> Painter<'a, '_> {
             self.decks.draw(node, area, &fragment.style, film, self.fonts, items);
             // Even without any, as they can come later.
             let deck = Some((fragment.style.clone(), film));
-            self.drawings.push(Drawing { node, deck, area, items: start..items.len() });
+            self.drawings.push(Drawing { node, deck, area, items: start..items.len(), sources: Vec::new() });
         }
     }
 

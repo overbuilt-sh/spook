@@ -9,8 +9,10 @@
 
 use spook_css::Viewport;
 use spook_css::hash::FastMap;
-use spook_dom::NodeId;
+use spook_dom::{Document, Namespace, NodeId};
 use spook_layout::Fragments;
+use spook_svg::outermost;
+use std::collections::HashSet;
 use std::ops::Range;
 
 /// What is painted of some boxes at once.
@@ -60,11 +62,48 @@ pub struct Setting {
     pub canvas: Option<NodeId>,
 }
 
+/// What drawings of `<svg>` elements may show of others, and what is different
+/// about that since the last painting.
+#[derive(Default)]
+pub struct Touched {
+    /// Whether it can be anything.
+    pub all: bool,
+    /// The outermost `<svg>` elements with something else in them.
+    drawings: HashSet<NodeId>,
+    /// The address of the document back then.
+    address: Option<String>,
+}
+
+impl Touched {
+    /// Notes elements that changed.
+    pub fn add<'a>(&mut self, document: &Document, nodes: impl Iterator<Item = &'a NodeId>) {
+        let is_svg = |node: &&NodeId| document.element(**node).is_some_and(|e| e.namespace == Namespace::Svg);
+        self.drawings.extend(nodes.filter(is_svg).map(|node| outermost(document, *node)));
+    }
+
+    /// Has to be called before each painting.
+    pub fn follow(&mut self, address: Option<&str>) {
+        if self.address.as_deref() != address {
+            (self.all, self.address) = (true, address.map(str::to_owned));
+        }
+    }
+
+    pub fn has(&self, document: &Document, node: NodeId) -> bool {
+        self.all || !self.drawings.is_empty() && self.drawings.contains(&outermost(document, node))
+    }
+
+    /// Everything is painted now.
+    pub fn clear(&mut self) {
+        self.all = false;
+        self.drawings.clear();
+    }
+}
+
 #[derive(Default)]
 pub struct Parts {
     pub setting: Option<Setting>,
     /// How many pictures had loaded.
-    loaded: u64,
+    pub loaded: u64,
     /// The version of what animations do in `<svg>` elements, of which no fragment
     /// knows.
     pub animated: u64,
@@ -122,9 +161,15 @@ impl Parts {
 
     /// The items, areas and drawings of a part, if it was in the same place and
     /// `now` nothing else is different about it.
-    pub fn find(&self, index: u32, at: [f32; 2], now: &Self) -> Option<[Range<usize>; 3]> {
+    /// `stale` are the drawings that do, from the first to the last.
+    pub fn find(&self, index: u32, at: [f32; 2], now: &Self, stale: &[usize]) -> Option<[Range<usize>; 3]> {
+        let is_stale = |drawings: &Range<u32>| {
+            let next = stale.partition_point(|index| *index < drawings.start as usize);
+            stale.get(next).is_some_and(|index| *index < drawings.end as usize)
+        };
         let is_there = |part: &&Part| {
             part.at == at
+                && !is_stale(&part.drawings)
                 && (!part.waits || self.loaded == now.loaded)
                 && (part.drawings.is_empty() || self.animated == now.animated)
         };
@@ -264,6 +309,31 @@ pub mod tests {
             "inner.firstChild.style.mixBlendMode = 'multiply'",
             "field.textContent = 'thirteenth'",
             "inner.remove()",
+            // Icons that show something of others, which can be hidden.
+            "late.innerHTML = '<svg id=sprite style=display:none><symbol id=star viewBox=\"0 0 9 9\"><g id=group><path id=ray d=\"M1 1h7v7z\" /></g></symbol><linearGradient id=shade><stop id=stop stop-color=red /><stop offset=1 stop-color=blue /></linearGradient></svg>'",
+            "for (const row of rows.querySelectorAll('p')) row.insertAdjacentHTML('beforeend', '<svg width=9 height=9><use href=#star /></svg><svg width=9 height=9 viewBox=\"0 0 9 9\"><rect width=9 height=9 fill=\"url(#shade)\" /></svg>')",
+            "field.textContent = 'fourteenth'",
+            "ray.setAttribute('d', 'M1 1h7v3z')",
+            "group.style.fill = 'red'",
+            "stop.setAttribute('stop-color', 'green')",
+            "sprite.style.color = 'blue'; ray.style.fill = 'currentColor'",
+            "rows.children[2].style.color = 'green'",
+            "ray.setAttribute('class', 'mark')",
+            "document.head.insertAdjacentHTML('beforeend', '<style>.mark { stroke: gold } </style>')",
+            "document.documentElement.style.fontSize = '30px'; ray.style.strokeWidth = '.1rem'",
+            "document.documentElement.style.fontSize = '10px'",
+            "late.insertAdjacentHTML('afterbegin', '<svg width=0 height=0><symbol id=star><circle r=5 /></symbol></svg>')",
+            "late.firstChild.firstChild.id = 'other'",
+            "star.remove()",
+            "late.innerHTML = ''",
+            // Text and pictures in them.
+            "rows.children[2].innerHTML += '<svg width=30 height=12><text id=word y=9>one</text></svg>'",
+            "field.textContent = 'fifteenth'",
+            "word.textContent = 'two'",
+            "getSelection().selectAllChildren(word)",
+            "getSelection().empty()",
+            "word.insertAdjacentHTML('afterend', '<image id=photo width=8 height=8 />'); photo.setAttribute('href', red)",
+            "photo.setAttribute('href', green)",
         ];
         let mut page = Page::new(200.0, 400.0);
         page.load_html(PAGE, None);
@@ -354,6 +424,46 @@ pub mod tests {
             page.drop_boxes();
             assert!(pixels == draw(&mut page), "after {step}");
             assert!(kept.painting.is_like(&page.frame().painting), "after {step}");
+        }
+    }
+
+    #[test]
+    fn icons_that_show_something_of_others_stay() {
+        let sprite = "<svg id=sprite style=display:none><symbol id=star viewBox='0 0 9 9'><path id=ray d='M1 1h7v7z' /></symbol>
+            <symbol id=moon viewBox='0 0 9 9'><path d='M1 1h7v3z' /></symbol></svg><svg style=display:none>
+            <linearGradient id=shade><stop id=stop stop-color=red /><stop offset=1 stop-color=blue /></linearGradient></svg>";
+        let row = "<p><svg width=9 height=9><use href=#star /></svg> some <b>text</b> <i>and</i> <u>more</u> <b>of</b> it</p>";
+        let other = "<p><svg width=9 height=9><rect width=9 height=9 fill='url(#shade)' /><text y=9>a</text></svg> \
+            some <b>text</b> <i>and</i> <u>more</u> <b>of</b> it</p>";
+        let mut page = Page::new(200.0, 400.0);
+        let html = format!(
+            "<!doctype html><p id=field>first</p><div id=rows>{}{}</div>{sprite}",
+            row.repeat(20),
+            other.repeat(20)
+        );
+        page.load_html(&html, None);
+        page.wait();
+        draw(&mut page);
+        // How many of forty rows are painted again at most, and at least.
+        for (step, least, most) in [
+            ("field.textContent = 'other'", 0, 1),
+            ("rows.children[3].style.color = 'red'", 1, 2),
+            ("field.id = 'field2'", 0, 1),
+            // Only those that show it.
+            ("ray.setAttribute('d', 'M1 1h7v3z')", 20, 21),
+            ("stop.setAttribute('stop-color', 'green')", 20, 21),
+            ("rows.children[3].querySelector('use').setAttribute('href', '#moon')", 1, 2),
+            ("star.id = 'sun'", 19, 21),
+            ("sun.id = 'star'", 19, 21),
+        ] {
+            page.evaluate(step).unwrap();
+            draw(&mut page);
+            let frame = page.frame();
+            let (kept, all) = (frame.painting.kept_items(), frame.painting.list.items.len());
+            // Each row has about as many items as any other.
+            let row = all / 41;
+            let new = all - kept;
+            assert!(new >= least * row / 2 && new <= (most + 1) * row * 3 / 2, "{new} of {all} after {step}");
         }
     }
 

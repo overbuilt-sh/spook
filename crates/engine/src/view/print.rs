@@ -242,6 +242,7 @@ impl View {
                             paper: Some(paper),
                             loaded: Default::default(),
                             old: None,
+                            touched: None,
                         };
                         let painting = paint::paint(document, source, viewport, find, &self.fonts, scene);
                         if !painting.is_clear {

@@ -25,6 +25,7 @@ use crate::first_paint::Seen;
 use crate::geometry::{self, Placed};
 use crate::glide::{Glide, STEP};
 use crate::images::{Image, Images, Pictures, Status};
+use crate::kept_parts::Touched;
 use crate::laid::Laid;
 use crate::loader;
 use crate::lookahead::{Bases, Lookahead, Spent};
@@ -357,6 +358,8 @@ pub struct View {
     /// content. Nothing else may refer to a frame, as [`Self::turn`] changes it.
     pub searched: Cell<[u64; 3]>,
     pub frame: RefCell<Option<Rc<Frame>>>,
+    /// What drawings of others may show, and changed since that frame.
+    touched: RefCell<Touched>,
 
     /// Those of scripts that are on their way. Dropping them stops them.
     requests: RefCell<HashMap<u64, Loading>>,
@@ -594,6 +597,7 @@ impl View {
             last_painted: Cell::default(),
             searched: Cell::default(),
             frame: RefCell::default(),
+            touched: RefCell::default(),
             requests: RefCell::default(),
             sender,
             answers,
@@ -1165,6 +1169,20 @@ impl View {
         });
         let has_fonts = !news.is_empty() || news.all;
         let is_same = before.is_some_and(|before| before.viewport == viewport) && !has_fonts;
+        {
+            let mut touched = self.touched.borrow_mut();
+            let of_all = |basis: Basis| (basis.sheets, basis.fonts, basis.containers);
+            // Units like `rem` go by the style of the root element.
+            let is_root = |node: &NodeId| document.parent(*node) == Some(self.root);
+            touched.all |= changes.all
+                || has_fonts
+                || before.map(of_all) != Some(of_all(basis))
+                || changes.styles.iter().any(|(node, _)| is_root(node));
+            if !touched.all {
+                let others = changes.children.iter().chain(&changes.elements);
+                touched.add(&document, changes.styles.iter().map(|(node, _)| node).chain(others));
+            }
+        }
         self.turn(&mut changes, styles.map(), is_same);
         // No box knows what is drawn in an SVG element, unless there are others
         // in it.
@@ -1657,6 +1675,8 @@ impl View {
         self.seen_images.set(aside.seen_images);
         self.shown_images.set(aside.shown_images);
         *self.frame.borrow_mut() = aside.frame;
+        // Others were painted in the meantime.
+        self.touched.borrow_mut().all = true;
         aside.laid.movers.place(self.scroll.get(), &mut self.offsets.borrow_mut());
         *self.laid.borrow_mut() = Some(aside.laid);
     }
@@ -1778,6 +1798,8 @@ impl View {
             }
         };
         let decks = self.decks.borrow();
+        let mut touched = self.touched.borrow_mut();
+        touched.follow(self.url.borrow().as_ref().and_then(|url| url.as_str().split('#').next()));
         let painting = self.with_scene(document, |scene, find| {
             let source = paint::Source {
                 decks: &decks,
@@ -1789,6 +1811,7 @@ impl View {
                 paper: None,
                 loaded,
                 old: last.as_deref().map(|old| &old.painting),
+                touched: Some(&touched),
             };
             let paint = |source| paint::paint(document, source, viewport, find, &self.fonts, scene);
             let painting = measure(Stage::Paint, || paint(source));
@@ -1798,6 +1821,8 @@ impl View {
             }
             painting
         });
+        touched.clear();
+        drop(touched);
         self.web_fonts.borrow_mut().start();
         let frame = Rc::new(Frame {
             laid,

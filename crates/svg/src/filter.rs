@@ -347,7 +347,7 @@ impl Painter<'_, '_> {
         if address.trim().starts_with('#') {
             let target = self.scene.target(node, address)?;
             self.scene.svg(target)?;
-            let styles = self.scene.host().instance(node, target, style);
+            let styles = self.scene.styles_in(node, target, style);
             let matrix = match units.boxed {
                 true => of_box(units.bounds),
                 false => translation(region[0], region[1]),
@@ -358,8 +358,8 @@ impl Painter<'_, '_> {
             });
             return Some(items?.into());
         }
-        let mut size = self.scene.host().picture_size(node)?;
-        for (axis, fills) in self.scene.host().picture_fills(node).into_iter().enumerate() {
+        let mut size = self.scene.picture_host(node).picture_size(node)?;
+        for (axis, fills) in self.scene.picture_host(node).picture_fills(node).into_iter().enumerate() {
             if fills {
                 size[axis] = region[axis + 2];
             }
@@ -371,7 +371,7 @@ impl Painter<'_, '_> {
         let ratio = element.shown_attr("preserveAspectRatio").unwrap_or("");
         // Pictures keep their own proportions, so they are not asked to stretch.
         let mut items = vec![DisplayItem::PushTransform(fit(ratio, [0.0, 0.0, width, height], region))];
-        self.scene.host().draw_picture(node, [0.0, 0.0, width, height], false, &mut items);
+        self.scene.picture_host(node).draw_picture(node, [0.0, 0.0, width, height], false, &mut items);
         items.push(DisplayItem::Pop);
         Some(items.into())
     }

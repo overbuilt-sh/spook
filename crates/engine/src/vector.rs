@@ -189,14 +189,18 @@ impl Host for Surroundings<'_> {
         is_whole.then(|| Fragment::parse(fragment, self.document, root))
     }
 
-    fn external(&self, address: &str, is_attribute: bool, run: &mut dyn FnMut(&Scene, NodeId)) {
+    fn picture_changes(&self, node: NodeId) -> bool {
+        (self.pictures)(Picture::Element(node)).is_some_and(|image| image.changes())
+    }
+
+    fn external(&self, address: &str, is_attribute: bool, run: &mut dyn FnMut(&Scene, NodeId)) -> bool {
         let (address, fragment) = match address.split_once('#') {
             Some((address, fragment)) => (address, Some(fragment)),
             None => (address, None),
         };
-        if let Some(Image::Vector(vector)) = (self.pictures)(Picture::Document(address.trim(), is_attribute))
-        {
-            vector.lend(fragment, self.pictures, run);
+        match (self.pictures)(Picture::Document(address.trim(), is_attribute)) {
+            Some(Image::Vector(vector)) => vector.lend(fragment, self.pictures, run) && !vector.is_animated(),
+            _ => true,
         }
     }
 }
@@ -233,6 +237,7 @@ impl Surroundings<'_> {
             paper: None,
             loaded: Default::default(),
             old: None,
+            touched: None,
         };
         let painting = paint::paint(self.document, source, viewport, self.pictures, self.fonts, scene);
         let items = painting.list.items.iter().filter_map(|item| match item {
@@ -483,11 +488,12 @@ impl Vector {
         self.fonts.lend(|| run(&Scene::new(document, styles.map(), &self.fonts.fonts, &host)))
     }
 
-    /// Calls `run` with an element for another document, or with the root.
-    fn lend(&self, fragment: Option<&str>, outer: Pictures, run: &mut dyn FnMut(&Scene, NodeId)) {
+    /// Calls `run` with an element for another document, or with the root. Returns
+    /// whether that looks the same until something else has loaded.
+    fn lend(&self, fragment: Option<&str>, outer: Pictures, run: &mut dyn FnMut(&Scene, NodeId)) -> bool {
         // Two documents can refer to each other.
         if self.is_lent.replace(true) {
-            return;
+            return true;
         }
         self.is_shown.set(true);
         self.viewers.ask(None);
@@ -511,7 +517,7 @@ impl Vector {
             self.styled.borrow_mut().clear();
             index = self.style(size);
         }
-        self.with_scene(&self.styled.borrow()[index], Some(outer), |scene| {
+        let stays = self.with_scene(&self.styled.borrow()[index], Some(outer), |scene| {
             let node = match fragment {
                 Some(id) => scene.target(self.root, &format!("#{id}")),
                 None => Some(self.root),
@@ -519,8 +525,11 @@ impl Vector {
             if let Some(node) = node {
                 run(scene, node);
             }
+            // Nothing in there changes by itself, and nobody marks its text.
+            scene.sources().is_some()
         });
         self.is_lent.set(false);
+        stays
     }
 
     pub fn natural_size(&self) -> Natural {

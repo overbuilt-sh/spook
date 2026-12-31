@@ -10,7 +10,7 @@ use spook_css::{Color, ComputedStyle, Display, LineHeight, StyleMap};
 use spook_dom::{Attribute, Document, Element, Namespace, NodeId};
 use spook_graphics::DisplayItem;
 use spook_text::{FontUnit, Fonts, TextShaper};
-use std::cell::{Cell, RefCell};
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::ops::Range;
 use std::rc::Rc;
@@ -75,7 +75,42 @@ pub trait Host {
     /// Calls `run` with an element of another document, once that has loaded.
     /// Without a fragment in the address, it is the root element. Addresses in
     /// attributes and in styles can mean something else.
-    fn external(&self, address: &str, is_attribute: bool, run: &mut dyn FnMut(&Scene, NodeId));
+    /// Returns whether that looks the same until something else has loaded.
+    fn external(&self, address: &str, is_attribute: bool, run: &mut dyn FnMut(&Scene, NodeId)) -> bool;
+
+    /// Whether the picture of an `<image>` may look different some time later.
+    fn picture_changes(&self, node: NodeId) -> bool;
+}
+
+/// What the drawing of an `<svg>` depends on, apart from what is in it, the
+/// styles of that, the window and the address of the document.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Source {
+    /// The element with this id as seen from another one, if there is any.
+    Id(NodeId, Box<str>, Option<NodeId>),
+    /// Which pictures and other documents have loaded.
+    Loaded,
+    /// The fonts, and that nothing marks any text.
+    Text,
+}
+
+#[derive(Default)]
+struct Reached {
+    sources: Vec<Source>,
+    /// Whether there is anything else.
+    others: bool,
+}
+
+impl Reached {
+    /// It is easier to draw again than to look at more of them.
+    const MOST: usize = 64;
+
+    fn add(&mut self, source: Source) {
+        if !self.others && !self.sources.contains(&source) {
+            self.sources.push(source);
+            self.others = self.sources.len() > Self::MOST;
+        }
+    }
 }
 
 pub struct Scene<'a> {
@@ -85,8 +120,8 @@ pub struct Scene<'a> {
     host: &'a dyn Host,
     /// By the root of the tree.
     ids: RefCell<HashMap<NodeId, HashMap<Box<str>, Option<NodeId>>>>,
-    /// See [`Self::reached_out`].
-    reaches: Cell<bool>,
+    /// See [`Self::sources`].
+    reached: RefCell<Reached>,
 }
 
 /// Where an element is drawn.
@@ -129,26 +164,63 @@ pub struct Viewport {
 
 impl<'a> Scene<'a> {
     pub fn new(document: &'a Document, styles: &'a StyleMap, fonts: &'a Fonts, host: &'a dyn Host) -> Self {
-        Self { document, styles, fonts, host, ids: RefCell::default(), reaches: Cell::new(false) }
+        Self { document, styles, fonts, host, ids: RefCell::default(), reached: RefCell::default() }
     }
 
     /// The page around the elements, for more than the size of its window.
     pub(crate) fn host(&self) -> &'a dyn Host {
-        self.reaches.set(true);
+        self.reached.borrow_mut().others = true;
         self.host
     }
 
-    /// Whether something else than an `<svg>`, what is in it, their styles and the
-    /// window had a say in what was drawn since this was last asked. What did
-    /// without looks the same until one of these changes.
-    pub fn reached_out(&self) -> bool {
-        self.reaches.take()
+    /// The same for the picture of an `<image>`.
+    pub(crate) fn picture_host(&self, node: NodeId) -> &'a dyn Host {
+        match self.host.picture_changes(node) {
+            true => self.host(),
+            false => {
+                self.reached.borrow_mut().add(Source::Loaded);
+                self.host
+            }
+        }
+    }
+
+    /// The styles of what a `<use>` element shows. They only depend on that, on
+    /// the style of the element, and on what all styles do.
+    pub(crate) fn styles_in(&self, user: NodeId, target: NodeId, style: &Rc<ComputedStyle>) -> Rc<StyleMap> {
+        self.host.instance(user, target, style)
+    }
+
+    pub(crate) fn highlights(&self) -> Option<&'a Highlights> {
+        let found = self.host.highlights();
+        match found {
+            Some(_) => self.reached.borrow_mut().others = true,
+            None => self.reached.borrow_mut().add(Source::Text),
+        }
+        found
+    }
+
+    /// Whether any text is marked.
+    pub fn has_highlights(&self) -> bool {
+        self.host.highlights().is_some()
+    }
+
+    /// What was drawn since this was last asked depends on, or `None` if nobody can
+    /// tell when that is different.
+    pub fn sources(&self) -> Option<Vec<Source>> {
+        let Reached { sources, others } = self.reached.take();
+        (!others).then_some(sources)
     }
 
     /// The element with an ID in the tree that `from` is in, or else in one
     /// around that, which it can have the reference from.
     fn by_id(&self, from: NodeId, id: &str) -> Option<NodeId> {
-        self.reaches.set(true);
+        let found = self.look_up(from, id);
+        self.reached.borrow_mut().add(Source::Id(from, id.into(), found));
+        found
+    }
+
+    /// The same for someone who only wants to compare.
+    pub fn look_up(&self, from: NodeId, id: &str) -> Option<NodeId> {
         let mut trees = self.ids.borrow_mut();
         let mut root = self.document.root_of(from);
         loop {
@@ -224,7 +296,10 @@ impl<'a> Scene<'a> {
         };
         match self.fragment(address).is_some() {
             true => found(self, self.target(from, address)?),
-            false => self.host().external(address, is_attribute, &mut found),
+            false => match self.host.external(address, is_attribute, &mut found) {
+                true => self.reached.borrow_mut().add(Source::Loaded),
+                false => self.reached.borrow_mut().others = true,
+            },
         }
         result
     }
@@ -266,7 +341,7 @@ impl<'a> Scene<'a> {
             "vmax" => self.host.window().into_iter().fold(0.0, f32::max) / 100.0,
             // Those of the root element.
             "rem" | "rex" | "rch" | "rcap" | "ric" | "rlh" => {
-                self.reaches.set(true);
+                self.reached.borrow_mut().others = true;
                 let root = self.document.descendants(self.document.root()).find_map(|n| self.styles.get(&n));
                 let usual = ComputedStyle::default();
                 let root = root.map_or(&usual, |root| root);
