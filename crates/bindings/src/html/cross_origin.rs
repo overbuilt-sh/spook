@@ -130,7 +130,7 @@ impl WindowProxy {
                 opener.map_or(Value::Null, |opener| opener.value(cx))
             }
             "closed" => navigable.is_gone().into(),
-            "length" => (cx.world.children(navigable).len() as f64).into(),
+            "length" => (cx.world.listed_children(navigable).len() as f64).into(),
             "location" => location(cx, navigable),
             "postMessage" => function(cx, proxy, "postMessage", 1, messaging::post_to_window),
             "close" => function(cx, proxy, "close", 0, close),
@@ -266,7 +266,7 @@ impl HostClass for WindowProxy {
         let (Some(world), Some(navigable)) = (world_of(vm), self.navigable()) else { return Ok(None) };
         let mut cx = Cx::new(vm, &world);
         if let PropertyKey::Index(index) = key {
-            return match cx.world.children(&navigable).get(index as usize) {
+            return match cx.world.listed_children(&navigable).get(index as usize) {
                 Some(child) => Ok(Some((child.value(&cx), READABLE))),
                 None => denied(&mut cx),
             };
@@ -312,7 +312,8 @@ impl HostClass for WindowProxy {
 
     fn keys(&self, vm: &mut Vm, _: ObjectId) -> JsResult<Vec<PropertyKey>> {
         let (Some(world), Some(navigable)) = (world_of(vm), self.navigable()) else { return Ok(Vec::new()) };
-        let mut keys: Vec<_> = (0..world.children(&navigable).len() as u32).map(PropertyKey::Index).collect();
+        let mut keys: Vec<_> =
+            (0..world.listed_children(&navigable).len() as u32).map(PropertyKey::Index).collect();
         keys.extend(WINDOW_NAMES.iter().chain(&["then"]).map(|name| vm.key(name)));
         keys.extend([vm.symbol_to_string_tag(), vm.symbol_has_instance(), vm.symbol_is_concat_spreadable()]);
         Ok(keys)

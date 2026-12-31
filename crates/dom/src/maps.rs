@@ -46,7 +46,16 @@ fn has_inside(area: &Element, [x, y]: [f64; 2]) -> bool {
             let is_crossed = |([ax, ay], [bx, by]): &(&[f64; 2], &[f64; 2])| {
                 (*ay > y) != (*by > y) && x < (bx - ax) * (y - ay) / (by - ay) + ax
             };
-            corners.iter().zip(before).filter(is_crossed).count() % 2 == 1
+            // As for the other shapes, the edges belong to it.
+            let is_on = |([ax, ay], [bx, by]): (&[f64; 2], &[f64; 2])| {
+                let is_between = |a: f64, b: f64, at: f64| (a.min(b)..=a.max(b)).contains(&at);
+                let away = (bx - ax) * (y - ay) - (by - ay) * (x - ax);
+                is_between(*ax, *bx, x)
+                    && is_between(*ay, *by, y)
+                    && away.abs() <= 1e-6 * (bx - ax).hypot(by - ay)
+            };
+            corners.iter().zip(before.clone()).any(is_on)
+                || corners.iter().zip(before).filter(is_crossed).count() % 2 == 1
         }
         ("circle" | "circ" | "poly" | "polygon", _) => false,
         // This is what anything unknown means as well.
@@ -72,6 +81,26 @@ fn numbers(text: &str) -> Vec<f64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::Attribute;
+
+    #[test]
+    fn the_edges_of_a_polygon_belong_to_it() {
+        let attributes = [("shape", "poly"), ("coords", "100,100,120,100,100,120")];
+        let attributes = attributes.map(|(name, value)| Attribute::new(name, value));
+        let area = Element::new("area", attributes.into());
+        for (point, is_inside) in [
+            ([101.0, 101.0], true),
+            ([119.0, 101.0], true),
+            ([101.0, 119.0], true),
+            ([120.0, 100.0], true),
+            ([100.0, 110.0], true),
+            ([118.0, 118.0], false),
+            ([121.0, 100.0], false),
+            ([99.0, 110.0], false),
+        ] {
+            assert_eq!(has_inside(&area, point), is_inside, "{point:?}");
+        }
+    }
 
     #[test]
     fn coordinates_are_read_as_far_as_they_make_sense() {

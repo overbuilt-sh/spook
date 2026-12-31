@@ -14,7 +14,7 @@ const SEARCHED: usize = 1 << 16;
 pub fn encoding(bytes: &[u8], declared: Option<&str>) -> Option<Encoding> {
     let inside = || match self::declared(bytes, true) {
         Declared::Found(encoding) => Some(encoding),
-        Declared::Nothing | Declared::Unfinished => xml_declaration(&bytes[..bytes.len().min(START)]),
+        Declared::Nothing | Declared::Unfinished => None,
     };
     spook_encoding::sniff(bytes)
         .map(|(encoding, _)| encoding)
@@ -47,9 +47,17 @@ fn xml_declaration(bytes: &[u8]) -> Option<Encoding> {
     let rest = bytes.strip_prefix(b"<?xml")?;
     let declaration = &rest[..rest.iter().position(|b| *b == b'>')?];
     let at = declaration.windows(8).position(|word| word == b"encoding")?;
-    let value = declaration[at + 8..].trim_ascii_start().strip_prefix(b"=")?.trim_ascii_start();
+    // Control characters count as space here, but none may be in the label.
+    let is_space = |byte: &u8| *byte <= b' ';
+    let trimmed = |bytes: &[u8]| bytes.iter().take_while(|byte| is_space(byte)).count();
+    let value = &declaration[at + 8..];
+    let value = value[trimmed(value)..].strip_prefix(b"=")?;
+    let value = &value[trimmed(value)..];
     let (quote, value) = value.split_first().filter(|(quote, _)| matches!(quote, b'"' | b'\''))?;
     let label = &value[..value.iter().position(|b| b == quote)?];
+    if label.iter().any(is_space) {
+        return None;
+    }
     declared_inside(std::str::from_utf8(label).ok()?)
 }
 
@@ -62,10 +70,29 @@ pub enum Declared {
     Unfinished,
 }
 
+/// What a `<meta>` says goes before what an XML declaration does. One in UTF-16
+/// can only be read as such, so that goes before both:
+/// <https://html.spec.whatwg.org/multipage/parsing.html#prescan-a-byte-stream-to-determine-its-encoding>
+pub fn declared(bytes: &[u8], is_complete: bool) -> Declared {
+    if bytes.starts_with(b"<\0?\0x\0") {
+        return Declared::Found(Encoding::Utf16Le);
+    }
+    if bytes.starts_with(b"\0<\0?\0x") {
+        return Declared::Found(Encoding::Utf16Be);
+    }
+    match declared_by_meta(bytes, is_complete) {
+        Declared::Nothing => {
+            let start = &bytes[..bytes.len().min(SEARCHED)];
+            xml_declaration(start).map_or(Declared::Nothing, Declared::Found)
+        }
+        found => found,
+    }
+}
+
 /// Declarations count anywhere at the start of a document, and further on only
 /// in its head. No other text that looks like one does, as in scripts:
 /// <https://github.com/whatwg/html/issues/6962>
-pub fn declared(bytes: &[u8], is_complete: bool) -> Declared {
+fn declared_by_meta(bytes: &[u8], is_complete: bool) -> Declared {
     let is_complete = is_complete || bytes.len() >= SEARCHED;
     // Places in this text are those of the bytes.
     let mut text: String = bytes
@@ -202,6 +229,13 @@ mod tests {
             ("<metadata charset=big5><meta name=charset content=x><p charset=big5>", None),
             ("<meta charset=nothing><meta charset=euc-jp", Some("EUC-JP")),
             ("<?xml version='1.0' encoding='gbk'?><p>", Some("GBK")),
+            ("<?xml encoding\u{1}=\0'gbk'?><p>", Some("GBK")),
+            ("<?xml encoding='\u{1}gbk'?><p>", None),
+            ("<?xml encoding=' gbk'?><p>", None),
+            ("<?xml encoding='gbk'?><meta charset=big5>", Some("Big5")),
+            ("<\0?\0x\0<meta charset=big5>", Some("UTF-16LE")),
+            ("\0<\0?\0x<meta charset=big5>", Some("UTF-16BE")),
+            ("<\0?\0x<meta charset=big5>", Some("Big5")),
             ("\u{FEFF}<meta charset=big5>", Some("UTF-8")),
             ("<meta charset=\"big5", None),
             ("<", None),
@@ -209,6 +243,9 @@ mod tests {
             assert_eq!(encoding(markup.as_bytes(), None).map(Encoding::name), name, "{markup}");
         }
         assert_eq!(encoding(b"<meta charset=big5>", Some("latin1")), Some(Encoding::WINDOWS_1252));
+        assert_eq!(encoding(b"<\0?\0x\0", Some("latin1")), Some(Encoding::WINDOWS_1252));
+        let long = format!("<?xml {}encoding='gbk'?><p>", " ".repeat(START));
+        assert_eq!(encoding(long.as_bytes(), None).map(Encoding::name), Some("GBK"));
         assert_eq!(encoding(b"\xFF\xFEh\0", Some("latin1")), Some(Encoding::Utf16Le));
         assert_eq!(
             decode_xml(b"<?xml version='1.0' encoding=\"latin1\"?><a>\xE9</a>", None).0.chars().rev().nth(4),

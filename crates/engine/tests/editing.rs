@@ -1887,6 +1887,34 @@ fn other_buttons_move_the_caret_in_editors() {
     }
 }
 
+#[cfg(not(windows))]
+#[test]
+fn pages_hear_of_a_menu_when_the_button_is_pressed() {
+    let none = Modifiers::default();
+    let mut page = load("<div id=a>First</div><div id=b>Second</div>");
+    run(
+        &mut page,
+        "const seen = [];
+         for (const kind of ['mousedown','mouseup','auxclick','contextmenu'])
+             addEventListener(kind, e => seen.push(e.target.id + ':' + kind + ':' + e.button + ':' + e.buttons));
+         b.onmousedown = e => e.preventDefault();
+         b.oncontextmenu = e => e.preventDefault()",
+    );
+    page.mouse_pressed(15.0, 16.0, 2, none);
+    assert_eq!(run(&mut page, "seen.splice(0).join()"), "a:mousedown:2:2,a:contextmenu:2:2");
+    // The menu of the engine still waits for the release.
+    assert!(page.mouse_released(15.0, 16.0, 2, none));
+    assert_eq!(run(&mut page, "seen.splice(0).join()"), "a:mouseup:2:0,a:auxclick:2:0");
+    let [x, y] = [15.0, run(&mut page, "b.getBoundingClientRect().y + 5").parse().unwrap()];
+    page.mouse_pressed(x, y, 2, none);
+    assert_eq!(run(&mut page, "seen.splice(0).join()"), "b:mousedown:2:2,b:contextmenu:2:2");
+    assert!(!page.mouse_released(x, y, 2, none));
+    // What one press said is not for the next.
+    assert_eq!(run(&mut page, "b.oncontextmenu = null; seen.splice(0).length"), "2");
+    page.mouse_pressed(x, y, 2, none);
+    assert!(page.mouse_released(x, y, 2, none));
+}
+
 #[test]
 fn a_menu_is_for_the_field_under_the_mouse() {
     const STATE: &str = "[document.activeElement.id, b.selectionStart, b.selectionEnd].join()";
@@ -3933,6 +3961,44 @@ fn cancelling_composition_start_preserves_selection_and_redo() {
         press(&mut page, "Z", Modifiers { shift: true, ..COMMAND });
         assert_eq!(run(&mut page, "q.value"), "axc");
     }
+}
+
+#[test]
+fn cancelling_composition_start_changes_nothing_in_editors() {
+    let mut page = load("<div id=q contenteditable>abc</div>");
+    run(
+        &mut page,
+        "q.focus(); getSelection().setBaseAndExtent(q.firstChild, 1, q.firstChild, 2);
+         let events = [];
+         for (const kind of ['compositionstart','compositionupdate','compositionend','beforeinput','input'])
+             q.addEventListener(kind, e => events.push(e.type + ':' + e.data));
+         const cancel = e => e.preventDefault();
+         q.addEventListener('compositionstart', cancel)",
+    );
+    page.compose("仮", None, false);
+    let state = "s = getSelection(); [q.innerHTML,s.anchorOffset,s.focusOffset,events.splice(0)].join()";
+    assert_eq!(run(&mut page, state), "abc,1,2,compositionstart:b");
+    run(&mut page, "q.removeEventListener('compositionstart', cancel)");
+    page.compose("仮", None, false);
+    assert_eq!(run(&mut page, "q.textContent"), "a仮c");
+}
+
+#[test]
+fn deleting_beside_an_object_goes_into_the_text_it_shows() {
+    let mut page = load("<div id=q contenteditable></div>");
+    let mut after = |html: &str, node: &str, at: u32, command: &str| {
+        let script = format!(
+            "q.innerHTML = '{html}'; q.focus(); getSelection().collapse({node}, {at});
+             document.execCommand('{command}'); q.innerHTML"
+        );
+        run(&mut page, &script)
+    };
+    let before = "<object>abc</object>def";
+    assert_eq!(after(before, "q.lastChild", 0, "delete"), "<object>ab</object>def");
+    let behind = "abc<object>def</object>";
+    assert_eq!(after(behind, "q.firstChild", 3, "forwardDelete"), "abc<object>ef</object>");
+    // One that shows something else goes as a whole.
+    assert_eq!(after("<object data=x.png>abc</object>def", "q.lastChild", 0, "delete"), "def");
 }
 
 #[test]

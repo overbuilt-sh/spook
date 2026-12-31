@@ -100,6 +100,9 @@ pub struct Input {
     /// Each button keeps its own count until release, even during a chord.
     pressed: RefCell<Vec<Click>>,
     last_click: Cell<Option<Click>>,
+    /// Whether the page left the menu to the engine when it heard of it, which
+    /// opens once the button is released.
+    allows_menu: Cell<Option<bool>>,
     /// Whether the user last chose what has the focus with the mouse. Scripts
     /// that move it on then show it no more than the mouse does, even if nothing
     /// has the focus in between.
@@ -588,10 +591,24 @@ fn is_on_default_summary(cx: &Cx, target: NodeId, mouse: Mouse) -> bool {
     cx.view_of(target).is_on_default_summary(target, mouse.x - x, mouse.y - y)
 }
 
+/// Whether pressing the button asks for a menu, as on macOS and Linux. On Windows
+/// releasing it does.
+const ASKS_ON_PRESS: bool = !cfg!(windows);
+
+/// Tells the page that the user wants a menu. Returns whether the engine should
+/// show its own.
+fn ask_for_menu(cx: &mut Cx, target: NodeId, mouse: Mouse, count: u32) -> bool {
+    let detail = [("button", 2.into()), ("detail", count.into()), ("which", 3.into())];
+    send(cx, target, "contextmenu", mouse, &detail)
+}
+
 /// `offset` is where in the text of a control the mouse is, if it is over one.
 pub fn mouse_pressed(vm: &mut Vm, world: &Rc<World>, mouse: Mouse, offset: Option<u32>) -> bool {
     world.task(vm, |cx| {
         let input = &cx.world.clone().input;
+        if mouse.button == 2 {
+            input.allows_menu.set(None);
+        }
         if dragging::is_started(&cx.world) {
             if mouse.button != 0 {
                 return false;
@@ -672,6 +689,14 @@ pub fn mouse_pressed(vm: &mut Vm, world: &Rc<World>, mouse: Mouse, offset: Optio
             }
         } else if goes_on && others == 0 && mouse.button != 0 {
             press_aside(cx, target, mouse, offset);
+        }
+        // Canceling the events before does not keep this one away.
+        if ASKS_ON_PRESS
+            && mouse.button == 2
+            && let Some(target) = still(cx, target).filter(|target| hears_clicks(cx, *target))
+        {
+            let allowed = ask_for_menu(cx, target, mouse, count);
+            input.allows_menu.set(Some(allowed));
         }
         goes_on
     })
@@ -1241,10 +1266,14 @@ pub fn mouse_released(vm: &mut Vm, world: &Rc<World>, mouse: Mouse) -> bool {
             }
             return false;
         }
-        let Some(clicked) = clicked else { return mouse.button == 2 };
+        let menu = if mouse.button == 2 { input.allows_menu.take() } else { None };
+        let Some(clicked) = clicked else { return mouse.button == 2 && menu.unwrap_or(true) };
         let goes_on = send(cx, clicked, "auxclick", mouse, &button);
         if mouse.button == 2 {
-            return send(cx, clicked, "contextmenu", mouse, &button);
+            return match menu {
+                Some(allowed) => allowed,
+                None => ASKS_ON_PRESS || ask_for_menu(cx, clicked, mouse, count),
+            };
         }
         let link = {
             let document = cx.world.document.borrow();

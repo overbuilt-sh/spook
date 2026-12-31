@@ -368,6 +368,18 @@ pub fn window_with(world: &World, focused: Option<NodeId>) -> Rc<Window> {
     inside.unwrap_or_else(|| world.window_of(0))
 }
 
+/// Whether the focus is in a window or in a frame inside it. Each window that a
+/// page opened counts as having it, as the host does not tell them apart.
+/// <https://html.spec.whatwg.org/multipage/interaction.html#has-focus-steps>
+pub fn is_in(world: &World, window: &Window) -> bool {
+    let focused = world.document.borrow().interaction().focused;
+    let having = window_with(world, focused).navigable.clone();
+    let own = &window.navigable;
+    !Rc::ptr_eq(&having.top(), &own.top())
+        || std::iter::successors(Some(&having), |inner| inner.parent.as_ref())
+            .any(|outer| Rc::ptr_eq(outer, own))
+}
+
 /// Gives a window of the page the focus, if none of its elements has it.
 pub fn focus_window(cx: &mut Cx, navigable: &Rc<Navigable>) {
     let focused = cx.world.document.borrow().interaction().focused;

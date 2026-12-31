@@ -3850,3 +3850,62 @@ fn flex_shorthands_have_computed_values() {
     let read = "let s = getComputedStyle(a); `${s.flex}|${s.flexFlow}|${getComputedStyle(b).flexBasis}`";
     assert_eq!(page.evaluate(read).unwrap(), "2 0 0px|column wrap|content");
 }
+
+#[test]
+fn elements_and_their_internals_say_which_changes_are_relevant() {
+    let mut page = Page::new(200.0, 100.0);
+    page.load_html("<div id=d aria-relevant=text></div>", None);
+    page.wait();
+    let script = "customElements.define('x-y', class extends HTMLElement { own = this.attachInternals() });
+        const own = document.createElement('x-y').own;
+        const seen = [d.ariaRelevant, own.ariaRelevant];
+        d.ariaRelevant = 'removals';
+        own.ariaRelevant = 'all';
+        seen.push(d.getAttribute('aria-relevant'), own.ariaRelevant);
+        d.ariaRelevant = null;
+        seen.push(d.hasAttribute('aria-relevant'));
+        JSON.stringify(seen)";
+    assert_eq!(page.evaluate(script).unwrap(), r#"["text",null,"removals","all",false]"#);
+}
+
+#[test]
+fn windows_opened_with_undefined_features_are_no_popups() {
+    let mut page = Page::new(200.0, 100.0);
+    page.set_opens_windows(true);
+    page.load_html("<p>page", None);
+    page.wait();
+    let script = "[[], [undefined], [null], [''], ['popup'], ['undefined']]
+        .map(rest => open('about:blank', '_blank', ...rest).locationbar.visible).join()";
+    assert_eq!(page.evaluate(script).unwrap(), "true,true,true,true,false,false");
+}
+
+#[test]
+fn windows_do_not_list_frames_in_shadow_trees() {
+    let mut page = Page::new(200.0, 100.0);
+    page.load_html(
+        "<div id=h></div><iframe name=light></iframe>
+         <script>h.attachShadow({ mode: 'closed' }).innerHTML = '<iframe name=dark></iframe>';
+             const inner = h.appendChild(document.createElement('iframe'));
+             inner.name = 'slotted'</script>",
+        None,
+    );
+    page.wait();
+    let script = "[length, frames[0].name, frames[1].name, frames[2], 'light' in window, 'dark' in window,
+        Object.keys(window).filter(key => key >= 0)].join()";
+    assert_eq!(page.evaluate(script).unwrap(), "2,slotted,light,,true,false,0,1");
+}
+
+#[test]
+fn outer_text_joins_the_texts_beside_it() {
+    let mut page = Page::new(200.0, 100.0);
+    page.load_html("<div id=d></div>", None);
+    page.wait();
+    let script = "const set = (before, text, after) => {
+            d.replaceChildren(...before, document.createElement('b'), ...after);
+            d.querySelector('b').outerText = text;
+            return [...d.childNodes].map(node => node.data ?? node.localName).join('|');
+        };
+        JSON.stringify([set(['a', 'b'], 'x', ['c', 'd']), set(['a'], '', ['b']), set(['a'], 'x\\ny', ['b']),
+            set(['a'], '\\n', ['b']), set([], '', []) + d.childNodes.length])";
+    assert_eq!(page.evaluate(script).unwrap(), r#"["a|bxc|d","ab","ax|br|yb","a|br|b","1"]"#);
+}
