@@ -1005,6 +1005,12 @@ impl Page {
                 } else {
                     self.restore_position(target, until);
                 }
+                // What is still to come, like values and controls from scripts,
+                // can move what is seen, and the page along with it.
+                if !is_complete && until.is_none() {
+                    let request = self.shown.view.viewport_requests.get();
+                    self.shown.goal = Some(Goal::Position { target, request, until });
+                }
             }
             None => {}
         }
