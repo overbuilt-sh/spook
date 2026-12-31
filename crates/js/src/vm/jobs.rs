@@ -183,6 +183,10 @@ impl Vm {
         }
         if !was_handled {
             self.rejections.retain(|(r, _)| *r != id);
+            if let Some(place) = self.reported.iter().position(|(r, _)| *r == id) {
+                let (_, realm) = self.reported.swap_remove(place);
+                self.hooks.handled_late(id, argument, realm);
+            }
         }
         self.jobs.push_back((Job::Reaction { reaction, state, argument }, context));
     }

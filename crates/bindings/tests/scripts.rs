@@ -400,3 +400,54 @@ fn rectangles_are_filled_the_same_in_any_way() {
         "1 18,52,86,255"
     );
 }
+
+#[test]
+fn rejections_can_be_handled_late() {
+    let mut page = Page::new("<body>", &[]);
+    let log = page.run(
+        "onunhandledrejection = e => { console.log(e.type, e.reason, e.cancelable); e.preventDefault() };
+         onrejectionhandled = e => console.log(e.type, e.reason, e.cancelable, e.promise === late);
+         var late = Promise.reject(1), soon = Promise.reject(2);
+         soon.catch(() => {});
+         setTimeout(() => late.catch(() => console.log('caught')), 10)",
+    );
+    assert_eq!(log, "unhandledrejection 1 true\ncaught\nrejectionhandled 1 false true");
+}
+
+#[test]
+fn events_say_what_they_were_made_with() {
+    let mut page = Page::new("<body>", &[]);
+    let log = page.run(
+        "const fails = f => { try { f(); return false } catch (e) { return e instanceof TypeError } };
+         console.log(new ErrorEvent('error').error, new ErrorEvent('error', { error: null }).error,
+             new PromiseRejectionEvent('x', { promise: Promise.resolve() }).reason);
+         const { port1 } = new MessageChannel(), given = [port1];
+         const e = new MessageEvent('message', { ports: given, source: window });
+         console.log(e.ports === e.ports, e.ports !== given, Object.isFrozen(e.ports), e.ports[0] === port1,
+             e.source === window, MessageEvent.length, e.initMessageEvent.length);
+         console.log(fails(() => new MessageEvent('x', { ports: null })),
+             fails(() => new MessageEvent('x', { ports: [1] })), fails(() => new MessageEvent('x', { source: {} })));
+         const before = e.ports; e.initMessageEvent('y');
+         console.log(e.ports.length, e.ports !== before, e.source)",
+    );
+    assert_eq!(log, "undefined null undefined\ntrue true true true true 1 1\ntrue true true\n0 true null");
+}
+
+#[test]
+fn handlers_only_become_code_where_scripts_run() {
+    let mut page =
+        Page::new("<form id=form><img onclick='console.log(elements === form.elements)'></form>", &[]);
+    let log = page.run(
+        "document.querySelector('img').click();
+         const other = document.implementation.createHTMLDocument();
+         other.body.innerHTML = `<p onclick=\"console.log('never')\">`;
+         const p = other.querySelector('p');
+         console.log(p.onclick); p.click();
+         p.onclick = () => console.log('function'); p.click();
+         const body = document.createElement('body');
+         body.setAttribute('onerror', 'console.log(arguments.length)');
+         document.body.replaceWith(body);
+         dispatchEvent(new ErrorEvent('error'))",
+    );
+    assert_eq!(log, "true\nnull\nfunction\n5");
+}

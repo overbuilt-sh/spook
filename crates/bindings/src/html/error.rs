@@ -105,7 +105,13 @@ pub fn report_from_worker(cx: &mut Cx, worker: ObjectId, report: &Report) {
 pub fn report_text(cx: &mut Cx, message: &str) {
     let window = cx.window();
     let text = cx.vm.new_string(message);
-    let event = events::create(cx, "ErrorEvent", "error", [false, true, false], &[("message", text)]);
+    let event = events::create(
+        cx,
+        "ErrorEvent",
+        "error",
+        [false, true, false],
+        &[("message", text), ("error", Value::Null)],
+    );
     if events::dispatch(cx, window.this.into(), event) {
         cx.world.embedder.console("error", message);
     }
@@ -116,22 +122,28 @@ pub fn report_rejections(cx: &mut Cx) {
     for (promise, reason, realm) in cx.vm.take_rejections_of_realms() {
         // Nobody hears of what goes wrong in a frame that is gone.
         let Some(window) = cx.world.window_in(realm) else { continue };
-        cx.world.queue_for(Some(&window), vec![promise.into(), reason], |cx, values| {
-            let fields = [("promise", values[0]), ("reason", values[1])];
-            let window = cx.window();
-            let event = events::create(
-                cx,
-                "PromiseRejectionEvent",
-                "unhandledrejection",
-                [false, true, false],
-                &fields,
-            );
-            if events::dispatch(cx, window.this.into(), event) {
+        cx.world.queue_for(Some(&window), vec![promise.into(), reason], move |cx, values| {
+            // Something before this task may have taken care of it.
+            if cx.vm.is_handled(promise) {
+                return;
+            }
+            if tell_of_rejection(cx, "unhandledrejection", values) {
                 let description = cx.vm.describe_exception(values[1]);
                 cx.world.embedder.console("error", &format!("Uncaught (in promise) {description}"));
             }
+            cx.vm.note_reported(promise, realm);
         });
     }
+}
+
+/// Fires an event about a promise and its reason. Returns whether nobody
+/// canceled it.
+pub fn tell_of_rejection(cx: &mut Cx, kind: &str, values: &[Value]) -> bool {
+    let fields = [("promise", values[0]), ("reason", values[1])];
+    let window = cx.window();
+    let flags = [false, kind == "unhandledrejection", false];
+    let event = events::create(cx, "PromiseRejectionEvent", kind, flags, &fields);
+    events::dispatch(cx, window.this.into(), event)
 }
 
 /// The parts of an `ErrorEvent` that `window.onerror` gets as arguments.

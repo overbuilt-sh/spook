@@ -210,6 +210,7 @@ fn connected(cx: &mut Cx, node: NodeId) {
         "style" => loads::style_changed(cx, node),
         "img" => loads::image_connected(cx, node),
         "iframe" | "frame" => navigable::connected(cx, node),
+        "body" | "frameset" => handlers::body_connected(cx, node),
         "dialog" => overlays::dialog::connected(cx, node),
         "details" => elements::details_connected(cx, node),
         name @ ("audio" | "video") => {

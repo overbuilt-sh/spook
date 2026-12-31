@@ -263,6 +263,19 @@ fn set_source(cx: &Cx, kind: &str, source: Option<&str>) {
     }
 }
 
+/// A script put another body into the document. See [`find_body`].
+pub fn body_connected(cx: &mut Cx, body: NodeId) {
+    let has_handlers = cx
+        .world
+        .document
+        .borrow()
+        .element(body)
+        .is_some_and(|element| element.attributes.iter().any(|a| a.name.starts_with("on")));
+    if has_handlers {
+        _ = cx.wrap(body);
+    }
+}
+
 /// Handlers in the markup of the body are those of the window, so they count
 /// even if no script ever asks for the body.
 pub fn find_body(cx: &mut Cx, document: NodeId) {
@@ -307,7 +320,13 @@ fn callback(cx: &mut Cx, listener: &Listener, element: Value) -> Value {
         Some(node) => cx.world.window_for(node),
         None => element.as_object().and_then(|object| cx.world.window_by(cx.vm, object)),
     };
-    let window = window.unwrap_or_else(|| cx.window());
+    // The text of documents that nobody shows never becomes code. Functions
+    // work there, also those that are set as handlers.
+    let window = match node {
+        Some(_) => window,
+        None => Some(window.unwrap_or_else(|| cx.window())),
+    };
+    let Some(window) = window else { return Value::Null };
     if !window.scripts_run() {
         return Value::Null;
     }
@@ -321,7 +340,14 @@ fn compile(cx: &mut Cx, listener: &Listener, element: Value, node: Option<NodeId
     if let Some(node) = node {
         let (document, form) = {
             let tree = cx.world.document.borrow();
-            (tree.owner(node), tree.element(node).and_then(|_| super::forms::owner(&tree, node)))
+            // Pictures have a form too, although it does not list them.
+            let is_picture = tree.element(node).is_some_and(|e| e.is_html("img"));
+            let form = if is_picture {
+                spook_dom::forms::implicit_owner(&tree, node)
+            } else {
+                super::forms::owner(&tree, node)
+            };
+            (tree.owner(node), form)
         };
         around.push(cx.wrap(document).unwrap_or_default());
         around.extend(form.and_then(|form| cx.wrap(form).ok()));

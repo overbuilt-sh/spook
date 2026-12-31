@@ -278,6 +278,13 @@ impl spook_js::Hooks for Hooks {
         source
     }
 
+    fn handled_late(&mut self, promise: ObjectId, reason: Value, realm: u32) {
+        let Some(window) = self.0.window_in(realm) else { return };
+        self.0.queue_for(Some(&window), vec![promise.into(), reason], |cx, values| {
+            crate::html::error::tell_of_rejection(cx, "rejectionhandled", values);
+        });
+    }
+
     fn trace_roots(&self, tracer: &mut Tracer) {
         self.0.trace_roots(tracer);
     }

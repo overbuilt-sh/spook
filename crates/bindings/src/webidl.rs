@@ -207,6 +207,8 @@ pub enum Field {
     /// One of these words, with no default in the event initializer.
     RequiredOneOf(&'static [&'static str]),
     Any,
+    /// Anything, which is undefined if not given.
+    Undefined,
     /// Its getter only returns promises, also for what goes wrong.
     Promise,
     /// An object, or null.

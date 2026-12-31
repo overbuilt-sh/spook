@@ -710,6 +710,19 @@ impl Vm {
         }
     }
 
+    /// Whether anything waits for a promise, or did.
+    pub fn is_handled(&mut self, promise: ObjectId) -> bool {
+        self.promise(promise).is_some_and(|promise| promise.is_handled)
+    }
+
+    /// Has the hooks hear of it when something handles a rejected promise that
+    /// the page was told about.
+    pub fn note_reported(&mut self, promise: ObjectId, realm: u32) {
+        if !self.is_handled(promise) {
+            self.reported.push((promise, realm));
+        }
+    }
+
     pub fn is_promise(&self, value: Value) -> bool {
         value.as_object().is_some_and(|object| matches!(self.heap[object].kind, Kind::Promise(_)))
     }

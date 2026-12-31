@@ -181,6 +181,8 @@ pub struct Vm {
     pub(crate) last_thrown: Option<Value>,
     /// Rejected promises that nobody handles, until reported.
     pub(crate) rejections: Vec<(ObjectId, u32)>,
+    /// Those that were reported, which this does not keep.
+    pub(crate) reported: Vec<(ObjectId, u32)>,
     pub(crate) hooks: Box<dyn Hooks>,
     /// Whatever the host wants its native functions to reach.
     pub(crate) host_data: Option<Box<dyn Any>>,
@@ -236,6 +238,7 @@ impl Vm {
             thrown_at: None,
             last_thrown: None,
             rejections: Vec::new(),
+            reported: Vec::new(),
             hooks,
             host_data: None,
             code_guard: None,
@@ -486,6 +489,7 @@ impl Vm {
         new_code.clear();
         let objects = &self.heap.objects;
         self.hooks.collected(&|object| objects.contains(object));
+        self.reported.retain(|(promise, _)| objects.contains(*promise));
         // Large things that change all the time must not be looked at too often.
         self.collect_at = YOUNG.max(looked_at / 2);
     }
@@ -554,6 +558,7 @@ impl Vm {
         self.stores.clear();
         let objects = &self.heap.objects;
         self.hooks.collected(&|object| objects.contains(object));
+        self.reported.retain(|(promise, _)| objects.contains(*promise));
         self.collect_at = YOUNG;
         self.collect_fully_at = self.heap.live + MIN_COLLECT.max(self.heap.live / 2);
         for registry in registries {
