@@ -346,6 +346,34 @@ fn long_lines_end_in_an_ellipsis() {
 }
 
 #[test]
+fn boxes_cut_by_direction_have_their_edges_where_they_are_seen_to_end() {
+    // The box is seen on both sides of `ab`, with its start on the right.
+    let ends = |css: &str| {
+        let css = format!("p{{direction:rtl;width:200px}} s{{direction:ltr;{css}}}");
+        let texts = texts(&css, "<p>ab<s>cd אב</s>");
+        let left = texts.iter().map(|text| text[0]).fold(f32::INFINITY, f32::min);
+        let right = texts.iter().map(|text| text[0] + text[2]).fold(0.0, f32::max);
+        [left, right]
+    };
+    assert_eq!(ends(""), [130.0, 200.0]);
+    assert_eq!(ends("margin-left:20px"), [130.0, 200.0]);
+    assert_eq!(ends("margin-right:5px"), [125.0, 195.0]);
+}
+
+#[test]
+fn clamped_lines_keep_spaces_that_neither_collapse_nor_hang() {
+    let shown = |html: &str| shown_words("p{width:40px;line-clamp:1}", html);
+    assert_eq!(shown("<p style=white-space:pre>a  b\nc"), ["a  ", "…"]);
+    assert_eq!(shown("<p style=white-space:pre-wrap>aa  bbbb"), ["aa", "…"]);
+    assert_eq!(shown("<p>aa  bbbb"), ["aa", "…"]);
+    // There is no hyphen without room for it.
+    let widths =
+        |html: &str| texts("p{width:40px;line-clamp:1}", html).iter().map(|text| text[2]).collect::<Vec<_>>();
+    assert_eq!(widths("<p>aaa&shy;bbbb"), [30.0, 10.0]);
+    assert_eq!(widths("<p>aa&shy;bbbb"), [30.0, 10.0]);
+}
+
+#[test]
 fn lines_in_both_directions_are_cut_off_where_they_are_seen_to_end() {
     let css = "p{width:100px;white-space:pre;overflow:hidden;text-overflow:ellipsis}
                bdo{direction:rtl;unicode-bidi:bidi-override} .r{direction:rtl}";
@@ -704,6 +732,8 @@ fn lines_end_between_words_without_spaces() {
     let words = "<p>ภาษาไทยภาษาไทย";
     assert_eq!(texts("p{width:115px}", words), lines);
     assert_eq!(texts("p{width:115px;word-break:keep-all}", words), lines);
+    let manual = texts("p{width:115px;word-break:manual}", words);
+    assert!(manual.iter().all(|text| text[1] == 0.0));
     // Elements in a word do not cut it.
     let cut = texts("p{width:45px}", "<p>ภาษาไทยภา<b>ษา</b>ไทย");
     assert_eq!(cut.iter().map(|text| text[1]).collect::<Vec<_>>(), [0.0, 20.0, 40.0, 40.0, 60.0]);
@@ -1490,6 +1520,29 @@ fn shared_baselines_widen_grid_columns() {
     let place = |id| boxes(css, "<div id=g><i id=a>a</i><i id=b>b</i></div>", id)[0];
     assert_eq!(place("g")[2], 65.0);
     assert_eq!([place("a")[0], place("b")[0]], [10.0, 30.0]);
+}
+
+#[test]
+fn items_share_baselines_in_lanes_as_in_grids() {
+    let html = "<div id=g><i id=a>a</i><i id=b>b</i><i id=c>c</i></div>";
+    let places = |css: &str| ["g", "a", "b", "c"].map(|id| boxes(css, html, id)[0]);
+    let columns = "#g{width:max-content;grid-template-columns:auto 60px;justify-items:baseline}\
+                   i{writing-mode:vertical-lr;grid-column:1} #a{margin-left:10px;padding-left:20px}\
+                   #b{padding-right:15px} #c{grid-column:2}";
+    for more in ["", "#g{direction:rtl}", "#g{justify-items:last baseline}", "i{writing-mode:vertical-rl}"] {
+        let [lanes, grid] = ["grid-lanes", "grid"].map(|display| {
+            // Only lanes put the third one next to the first by themselves.
+            places(&format!("{columns} #g{{display:{display}}} #c{{grid-row:1}} {more}"))
+        });
+        let across = |places: [[f32; 4]; 4]| places.map(|[x, _, width, _]| [x, width]);
+        assert_eq!(across(lanes), across(grid), "{more}");
+        assert_eq!([lanes[1][1], lanes[2][1], lanes[3][1]], [0.0, 10.0, 0.0], "{more}");
+    }
+    // Rows are as high as that takes.
+    let rows = "#g{display:grid-lanes;width:200px;grid-template-rows:repeat(2,minmax(0,auto));align-items:baseline}\
+                #a{padding-top:40px;grid-row:1/3} #b{grid-row:1} #c{grid-row:2}";
+    let [whole, a, b, c] = places(rows);
+    assert_eq!([whole[3], a[1], b[1], c[1]], [80.0, 0.0, 40.0, 60.0]);
 }
 
 #[test]
@@ -3663,7 +3716,12 @@ fn absolute_boxes_in_split_inline_boxes_right_in_columns() {
     let place = |css: &str, html: &str| boxes(css, &format!("<div id=m>{html}</div>"), "t");
     let whole = [[30.0, 0.0, 20.0, 60.0], [130.0, 0.0, 20.0, 40.0]];
     assert_eq!(place(&css, "aa <s>bb<br>cccc<br>cccc<br>cccc<br>ddddd<i id=t></i></s>"), whole);
+    // The lines before the paragraph and after it count together as those that
+    // have to stay in a column.
     assert_eq!(place(&css, "aa <s>bb<p>c</p>cccc<br>cccc<br>ddddd<i id=t></i></s>"), whole);
+    // It starts with the first line, even if what is after that moves.
+    let html = "aa <s>bb<br>bb<p style='break-inside:avoid;height:40px'>c</p>ddddd<i id=t></i></s>";
+    assert_eq!(place(&css, html), [[30.0, 0.0, 20.0, 60.0], [130.0, 0.0, 20.0, 60.0]]);
     let rtl = format!("{css}#m{{direction:rtl}}");
     assert_eq!(
         place(&rtl, "aa <s>bb<br>cccc<br>cccc<br>cccc<br>ddddd<i id=t></i></s>"),
@@ -4083,6 +4141,24 @@ fn stretched_boxes_in_grids_follow_their_ratio() {
     assert_eq!(size("align-self:stretch;justify-self:start"), [30.0, 60.0]);
     assert_eq!(size("place-self:stretch"), [100.0, 60.0]);
     assert_eq!(size("height:50%;justify-self:start"), [15.0, 30.0]);
+}
+
+#[test]
+fn columns_of_grids_follow_boxes_that_got_wider_with_their_rows() {
+    let across = |grid: &str, first: &str| {
+        let css = format!("#g{{display:grid;grid:auto / auto auto;{grid}}} #t{{width:100px;height:5px}}");
+        let html = format!("<div id=g>{first}<div id=o><p id=t></p></div></div>");
+        let [x, _, width, _] = boxes(&css, &html, "o")[0];
+        [x, width]
+    };
+    // The picture is 40 by 20.
+    let tall = "width:400px;height:100px;justify-content:start";
+    assert_eq!(across(tall, "<img style='height:100%'>"), [200.0, 100.0]);
+    assert_eq!(across(tall, "<img style='align-self:stretch'>"), [200.0, 100.0]);
+    assert_eq!(across(tall, "<div style='aspect-ratio:1;height:100%'></div>"), [100.0, 100.0]);
+    // The row is as high as the first column was wide, which then grows once.
+    let first = "<div style='aspect-ratio:1'><p style='width:50px'></p></div>";
+    assert_eq!(across("width:400px", first), [237.5, 162.5]);
 }
 
 #[test]

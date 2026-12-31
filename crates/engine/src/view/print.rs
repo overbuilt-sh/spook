@@ -108,6 +108,12 @@ fn areas(page: &PageStyle) -> Areas {
 }
 
 impl View {
+    /// Has animations stop following how far the page is scrolled while it is
+    /// on paper, or go on with that afterwards.
+    pub fn follow_paper(&self) {
+        self.sample(true);
+    }
+
     fn looks_of_pages(&self, paper: [f32; 2]) -> Option<Looks<'_>> {
         self.update_styles();
         let document = self.document.borrow();

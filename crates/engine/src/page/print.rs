@@ -107,6 +107,7 @@ impl Page {
         view.viewport.set(Viewport { width, height, paper: Some([width, height]), ..screen });
         self.viewport = view.print_viewport(paper);
         view.viewport.set(self.viewport);
+        view.follow_paper();
         let scripts = self.shown.scripts.as_ref();
         let is_watched = scripts.is_some_and(|scripts| scripts.world.watchers.is_any());
         let result = run(self, &view, is_watched);
@@ -118,6 +119,7 @@ impl Page {
         if let Some(on_screen) = on_screen {
             view.take_back(on_screen);
         }
+        view.follow_paper();
         self.signal.wake();
         result
     }

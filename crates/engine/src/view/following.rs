@@ -239,6 +239,8 @@ impl View {
                 let style = self.styles.borrow().map().get(&node)?.clone();
                 (style, Some(laid.movers.of_node(node)?.1))
             }
+            // All of a page is on paper, so that nothing scrolls it.
+            None if laid.is_print => return None,
             None => (laid.tree.root.as_ref()?.style.clone(), None),
         };
         let along = along(axis, style.writing);

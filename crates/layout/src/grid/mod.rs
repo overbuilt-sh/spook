@@ -268,6 +268,15 @@ impl Item<'_> {
             && style.margin.bottom != Size::Auto
     }
 
+    /// Whether its ratio makes it as wide as the height of its rows asks for.
+    fn follows_rows(&self) -> bool {
+        let style = &self.node.style;
+        style.width == Size::Auto
+            && self.node.across().is_none()
+            && (self.node.replaced.is_some() || style.aspect_ratio.ratio.is_some())
+            && (asks_for_height(style) || self.stretches_down())
+    }
+
     /// The width of the content that a height of the content asks for, if
     /// nothing but the ratio of the box decides about it.
     fn width_by_ratio(&self, height: f32, basis: f32) -> Option<f32> {
@@ -459,9 +468,14 @@ impl<'a> Grid<'a> {
                 safe: [align, justify].map(|how| how.safe == Some(true)),
                 rtl: style.rtl,
             };
-            if !lanes {
-                item.find_baselines([align, justify], style);
-            }
+            // In lanes items only share the tracks, as they stack in the other
+            // direction: <https://drafts.csswg.org/css-grid-3/#masonry-baseline-alignment>
+            let axes: &[usize] = match (lanes, across) {
+                (false, _) => &[0, 1],
+                (true, true) => &[0],
+                (true, false) => &[1],
+            };
+            item.find_baselines([align, justify], axes, style);
             item
         });
         Self { items: items.collect(), rows, columns, placement, row_lanes: across, is_open }
@@ -492,6 +506,18 @@ impl Layout<'_> {
         height: Option<f32>,
         limits: (f32, f32),
     ) -> Contents {
+        self.grid_around(nodes, style, (width, height), limits, None)
+    }
+
+    /// The same if it may already be known how high the rows get.
+    fn grid_around(
+        &self,
+        nodes: &[Rc<BoxNode>],
+        style: &ComputedStyle,
+        (width, height): (f32, Option<f32>),
+        limits: (f32, f32),
+        known: Option<&Lanes>,
+    ) -> Contents {
         let flex = &style.flex;
         let column_gap = flex.column_gap.resolve(width);
         let row_gap = flex.row_gap.resolve(height.unwrap_or(0.0));
@@ -516,11 +542,12 @@ impl Layout<'_> {
         let (axis, sizes) = if across {
             (grid.axis(1, &style.grid.auto_columns, &[]), vec![width; count[1]])
         } else {
-            self.column_sizes(&grid, style, Room::Exactly(width), column_gap)
+            self.column_sizes(&grid, style, Room::Exactly(width), column_gap, known)
         };
         let justify = packing::flow(flex.justify_content, reverse && !across);
         let columns = Lanes::new(&axis, &sizes, column_gap, (justify, style.rtl), Some(width))
             .inset(style.grid.subgrid_inset[1]);
+        let column_sizes = sizes;
         if style.display.is_grid_lanes() && !across {
             let columns = Rc::new(columns);
             let mut result = self.pack(grid, &columns, nodes, style, (width, height), limits);
@@ -653,6 +680,20 @@ impl Layout<'_> {
             let used = rows.used(before[0], row_repeats, inherited[0]);
             result.grid = Some(Rc::new([used, UsedTracks::default()]));
             return result;
+        }
+
+        // Pictures can get wider or narrower with their rows, and the columns
+        // with them, but only once:
+        // <https://drafts.csswg.org/css-grid/#algo-overview>
+        let depth = self.retries.get();
+        if known.is_none() && depth < 2 && grid.items.iter().any(Item::follows_rows) {
+            let (_, again) = self.column_sizes(&grid, style, Room::Exactly(width), column_gap, Some(&rows));
+            if again.iter().zip(&column_sizes).any(|(new, old)| (new - old).abs() > 0.01) {
+                self.retries.set(depth + 1);
+                let contents = self.grid_around(nodes, style, (width, height), limits, Some(&rows));
+                self.retries.set(depth);
+                return contents;
+            }
         }
 
         let across = if style.rtl { width - columns.last() } else { columns.last() };
@@ -836,7 +877,7 @@ impl Layout<'_> {
             return self.packed_width(&grid, style, gap, intrinsic);
         }
         let room = if intrinsic == Intrinsic::Min { Room::Min } else { Room::Max };
-        let (axis, sizes) = self.column_sizes(&grid, style, room, gap);
+        let (axis, sizes) = self.column_sizes(&grid, style, room, gap, None);
         let size = axis.total(&sizes, gap);
         if repeats > 1 && style.grid.columns.repeats_intrinsic() && most.is_none() {
             let per_repeat = self.repeat_size(nodes, style, 1, least.unwrap_or_default(), gap);
@@ -845,8 +886,16 @@ impl Layout<'_> {
         size
     }
 
-    /// Also returns what the sizes are of.
-    fn column_sizes(&self, grid: &Grid, style: &ComputedStyle, room: Room, gap: f32) -> (Axis, Vec<f32>) {
+    /// Also returns what the sizes are of. `rows` are those that the items will
+    /// be in, if that is known.
+    fn column_sizes(
+        &self,
+        grid: &Grid,
+        style: &ComputedStyle,
+        room: Room,
+        gap: f32,
+        rows: Option<&Lanes>,
+    ) -> (Axis, Vec<f32>) {
         let before = grid.placement.before;
         let mut contributions = Vec::new();
         if grid.items.iter().any(|item| item.node.style.grid.columns.subgrid.is_some()) {
@@ -863,7 +912,8 @@ impl Layout<'_> {
         let axis = grid.axis(1, &style.grid.auto_columns, &spans);
         let spans: Vec<_> = spans.iter().map(|span| axis.entries(span)).collect();
         let known = if let Room::Exactly(size) = room { Some(size) } else { None };
-        let rows = contributions.is_empty().then(|| grid.fixed_rows(style)).flatten();
+        let fixed = if rows.is_none() { grid.fixed_rows(style) } else { None };
+        let rows = rows.or(fixed.as_ref()).filter(|_| contributions.is_empty());
         let demand = |index: usize, demand: Demand| {
             let node = match contributions.get(index) {
                 Some(item) => item.node,
@@ -903,12 +953,12 @@ impl Layout<'_> {
             }
         };
         let stretch = style.flex.justify_content.stretches();
-        let inherited = rows.as_ref().map(|rows| {
+        let inherited = rows.map(|rows| {
             let axes = [Some((rows, &grid.rows, before[0])), None];
             grid.items.iter().map(|item| subgrid::inherit(item, 0.0, axes)).collect::<Vec<_>>()
         });
         let own = |i: usize, kind| {
-            if let Some(rows) = &rows {
+            if let Some(rows) = rows {
                 let item = &grid.items[i];
                 if let Some(node) = inherited.as_ref().and_then(|items| items[i].as_ref()) {
                     let intrinsic = if kind == Demand::Max { Intrinsic::Max } else { Intrinsic::Min };

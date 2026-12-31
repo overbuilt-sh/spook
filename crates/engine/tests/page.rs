@@ -1039,6 +1039,14 @@ fn backgrounds_can_be_cut_to_the_border() {
     let mut page =
         styled("color:transparent;border:10px solid #0000;background:border-area linear-gradient(red,red)");
     assert_eq!(pixel(&mut page, 60, 60), [255; 4]);
+    // These styles make some sides of a border darker, but not of what is cut.
+    let mut page = styled("color:transparent;border:10px inset #0000;background:border-area rgb(0,200,0)");
+    let shown = |[red, green, blue, _]: [u8; 4]| red < 3 && green > 197 && blue < 3;
+    assert!((0..100).any(|y| shown(pixel(&mut page, 60, y))));
+    assert!((0..100).all(|y| {
+        let [red, green, _, _] = pixel(&mut page, 60, y);
+        red > 2 || green > 197
+    }));
     for (script, value) in [
         ("getComputedStyle(t).backgroundOrigin", "border-box"),
         ("getComputedStyle(t).backgroundClip", "border-area"),
@@ -4818,6 +4826,47 @@ fn pages_are_printed() {
     assert_eq!(pixel(&mut page, 15, 50), [255; 4]);
     page.wait();
     assert_eq!(page.evaluate("sizes + ' ' + innerWidth").unwrap(), "0 200");
+}
+
+#[test]
+fn letter_spacing_is_right_of_letters_in_both_directions() {
+    for direction in ["ltr", "rtl"] {
+        let mut page = Page::new(200.0, 100.0);
+        page.load_html(
+            &format!(
+                "<style>body{{margin:0}} bdo{{position:absolute;left:0;top:0;font:20px/30px monospace;
+                 letter-spacing:40px}}</style><bdo dir={direction}>M</bdo>"
+            ),
+            None,
+        );
+        let mut has_ink = |from: u32, to: u32| {
+            (from..to).any(|x| (0..30).any(|y| pixel(&mut page, x as _, y as _) != [255; 4]))
+        };
+        assert!(has_ink(0, 15), "{direction}");
+        assert!(!has_ink(20, 60), "{direction}");
+    }
+}
+
+#[test]
+fn animations_do_not_follow_the_page_on_paper() {
+    let html = "<style>@page{size:200px 100px;margin:0} body{margin:0;height:1000px}
+        @keyframes move{to{transform:translateY(50px)}}
+        p{margin:0;height:20px;background:lime;animation:move linear;animation-timeline:scroll()}</style><p></p>";
+    let mut page = Page::new(200.0, 100.0);
+    page.load_html(html, None);
+    page.wait();
+    page.evaluate("scrollTo(0, 450)").unwrap();
+    page.wait();
+    let moved = "getComputedStyle(document.querySelector('p')).transform";
+    assert_eq!(page.evaluate(moved).unwrap(), "matrix(1, 0, 0, 1, 0, 25)");
+    let mut rasterizer = page.rasterizer();
+    let sheets = page.print([200.0, 100.0]);
+    let mut pixels = vec![0; 200 * 100 * 4];
+    let scene = spook_engine::Scene::new(sheets[0].list.clone(), spook_css::Color::WHITE, [0.0; 2]);
+    assert!(rasterizer.draw(&scene, &mut pixels, 200, 100, 1.0));
+    let at = |y: usize| [0, 1, 2].map(|part| pixels[(y * 200 + 50) * 4 + part]);
+    assert_eq!((at(10), at(35)), ([0, 255, 0], [255; 3]));
+    assert_eq!(page.evaluate(moved).unwrap(), "matrix(1, 0, 0, 1, 0, 25)");
 }
 
 #[test]

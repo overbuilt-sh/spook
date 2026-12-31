@@ -1150,15 +1150,32 @@ impl<'a> Painter<'a, '_> {
             if let Some((link, _)) = local {
                 self.use_link(link);
             }
-            let shaped = self.push_shape(placed, &areas, clip);
-            // The edges of the border are only drawn once.
-            let is_plain = local.is_some() || clip.has_border();
-            let clip = if shaped { BoxArea::Border } else { clip };
-            let rect = local.map_or(areas.rect(clip), |(_, range)| scrolled(areas.rect(clip), range));
-            let radii = if is_plain { Radii::default() } else { areas.radii(clip) };
-            let rect = sides(rect);
-            self.list.items.push(DisplayItem::Rect { rect, radii, color });
-            self.list.items.extend(shaped.then_some(DisplayItem::Pop));
+            // A border in one solid color looks the same as that color cut to
+            // the border, and needs no layer. Some styles change the color.
+            let styles = style.border_style;
+            let is_even = [styles.top, styles.right, styles.bottom, styles.left].iter().all(|style| {
+                use BorderStyle::{Groove, Inset, Outset, Ridge};
+                !matches!(style, Inset | Outset | Groove | Ridge)
+            });
+            let is_drawn = clip.has_border() && color.a == 255 && local.is_none() && is_even;
+            if is_drawn {
+                self.list.items.push(border_of(&areas, color));
+            }
+            let clip = match clip {
+                BoxArea::BorderAreaText if is_drawn => BoxArea::Text,
+                clip => clip,
+            };
+            if !is_drawn || clip == BoxArea::Text {
+                let shaped = self.push_shape(placed, &areas, clip);
+                // The edges of the border are only drawn once.
+                let is_plain = local.is_some() || clip.has_border();
+                let clip = if shaped { BoxArea::Border } else { clip };
+                let rect = local.map_or(areas.rect(clip), |(_, range)| scrolled(areas.rect(clip), range));
+                let radii = if is_plain { Radii::default() } else { areas.radii(clip) };
+                let rect = sides(rect);
+                self.list.items.push(DisplayItem::Rect { rect, radii, color });
+                self.list.items.extend(shaped.then_some(DisplayItem::Pop));
+            }
         }
         if visible {
             self.layers_of(placed, &areas, None);
@@ -1187,16 +1204,9 @@ impl<'a> Painter<'a, '_> {
             self.list.items.extend(letters);
             return clip.has_letters();
         }
-        let Areas { fragment, border_box } = areas;
-        let (rect, widths, styles) = (sides(*border_box), fragment.border, fragment.style.border_style);
-        let mut items = vec![DisplayItem::Border {
-            rect,
-            radii: fragment.corner_radii(),
-            widths: [widths.top, widths.right, widths.bottom, widths.left],
-            colors: [Color::BLACK; 4],
-            styles: [styles.top, styles.right, styles.bottom, styles.left],
-        }];
+        let mut items = vec![border_of(areas, Color::BLACK)];
         if let Some(letters) = letters {
+            let rect = sides(areas.border_box);
             let inside = DisplayItem::Rect { rect, radii: Radii::default(), color: Color::BLACK };
             items.extend([letters, inside, DisplayItem::Pop]);
         }
@@ -2360,6 +2370,18 @@ fn scrolled(area: Rect, [across, down]: [[f32; 2]; 2]) -> Rect {
         y: area.y + down[0],
         width: area.width + across[1] - across[0],
         height: area.height + down[1] - down[0],
+    }
+}
+
+/// The border of a box, all in one color.
+fn border_of(areas: &Areas, color: Color) -> DisplayItem {
+    let (widths, styles) = (areas.fragment.border, areas.fragment.style.border_style);
+    DisplayItem::Border {
+        rect: sides(areas.border_box),
+        radii: areas.fragment.corner_radii(),
+        widths: [widths.top, widths.right, widths.bottom, widths.left],
+        colors: [color; 4],
+        styles: [styles.top, styles.right, styles.bottom, styles.left],
     }
 }
 

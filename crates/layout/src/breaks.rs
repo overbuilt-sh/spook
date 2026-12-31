@@ -26,6 +26,9 @@ pub const SLACK: f32 = 0.02;
 pub struct Breaking {
     /// The lines in the box, or the rows of its columns, if it has any.
     pub lines: Vec<LineSpan>,
+    /// How many lines the parts of the same text before and after this one have,
+    /// if blocks split an inline box around them. Each such block counts as one.
+    pub beside: [usize; 2],
     /// Baselines from the top border when the box stays in one piece.
     pub baselines: [Option<f32>; 2],
     /// Whether those are rows, any of which can stand alone.
@@ -929,7 +932,7 @@ impl<'a> Planner<'a> {
                 return breaking.lines[0].top;
             }
             let count = breaking.lines.len();
-            let [orphans, widows] = together(&fragment.style);
+            let [orphans, widows] = together(fragment);
             let first = if orphans + widows <= count { orphans } else { count };
             let last = breaking.lines[first - 1].bottom;
             // Nothing keeps lines together that do not fit in any column.
@@ -1015,7 +1018,7 @@ impl<'a> Planner<'a> {
         let order: Vec<usize> = match fragment.breaking.as_deref() {
             Some(breaking) if breaking.columns.is_some() || breaking.has_rows => return false,
             Some(Breaking { lines, .. }) if !lines.is_empty() => {
-                let [orphans, widows] = together(&fragment.style);
+                let [orphans, widows] = together(fragment);
                 return orphans + widows <= lines.len() && lines[lines.len() - widows].top < end;
             }
             Some(Breaking { groups: Groups::Rows(rows), .. }) => {
@@ -1412,7 +1415,9 @@ impl<'a> Planner<'a> {
         let follower = tail(fragment, last.bottom, follower);
         let follower = if last.bottom - last.top + follower > self.most() { 0.0 } else { follower };
         let has_rows = fragment.breaking.as_ref().is_some_and(|breaking| breaking.has_rows);
-        let [orphans, widows] = if has_rows { [1, 1] } else { together(&fragment.style) };
+        let [orphans, widows] = if has_rows { [1, 1] } else { together(fragment) };
+        // What is before the box is not in the columns after the first.
+        let later = if has_rows { 1 } else { lines_together(&fragment.style)[0] };
         if orphans + widows <= count {
             // Columns should be high enough for these, if they can.
             let group = lines[orphans - 1].bottom - lines[0].top;
@@ -1464,7 +1469,7 @@ impl<'a> Planner<'a> {
             }
             self.shortage = self.shortage.min(bottom - end);
             let at = index.min(count.saturating_sub(widows));
-            if at >= first + orphans {
+            if at >= first + if first == 0 { orphans } else { later } {
                 index = at;
                 shifts.truncate(at);
             }
@@ -2245,8 +2250,46 @@ pub fn is_placed(fragment: &Fragment) -> bool {
             && (inset.top != Size::Auto || inset.bottom != Size::Auto)
 }
 
-fn together(style: &ComputedStyle) -> [usize; 2] {
+fn lines_together(style: &ComputedStyle) -> [usize; 2] {
     [style.together.orphans, style.together.widows].map(|lines| lines.clamp(1, 1 << 20) as usize)
+}
+
+/// How many lines of a box have to stay together at its start and at its end.
+/// Those next to it in the same block count too:
+/// <https://drafts.csswg.org/css-break/#widows-orphans>
+fn together(fragment: &Fragment) -> [usize; 2] {
+    let beside = fragment.breaking.as_ref().map_or([0; 2], |breaking| breaking.beside);
+    let own = lines_together(&fragment.style);
+    [0, 1].map(|at| own[at].saturating_sub(beside[at]).max(1))
+}
+
+/// Counts the lines around each part of a text that blocks in an inline box
+/// split.
+pub fn count_beside(fragments: &mut [Fragment]) {
+    let lines = |fragment: &Fragment| match &fragment.breaking {
+        _ if fragment.is_piece() => 1,
+        Some(breaking) => breaking.lines.len(),
+        None => 0,
+    };
+    let is_part = |fragment: &Fragment| fragment.node.is_none() || fragment.is_piece();
+    let mut start = 0;
+    while start < fragments.len() {
+        let rest = &fragments[start..];
+        let goes_on = |fragment: &Fragment| is_aside(fragment) || is_part(fragment);
+        let end = start + rest.iter().position(|fragment| !goes_on(fragment)).unwrap_or(rest.len());
+        let run = &mut fragments[start..end];
+        let mut after: usize = run.iter().filter(|part| !is_aside(part)).map(lines).sum();
+        let mut before = 0;
+        for part in run.iter_mut().filter(|part| !is_aside(part)) {
+            let own = lines(part);
+            after -= own;
+            if let Some(breaking) = &mut part.breaking {
+                breaking.beside = [before, after];
+            }
+            before += own;
+        }
+        start = end + 1;
+    }
 }
 
 /// Whether a child is positioned relative to a box that repeats its borders.

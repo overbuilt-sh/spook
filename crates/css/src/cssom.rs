@@ -1514,6 +1514,7 @@ impl ComputedStyle {
                 WordBreak::Normal => "normal",
                 WordBreak::BreakAll => "break-all",
                 WordBreak::KeepAll => "keep-all",
+                WordBreak::Manual => "manual",
                 WordBreak::BreakWord => "break-word",
             }),
             "line-break" => word(text.line_break.name()),
