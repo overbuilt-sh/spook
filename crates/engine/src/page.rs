@@ -2623,8 +2623,7 @@ impl Shown {
             return;
         }
         self.titled = document.version();
-        let mut nodes = document.descendants(document.root());
-        let title = nodes.find(|n| document.element(*n).is_some_and(|e| e.is_html("title")));
+        let title = document.title(document.root());
         let text = title.map(|n| document.text_content(n)).unwrap_or_default();
         self.title = text.split_whitespace().collect::<Vec<_>>().join(" ");
     }

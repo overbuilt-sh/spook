@@ -98,6 +98,8 @@ pub struct Document {
     animations: Vec<NodeId>,
     /// The `<base>` elements, wherever they are.
     pub(crate) bases: Vec<NodeId>,
+    /// The `<title>` elements, wherever they are.
+    pub(crate) titles: Vec<NodeId>,
     interaction: Interaction,
     top_layer: Vec<NodeId>,
     /// Popovers and what opened them.
@@ -155,6 +157,7 @@ impl Document {
             animated_before: 0,
             animations: Vec::new(),
             bases: Vec::new(),
+            titles: Vec::new(),
             interaction: Interaction::default(),
             top_layer: Vec::new(),
             anchors: Vec::new(),
@@ -210,6 +213,7 @@ impl Document {
             slots_cache: Mutex::default(),
             journals: Journals::default(),
             bases: self.bases.clone(),
+            titles: self.titles.clone(),
             names: Mutex::new(self.names.lock().unwrap_or_else(PoisonError::into_inner).clone()),
             single_selections: self.single_selections.clone(),
             changed_selects: Vec::new(),
@@ -406,6 +410,7 @@ impl Document {
         }
         let is_animation = matches!(&data, NodeData::Element(element) if element.is_animation());
         let is_base = matches!(&data, NodeData::Element(element) if element.is_html("base"));
+        let is_title = matches!(&data, NodeData::Element(element) if element.is_html("title"));
         self.has_radios |= matches!(&data, NodeData::Element(e) if crate::forms::radio::is_radio(e));
         self.has_options |= matches!(&data, NodeData::Element(e) if e.is_html("option"));
         self.has_selectedcontent |= matches!(&data, NodeData::Element(e) if e.is_html("selectedcontent"));
@@ -416,6 +421,9 @@ impl Document {
         }
         if is_base {
             self.bases.push(id);
+        }
+        if is_title {
+            self.titles.push(id);
         }
         if is_shadow_root {
             self.shadow_roots.push(id);
@@ -1136,6 +1144,9 @@ impl Document {
         let mut roots = std::mem::take(&mut self.shadow_roots);
         roots.retain(|root| self.contains(*root));
         self.shadow_roots = roots;
+        let mut titles = std::mem::take(&mut self.titles);
+        titles.retain(|title| self.contains(*title));
+        self.titles = titles;
         let mut slots = std::mem::take(&mut self.manual_slots);
         slots.retain(|(slot, _)| self.contains(*slot));
         self.manual_slots = slots;

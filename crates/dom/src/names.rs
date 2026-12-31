@@ -199,6 +199,11 @@ impl Document {
         self.of_base(document, "target")
     }
 
+    /// The first `<title>` in a document.
+    pub fn title(&self, document: NodeId) -> Option<NodeId> {
+        self.first_in(document, &self.titles, |id| self.contains(id))
+    }
+
     fn of_base(&self, document: NodeId, attribute: &str) -> Option<&str> {
         let value = |id: NodeId| self.element(id).and_then(|element| element.attr(attribute));
         self.first_in(document, &self.bases, |id| value(id).is_some()).and_then(value)
@@ -335,6 +340,28 @@ mod tests {
             document.element_mut(base).unwrap().attributes.push(Attribute::new("target", target));
         }
         assert_eq!((document.base(root), document.base_target(root)), (Some("second"), Some("a")));
+    }
+
+    #[test]
+    fn the_first_title_counts() {
+        let mut document = Document::new();
+        let root = document.root();
+        let outer = document.create_element("p", vec![]);
+        let (second, first) =
+            (document.create_element("title", vec![]), document.create_element("title", vec![]));
+        assert_eq!(document.title(root), None);
+        document.append(root, outer);
+        document.append(root, second);
+        document.append(outer, first);
+        assert_eq!(document.title(root), Some(first));
+        assert_eq!(document.copy().title(root), Some(first));
+        document.detach(first);
+        assert_eq!(document.title(root), Some(second));
+        document.remove(second);
+        let other = document.create_element("p", vec![]);
+        document.append(root, other);
+        assert_eq!(document.title(root), None);
+        assert_eq!(document.titles, [first]);
     }
 
     #[test]
