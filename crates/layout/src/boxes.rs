@@ -1680,6 +1680,11 @@ fn as_inline_block(style: &Rc<ComputedStyle>) -> Rc<ComputedStyle> {
 #[inline(never)]
 fn used_display(element: &Element, style: &ComputedStyle) -> Option<Display> {
     let display = style.display;
+    let is_apart = style.is_item || style.position.leaves_flow() || style.float != Float::None;
+    // Fields are never just a part of a line, whatever pages say, but one box in it.
+    if display == Display::Inline && !is_apart && is_field(element) {
+        return Some(Display::InlineBlock);
+    }
     let is_input = is_button_input(element);
     if !(is_input || element.is_html("fieldset") || element.is_html("button"))
         || matches!(display, Display::None | Display::Contents)
@@ -1687,7 +1692,6 @@ fn used_display(element: &Element, style: &ComputedStyle) -> Option<Display> {
     {
         return None;
     }
-    let is_apart = style.is_item || style.position.leaves_flow() || style.float != Float::None;
     let used = match display {
         Display::Block if is_apart => return None,
         Display::Inline => Display::InlineBlock,
@@ -1695,6 +1699,13 @@ fn used_display(element: &Element, style: &ComputedStyle) -> Option<Display> {
         _ => Display::FlowRoot,
     };
     (used != display).then_some(used)
+}
+
+/// Whether this is a control that the user fills in. One that is a picture is like other pictures.
+fn is_field(element: &Element) -> bool {
+    element.is_html("select")
+        || element.is_html("textarea")
+        || element.is_html("input") && element.input_type() != "image"
 }
 
 /// Whether this is an `<input>` that is a button with text.
