@@ -31,7 +31,6 @@ spook-media = { path = "crates/media" }
 spook-webaudio = { path = "crates/webaudio" }
 spook-animation = { path = "crates/animation" }
 spook-bindings = { path = "crates/bindings" }
-spook-calls = { path = "crates/calls" }
 spook-engine = { path = "crates/engine" }
 
 av1oxide = "0.6.2"

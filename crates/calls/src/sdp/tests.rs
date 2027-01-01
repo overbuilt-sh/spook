@@ -129,7 +129,10 @@ fn damaged_offers_do_no_harm() {
         }
         if let Ok(read) = Description::read(&String::from_utf8_lossy(&bytes)) {
             understood += 1;
-            assert_eq!(Description::read(&read.to_string()).as_ref(), Ok(&read));
+            // Without codecs there is no right way to write a section, as it has to name one.
+            if read.sections.iter().all(|it| it.media == Media::Data || !it.codecs.is_empty()) {
+                assert_eq!(Description::read(&read.to_string()).as_ref(), Ok(&read));
+            }
         }
     }
     assert!(understood > 1000, "{understood}");

@@ -4,6 +4,10 @@ use super::{
 };
 use crate::candidate::{Candidate, is_ice_char};
 
+/// How much feedback a codec may have. What is said for all codecs is copied to
+/// each, so a short text could fill the memory without this.
+const MAX_FEEDBACK: usize = 16;
+
 type Read<T> = Result<T, &'static str>;
 
 /// What may be said once for all sections.
@@ -281,8 +285,25 @@ impl Open {
         }
         section.setup = section.setup.or(shared.setup);
         if section.media == Media::Data {
-            return Ok(section);
+            // What is only for sound and pictures says nothing here.
+            return Ok(Section {
+                is_rejected: section.is_rejected,
+                is_bundle_only: section.is_bundle_only,
+                protocol: section.protocol,
+                mid: section.mid,
+                fragment: section.fragment,
+                password: section.password,
+                trickles: section.trickles,
+                fingerprints: section.fingerprints,
+                setup: section.setup,
+                candidates: section.candidates,
+                has_all_candidates: section.has_all_candidates,
+                sctp_port: section.sctp_port,
+                max_message: section.max_message,
+                ..Section::new(Media::Data)
+            });
         }
+        (section.sctp_port, section.max_message) = (None, None);
 
         if section.extensions.is_empty() {
             section.extensions.clone_from(&shared.extensions);
@@ -314,6 +335,7 @@ impl Open {
                     .iter()
                     .filter(|it| it.0.is_none_or(|it| it == payload))
                     .map(|it| it.1.clone())
+                    .take(MAX_FEEDBACK)
                     .collect(),
             });
         }
