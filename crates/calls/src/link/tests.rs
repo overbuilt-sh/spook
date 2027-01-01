@@ -14,6 +14,8 @@ struct Call {
     /// Each packet with this number is lost. 0 loses none.
     loses: usize,
     sent: usize,
+    /// How many refusals are lost.
+    loses_refusals: usize,
 }
 
 fn credentials(name: &str) -> Credentials {
@@ -48,7 +50,7 @@ impl Call {
             link.start_data(side == 1);
             link
         });
-        Self { sides, news: [Vec::new(), Vec::new()], now, loses: 0, sent: 0 }
+        Self { sides, news: [Vec::new(), Vec::new()], now, loses: 0, sent: 0, loses_refusals: 0 }
     }
 
     /// Lets time pass until `is_done`, or fails after a minute.
@@ -74,6 +76,10 @@ impl Call {
             for packet in turn.packets {
                 self.sent += 1;
                 is_quiet = false;
+                if packet.bytes == REFUSAL && self.loses_refusals > 0 {
+                    self.loses_refusals -= 1;
+                    continue;
+                }
                 if self.loses == 0 || !self.sent.is_multiple_of(self.loses) {
                     self.sides[1 - side].receive(self.now, packet.from, packet.to, &packet.bytes);
                 }
@@ -313,6 +319,20 @@ fn vp8(is_key: bool, length: usize, time: u64) -> Frame {
     let mut bytes = vec![5; length];
     bytes[0] = u8::from(!is_key);
     Frame { kind: picture::Kind::Vp8, is_key, time, bytes }
+}
+
+#[test]
+fn refusals_are_heard_even_if_one_is_lost() {
+    let mut call = Call::new(|trusted| trusted.bytes[0] ^= 1);
+    call.loses_refusals = 2;
+    let has_failed = |news: &Vec<News>| news.iter().any(|it| matches!(it, News::Failed(_)));
+    call.until("both fail", |news| news.iter().all(has_failed));
+    assert_eq!(call.loses_refusals, 0);
+    // Nobody goes on after that.
+    (0..50).for_each(|_| call.step());
+    let sent = call.sent;
+    (0..50).for_each(|_| call.step());
+    assert_eq!(call.sent, sent);
 }
 
 #[test]

@@ -213,6 +213,10 @@ pub struct Link {
     /// From where to where the last encrypted packet went.
     way: Option<(SocketAddr, SocketAddr)>,
     was_refused: bool,
+    /// Whether this side does not trust the other one.
+    refuses: bool,
+    /// Says so again, where the other side still tries.
+    refusal: Option<Packet>,
     flows: Vec<flow::Open>,
     /// Which codec each number is, for pictures.
     kinds: Vec<(u8, picture::Kind)>,
@@ -255,6 +259,8 @@ impl Link {
             is_secured: false,
             way: None,
             was_refused: false,
+            refuses: false,
+            refusal: None,
             flows: Vec::new(),
             kinds,
         })
@@ -313,6 +319,12 @@ impl Link {
         // Later, this would be encrypted, and others could say it.
         if !self.is_secured && self.way == Some((to, from)) && is_refusal(bytes) {
             self.was_refused = true;
+            return;
+        }
+        // The first time may have been lost, or came another way. One that refuses gets
+        // no answer, or this would never end.
+        if self.refuses && bytes.first().is_some_and(|it| (20..64).contains(it) && *it != REFUSAL[0]) {
+            self.refusal = Some(Packet { from: to, to: from, bytes: REFUSAL.to_vec() });
             return;
         }
         let input =
@@ -390,6 +402,7 @@ impl Link {
     pub fn turn(&mut self, now: Instant) -> Turn {
         let mut turn = Turn::default();
         if self.was_told {
+            turn.packets.extend(self.refusal.take());
             return turn;
         }
         let went_well = self.guard(|link| {
@@ -417,7 +430,8 @@ impl Link {
             None => "The connection is broken".to_owned(),
         };
         // Otherwise, the other side would wait for a long time.
-        if let (false, false, Some((from, to))) = (self.is_secured, self.was_refused, self.way) {
+        self.refuses = !self.is_secured && !self.was_refused;
+        if let (true, Some((from, to))) = (self.refuses, self.way) {
             turn.packets.push(Packet { from, to, bytes: REFUSAL.to_vec() });
         }
         (self.has_failed, self.was_told) = (true, true);
