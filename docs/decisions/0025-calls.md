@@ -40,11 +40,12 @@ without `unsafe`, MIT or Apache-2.0 and BSD-3-Clause. Its authors say that they 
 `libvpx`. It has one author and is two months old, so it stays behind an interface of ours. On the build machine, a
 picture of 640 × 360 takes 11 ms (at worst 22) and one of 1280 × 720 takes 30 ms (at worst 62), and `fabric_vp8` reads
 them. It brings `vp8-decoder` of the same author (5600 lines), which we do not use for what others send, and which has
-`unsafe` code for vector instructions in two modules. 360p at 30 pictures a second is easy, and 720p needs a whole core: we start at 360p and only send more when
-there is time for it.
+`unsafe` code for vector instructions in two modules. 360p at 30 pictures a second is easy, and 720p needs a whole core:
+we start at 360p and only send more when there is time for it.
 
 **H.264:** only on macOS, through VideoToolbox, as for films. Elsewhere offers do not name it. The standard ([RFC
-7742](https://www.rfc-editor.org/rfc/rfc7742)) wants both, but VP8 is enough to talk to any other browser.
+7742](https://www.rfc-editor.org/rfc/rfc7742)) wants both, but VP8 is enough to talk to any other browser. So VP8 comes first on macOS too, unless the other side prefers H.264. Nobody has tried the
+encoder on a real Mac yet.
 
 ### Not taken
 
@@ -76,6 +77,17 @@ talk to us. All browsers can.
 - Sockets are on the threads of `spook-net`.
 - Opus is encoded in the thread of the connections, as it takes next to nothing. Each picture that is sent has a
   thread of its own, which leaves out pictures when it is late. Decoding is that of live streams in `spook-media`.
+
+## Pictures
+
+- **One quality for each track.** There are four sizes, from 320 × 180 to 1280 × 720. Which one is used follows from
+  how long encoding takes and how much the connection carries, which `str0m` estimates. Larger ones are tried after 6
+  seconds at the earliest, and one that took too long not again for a minute.
+- **The newest picture counts.** One that was not encoded yet when the next one comes is left out.
+- **What comes waits for lost packets**, which are asked for again. If they do not come in time, a picture that needs
+  no other is asked for. The same happens if decoding fails or takes too long.
+- A track that is turned off sends black pictures, like silence for sound.
+- Decoders are those that films have: `fabric_vp8`, and VideoToolbox for H.264.
 
 ## Dangers
 
@@ -177,6 +189,9 @@ and `echoCancellation` says `false` otherwise. Linux and Windows have nothing fo
 - TURN over TCP and TLS works, but not over DTLS, and servers only give addresses for UDP. MD5 is there for their
   passwords alone, as they want it (`md-5`, one new crate).
 - No identity providers, no connections without `BUNDLE`, no AV1, VP9 or H.265 to send.
+- Sound and pictures of one call are each played when they come, and not held back for each other.
+- `getStats()` does not say what the other side reports, nor how long packets take to come back.
+- New STUN and TURN servers do not count for a connection that has looked for candidates once.
 - Simulcast and DTMF come after plain calls.
 - Empty messages are not sent. `sctp-proto` counts them without sending them, and all that follow would be stuck.
 - Messages to others are 64 KB at most, even if they take more: the direct interface of `str0m` cannot be told so.
