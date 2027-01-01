@@ -32,8 +32,8 @@ use crate::loader;
 use crate::lookahead::{Bases, Lookahead, Spent};
 use crate::motion::Motion;
 use crate::network::{Network, Session, Signal};
-use crate::page::NoticeOrder;
 use crate::page::Tabs;
+use crate::page::{NoticeOrder, TellDevices};
 use crate::paint::{self, Painting};
 use crate::playing::{Playing, holds_movers};
 use crate::prefetch::Prefetched;
@@ -76,7 +76,7 @@ use spook_layout::{
     Boxes, FlowPicture, FragmentContent, Input as LayoutInput, Known, LayoutTree, Natural, Pending, Picture,
     Remembered, Scrolls, Sources, layout, layout_again,
 };
-use spook_media::Sound;
+use spook_media::{Opening, Sound};
 use spook_net::policies::{Cause, Destination, Policies, ReferrerPolicy};
 use spook_net::{
     Control, Credentials, Event, EventStream, Load, Loading, Place, ScriptCookies, Socket, StreamNews,
@@ -4391,6 +4391,20 @@ impl Embedder for View {
 
     fn locate(&self, seeker: Seeker) {
         self.tabs.asks.seekers.borrow_mut().push(seeker);
+        self.signal.wake();
+    }
+
+    fn list_devices(&self, tell: TellDevices) {
+        self.tabs.asks.device_lists.borrow_mut().push(tell);
+        self.signal.wake();
+    }
+
+    fn device_secret(&self) -> [u8; 32] {
+        self.session.device_secret
+    }
+
+    fn open_device(&self, opening: Opening) {
+        self.tabs.asks.openings.borrow_mut().push(opening);
         self.signal.wake();
     }
 

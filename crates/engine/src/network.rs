@@ -49,6 +49,8 @@ pub struct Session {
     pub pictures: GivenPictures,
     /// Where the sound of pages goes, if anyone can hear it.
     pub mixer: RefCell<Option<Arc<Mixer>>>,
+    /// What sites know cameras and microphones by is made with this.
+    pub device_secret: [u8; 32],
     /// The `sessionStorage` of every page.
     pub tabs: RefCell<Vec<rc::Weak<SessionAreas>>>,
     /// Where to reach the pages.
@@ -60,6 +62,9 @@ pub struct Session {
 impl Session {
     pub fn new(services: Services) -> Self {
         let stores = Arc::new(Stores::new(services.archives.clone()));
+        let mut device_secret = [0; 32];
+        // Sites are still told apart without it.
+        let _ = getrandom::fill(&mut device_secret);
         Self {
             workers: Arc::new(ServiceWorkers::new(stores.clone())),
             stores,
@@ -69,6 +74,7 @@ impl Session {
             sheets: Rc::default(),
             pictures: Rc::default(),
             mixer: RefCell::default(),
+            device_secret,
             tabs: RefCell::default(),
             posts: RefCell::default(),
             saved: RefCell::default(),

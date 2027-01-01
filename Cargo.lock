@@ -4274,6 +4274,7 @@ name = "spook-engine"
 version = "0.1.0"
 dependencies = [
  "flate2",
+ "getrandom 0.4.4",
  "hyper",
  "hyper-util",
  "png 0.18.1",

@@ -1,5 +1,6 @@
 //! Runs single tests, in a process that may crash.
 
+use crate::devices;
 use crate::server::{self, Address};
 use spook_dom::{Document, Element};
 use spook_engine::accessibility::{Id, Mark};
@@ -53,8 +54,8 @@ fn test(first: &Page, origin: &Address, path: &str) -> Option<String> {
 /// What a test sets up around its page.
 #[derive(Default)]
 struct Surroundings {
-    /// For the location, and for notifications.
-    permits: Rc<[Cell<Permit>; 2]>,
+    /// For each [`Permission`].
+    permits: Rc<[Cell<Permit>; 4]>,
     /// Where the user is, or why nobody knows, and since when.
     place: Option<(Result<Place, NoPlace>, f64)>,
     seekers: Vec<Seeker>,
@@ -82,6 +83,8 @@ impl Surroundings {
             }
         }
         self.seekers.extend(page.seekers());
+        page.device_lists().into_iter().for_each(|tell| tell(devices::all()));
+        page.openings().into_iter().for_each(devices::open);
         let (place, since) = self.place.unwrap_or((Err(NoPlace::Unavailable), f64::NEG_INFINITY));
         // Who knows the place already only wants the next one.
         let is_new = |seeker: &mut Seeker| seeker.after == f64::NEG_INFINITY || since > seeker.after;
@@ -133,6 +136,8 @@ fn drive(page: &mut Page, around: &mut Surroundings) -> bool {
             match text(0) {
                 "geolocation" => around.permits[Permission::Location as usize].set(permit),
                 "notifications" => around.permits[Permission::Notifications as usize].set(permit),
+                "camera" => around.permits[Permission::Camera as usize].set(permit),
+                "microphone" => around.permits[Permission::Microphone as usize].set(permit),
                 _ => {}
             }
             page.permits_changed();

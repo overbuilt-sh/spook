@@ -1,5 +1,6 @@
 //! What pages want from the user: dialogs, files, and names with passwords.
 
+use spook_engine::media::{Device, DeviceKind, Feeder, Live, Mode, Picture};
 use spook_engine::{
     Choice, ChosenFile, ClipItem, Contents, Dialog, FileRequest, Key, Landing, Modifiers, NoPlace, NodeId,
     NoticeOrder, Noticed, Page, Permission, Permit, Place, Url, parse_address,
@@ -8,6 +9,7 @@ use std::cell::{Cell, RefCell};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpListener;
 use std::rc::Rc;
+use std::sync::Arc;
 
 /// Answers with a status line and headers, and a body, by path. Those below
 /// `/secret` want a password first.
@@ -1448,4 +1450,160 @@ fn links_to_missing_style_sheets_have_an_empty_one() {
     let change = "a.sheet.insertRule('p { color: rgb(2, 2, 2) !important }'); color()";
     assert_eq!(page.evaluate(change).unwrap(), "rgb(2, 2, 2)");
     assert_eq!(page.evaluate("a.remove(); document.styleSheets.length + color()").unwrap(), "1rgb(1, 1, 1)");
+}
+
+/// A camera and a microphone, as a host would tell.
+fn devices() -> Vec<Device> {
+    let device = |id: &str, name: &str, kind| Device {
+        id: id.to_owned(),
+        group: String::new(),
+        name: name.to_owned(),
+        is_default: true,
+        kind,
+    };
+    let modes = vec![Mode { size: [64, 48], rate: 30.0 }];
+    vec![
+        device("one", "Front", DeviceKind::Camera { modes, facing: None }),
+        device("two", "Desk", DeviceKind::Microphone { rate: 48_000, channels: 1 }),
+    ]
+}
+
+const LIST: &str = "said = ''; navigator.mediaDevices.enumerateDevices().then(all =>
+    say(all.map(d => `${d.kind}:${d.label}:${d.deviceId.length}`).join()))";
+const FILM: &str = "said = ''; navigator.mediaDevices.getUserMedia({video: true}).then(s => {
+    stream = s; track = s.getTracks()[0]; track.onended = () => say('ended'); say(track.label) },
+    e => say(e.name + (e.constraint ?? '')))";
+
+/// Starts to use the camera, and returns what fills it.
+fn film(page: &mut Page) -> Feeder {
+    page.evaluate(FILM).unwrap();
+    next(page, Page::device_lists)(devices());
+    let opening = next(page, Page::openings);
+    assert_eq!(opening.device, "one");
+    let feeder = opening.source.feeder();
+    (opening.answer)(Ok(()));
+    drop(opening.source);
+    says(page, "Front");
+    feeder
+}
+
+#[test]
+fn scripts_only_film_and_know_devices_after_the_user_agreed() {
+    let (mut page, permit) = asking_page(Permit::Ask);
+    page.evaluate(LIST).unwrap();
+    next(&mut page, Page::device_lists)(devices());
+    says(&mut page, "audioinput::0,videoinput::0");
+
+    page.evaluate(FILM).unwrap();
+    next(&mut page, Page::device_lists)(devices());
+    let (permission, tell) = next(&mut page, Page::permission_requests);
+    assert_eq!(permission, Permission::Camera);
+    assert!(page.openings().is_empty());
+    tell(Permit::Denied);
+    says(&mut page, "NotAllowedError");
+    assert!(page.openings().is_empty());
+    assert_eq!(page.recording(), [false; 2]);
+
+    // What a camera cannot do would tell which one it is.
+    let sharp = FILM.replace("true", "{width: {min: 9000}}");
+    page.evaluate(&sharp).unwrap();
+    next(&mut page, Page::device_lists)(devices());
+    says(&mut page, "OverconstrainedError");
+
+    permit.set(Permit::Granted);
+    page.evaluate(&sharp).unwrap();
+    next(&mut page, Page::device_lists)(devices());
+    says(&mut page, "OverconstrainedErrorwidth");
+    let feeder = film(&mut page);
+    assert_eq!(page.recording(), [true, false]);
+    assert!(feeder.is_wanted());
+    // It only knows more about what it used.
+    page.evaluate(LIST).unwrap();
+    next(&mut page, Page::device_lists)(devices());
+    says(&mut page, "audioinput::0,videoinput:Front:64");
+
+    page.evaluate("said = ''; copy = track.clone(); track.stop(); say(track.readyState)").unwrap();
+    says(&mut page, "ended");
+    assert!(feeder.is_wanted());
+    page.evaluate("copy.stop()").unwrap();
+    assert!(!feeder.is_wanted());
+    assert_eq!(page.recording(), [false; 2]);
+}
+
+#[test]
+fn cameras_close_when_the_user_changes_their_mind() {
+    let (mut page, permit) = asking_page(Permit::Granted);
+    let feeder = film(&mut page);
+    permit.set(Permit::Ask);
+    page.permits_changed();
+    assert!(!feeder.is_wanted());
+    says(&mut page, "Front ended");
+    assert_eq!(page.recording(), [false; 2]);
+
+    // The same while one opens.
+    permit.set(Permit::Granted);
+    page.evaluate(FILM).unwrap();
+    next(&mut page, Page::device_lists)(devices());
+    let opening = next(&mut page, Page::openings);
+    let feeder = opening.source.feeder();
+    permit.set(Permit::Denied);
+    page.permits_changed();
+    (opening.answer)(Ok(()));
+    drop(opening.source);
+    says(&mut page, "NotAllowedError");
+    assert!(!feeder.is_wanted());
+}
+
+#[test]
+fn cameras_close_with_their_page() {
+    let (mut page, _) = asking_page(Permit::Granted);
+    let feeder = film(&mut page);
+    // Going back would find it, if it did not use a camera.
+    page.load_html("other", parse_address("http://localhost/"));
+    page.wait();
+    assert!(!feeder.is_wanted());
+    assert_eq!(page.recording(), [false; 2]);
+
+    page.evaluate("said = ''; say = text => said += text + ' '").unwrap();
+    page.evaluate(FILM).unwrap();
+    next(&mut page, Page::device_lists)(devices());
+    let opening = next(&mut page, Page::openings);
+    let feeder = opening.source.feeder();
+    drop(page);
+    (opening.answer)(Ok(()));
+    drop(opening.source);
+    assert!(!feeder.is_wanted());
+}
+
+#[test]
+fn only_secure_pages_and_their_own_frames_have_devices() {
+    let (mut page, _) = asking_page(Permit::Granted);
+    let frame = "onmessage = e => say(e.data); const frame = document.createElement('iframe');
+        frame.sandbox = 'allow-scripts'; frame.srcdoc = `<script>
+            navigator.mediaDevices.getUserMedia({audio: true})
+                .then(() => 'yes', e => e.name).then(text => parent.postMessage(text, '*'))<\\/script>`;
+        document.body.append(frame)";
+    page.evaluate(frame).unwrap();
+    says(&mut page, "NotAllowedError");
+    assert!(page.device_lists().is_empty());
+
+    let mut open = Page::new(300.0, 200.0);
+    open.load_html("open", parse_address("http://example.org/"));
+    open.wait();
+    assert_eq!(open.evaluate("typeof navigator.mediaDevices").unwrap(), "undefined");
+}
+
+#[test]
+fn videos_show_what_a_camera_films() {
+    let (mut page, _) = asking_page(Permit::Granted);
+    let feeder = film(&mut page);
+    let show = "said = ''; v = document.createElement('video'); v.muted = true; document.body.append(v);
+        v.onresize = () => say(v.videoWidth + 'x' + v.videoHeight); v.onplaying = () => say('playing');
+        v.onended = () => say('over'); v.srcObject = stream; v.play(); say(v.srcObject === stream)";
+    page.evaluate(show).unwrap();
+    feeder.give(&Live::Picture(Arc::new(Picture::black(64, 48))));
+    says(&mut page, "true 64x48 playing");
+    assert_eq!(page.evaluate("v.duration + ' ' + v.seekable.length").unwrap(), "Infinity 0");
+    feeder.give(&Live::End);
+    says(&mut page, "true 64x48 playing ended over");
 }

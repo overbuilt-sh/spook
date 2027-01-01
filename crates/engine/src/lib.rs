@@ -78,7 +78,7 @@ pub use counts::Counts;
 pub use downloads::Download;
 pub use page::{
     Arrivals, Asker, BlockKey, Context, Failure, FailureKind, Finding, NoticeOrder, Page, Permits, Picture,
-    SignIn, Visit, Waker, Wish,
+    SignIn, TellDevices, Visit, Waker, Wish,
 };
 pub use profile::FILES as PROFILE_FILES;
 pub use services::{Areas, Browser, Services};
@@ -100,7 +100,9 @@ pub use spook_graphics::{Rasterizer, Scene};
 pub use thread::spawn_for_pages;
 /// Where the sound of pages goes.
 pub mod media {
-    pub use spook_media::{Mixer, Output, RATE};
+    pub use spook_media::{
+        Device, DeviceKind, Facing, Feeder, Live, LiveSource, Mixer, Mode, Opening, Output, Picture, RATE,
+    };
 }
 pub use spook_net::{
     Contents, Cookie, Distrust, FILE_KINDS, SameSite, StartsAgain, Url, is_local, kind_of_file, trace,
