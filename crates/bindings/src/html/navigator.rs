@@ -85,6 +85,6 @@ pub const SCREEN_ORIENTATION: Interface = interface("ScreenOrientation").extends
     }),
     Get("angle", |_| Ok(0.0.into())),
     Member::Secure(&Async("lock", 1, |cx| cx.throw("NotSupportedError", "This screen cannot be turned"))),
-    Member::Secure(&Method("unlock", 0, |_| Ok(Value::UNDEFINED))),
+    Member::Secure(&Method("unlock", 0, |_| Ok(Value::Undefined))),
     Handler("onchange"),
 ]);
