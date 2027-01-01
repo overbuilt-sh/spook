@@ -168,9 +168,12 @@ impl Painting {
     /// an older one.
     pub fn is_like(&self, other: &Self) -> bool {
         let scene = |one: &Self| spook_graphics::Scene::new(one.list.clone(), Color::WHITE, [0.0; 2]);
+        let (own, mut others) = (scene(self), scene(other));
+        // A film can go on between the two.
+        others.moment.see_as(&own.moment);
         self.list.items.len() == other.list.items.len()
             && self.hits.is_like(&other.hits)
-            && Rasterizer::default().is_same(&scene(self), &scene(other), [4096, 1 << 15], 1.0)
+            && Rasterizer::default().is_same(&own, &others, [4096, 1 << 15], 1.0)
     }
 
     /// Which drawings show something of others that is not like that anymore, and
