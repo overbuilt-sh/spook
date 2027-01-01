@@ -731,14 +731,9 @@ fn set_parameters(cx: &mut Cx) -> JsResult {
         return cx.throw("InvalidStateError", "The transceiver is stopped");
     }
     let names = |all: &[Encoding]| all.iter().map(|it| it.name.clone()).collect::<Vec<_>>();
-    let is_same = match &*pair.last.borrow() {
-        None => None,
-        Some(last) => Some(
-            last.transaction == transaction
-                && last.facts == facts
-                && names(&last.encodings) == names(&encodings),
-        ),
-    };
+    let is_same = pair.last.borrow().as_ref().map(|last| {
+        last.transaction == transaction && last.facts == facts && names(&last.encodings) == names(&encodings)
+    });
     match is_same {
         None => return cx.throw("InvalidStateError", "getParameters() has to be called right before"),
         Some(false) => {

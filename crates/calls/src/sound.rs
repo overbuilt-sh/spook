@@ -367,7 +367,7 @@ mod tests {
         // Something new after a break, with other numbers, is heard as well.
         let now = start + STEP * 200;
         listener.came(now, 1 << 20, 1 << 40, packets[0].bytes.clone());
-        assert_eq!(listener.listen(now + STEP * 2).len(), LENGTH);
+        assert_eq!(listener.listen(now + STEP * 3 / 2).len(), LENGTH);
     }
 
     #[test]

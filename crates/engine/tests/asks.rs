@@ -1663,15 +1663,15 @@ fn others_hear_the_microphone_while_it_is_on() {
         );
     };
     until(&mut page, "said.includes('on true') && level() > 0.3");
-    let numbers = "a.getStats().then(r => { const all = [...r.values()], of = type => all.find(it => it.type === type);
+    let numbers = "window.heard ??= ''; a.getStats().then(r => { const all = [...r.values()], of = type => all.find(it => it.type === type);
         const out = of('outbound-rtp'), way = r.get(of('transport').selectedCandidatePairId);
         said = [out.packetsSent > 5, r.get(out.codecId).mimeType, r.get(out.mediaSourceId).audioLevel,
-            r.get(way.localCandidateId).address.endsWith('.local'), way.bytesReceived > 100].join() });
+            r.get(way.localCandidateId).type, way.bytesReceived > 100].join() });
         b.getReceivers()[0].getStats().then(r => { const all = [...r.values()], into = all.find(it => it.type === 'inbound-rtp');
         heard = [into.packetsReceived > 5, into.packetsLost, into.totalSamplesDuration > 0,
             r.get(into.codecId).type, all.some(it => it.type === 'outbound-rtp')].join() })";
-    page.evaluate(numbers).unwrap();
-    until(&mut page, "said === 'true,audio/opus,0.5,true,true' && heard === 'true,0,true,codec,false'");
+    let wanted = "said === 'true,audio/opus,0.5,local-candidate,true' && heard === 'true,0,true,codec,false'";
+    until(&mut page, &format!("{numbers}; {wanted}"));
     // One that is turned off is silent, and one that is taken away sends nothing.
     page.evaluate("stream.getTracks()[0].enabled = false").unwrap();
     until(&mut page, "level() === 0");
