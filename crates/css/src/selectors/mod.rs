@@ -224,6 +224,8 @@ pub enum PseudoElement {
     /// The same for the text that an address names:
     /// <https://drafts.csswg.org/css-pseudo-4/#selectordef-target-text>
     TargetText,
+    /// `::-webkit-scrollbar`, which only says whether there are any.
+    Scrollbar,
     /// Named by `Selector::highlight`, styled only when painting text.
     Highlight,
     ViewTransition,

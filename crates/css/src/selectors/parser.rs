@@ -586,6 +586,7 @@ fn parse_pseudo_element(
             "checkmark" if double => PseudoElement::Checkmark,
             "placeholder" | "-webkit-input-placeholder" if double => PseudoElement::Placeholder,
             "selection" if double => PseudoElement::Selection,
+            "-webkit-scrollbar" if double && !place.is_strict => PseudoElement::Scrollbar,
             "target-text" if double => PseudoElement::TargetText,
             "cue" if double => PseudoElement::Cue,
             "backdrop" | "file-selector-button" | "search-text" | "spelling-error" | "grammar-error"

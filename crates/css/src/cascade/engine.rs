@@ -1816,6 +1816,42 @@ impl StyleEngine {
         (style, base.map(Rc::new))
     }
 
+    /// Whether the page hides the scroll bars of an element, across and down, with
+    /// `::-webkit-scrollbar`. What the standard has for that comes first:
+    /// <https://drafts.csswg.org/css-scrollbars-1/>
+    pub(super) fn hides_bars(
+        &self,
+        matches: &Matches,
+        lookup: Lookup,
+        style: &ComputedStyle,
+        root: Option<&ComputedStyle>,
+    ) -> [bool; 2] {
+        let mut matched = Vec::new();
+        for rule in &matches.parts {
+            let IndexedRule { selector, containers, .. } = &self.rules[rule.0 as usize];
+            if selector.subject.pseudo_element == Some(PseudoElement::Scrollbar)
+                && (containers.is_empty() || lookup.matches(containers))
+            {
+                self.declarations(*rule, &mut matched);
+            }
+        }
+        if matched.is_empty() || style.scrollbar_color.is_some() {
+            return [false; 2];
+        }
+        let declarations = cascade(&mut matched);
+        let Context { viewport, substitutions, units, .. } = *lookup.context;
+        let calls = OwnCalls { engine: self, lookup, matched: &matched, asks: &Cell::new(false) };
+        let facts = OwnFacts { calls: Some(&calls), ..OwnFacts::default() };
+        let sizes = || lookup.units();
+        let cascaded =
+            Cascaded { declarations: &declarations, keys: &matched, containers: Some(&sizes), facts };
+        let root = Some(root.unwrap_or(style));
+        let own = ComputedStyle::compute(cascaded, style, root, viewport, substitutions, units, None);
+        let is_nothing = |size: &Size| matches!(size, Size::Fixed(length) if length.resolve_size(1.0) == 0.0);
+        // One that goes across is as thick as it is high.
+        [&own.height, &own.width].map(|size| own.display == Display::None || is_nothing(size))
+    }
+
     /// The background, ink and lines of a layer of highlights, keeping absent
     /// declarations separate for highlight inheritance. The flags are whether
     /// the first two are `currentColor`.

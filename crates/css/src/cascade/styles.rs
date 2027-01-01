@@ -1059,6 +1059,30 @@ impl Styles {
             .map(|paint| [paint.background, paint.ink])
     }
 
+    /// Whether the page hides the scroll bars of an element, across and down, in
+    /// the way from before there was `scrollbar-width`.
+    pub fn hides_bars(&self, document: &Document, node: NodeId, units: FontUnits) -> Option<[bool; 2]> {
+        let (engine, viewport) = (self.engine.as_ref()?, self.viewport?);
+        let top = self.top.and_then(|top| self.map.get(&top));
+        let known = Known { facts: &self.facts, marks: &self.marks, sought: &self.sought };
+        let context = Context {
+            document: &Tree::with(document, known),
+            container: None,
+            viewport,
+            active: &self.active,
+            substitutions: &self.substitutions,
+            units,
+            shared: &self.shared,
+            effects: &self.effects,
+            containers: &self.containers,
+            instead: None,
+            samples: None,
+        };
+        let entry = self.map.entry(node)?;
+        let lookup = Lookup { context: &context, styles: &self.map, node, own: Some(&entry.style) };
+        Some(engine.hides_bars(&entry.matches, lookup, &entry.style, top.map(|top| &**top)))
+    }
+
     fn highlight_colors(
         &self,
         document: &Document,

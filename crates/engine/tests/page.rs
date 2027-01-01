@@ -3770,6 +3770,37 @@ fn scrollbars_show_while_scrolling_and_can_be_dragged() {
 }
 
 #[test]
+fn pages_can_hide_scrollbars_the_way_webkit_has() {
+    let shows = |css: &str| {
+        let mut page = Page::new(200.0, 100.0);
+        page.set_shows_scrollbars(true);
+        let html = format!("<style>body{{margin:0;height:1000px}} {css}</style><body class=a>");
+        page.load_html(&html, None);
+        wheel(&mut page, 50.0, 50.0, 1.0);
+        pixel(&mut page, 195, 10) != [255; 4]
+    };
+    assert!(shows(""));
+    for css in [
+        "::-webkit-scrollbar{display:none}",
+        ".a::-webkit-scrollbar{width:0}",
+        "html{--w:0px} html::-webkit-scrollbar{width:var(--w);height:9px}",
+    ] {
+        assert!(!shows(css), "{css}");
+    }
+    for css in [
+        // Only the one that goes across is that low.
+        "::-webkit-scrollbar{height:0}",
+        "::-webkit-scrollbar{display:none} .a::-webkit-scrollbar,html::-webkit-scrollbar{display:block}",
+        ".b::-webkit-scrollbar{display:none}",
+        "::-webkit-scrollbar-button{display:none}",
+        // The standard goes first.
+        "html{scrollbar-width:thin;scrollbar-color:red blue} ::-webkit-scrollbar{display:none}",
+    ] {
+        assert!(shows(css), "{css}");
+    }
+}
+
+#[test]
 fn gestures_stay_with_what_they_started_on() {
     let mut page = Page::new(200.0, 200.0);
     page.load_html(TALL, None);
