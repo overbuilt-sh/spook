@@ -293,8 +293,8 @@ impl Canvases {
     }
 }
 
-fn host(channel: Channel) -> Result<(), Error> {
-    let Channel { mut sender, mut receiver } = channel;
+fn host(own: Channel) -> Result<(), Error> {
+    let Channel { mut sender, mut receiver } = own;
     receiver.allow(MAX_TO_PAGES);
     sender.send(&FromPages::Hello(VERSION), &[])?;
     let (ToPages::Start { clock, region, first_tab, is_files, can, has_sound }, handles) =
