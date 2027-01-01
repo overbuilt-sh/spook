@@ -20,7 +20,7 @@ use spook_calls::link::{Certificate, MAX_SENT};
 use spook_calls::sdp::{Direction, Media, Section, Setup, with_candidates};
 use spook_calls::session::{Agreed, Credentials, Fault, Identity, Kind, Session, Signaling};
 use spook_js::{Error, JsResult, Tracer, Value};
-use spook_net::ports::{Own, Settings};
+use spook_net::ports::{Own, Protocol, Settings};
 use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::VecDeque;
 use std::rc::Rc;
@@ -296,7 +296,7 @@ impl Peer {
             space: cx.policies().space(),
             shows_addresses: may_know.into_iter().any(|it| permit(cx, it) == Permit::Granted),
             is_relayed: config.policy == "relay",
-            servers: config.stun_servers(),
+            servers: config.all_servers(),
         }));
     }
 
@@ -318,8 +318,13 @@ impl Peer {
         let Some((index, mid)) = place else { return };
         let number = self.own.borrow().iter().filter(|it| it.fragment == fragment).count();
         // What costs less comes first, and the newer protocol before the older one.
-        let kind = if own.server.is_some() { CandidateKind::ServerReflexive } else { CandidateKind::Host };
-        let preference: u32 = if kind == CandidateKind::Host { 126 } else { 100 };
+        let (kind, preference, relay_protocol) = match own.relay {
+            Some(Protocol::Udp) => (CandidateKind::Relay, 2, Some("udp")),
+            Some(Protocol::Tcp) => (CandidateKind::Relay, 1, Some("tcp")),
+            Some(Protocol::Tls) => (CandidateKind::Relay, 0, Some("tls")),
+            None if own.server.is_some() => (CandidateKind::ServerReflexive, 100, None),
+            None => (CandidateKind::Host, 126_u32, None),
+        };
         let local = u32::from(u16::MAX) - 2 * number as u32 - u32::from(own.address.is_ipv4());
         let nothing = if own.address.is_ipv4() { "0.0.0.0" } else { "::" };
         let candidate = Candidate {
@@ -340,7 +345,7 @@ impl Peer {
             mid,
             index: u16::try_from(index).ok(),
             fragment: Some(fragment.clone()),
-            relay_protocol: None,
+            relay_protocol,
             url: own.server.clone(),
         };
         self.own.borrow_mut().push(Known { fragment, index, given: given.clone(), is_written: false });

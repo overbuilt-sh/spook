@@ -5,7 +5,9 @@
 
 mod addresses;
 mod guard;
+mod stream;
 mod stun;
+mod turn;
 
 use crate::policies::Space;
 use crate::policy::BAD_PORTS;
@@ -19,7 +21,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 use stun::Transaction;
 use tokio::net::UdpSocket;
-use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
+use tokio::sync::mpsc::{Receiver, Sender, UnboundedReceiver, channel, unbounded_channel};
+use turn::Relay;
 
 /// How many servers are asked at most.
 pub const MAX_SERVERS: usize = 16;
@@ -34,13 +37,35 @@ const PAUSES: [Duration; 5] = [
     Duration::from_millis(2500),
 ];
 
-/// A server that tells how others see this computer.
+/// How long to wait for an answer where nothing gets lost.
+const ONCE: [Duration; 1] = [Duration::from_secs(8)];
+/// How many messages may wait for a connection to a server, and from all of them.
+const MAX_WAITING: usize = 256;
+
+/// A server that tells how others see this computer, or that passes packets on.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Server {
     /// As the page wrote it.
     pub url: String,
     pub host: String,
     pub port: u16,
+    /// What it takes to have packets passed on.
+    pub turn: Option<Turn>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Turn {
+    pub protocol: Protocol,
+    pub username: String,
+    pub password: String,
+}
+
+/// How to talk to a server that passes packets on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Protocol {
+    Udp,
+    Tcp,
+    Tls,
 }
 
 #[derive(Clone, Debug)]
@@ -59,6 +84,8 @@ pub struct Settings {
 pub struct Own {
     /// Whether a server saw it, and which one.
     pub server: Option<String>,
+    /// Whether it is at that server, and how this computer talks to it.
+    pub relay: Option<Protocol>,
     /// What others are told, which may be a name.
     pub shown: String,
     /// What the page calls it.
@@ -157,6 +184,23 @@ struct Question {
     next: Instant,
 }
 
+/// An address at a server that passes packets on.
+struct Relayed {
+    url: String,
+    protocol: Protocol,
+    way: Way,
+    relay: Relay,
+    /// What the page calls the address. Until then, the server has not answered.
+    shown: Option<SocketAddr>,
+    is_over: bool,
+}
+
+/// How messages get to a server.
+enum Way {
+    Packets { port: usize, to: SocketAddr },
+    Stream(Sender<Vec<u8>>),
+}
+
 struct Work<T> {
     settings: Settings,
     tell: T,
@@ -166,6 +210,9 @@ struct Work<T> {
     named: Vec<SocketAddr>,
     guard: Guard,
     questions: Vec<Question>,
+    relays: Vec<Relayed>,
+    /// What comes from servers over TCP goes here.
+    streams: Sender<stream::Came>,
     /// Addresses that the page knows already.
     told: Vec<SocketAddr>,
     unread: Arc<AtomicUsize>,
@@ -174,6 +221,7 @@ struct Work<T> {
 
 async fn run(settings: Settings, mut orders: UnboundedReceiver<Order>, tell: impl Fn(News) + Send + Sync) {
     let guard = Guard::new(settings.space, Instant::now());
+    let (streams, mut came_over): (_, Receiver<stream::Came>) = channel(MAX_WAITING);
     let mut work = Work {
         settings,
         tell,
@@ -182,26 +230,34 @@ async fn run(settings: Settings, mut orders: UnboundedReceiver<Order>, tell: imp
         named: Vec::new(),
         guard,
         questions: Vec::new(),
+        relays: Vec::new(),
+        streams,
         told: Vec::new(),
         unread: Arc::default(),
         was_gathered: false,
     };
     work.open().await;
     // Names of servers take their time, and the other side may answer before.
-    let servers = if work.settings.is_relayed { Vec::new() } else { work.settings.servers.clone() };
+    let mut servers = work.settings.servers.clone();
+    servers.truncate(MAX_SERVERS);
     let space = work.settings.space;
+    let is_relayed = work.settings.is_relayed;
+    let (over, asked): (Vec<_>, Vec<_>) =
+        servers.into_iter().filter(|it| !is_relayed || it.turn.is_some()).partition(Server::is_stream);
+    over.into_iter().for_each(|server| work.call(server));
     let mut search = tokio::spawn(async move {
         let mut found = Vec::new();
-        for server in servers.into_iter().take(MAX_SERVERS) {
+        for server in asked {
             let addresses = look_up(&server, space).await;
-            found.push((server.url, addresses));
+            found.push((server, addresses));
         }
         found
     });
     let mut is_searching = true;
     let mut buffers = [vec![0; 1 << 16], vec![0; 1 << 16]];
     loop {
-        let next = work.questions.iter().map(|question| question.next).min();
+        let relays = work.relays.iter().filter_map(|it| it.relay.next());
+        let next = work.questions.iter().map(|question| question.next).chain(relays).min();
         let [first, second] = &mut buffers;
         tokio::select! {
             order = orders.recv() => match order {
@@ -218,14 +274,24 @@ async fn run(settings: Settings, mut orders: UnboundedReceiver<Order>, tell: imp
             came = receive(work.ports.get(1), second) => if let Ok((length, from)) = came {
                 work.came(1, from, &second[..length]);
             },
-            () = sleep_until(next) => work.ask_again(),
+            // There is always one sender left.
+            Some((number, bytes)) = came_over.recv() => work.came_over(number, bytes.as_deref()),
+            () = sleep_until(next) => {
+                work.ask_again();
+                work.tick();
+            }
         }
-        if !is_searching && work.questions.is_empty() && !work.was_gathered {
+        work.flush();
+        let is_waiting = work.relays.iter().any(|it| it.shown.is_none() && !it.is_over);
+        if !is_searching && !is_waiting && work.questions.is_empty() && !work.was_gathered {
             work.was_gathered = true;
             (work.tell)(News::Gathered);
         }
     }
     search.abort();
+    // Servers do not have to keep what nobody needs.
+    work.relays.iter_mut().for_each(|it| it.relay.end());
+    work.flush();
 }
 
 async fn receive(port: Option<&Port>, buffer: &mut [u8]) -> io::Result<(usize, SocketAddr)> {
@@ -239,6 +305,12 @@ async fn sleep_until(time: Option<Instant>) {
     match time {
         Some(time) => tokio::time::sleep_until(time.into()).await,
         None => std::future::pending().await,
+    }
+}
+
+impl Server {
+    fn is_stream(&self) -> bool {
+        self.turn.as_ref().is_some_and(|turn| turn.protocol != Protocol::Udp)
     }
 }
 
@@ -270,21 +342,33 @@ impl<T: Fn(News)> Work<T> {
             let name = (!shows).then(|| Name::new(address));
             if !self.settings.is_relayed {
                 let text = name.as_ref().map_or_else(|| ip.to_string(), |name| name.0.clone());
-                (self.tell)(News::Own(Own { server: None, shown: text, address: shown, base: shown }));
+                (self.tell)(News::Own(Own {
+                    server: None,
+                    relay: None,
+                    shown: text,
+                    address: shown,
+                    base: shown,
+                }));
                 self.told.push(address);
             }
             self.ports.push(Port { socket, address, shown, _name: name });
         }
     }
 
-    fn ask(&mut self, servers: Vec<(String, Vec<SocketAddr>)>) {
+    fn ask(&mut self, servers: Vec<(Server, Vec<SocketAddr>)>) {
         let now = Instant::now();
-        for (url, addresses) in servers {
+        for (Server { url, turn, .. }, addresses) in servers {
             let mut is_asked = false;
             for to in addresses {
                 let Some(port) = self.ports.iter().position(|it| it.address.is_ipv4() == to.is_ipv4()) else {
                     continue;
                 };
+                if let Some(turn) = &turn {
+                    // One address there is enough, and it reaches most others if it is an old one.
+                    self.relays.push(Relayed::new(url.clone(), turn, Way::Packets { port, to }));
+                    is_asked = true;
+                    break;
+                }
                 let mut transaction = [0; 12];
                 getrandom::fill(&mut transaction)
                     .expect("a system without random numbers has no encryption either");
@@ -303,6 +387,102 @@ impl<T: Fn(News)> Work<T> {
             }
         }
         self.ask_again();
+    }
+
+    /// Connects to a server over TCP.
+    fn call(&mut self, server: Server) {
+        let Some(turn) = &server.turn else { return };
+        let (sender, out) = channel(MAX_WAITING);
+        let (number, into, space) = (self.relays.len(), self.streams.clone(), self.settings.space);
+        self.relays.push(Relayed::new(server.url.clone(), turn, Way::Stream(sender)));
+        let is_secret = turn.protocol == Protocol::Tls;
+        tokio::spawn(stream::run(server, space, is_secret, number, out, into));
+        self.flush();
+    }
+
+    /// Sends what is for servers that pass packets on.
+    fn flush(&mut self) {
+        for relayed in &mut self.relays {
+            while let Some(bytes) = relayed.relay.take() {
+                // What does not fit now is lost, as packets may be.
+                match &relayed.way {
+                    Way::Packets { port, to } => {
+                        if let Some(port) = self.ports.get(*port) {
+                            let _ = port.socket.try_send_to(&bytes, *to);
+                        }
+                    }
+                    Way::Stream(stream) => _ = stream.try_send(bytes),
+                }
+            }
+        }
+    }
+
+    fn tick(&mut self) {
+        let now = Instant::now();
+        for number in 0..self.relays.len() {
+            if let Some(said) = self.relays[number].relay.tick(now) {
+                self.hear(number, said);
+            }
+        }
+    }
+
+    /// Something came from a server over TCP, or it is gone.
+    fn came_over(&mut self, number: usize, bytes: Option<&[u8]>) {
+        let said = match bytes {
+            Some(bytes) => self.relays[number].relay.came(Instant::now(), bytes),
+            None if self.relays[number].shown.is_some() => Some(turn::Said::Over),
+            None => Some(turn::Said::Silent),
+        };
+        if let Some(said) = said {
+            self.hear(number, said);
+        }
+    }
+
+    fn hear(&mut self, number: usize, said: turn::Said) {
+        let relayed = &mut self.relays[number];
+        if relayed.is_over {
+            return;
+        }
+        let url = relayed.url.clone();
+        match said {
+            turn::Said::Ready { relayed: address, seen } => {
+                // Some servers give away addresses in their own network.
+                let Some(shown) = self.hidden.show(address, self.settings.shows_addresses) else {
+                    relayed.is_over = true;
+                    return;
+                };
+                relayed.shown = Some(shown);
+                let relay = Some(relayed.protocol);
+                let port =
+                    if let Way::Packets { port, .. } = relayed.way { self.ports.get(port) } else { None };
+                let base = port.map(|port| port.shown);
+                if let (Some(seen), Some(base), false) = (seen, base, self.settings.is_relayed) {
+                    self.seen(seen, base, url.clone());
+                }
+                let text = shown.ip().to_string();
+                (self.tell)(News::Own(Own {
+                    server: Some(url),
+                    relay,
+                    shown: text,
+                    address: shown,
+                    base: shown,
+                }));
+            }
+            turn::Said::Refused { code, text } => {
+                relayed.is_over = true;
+                (self.tell)(News::Problem { url, code, text });
+            }
+            turn::Said::Silent => {
+                relayed.is_over = true;
+                self.problem(url);
+            }
+            turn::Said::Over => relayed.is_over = true,
+            turn::Said::Packet { from, bytes } => {
+                if let (Some(shown), Some(own)) = (relayed.shown, relayed.relay.relayed()) {
+                    self.arrived(from, own, shown, bytes);
+                }
+            }
+        }
     }
 
     fn problem(&self, url: String) {
@@ -355,13 +535,26 @@ impl<T: Fn(News)> Work<T> {
     }
 
     fn send(&mut self, from: SocketAddr, to: SocketAddr, bytes: &[u8]) {
-        let Some(port) = self.ports.iter().find(|it| it.shown == from) else { return };
-        let Some((to, _)) = self.hidden.find(to) else { return };
-        let is_allowed =
-            self.guard.is_reachable(to) || self.named.contains(&to) || self.guard.was_asked(port.address, to);
-        if is_allowed && self.guard.may_send(Instant::now(), port.address, to, bytes) {
-            // A packet that does not fit now is lost, as on the way.
-            let _ = port.socket.try_send_to(bytes, to);
+        let now = Instant::now();
+        let Some((to, was_hidden)) = self.hidden.find(to) else { return };
+        if let Some(port) = self.ports.iter().find(|it| it.shown == from) {
+            let is_allowed = self.guard.is_reachable(to)
+                || self.named.contains(&to)
+                || self.guard.was_asked(port.address, to);
+            if is_allowed && self.guard.may_send(now, port.address, to, bytes) {
+                // A packet that does not fit now is lost, as on the way.
+                let _ = port.socket.try_send_to(bytes, to);
+            }
+            return;
+        }
+        let Some(relayed) = self.relays.iter_mut().find(|it| it.shown == Some(from) && !it.is_over) else {
+            return;
+        };
+        let Some(own) = relayed.relay.relayed() else { return };
+        // The server must not hear of local addresses that the page does not know.
+        let is_allowed = self.guard.was_asked(own, to) || (self.guard.is_reachable(to) && !was_hidden);
+        if is_allowed && self.guard.may_send(now, own, to, bytes) {
+            relayed.relay.send(now, to, bytes);
         }
     }
 
@@ -383,7 +576,21 @@ impl<T: Fn(News)> Work<T> {
             }
             return;
         }
-        self.guard.came(Instant::now(), from, address, bytes);
+        let is_server =
+            |it: &Relayed| matches!(it.way, Way::Packets { port: own, to } if own == port && to == from);
+        for number in 0..self.relays.len() {
+            if is_server(&self.relays[number])
+                && let Some(said) = self.relays[number].relay.came(Instant::now(), bytes)
+            {
+                return self.hear(number, said);
+            }
+        }
+        self.arrived(from, address, shown, bytes);
+    }
+
+    /// Passes on what somebody sent to an own address.
+    fn arrived(&mut self, from: SocketAddr, own: SocketAddr, shown: SocketAddr, bytes: &[u8]) {
+        self.guard.came(Instant::now(), from, own, bytes);
         let Some(from) = self.hidden.show(from, self.settings.shows_addresses) else { return };
         if self.unread.fetch_add(bytes.len(), Ordering::Relaxed) > MAX_UNREAD {
             self.unread.fetch_sub(bytes.len(), Ordering::Relaxed);
@@ -401,7 +608,16 @@ impl<T: Fn(News)> Work<T> {
             return;
         }
         self.told.push(seen);
-        (self.tell)(News::Own(Own { server: Some(url), shown: seen.ip().to_string(), address: seen, base }));
+        let shown = seen.ip().to_string();
+        (self.tell)(News::Own(Own { server: Some(url), relay: None, shown, address: seen, base }));
+    }
+}
+
+impl Relayed {
+    fn new(url: String, turn: &Turn, way: Way) -> Self {
+        let is_stream = matches!(way, Way::Stream(_));
+        let relay = Relay::new(turn.username.clone(), turn.password.clone(), is_stream, Instant::now());
+        Self { url, protocol: turn.protocol, way, relay, shown: None, is_over: false }
     }
 }
 
@@ -501,7 +717,7 @@ mod tests {
             server.send_to(&stun::reply(bytes[8..20].try_into().unwrap(), seen), from).unwrap();
         });
         let url = "stun:localhost".to_owned();
-        let server = Server { url: url.clone(), host: "127.0.0.1".to_owned(), port };
+        let server = Server { url: url.clone(), host: "127.0.0.1".to_owned(), port, turn: None };
         let bad = Server { url: "stun:bad".to_owned(), port: 25, ..server.clone() };
         let (_ports, news) = open(Space::Loopback, vec![bad, server]);
         let (mut problems, mut owns) = (Vec::new(), Vec::new());
@@ -529,5 +745,116 @@ mod tests {
         drop(ports);
         let end = std::iter::repeat_with(|| news.recv_timeout(LONG)).find_map(Result::err);
         assert_eq!(end, Some(RecvTimeoutError::Disconnected));
+    }
+
+    fn turn_server(protocol: Protocol, port: u16) -> Server {
+        let turn = Turn { protocol, username: "me".to_owned(), password: "secret".to_owned() };
+        Server { url: "turn:x".to_owned(), host: "127.0.0.1".to_owned(), port, turn: Some(turn) }
+    }
+
+    /// Asks somebody through a server, and has packets go both ways.
+    fn talk_through(ports: &Ports, news: &Receiver<News>, protocol: Protocol) {
+        let own = own(news);
+        assert_eq!((own.relay, own.shown.as_str()), (Some(protocol), "203.0.113.5"));
+        until(news, |it| matches!(it, News::Gathered).then_some(()));
+        let to: SocketAddr = "192.0.2.9:77".parse().unwrap();
+        let send = |to, bytes: &[u8]| {
+            ports.follow(Order::Send { from: own.address, to, bytes: bytes.to_vec() });
+        };
+        send(to, b"too early");
+        send(to, &stun::question(&[3; 12]));
+        assert_eq!(packet(news), (to, stun::reply(&[3; 12], own.address)));
+        send(to, b"now");
+        assert_eq!(packet(news), (to, b"echo".to_vec()));
+    }
+
+    /// Plays both the server and who is behind it. Returns all that was sent.
+    fn serve(server: &mut turn::server::Server, bytes: &[u8], from: SocketAddr) -> Vec<Vec<u8>> {
+        let count = server.sent.len();
+        let mut answers: Vec<_> = server.answer(bytes, from).into_iter().collect();
+        for (other, bytes) in &server.sent[count..] {
+            let back = match bytes.get(8..20) {
+                Some(number) => stun::reply(number.try_into().unwrap(), server.relayed),
+                None => b"echo".to_vec(),
+            };
+            answers.push(turn::server::Server::packet(*other, &back));
+        }
+        answers
+    }
+
+    #[test]
+    fn servers_pass_packets_on() {
+        let socket = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+        let port = socket.local_addr().unwrap().port();
+        let thread = std::thread::spawn(move || {
+            let mut server = turn::server::Server::new("203.0.113.5:4000".parse().unwrap());
+            let mut bytes = [0; 2000];
+            while !server.is_over {
+                let (length, from) = socket.recv_from(&mut bytes).unwrap();
+                for answer in serve(&mut server, &bytes[..length], from) {
+                    socket.send_to(&answer, from).unwrap();
+                }
+            }
+            server.sent
+        });
+        let (sender, news) = channel();
+        let servers = vec![turn_server(Protocol::Udp, port)];
+        let settings = Settings { space: Space::Loopback, shows_addresses: false, is_relayed: true, servers };
+        let ports = Ports::open(settings, move |it| _ = sender.send(it));
+        talk_through(&ports, &news, Protocol::Udp);
+        // The server is told when nobody needs it anymore.
+        drop(ports);
+        assert_eq!(thread.join().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn servers_pass_packets_on_over_tcp() {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let thread = std::thread::spawn(move || {
+            let mut server = turn::server::Server::new("203.0.113.5:4000".parse().unwrap());
+            let (mut stream, from) = listener.accept().unwrap();
+            let (mut bytes, mut part) = (Vec::new(), [0; 7]);
+            loop {
+                let length = stream.read(&mut part).unwrap_or(0);
+                if length == 0 {
+                    return;
+                }
+                bytes.extend(&part[..length]);
+                while let Ok(Some(length)) = turn::whole(&bytes) {
+                    let message: Vec<u8> = bytes.drain(..length).collect();
+                    for answer in serve(&mut server, &message, from) {
+                        stream.write_all(&answer).unwrap();
+                    }
+                }
+            }
+        });
+        let (sender, news) = channel();
+        // Nobody there speaks with encryption.
+        let servers = vec![turn_server(Protocol::Tcp, port)];
+        let settings = Settings { space: Space::Loopback, shows_addresses: false, is_relayed: true, servers };
+        let ports = Ports::open(settings, move |it| _ = sender.send(it));
+        talk_through(&ports, &news, Protocol::Tcp);
+        drop(ports);
+        thread.join().unwrap();
+    }
+
+    #[test]
+    fn servers_without_a_good_certificate_are_not_used() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let thread = std::thread::spawn(move || {
+            use std::io::{Read, Write};
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut first = [0; 5];
+            stream.read_exact(&mut first).unwrap();
+            stream.write_all(b"no encryption here").unwrap();
+            first[0]
+        });
+        let (_ports, news) = open(Space::Loopback, vec![turn_server(Protocol::Tls, port)]);
+        let code = until(&news, |it| if let News::Problem { code, .. } = it { Some(code) } else { None });
+        // The username stays secret.
+        assert_eq!((code, thread.join().unwrap()), (701, 22));
     }
 }

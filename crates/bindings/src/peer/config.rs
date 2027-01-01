@@ -5,7 +5,7 @@ use super::{small, word};
 use crate::indexed_db::one_or_many;
 use crate::webidl::Cx;
 use spook_js::{JsResult, ObjectId, Value};
-use spook_net::ports;
+use spook_net::ports::{self, Protocol};
 use url::Host;
 
 /// <https://www.rfc-editor.org/rfc/rfc8489#section-14.3>
@@ -24,6 +24,7 @@ struct Server {
 struct Place {
     is_turn: bool,
     is_secret: bool,
+    is_tcp: bool,
     host: String,
     port: u16,
 }
@@ -69,7 +70,8 @@ fn read_url(text: &str) -> Option<Place> {
         Host::Ipv4(ip) => ip.to_string(),
         Host::Ipv6(ip) => ip.to_string(),
     };
-    Some(Place { is_turn, is_secret, host, port })
+    let is_tcp = query.map_or(is_turn && is_secret, |query| query == "transport=tcp");
+    Some(Place { is_turn, is_secret, is_tcp, host, port })
 }
 
 fn read_server(cx: &mut Cx, value: Value) -> JsResult<Server> {
@@ -143,16 +145,27 @@ impl Config {
         Ok(Self { servers, policy, bundles, certificates, pool })
     }
 
-    /// The servers that tell how others see this computer.
-    pub fn stun_servers(&self) -> Vec<ports::Server> {
-        let all = self.servers.iter().flat_map(|server| server.urls.iter().zip(&server.places));
-        all.filter(|(_, place)| !place.is_turn && !place.is_secret)
-            .map(|(url, place)| ports::Server {
-                url: url.clone(),
-                host: place.host.clone(),
-                port: place.port,
-            })
-            .collect()
+    /// The servers to ask. Encrypted packets to them are not there yet.
+    pub fn all_servers(&self) -> Vec<ports::Server> {
+        let of = |server: &Server| -> Vec<ports::Server> {
+            let all = server.urls.iter().zip(&server.places);
+            let all = all.filter_map(|(url, place)| {
+                let protocol = match (place.is_secret, place.is_tcp) {
+                    (false, false) => Protocol::Udp,
+                    (false, true) => Protocol::Tcp,
+                    (true, true) => Protocol::Tls,
+                    (true, false) => return None,
+                };
+                let turn = place.is_turn.then(|| ports::Turn {
+                    protocol,
+                    username: server.username.clone().unwrap_or_default(),
+                    password: server.credential.clone().unwrap_or_default(),
+                });
+                Some(ports::Server { url: url.clone(), host: place.host.clone(), port: place.port, turn })
+            });
+            all.collect()
+        };
+        self.servers.iter().flat_map(of).collect()
     }
 
     /// `getConfiguration()`
@@ -207,6 +220,9 @@ mod tests {
         assert_eq!(read("TURNS:a.example?transport=tcp"), Some((true, true, "a.example".to_owned(), 5349)));
         assert_eq!(read("turn:[2001:db8::1]:99"), Some((true, false, "2001:db8::1".to_owned(), 99)));
         assert_eq!(read("stun:192.0.2.1:7"), Some((false, false, "192.0.2.1".to_owned(), 7)));
+        let over_tcp = |text: &str| read_url(text).unwrap().is_tcp;
+        assert!(over_tcp("turns:a.example") && over_tcp("turn:a.example?transport=tcp"));
+        assert!(!over_tcp("turn:a.example") && !over_tcp("turns:a.example?transport=udp"));
         for bad in [
             "",
             "a.example",

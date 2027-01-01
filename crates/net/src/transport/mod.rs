@@ -13,7 +13,7 @@ mod quic;
 mod surroundings;
 
 pub use body::Body;
-pub use connect::{Wire, trust_only};
+pub use connect::{Wire, encryption, trust_only};
 pub use pool::{Group, Key};
 pub use surroundings::own_addresses;
 

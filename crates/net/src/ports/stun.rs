@@ -3,7 +3,7 @@
 
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 
-const COOKIE: [u8; 4] = [0x21, 0x12, 0xA4, 0x42];
+pub const COOKIE: [u8; 4] = [0x21, 0x12, 0xA4, 0x42];
 const XOR_MAPPED_ADDRESS: u16 = 0x20;
 const ERROR_CODE: u16 = 0x09;
 
@@ -34,17 +34,23 @@ pub fn answer(bytes: &[u8]) -> Option<(Transaction, Answer)> {
     let found = match [head[0], head[1]] {
         [1, 1] => Answer::Address(address(attribute(rest, XOR_MAPPED_ADDRESS)?, &transaction)?),
         [1, 0x11] => {
-            let (&[_, _, class, number], text) = attribute(rest, ERROR_CODE)?.split_first_chunk::<4>()?;
-            let code = u16::from(class & 7) * 100 + u16::from(number);
-            Answer::Problem { code, text: String::from_utf8_lossy(text).chars().take(128).collect() }
+            let (code, text) = problem(rest)?;
+            Answer::Problem { code, text }
         }
         _ => return None,
     };
     Some((transaction, found))
 }
 
+/// What a server says that went wrong.
+pub fn problem(attributes: &[u8]) -> Option<(u16, String)> {
+    let (&[_, _, class, number], text) = attribute(attributes, ERROR_CODE)?.split_first_chunk::<4>()?;
+    let code = u16::from(class & 7) * 100 + u16::from(number);
+    Some((code, String::from_utf8_lossy(text).chars().take(128).collect()))
+}
+
 /// The value of the first attribute of a kind. Each is filled up to four bytes.
-fn attribute(mut rest: &[u8], wanted: u16) -> Option<&[u8]> {
+pub fn attribute(mut rest: &[u8], wanted: u16) -> Option<&[u8]> {
     loop {
         let (&[a, b, c, d], after) = rest.split_first_chunk::<4>()?;
         let length = usize::from(u16::from_be_bytes([c, d]));
@@ -57,7 +63,7 @@ fn attribute(mut rest: &[u8], wanted: u16) -> Option<&[u8]> {
 }
 
 /// An address that is mixed with the head, so that routers do not change it.
-fn address(value: &[u8], transaction: &Transaction) -> Option<SocketAddr> {
+pub fn address(value: &[u8], transaction: &Transaction) -> Option<SocketAddr> {
     let (&[_, family, high, low], ip) = value.split_first_chunk::<4>()?;
     let port = u16::from_be_bytes([high ^ COOKIE[0], low ^ COOKIE[1]]);
     let mut key = COOKIE.iter().chain(transaction);
@@ -68,6 +74,18 @@ fn address(value: &[u8], transaction: &Transaction) -> Option<SocketAddr> {
         _ => return None,
     };
     Some(SocketAddr::new(ip, port))
+}
+
+/// The other way around.
+pub fn put_address(address: SocketAddr, transaction: &Transaction) -> Vec<u8> {
+    let [high, low] = address.port().to_be_bytes();
+    let (family, ip) = match address.ip() {
+        IpAddr::V4(ip) => (1, ip.octets().to_vec()),
+        IpAddr::V6(ip) => (2, ip.octets().to_vec()),
+    };
+    let mut value = vec![0, family, high ^ COOKIE[0], low ^ COOKIE[1]];
+    value.extend(ip.iter().zip(COOKIE.iter().chain(transaction)).map(|(byte, key)| byte ^ key));
+    value
 }
 
 /// An answer as servers give it.

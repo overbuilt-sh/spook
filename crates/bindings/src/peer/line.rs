@@ -495,7 +495,11 @@ impl Work {
 }
 
 fn add_own(link: &mut Link, own: &Own) {
-    let kind = if own.server.is_some() { Kind::ServerReflexive } else { Kind::Host };
+    let kind = match own.relay {
+        Some(_) => Kind::Relay,
+        None if own.server.is_some() => Kind::ServerReflexive,
+        None => Kind::Host,
+    };
     link.add_own(kind, own.address, own.base);
 }
 
