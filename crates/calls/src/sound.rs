@@ -152,8 +152,10 @@ impl Listener {
                 self.next = None;
                 self.made_up = 0;
                 self.decoder.reset();
-            } else if number < next {
-                return;
+            } else if number < next && time >= due {
+                // It was not lost. Nobody spoke for a while, and now somebody does.
+                self.lost = self.lost.saturating_sub(next - number);
+                self.next = Some((number, due));
             }
         }
         let Ok(own) = i64::try_from(time) else { return };
@@ -167,6 +169,10 @@ impl Listener {
         let wanted = soonest + (latest - soonest + LEAST_DELAY / 2).clamp(LEAST_DELAY, MOST_DELAY);
         // Waiting longer is needed at once. Less is nicer, but nobody should hear the change.
         self.shift = if is_first { wanted } else { wanted.max(self.shift - 48) };
+        // Even one that is too late says how long to wait for the others.
+        if self.next.is_some_and(|(next, _)| number < next) {
+            return;
+        }
         self.waiting.insert(number, Packet { time, bytes });
         if self.waiting.len() > MAX_WAITING {
             self.waiting.pop_first();

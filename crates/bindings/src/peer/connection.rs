@@ -880,6 +880,11 @@ fn construct(cx: &mut Cx) -> JsResult {
         source_name: random(16),
         fingerprint: certificate.fingerprint().clone(),
         fresh,
+        number: || {
+            let mut bytes = [0; 4];
+            getrandom::fill(&mut bytes).expect("a system without random numbers has no encryption either");
+            u32::from_ne_bytes(bytes)
+        },
         abilities: Abilities::new(cfg!(target_os = "macos")),
         max_message: u64::from(MAX_MESSAGE),
     });

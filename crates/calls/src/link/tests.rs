@@ -1,4 +1,5 @@
 use super::*;
+use crate::sound::Spoken;
 use std::time::Duration;
 
 const ONE: &str = "192.0.2.1:1000";
@@ -34,6 +35,8 @@ impl Call {
                 decides: side == 0,
                 begins: side == 1,
                 max_message: 262_144,
+                codecs: &[],
+                extensions: &[],
             };
             let mut link = Link::new(&start, now).unwrap();
             let addresses: [SocketAddr; 2] = [ONE, OTHER].map(|it| it.parse().unwrap());
@@ -221,4 +224,66 @@ fn the_other_side_hears_the_end() {
     call.sides[0].end();
     call.until("it ends", |news| news[1].contains(&News::Ended));
     assert!(call.sides[1].turn(call.now).next.is_none());
+}
+
+fn packets(news: &[News]) -> Vec<(String, u64, u64, usize)> {
+    let packet = |it: &News| match it {
+        News::Sound { mid, number, time, bytes, .. } => Some((mid.clone(), *number, *time, bytes.len())),
+        _ => None,
+    };
+    news.iter().filter_map(packet).collect()
+}
+
+#[test]
+fn sound_goes_both_ways() {
+    let mut call = Call::new(|_| {});
+    // Only the first side says before which source it has.
+    for side in [0, 1_u32] {
+        let (source, sources) = (500 + side, if side == 1 { vec![500] } else { Vec::new() });
+        let flow = Flow { mid: "0".to_owned(), source, sends: Some(111), receives: true, sources };
+        call.sides[side as usize].set_flows(&[flow]);
+    }
+    call.until("both trust each other", |news| {
+        news.iter().all(|it| it.iter().any(|it| matches!(it, News::Secured)))
+    });
+    let say = |call: &mut Call, side: usize, index: u32| {
+        // The time in packets starts again on the way.
+        let time = (u32::MAX - 2000).wrapping_add(index * 960);
+        let spoken = Spoken { time, bytes: vec![7; 50 + index as usize], level: -20 };
+        call.sides[side].say("0", spoken, call.now);
+        call.now += Duration::from_millis(20);
+        call.step();
+    };
+    for index in 0..10 {
+        say(&mut call, 0, index);
+        say(&mut call, 1, index);
+    }
+    call.until("all is heard", |news| news.iter().all(|it| packets(it).len() == 10));
+    for news in &call.news {
+        let all = packets(news);
+        assert!(all.windows(2).all(|it| it[1].1 == it[0].1 + 1 && it[1].2 == it[0].2 + 960), "{all:?}");
+        assert!(all.iter().enumerate().all(|(index, it)| it.0 == "0" && it.3 == 50 + index));
+        assert!(news.iter().any(|it| matches!(it, News::Sound { level: Some(-20), .. })));
+    }
+
+    // Whoever does not want to hear something does not.
+    let quiet = Flow { mid: "0".to_owned(), source: 501, sends: None, receives: false, sources: vec![500] };
+    call.sides[1].set_flows(&[quiet]);
+    for index in 10..15 {
+        say(&mut call, 0, index);
+        say(&mut call, 1, index);
+    }
+    assert!(call.news.iter().all(|it| packets(it).len() == 10));
+    // Names and sources that cannot be are no reason to break.
+    let odd = |mid: &str, source| Flow {
+        mid: mid.to_owned(),
+        source,
+        sends: Some(111),
+        receives: true,
+        sources: vec![0, 500, 501, 9],
+    };
+    call.sides[1].set_flows(&[odd("", 1), odd("a name that is far too long", 2), odd("x", 0), odd("y", 9)]);
+    call.sides[1].set_flows(&[]);
+    call.step();
+    assert!(call.news.iter().flatten().all(|it| !matches!(it, News::Failed(_))));
 }

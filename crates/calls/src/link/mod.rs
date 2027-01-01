@@ -6,8 +6,12 @@
 #[cfg(test)]
 mod tests;
 
+mod flow;
+
+pub use flow::Flow;
+
 use crate::candidate;
-use crate::sdp::Fingerprint;
+use crate::sdp::{Codec, Extension, Fingerprint};
 use crate::session::Credentials;
 use std::collections::VecDeque;
 use std::net::SocketAddr;
@@ -111,6 +115,17 @@ pub enum News {
     },
     /// The other side said goodbye.
     Ended,
+    /// A packet with sound.
+    Sound {
+        /// The section that it belongs to.
+        mid: String,
+        source: u32,
+        /// Numbers and times never start again.
+        number: u64,
+        time: u64,
+        level: Option<i8>,
+        bytes: Vec<u8>,
+    },
     /// Nothing comes of this connection anymore.
     Failed(String),
 }
@@ -144,6 +159,9 @@ pub struct Start<'a> {
     pub begins: bool,
     /// The longest message that is taken.
     pub max_message: u32,
+    /// What numbers in packets with sound mean, as far as it is agreed on.
+    pub codecs: &'a [Codec],
+    pub extensions: &'a [Extension],
 }
 
 struct Channel {
@@ -171,6 +189,7 @@ pub struct Link {
     /// From where to where the last encrypted packet went.
     way: Option<(SocketAddr, SocketAddr)>,
     was_refused: bool,
+    flows: Vec<flow::Open>,
 }
 
 impl Link {
@@ -178,13 +197,16 @@ impl Link {
     pub fn new(start: &Start<'_>, now: Instant) -> Option<Self> {
         let theirs = start.fingerprints.iter().find(|it| it.algorithm == HASH)?;
         let provider: CryptoProvider = str0m::crypto::from_feature_flags();
-        let mut rtc = RtcConfig::new()
+        let mut config = RtcConfig::new()
             .set_crypto_provider(Arc::new(provider))
             .set_dtls_cert(start.certificate.inner.clone())
             .set_local_ice_credentials(credentials(start.own))
             .set_sctp_max_message_size(start.max_message)
             .set_rtp_mode(true)
-            .build(now);
+            .clear_codecs()
+            .set_extension_map(flow::meanings(start.extensions));
+        flow::register(config.codec_config(), start.codecs);
+        let mut rtc = config.build(now);
         let mut api = rtc.direct_api();
         api.set_remote_fingerprint(str0m::config::Fingerprint {
             hash_func: theirs.algorithm.clone(),
@@ -192,6 +214,9 @@ impl Link {
         });
         api.set_remote_ice_credentials(credentials(start.other));
         api.set_ice_controlling(start.decides);
+        if start.extensions.iter().any(|it| it.uri.contains("transport-wide-cc")) {
+            api.enable_twcc_feedback();
+        }
         api.start_dtls(start.begins).ok()?;
         Some(Self {
             rtc,
@@ -202,6 +227,7 @@ impl Link {
             is_secured: false,
             way: None,
             was_refused: false,
+            flows: Vec::new(),
         })
     }
 
@@ -412,6 +438,7 @@ impl Link {
                 let kind = (!is_own).then(|| self.kind(id, label));
                 news.push(News::Opened { channel: number, stream, kind });
             }
+            Event::RtpPacket(packet) => self.heard(&packet, news),
             Event::ChannelData(data) => {
                 if let Some(channel) = self.number(data.id) {
                     news.push(News::Message { channel, is_binary: data.binary, bytes: data.data });

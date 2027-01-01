@@ -178,14 +178,15 @@ impl Session {
     }
 
     fn with_track(&self, section: Section, transceiver: &Transceiver, direction: Direction) -> Section {
-        let mut streams = Vec::new();
+        let (mut streams, mut sources) = (Vec::new(), Vec::new());
         if direction.sends() {
             streams = told(&transceiver.streams)
                 .into_iter()
                 .map(|it| (it, Some(transceiver.track.clone())))
                 .collect();
+            sources.push((transceiver.source, Some(self.source_name.clone())));
         }
-        Section { direction, streams, ..section }
+        Section { direction, streams, sources, ..section }
     }
 
     fn media_section(&self, transceiver: &Transceiver, setup: Setup, credentials: &Credentials) -> Section {

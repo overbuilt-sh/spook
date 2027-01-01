@@ -372,6 +372,8 @@ impl Work {
             decides: connect.decides,
             begins: connect.begins,
             max_message: connect.max_message,
+            codecs: &[],
+            extensions: &[],
         };
         let Some(mut link) = Link::new(&start, Instant::now()) else {
             return (self.tell)(Said::Failed("The other side cannot prove who it is".to_owned()));
@@ -482,6 +484,7 @@ impl Work {
                     self.channels.retain(|it| it.inner != channel);
                     Said::Closed { channel: outer }
                 }
+                News::Sound { .. } => continue,
                 News::Ended => Said::Ended,
                 News::Failed(why) => Said::Failed(why),
             };

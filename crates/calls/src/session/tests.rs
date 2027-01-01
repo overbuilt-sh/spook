@@ -3,6 +3,8 @@ use crate::sdp::Setup;
 use std::cell::Cell;
 
 /// Different ones each time, which is all that counts here.
+thread_local!(static NUMBER: std::cell::Cell<u32> = const { std::cell::Cell::new(1000) });
+
 fn fresh() -> Credentials {
     thread_local!(static COUNT: Cell<u32> = const { Cell::new(0) });
     COUNT.set(COUNT.get() + 1);
@@ -15,6 +17,7 @@ fn side() -> Session {
         source_name: "someone".to_owned(),
         fingerprint: Fingerprint { algorithm: "sha-256".to_owned(), bytes: vec![7; 32] },
         fresh,
+        number: || NUMBER.with(|it| it.replace(it.get() + 1)),
         abilities: Abilities::new(false),
         max_message: 262_144,
     })

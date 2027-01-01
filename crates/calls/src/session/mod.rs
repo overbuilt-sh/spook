@@ -87,6 +87,8 @@ pub struct Transceiver {
     /// Streams and the name of the track that are told to the other side.
     pub streams: Vec<String>,
     pub track: String,
+    /// The number of its source in packets.
+    pub source: u32,
     /// The streams that the other side puts its track into.
     pub remote_streams: Vec<String>,
     /// What scripts chose, in their order.
@@ -145,6 +147,7 @@ pub struct Session {
     credentials: Credentials,
     /// Makes random ones.
     fresh: fn() -> Credentials,
+    number: fn() -> u32,
     abilities: Abilities,
     max_message: u64,
     state: Signaling,
@@ -171,6 +174,8 @@ pub struct Identity {
     pub source_name: String,
     pub fingerprint: Fingerprint,
     pub fresh: fn() -> Credentials,
+    /// Makes random numbers.
+    pub number: fn() -> u32,
     pub abilities: Abilities,
     /// The longest message that is taken.
     pub max_message: u64,
@@ -178,7 +183,7 @@ pub struct Identity {
 
 impl Session {
     pub fn new(identity: Identity) -> Self {
-        let Identity { id, source_name, fingerprint, fresh, abilities, max_message } = identity;
+        let Identity { id, source_name, fingerprint, fresh, number, abilities, max_message } = identity;
         Self {
             id,
             version: 0,
@@ -186,6 +191,7 @@ impl Session {
             fingerprint,
             credentials: fresh(),
             fresh,
+            number,
             abilities,
             max_message,
             state: Signaling::Stable,
@@ -227,6 +233,8 @@ impl Session {
 
     pub fn add(&mut self, media: Media, direction: Direction, streams: Vec<String>, track: String) -> u32 {
         self.last_key += 1;
+        let is_free = |number: &u32| *number != 0 && self.transceivers.iter().all(|it| it.source != *number);
+        let source = std::iter::repeat_with(self.number).find(is_free).unwrap_or(self.last_key);
         self.transceivers.push(Transceiver {
             key: self.last_key,
             media,
@@ -236,6 +244,7 @@ impl Session {
             fired: Direction::Neither,
             streams,
             track,
+            source,
             remote_streams: Vec::new(),
             preferred: None,
             is_stopping: false,
