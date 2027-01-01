@@ -15,6 +15,7 @@ use crate::selectors::names::{Filter, Name};
 use crate::selectors::{Facts, Having, Known, Sought, State, Tree, having_state, work};
 use crate::values::background::Shadow;
 use crate::values::content::ContentItem;
+use crate::values::motion::MotionStyle;
 use crate::values::{Color, Declaration, Display, LengthPercentage, Longhand};
 use spook_dom::{Change, Document, Element, Namespace, NodeData, NodeId, Selects};
 use std::cell::RefCell;
@@ -54,6 +55,13 @@ impl<'a> HighlightLayer<'a> {
     fn of(name: Option<&'a str>) -> Self {
         name.map_or(Self::Selection, Self::Named)
     }
+}
+
+/// The document that elements are in, and the element that shows it, if any.
+#[derive(Clone, Copy)]
+pub struct Around {
+    pub root: NodeId,
+    pub container: Option<NodeId>,
 }
 
 /// The computed style of every element that shows somewhere.
@@ -253,6 +261,51 @@ fn passed_on<'a>(document: &Document, parent: &'a Rc<ComputedStyle>, child: Node
         Some(content) if !document.is_first_part(child) => content,
         _ => parent,
     }
+}
+
+/// What an element is in, or the host of the shadow tree that it is at the top
+/// of.
+fn outer_of(document: &Document, id: NodeId) -> Option<NodeId> {
+    let parent = document.parent(id)?;
+    document.host(parent).or(Some(parent))
+}
+
+/// What selectors ask about an element, by the same of what is around it.
+fn facts_for(
+    engine: &StyleEngine,
+    document: &Document,
+    id: NodeId,
+    element: &Element,
+    outer: Option<&Facts>,
+) -> Facts {
+    let around = outer.map(|outer| outer.around.join(outer.names.iter().collect())).unwrap_or_default();
+    let tree = match document.parent(id) {
+        Some(parent) if document.element(parent).is_none() => parent,
+        Some(parent) => {
+            let known = outer.filter(|outer| outer.node == parent);
+            known.map_or_else(|| document.root_of(id), |outer| outer.tree)
+        }
+        None => id,
+    };
+    let inherited = || outer.is_some_and(|outer| outer.rtl);
+    let rtl = document.own_direction(id, element).unwrap_or_else(inherited);
+    let is_slot = element.is_html("slot") && document.has_shadow_trees();
+    let slot_of = is_slot.then_some(id).and_then(|id| document.host(document.root_of(id)));
+    Facts { node: id, tree, names: engine.names.of(element), around, rtl, slot_of }
+}
+
+/// The same for what is around an element, without any that are known.
+fn facts_around(engine: &StyleEngine, document: &Document, id: NodeId) -> Option<Facts> {
+    let mut around = Vec::new();
+    let mut next = outer_of(document, id);
+    while let Some(id) = next {
+        around.extend(document.element(id).map(|element| (id, element)));
+        next = outer_of(document, id);
+    }
+    around
+        .into_iter()
+        .rev()
+        .fold(None, |outer, (id, element)| Some(facts_for(engine, document, id, element, outer.as_ref())))
 }
 
 /// The slots that show what is in an element.
@@ -688,6 +741,75 @@ impl Styles {
             top == root && !waiting.anywhere
         };
         document.with_changes(root, look).unwrap_or(false)
+    }
+
+    /// Whether an update would leave these elements with the styles that they
+    /// have, which takes working them out again and nothing else. They go from
+    /// the outermost element inwards, each in the one before. This changes
+    /// nothing that the next update goes by.
+    pub fn confirms(&self, document: &Document, chain: &[NodeId], around: Around, units: FontUnits) -> bool {
+        let Around { root, container } = around;
+        let (Some(engine), Some(viewport)) = (&self.engine, self.viewport) else { return false };
+        // These take more than an element and those around it.
+        if engine.has_having()
+            || engine.uses_base()
+            || self.containers.is_used()
+            || self.containers.has_counts()
+            || self.map.has_marker_groups()
+            || self.has_autos()
+            || self.has_rememberers()
+            || !self.affected.is_empty()
+        {
+            return false;
+        }
+        let (shared, containers) = (Shared::default(), self.containers.copy());
+        let tree = Tree::new(document);
+        let context = Context {
+            document: &tree,
+            container: container.and_then(|container| document.element(container)),
+            viewport,
+            active: &self.active,
+            substitutions: &self.substitutions,
+            units,
+            shared: &shared,
+            effects: &self.effects,
+            containers: &containers,
+            instead: None,
+            samples: None,
+        };
+        let initial = engine.outermost(viewport);
+        let mut parent = &initial;
+        let mut top: Option<&ComputedStyle> = None;
+        let mut facts: Option<Facts> = None;
+        let mut before = root;
+        for id in chain {
+            let (Some(element), Some(entry)) = (document.element(*id), self.map.entry(*id)) else {
+                return false;
+            };
+            if document.flat_parent(*id) != Some(before) {
+                return false;
+            }
+            // An element that left and came back starts to move again.
+            let may_start = |motion: &MotionStyle| !motion.names.is_empty() || self.starting.is_some();
+            if self.effects.contains_key(id)
+                || entry.style.moves() && entry.style.motion.as_deref().is_none_or(may_start)
+            {
+                return false;
+            }
+            // What is around a slotted element is not what it is shown in.
+            let outer = facts.take().filter(|outer| document.parent(*id) == Some(outer.node));
+            let outer = outer.or_else(|| facts_around(engine, document, *id));
+            let own = facts_for(engine, document, *id, element, outer.as_ref());
+            let matches = engine.find((&context, &self.map), *id, element, &own).into();
+            let parent_style = if before == root { parent } else { passed_on(document, parent, *id) };
+            let (style, _) = engine.compute((&context, &self.map), *id, &matches, parent_style, top);
+            if style != entry.style || *matches != *entry.matches || containers.is_used() {
+                return false;
+            }
+            (parent, before, facts) = (&entry.style, *id, Some(own));
+            top = top.or(Some(&*entry.style));
+        }
+        !engine.uses_base()
     }
 
     /// Something in an element is another one. That matters at most to all that
@@ -1387,27 +1509,15 @@ impl Styles {
 
     fn learn_one(&mut self, engine: &StyleEngine, document: &Document, id: NodeId, element: &Element) {
         self.forget_facts(id);
-        let parent = document.parent(id);
-        let outer = parent.and_then(|parent| document.host(parent).or(Some(parent)));
-        let outer = outer.and_then(|outer| self.facts_of(outer));
-        let around = outer.map(|outer| outer.around.join(outer.names.iter().collect())).unwrap_or_default();
-        let inherited = || outer.is_some_and(|outer| outer.rtl);
-        let tree = match parent {
-            Some(parent) if document.element(parent).is_none() => parent,
-            Some(parent) => self.facts_of(parent).map_or_else(|| document.root_of(id), |facts| facts.tree),
-            None => id,
-        };
-        let rtl = document.own_direction(id, element).unwrap_or_else(inherited);
-        let names = engine.names.of(element);
-        let is_slot = element.is_html("slot") && document.has_shadow_trees();
-        let slot_of = is_slot.then_some(id).and_then(|id| document.host(document.root_of(id)));
-        for name in names.iter().filter(|name| engine.dependencies.sought.contains(name)) {
-            self.sought.entry((*name, tree)).or_default().insert(id);
+        let outer = outer_of(document, id).and_then(|outer| self.facts_of(outer));
+        let facts = facts_for(engine, document, id, element, outer);
+        for name in facts.names.iter().filter(|name| engine.dependencies.sought.contains(name)) {
+            self.sought.entry((*name, facts.tree)).or_default().insert(id);
         }
         if self.facts.len() <= id.index() {
             self.facts.resize_with(id.index() + 1, || None);
         }
-        self.facts[id.index()] = Some(Facts { node: id, tree, names, around, rtl, slot_of });
+        self.facts[id.index()] = Some(facts);
     }
 
     fn forget_facts(&mut self, id: NodeId) -> Option<Facts> {

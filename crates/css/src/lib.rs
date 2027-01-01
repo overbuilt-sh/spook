@@ -17,7 +17,7 @@ pub mod typed;
 mod values;
 
 pub use cascade::{
-    AnchorUse, Changes, ComputedStyle, CounterStyles, CueClasses, CueStyle, Edges, Effect, Effects,
+    AnchorUse, Around, Changes, ComputedStyle, CounterStyles, CueClasses, CueStyle, Edges, Effect, Effects,
     FirstLines, FontRequest, FontUnits, HighlightPaint, Keyframe, Mixed, Moving, Needs, Outline, Owned,
     PARTS, PageStyle, Parts, StyleEngine, StyleInput, StyleMap, Styles, TableStyle, ViewBox, ViewGroup,
     Viewport, tree_at,
