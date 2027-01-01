@@ -3770,18 +3770,90 @@ fn scrollbars_show_while_scrolling_and_can_be_dragged() {
 }
 
 #[test]
-fn pages_can_hide_scrollbars_as_in_webkit() {
-    for (css, is_hidden) in [
-        ("body::-webkit-scrollbar { display: none }", true),
-        ("html::-webkit-scrollbar { width: 0 }", true),
-        ("::-webkit-scrollbar { height: 0 }", false),
-    ] {
+fn pages_can_hide_scrollbars_the_way_webkit_has() {
+    let shows = |css: &str| {
         let mut page = Page::new(200.0, 100.0);
         page.set_shows_scrollbars(true);
-        page.load_html(&format!("<style>{css}</style><body style='margin:0;height:1000px'>"), None);
+        let html = format!("<style>body{{margin:0;height:1000px}} {css}</style><body class=a>");
+        page.load_html(&html, None);
         wheel(&mut page, 50.0, 50.0, 1.0);
-        assert_eq!(pixel(&mut page, 195, 10) == [255; 4], is_hidden, "{css}");
+        pixel(&mut page, 195, 10) != [255; 4]
+    };
+    assert!(shows(""));
+    for css in [
+        "::-webkit-scrollbar{display:none}",
+        ".a::-webkit-scrollbar{width:0}",
+        "html{--w:0px} html::-webkit-scrollbar{width:var(--w);height:9px}",
+    ] {
+        assert!(!shows(css), "{css}");
     }
+    for css in [
+        // Only the one that goes across is that low.
+        "::-webkit-scrollbar{height:0}",
+        "::-webkit-scrollbar{display:none} .a::-webkit-scrollbar,html::-webkit-scrollbar{display:block}",
+        ".b::-webkit-scrollbar{display:none}",
+        "::-webkit-scrollbar-button{display:none}",
+        // The standard goes first.
+        "html{scrollbar-width:thin;scrollbar-color:red blue} ::-webkit-scrollbar{display:none}",
+    ] {
+        assert!(shows(css), "{css}");
+    }
+}
+
+#[test]
+fn pages_can_color_scrollbars_the_way_webkit_has() {
+    let pixels = |css: &str, points: &[[usize; 2]]| -> Vec<[u8; 4]> {
+        let mut page = Page::new(200.0, 100.0);
+        page.set_shows_scrollbars(true);
+        let html = format!("<style>body{{margin:0;height:400px}} {css}</style>");
+        page.load_html(&html, None);
+        wheel(&mut page, 50.0, 50.0, 1.0);
+        points.iter().map(|[x, y]| pixel(&mut page, *x, *y)).collect()
+    };
+    let (red, blue, white) = ([255, 0, 0, 255], [0, 0, 255, 255], [255; 4]);
+    let bar = "::-webkit-scrollbar{width:16px} ::-webkit-scrollbar-thumb{background:red}";
+    // All of the thumb, the track below it and what is next to the bar.
+    let places = [[185, 12], [198, 12], [190, 80], [182, 12]];
+    assert_eq!(pixels(bar, &places), [red, red, white, white]);
+    let track = format!("{bar} ::-webkit-scrollbar-track{{background:#00f}}");
+    assert_eq!(pixels(&track, &places), [red, red, blue, white]);
+    // A border that nobody sees makes it thinner.
+    let thin = format!(
+        "{bar} ::-webkit-scrollbar-thumb{{border:4px solid transparent;background-clip:content-box}}"
+    );
+    assert_eq!(pixels(&thin, &[[185, 12], [198, 12], [192, 12]]), [white, white, red]);
+    // States that say something about the bar are valid, in lists as well.
+    let listed = "::-webkit-scrollbar-thumb:horizontal,::-webkit-scrollbar{width:16px} \
+                  ::-webkit-scrollbar-thumb:hover{background:lime} ::-webkit-scrollbar-thumb{background:red}";
+    assert_eq!(pixels(listed, &places), [red, red, white, white]);
+    // The standard goes first.
+    let both = format!("{track} html{{scrollbar-color:lime white}}");
+    assert_eq!(pixels(&both, &[[195, 12], [185, 12]]), [[0, 255, 0, 255], white]);
+}
+
+#[test]
+fn pages_can_color_the_parts_of_gauges() {
+    let (red, blue, lime) = ([255, 0, 0, 255], [0, 0, 255, 255], [0, 255, 0, 255]);
+    let pixels = |css: &str, tag: &str| {
+        let mut page = Page::new(200.0, 100.0);
+        let html = format!(
+            "<style>body{{margin:0}} {tag}{{display:block;width:100px;height:20px}} {css}</style>\
+             <{tag} value=.5 min=0 low=.6 high=.8 optimum=.9></{tag}>"
+        );
+        page.load_html(&html, None);
+        [25, 75].map(|x| pixel(&mut page, x, 10))
+    };
+    let parts = "::-webkit-progress-bar{background:blue} ::-webkit-progress-value{background:red}";
+    assert_eq!(pixels(&format!("progress{{appearance:none}} {parts}"), "progress"), [red, blue]);
+    assert_eq!(
+        pixels(&format!("progress{{-webkit-appearance:none;border:0}} {parts}"), "progress"),
+        [red, blue]
+    );
+    // They are only for those that do not look like the system's.
+    assert!(!pixels(parts, "progress").contains(&red));
+    let levels = "meter{appearance:none} ::-webkit-meter-bar{background:blue} \
+                  ::-webkit-meter-optimum-value{background:red} ::-webkit-meter-even-less-good-value{background:lime}";
+    assert_eq!(pixels(levels, "meter"), [lime, blue]);
 }
 
 #[test]

@@ -10,7 +10,7 @@ use super::hints::hints;
 use super::{ComputedStyle, FontUnits, StyleInput, StyleMap, Styles};
 
 use super::CounterStyles;
-use super::computed::{CueClasses, CueStyle, FirstLines, LineRules, Parts};
+use super::computed::{BarLook, CueClasses, CueStyle, FirstLines, GaugeLook, LineRules, Parts};
 use super::containers::{Containers, Lookup};
 use super::effects::{Effect, Effects, Keyframe, Overlay};
 use super::functions::Facts as OwnFacts;
@@ -23,8 +23,8 @@ use crate::selectors::dependencies::{Dependencies, Feature, Target};
 use crate::selectors::names::{Filter, Name, Names};
 use crate::selectors::scope::ScopeRule;
 use crate::selectors::{
-    Compound, CueSelector, Facts, PseudoElement, Reach, Selector, Specificity, Tree, matches, matches_around,
-    matches_states, work,
+    BarPart, Compound, CueSelector, Facts, GaugePart, PseudoElement, Reach, Selector, Specificity, Tree,
+    matches, matches_around, matches_states, work,
 };
 use crate::syntax::{
     ContainerQueries, CounterStyleRule, FontFaceRule, FontFeatureValuesRule, FontPaletteRule, FunctionRule,
@@ -36,6 +36,7 @@ use crate::values::background::LayerPart;
 use crate::values::font::{FontFace, FontFeatureValues, FontPalette};
 use crate::values::position_try::Try;
 use crate::values::registered::Registration;
+use crate::values::scroll::BarWidth;
 use crate::values::{
     Color, Declaration, Display, Float, Gauge, Language, LengthPercentage, LineHeight, Longhand, UserSelect,
     Value,
@@ -1417,6 +1418,22 @@ impl StyleEngine {
             settle(style, None);
             settle_corners(style, &usual);
         }
+        if style.gauge == Gauge::Plain {
+            let lookup = Lookup { context, styles, node: id, own: Some(&style) };
+            let part = |part| self.part(matches, lookup, &style, root, PseudoElement::Gauge(part));
+            let rail = part(GaugePart::Rail);
+            let values = if element.is_html("progress") {
+                [part(GaugePart::Value), None, None]
+            } else {
+                [part(GaugePart::Best), part(GaugePart::Middling), part(GaugePart::Worst)]
+            };
+            if rail.is_some() || values.iter().any(Option::is_some) {
+                let look = Rc::new(GaugeLook { rail, values });
+                for style in std::iter::once(&mut style).chain(&mut base) {
+                    style.gauge_look = Some(look.clone());
+                }
+            }
+        }
 
         let cue_defaults = std::cell::OnceCell::new();
         let marker_defaults = std::cell::OnceCell::new();
@@ -1837,6 +1854,72 @@ impl StyleEngine {
             shared.add(source, (parent.clone(), style.clone()));
         }
         (style, base.map(Rc::new))
+    }
+
+    /// What the page says about the scroll bars of an element with
+    /// `::-webkit-scrollbar`. What the standard has for that comes first:
+    /// <https://drafts.csswg.org/css-scrollbars-1/>
+    pub(super) fn bar_look(
+        &self,
+        matches: &Matches,
+        lookup: Lookup,
+        style: &ComputedStyle,
+        root: Option<&ComputedStyle>,
+    ) -> BarLook {
+        if style.scroll.bar_width != BarWidth::Auto || style.scrollbar_color.is_some() {
+            return BarLook::default();
+        }
+        let part = |part| self.part(matches, lookup, style, root, PseudoElement::Bar(part));
+        let Some(whole) = part(BarPart::Whole) else { return BarLook::default() };
+        let size = |size: &crate::Size| match size {
+            crate::Size::Fixed(length) => Some(length.resolve_size(1.0)),
+            _ => None,
+        };
+        // One that goes across is as thick as it is high.
+        let thickness = [size(&whole.height), size(&whole.width)];
+        BarLook {
+            is_hidden: thickness.map(|size| whole.display == Display::None || size == Some(0.0)),
+            thickness,
+            thumb: part(BarPart::Thumb).map(Rc::new),
+            hovered: part(BarPart::HoveredThumb).map(|own| own.background_color),
+            track: part(BarPart::Track)
+                .map(|own| own.background_color)
+                .filter(|color| color.a > 0)
+                .or(Some(whole.background_color).filter(|color| color.a > 0)),
+        }
+    }
+
+    /// The style of something in an element that only the engine knows, if the
+    /// page has any rules for it.
+    fn part(
+        &self,
+        matches: &Matches,
+        lookup: Lookup,
+        style: &ComputedStyle,
+        root: Option<&ComputedStyle>,
+        part: PseudoElement,
+    ) -> Option<ComputedStyle> {
+        let mut matched = Vec::new();
+        for rule in &matches.parts {
+            let IndexedRule { selector, containers, .. } = &self.rules[rule.0 as usize];
+            if selector.subject.pseudo_element == Some(part)
+                && (containers.is_empty() || lookup.matches(containers))
+            {
+                self.declarations(*rule, &mut matched);
+            }
+        }
+        if matched.is_empty() {
+            return None;
+        }
+        let declarations = cascade(&mut matched);
+        let Context { viewport, substitutions, units, .. } = *lookup.context;
+        let calls = OwnCalls { engine: self, lookup, matched: &matched, asks: &Cell::new(false) };
+        let facts = OwnFacts { calls: Some(&calls), ..OwnFacts::default() };
+        let sizes = || lookup.units();
+        let cascaded =
+            Cascaded { declarations: &declarations, keys: &matched, containers: Some(&sizes), facts };
+        let root = Some(root.unwrap_or(style));
+        Some(ComputedStyle::compute(cascaded, style, root, viewport, substitutions, units, None))
     }
 
     /// The background, ink and lines of a layer of highlights, keeping absent

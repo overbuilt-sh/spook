@@ -7,6 +7,8 @@ mod location;
 #[cfg(target_os = "macos")]
 mod macos;
 #[cfg(target_os = "macos")]
+mod media_keys;
+#[cfg(target_os = "macos")]
 mod menu_bar;
 #[cfg(target_os = "linux")]
 mod needs;
@@ -20,7 +22,7 @@ pub mod title_bar;
 
 use crate::commands::Command;
 use crate::pages::TabId;
-use spook_engine::{Key, Noticed, Permission};
+use spook_engine::{Key, MediaCommand, Noticed, Permission};
 use std::path::Path;
 use std::process;
 
@@ -56,6 +58,8 @@ pub enum Request {
     Open(Vec<String>),
     /// What became of something that the page in this tab has shown.
     Noticed(TabId, u64, Noticed),
+    /// A media key, or what stands for one in the control center.
+    Media(MediaCommand),
     /// The user may have asked the system for something else.
     #[cfg_attr(
         target_os = "macos",
@@ -100,6 +104,8 @@ pub use location::locate;
 #[cfg(target_os = "macos")]
 pub use macos::{listen, mark_as_foreign, menu_bar, needs, set_up};
 #[cfg(target_os = "macos")]
+pub use media_keys::show_playing;
+#[cfg(target_os = "macos")]
 pub use notices::{close as close_notice, show as show_notice};
 #[cfg(target_os = "macos")]
 pub use print::print;
@@ -131,7 +137,7 @@ pub fn can(_: Permission) -> bool {
 mod other {
     use super::Request;
     use crate::pages::TabId;
-    use spook_engine::{ClipItem, NoPlace, Notice, Seeker};
+    use spook_engine::{ClipItem, NoPlace, Notice, NowPlaying, Seeker};
     use std::path::Path;
     use winit::event_loop::EventLoopBuilder;
 
@@ -162,6 +168,9 @@ mod other {
     pub fn show_notice(_: TabId, _: String, _: Notice) {}
 
     pub fn close_notice(_: TabId, _id: u64) {}
+
+    /// Known gap: Linux has MPRIS for this, and Windows its own.
+    pub fn show_playing(_: Option<&(TabId, NowPlaying)>) {}
 
     pub fn menu_bar() {}
 
@@ -203,5 +212,5 @@ pub use other::needs;
 #[cfg(not(target_os = "macos"))]
 pub use other::{
     clip_item, close_notice, listen, locate, mark_as_foreign, menu_bar, pointer, print, put_clip_item,
-    set_seen, set_up, show_notice,
+    set_seen, set_up, show_notice, show_playing,
 };

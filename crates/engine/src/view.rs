@@ -65,9 +65,9 @@ use spook_css::registered::Registration;
 use spook_css::scroll::Overscroll;
 use spook_css::svg::SvgProperty;
 use spook_css::{
-    Changes, Color, ComputedStyle, CounterStyles, Display, Edges, FontFamily, FontRequest, LengthPercentage,
-    MouseCursor, PointerEvents, Position, PseudoElement, Size, StyleInput, StyleMap, Styles, Viewport,
-    is_in_corners, join_values, media_matches, side_names,
+    BarLook, Changes, Color, ComputedStyle, CounterStyles, Display, Edges, FontFamily, FontRequest,
+    LengthPercentage, MouseCursor, PointerEvents, Position, PseudoElement, Size, StyleInput, StyleMap,
+    Styles, Viewport, is_in_corners, join_values, media_matches, side_names,
 };
 use spook_dom::{Alive, Document, Element, Interaction, Namespace, NodeId};
 use spook_encoding::Encoding;
@@ -2969,13 +2969,28 @@ impl View {
         Some((own, seen, scroller.range, self.offset(Some(node)), self.style_of(node)?))
     }
 
-    pub fn body_style(&self) -> Option<Rc<ComputedStyle>> {
-        let body = {
-            let document = self.document.borrow();
-            let root = document.children(document.root()).find(|n| document.element(*n).is_some())?;
-            document.children(root).find(|n| document.element(*n).is_some_and(|e| e.is_html("body")))?
+    /// What the page says about the scroll bars of an element with
+    /// `::-webkit-scrollbar`. Those of the window are as `<html>` or `<body>` say.
+    pub fn bar_look(&self, node: Option<NodeId>) -> BarLook {
+        let (styles, document) = (self.styles.borrow(), self.document.borrow());
+        let units = |font: &_, unit| self.fonts.unit(font, unit);
+        let look = |node| styles.bar_look(&document, node, &units).unwrap_or_default();
+        if let Some(node) = node {
+            return look(node);
+        }
+        let named = |around: NodeId, name: &str| {
+            let is_it = |node: &NodeId| document.element(*node).is_some_and(|element| element.is_html(name));
+            document.children(around).find(is_it)
         };
-        self.style_of(body)
+        let Some(root) = named(document.root(), "html") else { return BarLook::default() };
+        let (own, body) = (look(root), named(root, "body").map(look).unwrap_or_default());
+        BarLook {
+            is_hidden: [0, 1].map(|axis| own.is_hidden[axis] || body.is_hidden[axis]),
+            thickness: [0, 1].map(|axis| own.thickness[axis].or(body.thickness[axis])),
+            thumb: own.thumb.or(body.thumb),
+            hovered: own.hovered.or(body.hovered),
+            track: own.track.or(body.track),
+        }
     }
 
     /// Changes when something scrolls or stops.

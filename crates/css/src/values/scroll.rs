@@ -31,11 +31,8 @@ pub enum ScrollPart {
     SnapAlign,
     SnapStop,
     Anchor,
-    /// Whether all scrollbars, the one on the side, the one at the bottom, or the
-    /// arrows of a number are hidden. Only `::-webkit-scrollbar` and the like say it.
-    NoBars,
-    NoBarDown,
-    NoBarAcross,
+    /// Whether the arrows of a number are hidden, which only
+    /// `::-webkit-inner-spin-button` says.
     NoSteps,
 }
 
@@ -51,11 +48,6 @@ impl ScrollPart {
 
     pub fn padding(self) -> Option<u8> {
         (self as u8).checked_sub(Self::PaddingTop as u8).filter(|side| *side < 4)
-    }
-
-    /// Where this is among the hidden parts of a style.
-    pub(crate) fn hidden(self) -> Option<usize> {
-        (self as usize).checked_sub(Self::NoBars as usize)
     }
 
     /// Map logical sides and axes to the writing mode's physical ones.

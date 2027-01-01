@@ -3,8 +3,9 @@
 
 use crate::view::View;
 use crate::view::resizing::GRIP;
-use spook_css::Color;
+use spook_css::background::BoxArea;
 use spook_css::scroll::BarWidth;
+use spook_css::{BarLook, Color, Edges};
 use spook_dom::NodeId;
 use spook_graphics::{DisplayItem, DisplayList, Radii};
 use std::rc::Rc;
@@ -19,6 +20,8 @@ const REACH: f32 = 14.0;
 /// The space around a thumb.
 const GAP: f32 = 2.0;
 const SHORTEST: f32 = 28.0;
+/// Pages do not get thicker ones, as these lie over the content.
+const THICKEST: f32 = 20.0;
 
 /// `[x, y, width, height]`
 type Area = [f32; 4];
@@ -65,6 +68,8 @@ pub struct Bar {
     width: BarWidth,
     colors: [Color; 2],
     has_own_colors: bool,
+    /// What the page says about it in the old way.
+    look: BarLook,
 }
 
 pub fn intersect(a: Area, b: Area) -> Area {
@@ -96,16 +101,12 @@ impl Bar {
         let on_page = |[x, y, width, height]: Area| [x + window[0], y + window[1], width, height];
         let (port, clip) = (on_page(area), intersect(clip, on_page(seen)));
         let width = style.scroll.bar_width;
-        // That of the body counts for the page too.
-        let is_vertical = axis == 1;
-        let is_hidden = style.hides_scrollbar(is_vertical)
-            || recent.node.is_none()
-                && view.body_style().is_some_and(|style| style.hides_scrollbar(is_vertical));
-        if is_hidden {
-            return None;
-        }
         let [least, most] = range[axis];
         if width == BarWidth::None || most <= least || clip[2] <= 0.0 || clip[3] <= 0.0 {
+            return None;
+        }
+        let look = view.bar_look(recent.node);
+        if look.is_hidden[axis] {
             return None;
         }
         // Two of them do not share the corner.
@@ -138,6 +139,7 @@ impl Bar {
             width,
             colors: colors.unwrap_or(usual),
             has_own_colors: colors.is_some(),
+            look,
         })
     }
 
@@ -178,14 +180,51 @@ impl Bar {
             _ => 6.0,
         };
         let faded = |color: Color| Color { a: (f32::from(color.a) * strength).round() as u8, ..color };
-        let [thumb, track] = self.colors.map(faded);
-        items.push(DisplayItem::PushClip { rect: self.clip, radii: Default::default() });
-        if is_wide || self.has_own_colors {
-            let rect = self.area([self.port[self.recent.axis], self.port[self.recent.axis + 2]], 0.0, REACH);
-            items.push(DisplayItem::Rect { rect, radii: Default::default(), color: track });
+        let axis = self.recent.axis;
+        // The bar with its track, and the thumb in it.
+        let own = self.look.thickness[axis].map(|own| own.min(THICKEST));
+        let whole = own.unwrap_or(if self.width == BarWidth::Thin { thickness + 2.0 * GAP } else { REACH });
+        let (from, thickness) = match own {
+            Some(own) if self.look.thumb.is_some() => (0.0, own),
+            // A thumb that the page says nothing about leaves some room.
+            Some(own) => (own / 6.0, own * 2.0 / 3.0),
+            None => (GAP, thickness),
+        };
+        let mut rect = self.area(self.thumb, from, thickness);
+        let (mut radii, [mut thumb, mut track]) = (Radii::round(thickness / 2.0), self.colors);
+        let mut shows_track = is_wide && own.is_none() || self.has_own_colors;
+        if let Some(own) = self.look.track {
+            (track, shows_track) = (own, true);
         }
-        let rect = self.area(self.thumb, GAP, thickness);
-        items.push(DisplayItem::Rect { rect, radii: Radii::round(thickness / 2.0), color: thumb });
+        if let Some(style) = &self.look.thumb {
+            thumb = style.background_color;
+            if own.is_some() {
+                radii = style.corner_radii(rect[2], rect[3]);
+                // A border is there to keep it away from the edges, in the color
+                // of the track or none.
+                let Edges { top, right, bottom, left } = style.border_width;
+                let is_under = style.background.clips.first() == Some(&BoxArea::Border);
+                if !is_under || style.border_color.top.a > 0 {
+                    radii = radii.inset([top, right, bottom, left]);
+                    let [x, y, width, height] = rect;
+                    rect = [
+                        x + left,
+                        y + top,
+                        (width - left - right).max(0.0),
+                        (height - top - bottom).max(0.0),
+                    ];
+                }
+            }
+        }
+        if let Some(hovered) = self.look.hovered.filter(|color| self.recent.is_wide && color.a > 0) {
+            thumb = hovered;
+        }
+        items.push(DisplayItem::PushClip { rect: self.clip, radii: Default::default() });
+        if shows_track {
+            let rect = self.area([self.port[axis], self.port[axis + 2]], 0.0, whole);
+            items.push(DisplayItem::Rect { rect, radii: Default::default(), color: faded(track) });
+        }
+        items.push(DisplayItem::Rect { rect, radii, color: faded(thumb) });
         items.push(DisplayItem::Pop);
     }
 }

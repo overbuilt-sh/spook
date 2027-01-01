@@ -5263,6 +5263,18 @@ fn fields_as_wide_as_what_is_around_them_stay_usable_in_forms() {
 }
 
 #[test]
+fn fields_that_are_inline_are_still_boxes_of_their_own() {
+    let css = "body{margin:0} #a{display:inline;box-sizing:border-box;width:100%;height:40px;padding:12px;margin:0 0 20px}";
+    for field in ["<input id=a>", "<select id=a><option>a</select>", "<textarea id=a></textarea>"] {
+        let html = format!("<!doctype html><div style='width:400px'>{field}</div>");
+        assert_eq!(boxes(css, &html, "a")[0][2..], [400.0, 40.0], "{field}");
+    }
+    // Others are as large as what is in them.
+    let html = "<!doctype html><div style='width:400px'><b id=a></b></div>";
+    assert_eq!(boxes(css, html, "a")[0][2], 24.0);
+}
+
+#[test]
 fn columns_do_not_stretch_boxes_past_their_limit() {
     let css = "#c{columns:2;column-gap:0;column-fill:auto;width:100px;height:100px} #a{height:50px} #b{height:150px;contain:size}";
     let html = |style: &str| {

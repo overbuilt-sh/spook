@@ -3,6 +3,7 @@
 pub mod controls;
 mod parts;
 mod playing;
+pub mod session;
 pub mod source;
 pub mod tracks;
 

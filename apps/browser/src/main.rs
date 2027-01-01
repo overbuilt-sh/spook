@@ -17,6 +17,7 @@ mod output;
 mod pages;
 mod painter;
 mod platform;
+mod playing;
 mod powers;
 mod printing;
 mod search;

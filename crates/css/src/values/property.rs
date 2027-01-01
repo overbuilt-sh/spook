@@ -2058,11 +2058,11 @@ fn size_keyword(cursor: &mut Cursor, none: &str) -> Option<Value> {
             ("max-content", Value::MaxContent),
             ("fit-content", Value::FitContent),
             ("stretch", Value::Stretch),
+            ("-webkit-min-content", Value::MinContent),
+            ("-webkit-max-content", Value::MaxContent),
             ("-webkit-fill-available", Value::Stretch),
             ("-moz-available", Value::Stretch),
             ("-webkit-fit-content", Value::FitContent),
-            ("-webkit-min-content", Value::MinContent),
-            ("-webkit-max-content", Value::MaxContent),
             ("-moz-fit-content", Value::FitContent),
         ],
     )
@@ -3018,14 +3018,7 @@ fn mouse_cursor(cursor: &mut Cursor) -> Option<Value> {
     let mut pictures = Vec::new();
     loop {
         cursor.skip_whitespace();
-        // These had a prefix before others knew them, and still do for Safari.
-        let old = [
-            ("-webkit-grab", MouseCursor::Grab),
-            ("-webkit-grabbing", MouseCursor::Grabbing),
-            ("-webkit-zoom-in", MouseCursor::ZoomIn),
-            ("-webkit-zoom-out", MouseCursor::ZoomOut),
-        ];
-        if let Some(word) = keyword(cursor, &MouseCursor::NAMES).or_else(|| keyword(cursor, &old)) {
+        if let Some(word) = keyword(cursor, &MouseCursor::NAMES) {
             return Some(Value::Cursor(word, (!pictures.is_empty()).then(|| pictures.into())));
         }
         let picture = image::image(cursor)?;

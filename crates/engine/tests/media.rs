@@ -2,7 +2,7 @@
 //! `crates/media/tests/README.md`.
 
 use spook_engine::media::{Mixer, RATE};
-use spook_engine::{Key, Modifiers, Page, Url};
+use spook_engine::{Can, Key, MediaCommand, Modifiers, Page, Url};
 use std::io::{BufRead, BufReader, Write};
 use std::net::TcpListener;
 use std::sync::Arc;
@@ -1434,6 +1434,104 @@ fn wav_pcm_plays_from_a_typed_audio_source() {
         return [...all, audio.playbackRate, audio.ended, audio.paused,
             audio.currentTime === audio.duration, track.activeCues.length]"#;
     assert_eq!(run(&mut page, script), "maybe,probably,false,true,1,1,0,1,0.5,1,4,true,true,true,0");
+}
+
+/// A page with ten seconds of silence, which plays.
+fn song() -> Page {
+    let mut page = Page::new(200.0, 100.0);
+    page.load_html("<audio loop></audio>", Some(Url::parse("https://song.test/a/").unwrap()));
+    page.wait();
+    let script = r#"globalThis.audio = document.querySelector('audio');
+        const short = n => new Uint8Array([n, n >> 8]);
+        const word = n => new Uint8Array([n, n >> 8, n >> 16, n >> 24]);
+        const pcm = new Uint8Array(8000 * 2 * 10);
+        audio.src = URL.createObjectURL(new Blob(['RIFF', word(36 + pcm.length), 'WAVEfmt ', word(16), short(1),
+            short(1), word(8000), word(16000), short(2), short(16), 'data', word(pcm.length), pcm],
+            {type: 'audio/wav'}));
+        await audio.play();
+        return audio.duration"#;
+    assert_eq!(run(&mut page, script), "10");
+    page
+}
+
+#[test]
+fn media_keys_work_without_scripts() {
+    let mut page = song();
+    let now = page.now_playing().unwrap();
+    assert!(now.is_playing && now.title.is_empty());
+    assert_eq!((now.duration, now.rate), (Some(10.0), 1.0));
+    assert_eq!(
+        now.can,
+        Can { go_back: false, go_on: false, seek_backward: true, seek_forward: true, seek_to: true }
+    );
+    page.media_command(MediaCommand::Toggle);
+    assert!(!page.now_playing().unwrap().is_playing);
+    page.media_command(MediaCommand::To(4.0));
+    assert_eq!(run(&mut page, "return [audio.paused, audio.currentTime]"), "true,4");
+    page.media_command(MediaCommand::Forward(Some(2.0)));
+    assert_eq!(run(&mut page, "return audio.currentTime"), "6");
+    page.media_command(MediaCommand::Play);
+    assert_eq!(run(&mut page, "return audio.paused"), "false");
+    // What nobody hears needs no keys.
+    run(&mut page, "audio.muted = true; return 1");
+    assert_eq!(page.now_playing(), None);
+    run(&mut page, "audio.muted = false; return 1");
+    assert!(page.now_playing().is_some());
+    page.load_html("<p>", None);
+    page.wait();
+    assert_eq!(page.now_playing(), None);
+}
+
+#[test]
+fn pages_say_what_plays_and_take_the_media_keys() {
+    let mut page = song();
+    let script = r#"const session = navigator.mediaSession, heard = globalThis.heard = [];
+        const metadata = new MediaMetadata({title: 'A song', artist: 'Someone', album: 'Songs',
+            artwork: [{src: '../b.png', sizes: '96x96', type: 'image/png'}]});
+        session.metadata = metadata;
+        for (const action of ['pause', 'nexttrack', 'seekto', 'seekbackward'])
+            session.setActionHandler(action, event =>
+                heard.push([event.action, event.seekTime, event.seekOffset, navigator.userActivation.isActive]));
+        session.setPositionState({duration: 200, playbackRate: 2, position: 50});
+        const fails = f => { try { f(); return 'fine' } catch (error) { return error.name } };
+        return [session === navigator.mediaSession, session.metadata === metadata, session.playbackState,
+            metadata.artwork[0].src, Object.isFrozen(metadata.artwork), metadata.artwork === metadata.artwork,
+            fails(() => session.setActionHandler('dance', null)), fails(() => session.metadata = {}),
+            fails(() => session.setPositionState({position: 1})),
+            fails(() => session.setPositionState({duration: 1, position: 2})),
+            fails(() => session.setPositionState({duration: 1, playbackRate: 0})),
+            fails(() => new MediaMetadata({artwork: [{src: 'https://['}]}))]"#;
+    assert_eq!(
+        run(&mut page, script),
+        "true,true,none,https://song.test/b.png,true,true,TypeError,TypeError,TypeError,TypeError,TypeError,TypeError"
+    );
+    let now = page.now_playing().unwrap();
+    assert_eq!([&*now.title, &*now.artist, &*now.album], ["A song", "Someone", "Songs"]);
+    assert_eq!(now.artwork, [["https://song.test/b.png", "96x96", "image/png"].map(str::to_owned)]);
+    assert_eq!((now.duration, now.position, now.rate), (Some(200.0), 50.0, 2.0));
+    assert_eq!(now.position_at(now.since + Duration::from_secs(5)), 60.0);
+    assert_eq!(now.position_at(now.since + Duration::from_secs(500)), 200.0);
+    let can = Can { go_on: true, seek_backward: true, seek_to: true, ..Can::default() };
+    assert_eq!(now.can, can);
+    for command in [
+        MediaCommand::Toggle,
+        MediaCommand::Next,
+        MediaCommand::To(7.5),
+        MediaCommand::Backward(None),
+        // Nobody listens to this one.
+        MediaCommand::Previous,
+    ] {
+        page.media_command(command);
+    }
+    let heard = "pause,,,true|nexttrack,,,true|seekto,7.5,,true|seekbackward,,,true";
+    // The page did nothing about it.
+    assert_eq!(run(&mut page, "return heard.map(String).join('|') + audio.paused"), format!("{heard}false"));
+    run(
+        &mut page,
+        "navigator.mediaSession.playbackState = 'paused'; navigator.mediaSession.metadata = null; return 1",
+    );
+    let now = page.now_playing().unwrap();
+    assert!(!now.is_playing && now.title.is_empty());
 }
 
 #[test]

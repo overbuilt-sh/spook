@@ -34,7 +34,7 @@ rustix.workspace = true
 futures-core = "0.3"
 serde.workspace = true
 tikv-jemallocator.workspace = true
-zbus = { version = "6.9", default-features = false, features = ["default-rt"] }
+zbus = { version = "6.12", default-features = false, features = ["default-rt"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 # On a Mac too it only compiles with one of the two ways it knows for Windows.
@@ -54,6 +54,9 @@ objc2-io-surface = { version = "0.3", default-features = false, features = [
 objc2-quartz-core = { version = "0.3", default-features = false, features = ["std", "CALayer", "CATransaction"] }
 objc2-core-location = { version = "0.3", default-features = false, features = [
   "std", "CLLocation", "CLLocationManager", "CLLocationManagerDelegate",
+] }
+objc2-media-player = { version = "0.3", default-features = false, features = [
+  "std", "bitflags", "MPMediaEntity", "MPMediaItem", "MPNowPlayingInfoCenter", "MPRemoteCommand", "MPRemoteCommandCenter", "MPRemoteCommandEvent",
 ] }
 objc2-user-notifications = { version = "0.3", default-features = false, features = [
   "std", "bitflags", "block2", "UNNotification", "UNNotificationAction", "UNNotificationCategory", "UNNotificationContent",

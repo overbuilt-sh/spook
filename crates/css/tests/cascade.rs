@@ -2272,6 +2272,56 @@ fn all_but_the_first_summary_inherits_from_the_details_content() {
 }
 
 #[test]
+fn names_from_webkit_stand_for_the_standard_ones() {
+    for (old, now, value) in [
+        ("-webkit-margin-start", "margin-left", "7px"),
+        ("-webkit-margin-after", "margin-bottom", "7px"),
+        ("-webkit-padding-end", "padding-right", "7px"),
+        ("-webkit-padding-before", "padding-top", "7px"),
+        ("-webkit-logical-width", "width", "7px"),
+        ("-webkit-max-logical-height", "max-height", "7px"),
+        ("-WEBKIT-text-decoration", "text-decoration-line", "underline"),
+    ] {
+        let style = style_of(&format!("#t{{{old}:{value}}}"), "<div id=t>");
+        assert_eq!(style.value_text(now).as_deref(), Some(value), "{old}");
+    }
+    let style = |css: &str| style_of(&format!("#t{{{css}}}"), "<div id=t>");
+    // They follow the direction of the text, and the last one counts.
+    let turned = style("direction:rtl;-webkit-margin-start:3px;margin-inline-end:4px;-webkit-margin-end:5px");
+    assert_eq!(turned.value_text("margin-right").unwrap(), "3px");
+    assert_eq!(turned.value_text("margin-left").unwrap(), "5px");
+    let line = style("-webkit-border-end:2px solid red;-webkit-border-end-width:3px");
+    assert_eq!(line.value_text("border-right-width").unwrap(), "3px");
+    assert_eq!(line.value_text("border-right-style").unwrap(), "solid");
+    let list = declaration_texts("-webkit-margin-start: 2px");
+    assert_eq!(write_declarations(&list), "margin-inline-start: 2px;");
+    for (name, old, now) in [
+        ("width", "-webkit-max-content", "max-content"),
+        ("min-width", "-webkit-min-content", "min-content"),
+        ("cursor", "-webkit-grab", "grab"),
+        ("unicode-bidi", "-webkit-isolate", "isolate"),
+    ] {
+        assert_eq!(style(&format!("{name}:{old}")).value_text(name).as_deref(), Some(now));
+    }
+    let ring = style("outline:5px auto -webkit-focus-ring-color");
+    assert_eq!(ring.value_text("outline-style").unwrap(), "auto");
+    assert_eq!(ring.value_text("outline-color").unwrap(), "rgb(0, 117, 255)");
+    // What only phones have is how pages tell them apart.
+    for (name, value) in [("-webkit-touch-callout", "none"), ("-webkit-overflow-scrolling", "touch")] {
+        assert_eq!(value_text(name, value), None, "{name}");
+    }
+}
+
+#[test]
+fn rules_for_filled_in_fields_keep_the_others_next_to_them() {
+    for state in ["-webkit-autofill", "autofill", "-webkit-full-screen"] {
+        let style =
+            style_of(&format!("#t:{state}, #t{{color:green}} #t:{state}{{color:red}}"), "<input id=t>");
+        assert_eq!(style.color, GREEN, "{state}");
+    }
+}
+
+#[test]
 fn only_html_elements_are_hidden_by_an_attribute() {
     let look = |html: &str| {
         let style = style_of("", html);
@@ -3018,7 +3068,6 @@ fn properties_that_pages_for_safari_use_have_another_name() {
         ("-webkit-text-decoration-style", "text-decoration-style", "dotted"),
         ("-webkit-text-emphasis-style", "text-emphasis-style", "triangle"),
         ("-webkit-font-kerning", "font-kerning", "none"),
-        ("-webkit-margin-start", "margin-inline-start", "7px"),
         ("-WEBKIT-Padding-after", "padding-block-end", "7px"),
         ("-webkit-border-end-width", "border-inline-end-width", "7px"),
         ("-webkit-max-logical-width", "max-inline-size", "70px"),
@@ -3029,10 +3078,6 @@ fn properties_that_pages_for_safari_use_have_another_name() {
         let style = style_of(&css, "<p id=t>");
         assert_eq!(style.value_text(&style.placed_name(new)).as_deref(), Some(value), "{old}");
     }
-    // They follow the direction of text too.
-    let style = style_of("p { margin: 0; -webkit-margin-start: 7px; direction: rtl }", "<p id=t>");
-    assert_eq!(style.value_text("margin-right").as_deref(), Some("7px"));
-    assert_eq!(style.value_text("margin-left").as_deref(), Some("0px"));
     for unknown in ["-webkit-margin-inline-start", "-webkit-color", "-webkit-touch-callout"] {
         assert!(!is_property(unknown), "{unknown}");
     }
@@ -3053,11 +3098,7 @@ fn columns_break_where_old_names_say() {
 #[test]
 fn values_with_a_prefix_are_the_same_as_others() {
     for (name, old, new) in [
-        ("width", "-webkit-min-content", "min-content"),
-        ("max-width", "-webkit-max-content", "max-content"),
-        ("cursor", "-webkit-grab", "grab"),
         ("cursor", "url(a.png), -webkit-zoom-in", "url(a.png), zoom-in"),
-        ("unicode-bidi", "-webkit-isolate", "isolate"),
         ("unicode-bidi", "-webkit-plaintext", "plaintext"),
     ] {
         let of = |value: &str| style_of(&format!("p {{ {name}: {value} }}"), "<p id=t>").value_text(name);
@@ -3076,7 +3117,7 @@ fn outlines_can_have_the_color_of_the_focus() {
     let style = style_of("p { outline: 5px auto -webkit-focus-ring-color }", "<p id=t>");
     let outline = style.outline.as_ref().unwrap();
     assert_eq!((outline.width, outline.is_auto), (5.0, true));
-    assert_eq!(outline.color, Some(Color::rgb(0x4c, 0x9f, 0xfe)));
+    assert_eq!(outline.color, Some(Color::rgb(0x00, 0x75, 0xff)));
     let style = style_of("p { color-scheme: dark; color: -webkit-link }", "<p id=t>");
     assert_eq!(style.color, style_of("p { color-scheme: dark; color: LinkText }", "<p id=t>").color);
 }
@@ -3089,40 +3130,29 @@ fn old_names_of_pseudo_classes_leave_the_other_selectors_of_a_rule_valid() {
     for selector in [
         "a:-webkit-any-link",
         ":-webkit-any(b, .c)",
-        "a, input:-webkit-autofill",
         "a, input:autofill:hover",
-        "a, video:-webkit-full-screen",
         "a, video:picture-in-picture",
     ] {
         assert!(is_red(selector), "{selector}");
     }
-    for selector in
-        ["a:-webkit-autofill", "a:-webkit-full-screen", ":-webkit-any(b)", ":-webkit-any(a, :nothing)"]
-    {
+    for selector in ["a:-webkit-autofill", ":-webkit-any(b)", ":-webkit-any(a, :nothing)"] {
         assert!(!is_red(selector), "{selector}");
     }
 }
 
 #[test]
-fn scrollbars_and_arrows_of_numbers_can_be_hidden_as_in_webkit() {
-    let hides = |css: &str| {
-        let style = style_of(css, "<div class=c><input id=t></div>");
-        [style.hides_scrollbar(true), style.hides_scrollbar(false), style.hides_steps()]
-    };
-    assert_eq!(hides("::-webkit-scrollbar { display: none }"), [true, true, false]);
-    assert_eq!(hides(".c ::-webkit-scrollbar { width: 0 }"), [true, false, false]);
-    assert_eq!(hides("#t::-webkit-scrollbar { height: 0px; width: 8px }"), [false, true, false]);
-    assert_eq!(hides(".c::-webkit-scrollbar { display: none }"), [false; 3]);
+fn arrows_of_numbers_can_be_hidden_as_in_webkit() {
+    let hides = |css: &str| style_of(css, "<input id=t>").hides_steps;
+    assert!(!hides(""));
+    assert!(hides("#t::-webkit-outer-spin-button, #t::-webkit-inner-spin-button { -webkit-appearance: none }"));
+    assert!(hides("::-webkit-inner-spin-button { display: none }"));
+    assert!(!hides("p::-webkit-inner-spin-button { display: none }"));
     // The strongest rule counts, and the element itself stays as it is.
-    let css = "#t::-webkit-scrollbar { display: block } ::-webkit-scrollbar { display: none }";
-    assert_eq!(hides(css), [false; 3]);
-    let style = style_of("#t::-webkit-scrollbar { display: none; width: 3px; color: red }", "<p id=t>");
-    assert_eq!((style.display, style.color), (Display::Block, Color::BLACK));
-    // What the standard has for this comes before it.
-    let css = "#t { scrollbar-width: thin } #t::-webkit-scrollbar { display: none }";
-    assert_eq!(hides(css), [false; 3]);
-    let css = "#t::-webkit-outer-spin-button, #t::-webkit-inner-spin-button { -webkit-appearance: none }";
-    assert_eq!(hides(css), [false, false, true]);
+    let css = "#t::-webkit-inner-spin-button { display: block } ::-webkit-inner-spin-button { display: none }";
+    assert!(!hides(css));
+    let css = "#t::-webkit-inner-spin-button { display: none; color: red }";
+    let style = style_of(css, "<input id=t>");
+    assert!(style.display != Display::None && style.color == Color::BLACK);
 }
 
 #[test]

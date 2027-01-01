@@ -35,7 +35,7 @@ use crate::values::motion::MotionStyle;
 use crate::values::route::Route;
 use crate::values::ruby::Role;
 use crate::values::scheme::{ColorScheme, Sides, canvas};
-use crate::values::scroll::{BarWidth, ScrollPart, ScrollStyle, ScrollValue};
+use crate::values::scroll::{ScrollPart, ScrollStyle, ScrollValue};
 use crate::values::shape::{ClipPath, FlowShape};
 use crate::values::svg::{SvgColor, SvgProperty, SvgStyle, SvgValue};
 use crate::values::text::{TabSize, TextIndent};
@@ -195,13 +195,14 @@ pub struct ComputedStyle {
     pub zoom: f32,
     /// Whether a control looks like the system's.
     pub appearance: bool,
-    /// Whether all scrollbars, the one on the side, the one at the bottom, or the
-    /// arrows of a number are hidden by `::-webkit-scrollbar` and the like.
-    pub(crate) hidden_parts: [bool; 4],
+    /// Whether `::-webkit-inner-spin-button` hides the arrows of a number.
+    pub hides_steps: bool,
     /// Whether round corners are only part of that look, and no style that
     /// scripts hear of.
     pub has_native_corners: bool,
     pub gauge: Gauge,
+    /// What the page says about its parts, unless it looks like the system's.
+    pub gauge_look: Option<Rc<GaugeLook>>,
     /// The word for that, which scripts can read.
     pub appearance_name: &'static str,
     pub field_sizing_content: bool,
@@ -536,6 +537,27 @@ pub struct Parts {
     pub cue_classes: CueClasses,
 }
 
+/// How the parts of a `<progress>` or `<meter>` look, as far as a page says so.
+#[derive(Clone, Debug, PartialEq)]
+pub struct GaugeLook {
+    /// All of it.
+    pub rail: Option<ComputedStyle>,
+    /// What is reached, by how good that is. A `<progress>` only has the first.
+    pub values: [Option<ComputedStyle>; 3],
+}
+
+/// How scroll bars look, as far as a page says so with `::-webkit-scrollbar`.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct BarLook {
+    /// Across and down, like the next one.
+    pub is_hidden: [bool; 2],
+    pub thickness: [Option<f32>; 2],
+    pub thumb: Option<Rc<ComputedStyle>>,
+    /// The color of the thumb while the mouse is there.
+    pub hovered: Option<Color>,
+    pub track: Option<Color>,
+}
+
 /// A line around a box that takes up no space.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Outline {
@@ -645,9 +667,10 @@ impl Default for ComputedStyle {
             cursor: MouseCursor::Auto,
             cursor_pictures: None,
             appearance: false,
-            hidden_parts: [false; 4],
+            hides_steps: false,
             has_native_corners: false,
             gauge: Gauge::None,
+            gauge_look: None,
             appearance_name: "none",
             field_sizing_content: false,
             interpolate_size: false,
@@ -1191,6 +1214,7 @@ impl ComputedStyle {
         like.cursor_pictures.clone_from(&other.cursor_pictures);
         if like.gauge != Gauge::None && other.gauge != Gauge::None {
             like.gauge = other.gauge;
+            like.gauge_look.clone_from(&other.gauge_look);
         }
         like.pointer_events = other.pointer_events;
         like.touch_action = other.touch_action;
@@ -2077,19 +2101,6 @@ impl ComputedStyle {
             bottom: (bottom - by).max(least(border.bottom)),
             left: (left - by).max(least(border.left)),
         }
-    }
-
-    /// Whether `::-webkit-scrollbar` hides a scrollbar. It does not count where
-    /// the standard properties say how they look.
-    pub fn hides_scrollbar(&self, is_vertical: bool) -> bool {
-        let [all, down, across, _] = self.hidden_parts;
-        let is_own = self.scroll.bar_width == BarWidth::Auto && self.scrollbar_color.is_none();
-        is_own && (all || if is_vertical { down } else { across })
-    }
-
-    /// Whether a field for numbers has no arrows.
-    pub fn hides_steps(&self) -> bool {
-        self.hidden_parts[3]
     }
 
     pub fn is_inert(&self) -> bool {
@@ -3054,9 +3065,7 @@ impl ComputedStyle {
                 };
                 self.scrollbar_color = colors.as_ref().map(|colors| colors.each_ref().map(used).into());
             }
-            (Longhand::Scroll(part), Value::Flag(hides)) if let Some(at) = part.hidden() => {
-                self.hidden_parts[at] = *hides;
-            }
+            (Longhand::Scroll(ScrollPart::NoSteps), Value::Flag(hides)) => self.hides_steps = *hides,
             (Longhand::Scroll(part), value) => {
                 Rc::make_mut(&mut self.scroll).set(part, value, &|l| context.length(l, font_size));
             }
@@ -3542,9 +3551,7 @@ impl ComputedStyle {
             Longhand::Scroll(ScrollPart::BarColor) => {
                 self.scrollbar_color.clone_from(&from.scrollbar_color);
             }
-            Longhand::Scroll(part) if let Some(at) = part.hidden() => {
-                self.hidden_parts[at] = from.hidden_parts[at];
-            }
+            Longhand::Scroll(ScrollPart::NoSteps) => self.hides_steps = from.hides_steps,
             Longhand::Scroll(part) => Rc::make_mut(&mut self.scroll).copy(part, &from.scroll),
             Longhand::Padding(side) => *self.padding.side(side) = from.padding.get(side).clone(),
             Longhand::BorderWidth(side) => {

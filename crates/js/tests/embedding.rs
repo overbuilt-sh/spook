@@ -12,8 +12,8 @@ use std::time::{Duration, Instant};
 
 use common::{new_vm, run_in, text};
 use spook_js::{
-    Error, Flags, Hooks, HostClass, HostData, JsResult, Limits, ModuleSource, NoHooks, ObjectId, PropertyKey,
-    Tracer, Value, Vm,
+    Error, Flags, Hooks, HostClass, HostData, JsResult, Limits, ModuleSource, NoHooks, ObjectId,
+    ParsedScript, Place, PropertyKey, Tracer, Value, Vm,
 };
 
 #[test]
@@ -32,6 +32,26 @@ fn native_functions_see_arguments_and_host_state() {
         "throws TypeError: Cannot convert a Symbol value to a string"
     );
     assert_eq!(vm.host_data::<Vec<String>>().unwrap().join(","), "a,b");
+}
+
+#[test]
+fn scripts_can_be_parsed_in_another_thread() {
+    let parse = |text: &str| {
+        let text: Arc<str> = text.into();
+        std::thread::spawn(move || ParsedScript::new(text)).join().unwrap()
+    };
+    let script = parse(
+        "class Größe { #wert = 'Ω≈ç'; static s = /a+/g; get wert() { return this.#wert + `${[...'né'].length}日本` } }
+        function outer(a, { b = 2, ...rest } = {}) { var 変数 = () => a + b + Object.keys(rest).length; return 変数() }
+        new Größe().wert + outer(1, { c: 3, d: 4 }) + outer.toString().length",
+    );
+    let mut vm = new_vm();
+    let result = vm.run_parsed_script(script.unwrap(), "test.js", Place::default()).unwrap();
+    assert_eq!(text(&mut vm, result), "Ω≈ç2日本5107");
+    // What it declares is there for others, also when it is compiled much later.
+    assert_eq!(run_in(&mut vm, "outer(5) + new Größe().wert"), "7Ω≈ç2日本");
+    assert!(parse("let a; let a").is_none());
+    assert!(parse(&"(".repeat(1_000_000)).is_none());
 }
 
 #[test]

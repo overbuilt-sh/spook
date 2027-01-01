@@ -3,10 +3,10 @@
 
 use super::{IndexedRule, Matches, Origin, Owned, Scope, StyleEngine, UNLAYERED, owner, rank};
 use crate::hash::{FastMap, FastSet};
-use crate::selectors::{Compound, PseudoElement};
+use crate::selectors::{BarPart, Compound, PseudoElement};
 use crate::syntax::{PageRule, Stylesheet};
 use crate::values::scroll::ScrollPart;
-use crate::values::{Declaration, Display, Length, Longhand, Value};
+use crate::values::{Declaration, Display, Longhand, Value};
 use spook_dom::NodeId;
 use std::collections::HashMap;
 use std::ops::Range;
@@ -297,21 +297,21 @@ impl StyleEngine {
             }
             for selector in &rule.selectors.0 {
                 let Compound { pseudo_element, nested, .. } = &selector.subject;
-                if [pseudo_element, nested].contains(&&Some(PseudoElement::Other)) {
+                if [pseudo_element, nested].contains(&&Some(PseudoElement::Other))
+                    || *pseudo_element == Some(PseudoElement::Bar(BarPart::Rest))
+                {
                     continue;
                 }
-                // Some parts have no style, but are hidden by that of the element.
-                let part = pseudo_element.filter(|part| hides_part(*part));
-                let declarations = match part {
-                    Some(part) => hidden_parts(part, &rule.declarations),
-                    None => rule.declarations.clone(),
-                };
-                if part.is_some() && declarations.is_empty() {
+                // These have no style, but are hidden by that of the element.
+                let is_steps = *pseudo_element == Some(PseudoElement::SpinButton);
+                let declarations =
+                    if is_steps { hidden_steps(&rule.declarations) } else { rule.declarations.clone() };
+                if is_steps && declarations.is_empty() {
                     continue;
                 }
                 let index = self.rules.len();
                 let mut selector = selector.clone();
-                if part.is_some() {
+                if is_steps {
                     selector.subject.pseudo_element = None;
                 }
                 self.names.number(&mut selector);
@@ -411,29 +411,16 @@ fn layer_ranks(blocks: &[Block]) -> Vec<Vec<u32>> {
 /// Shadow trees by their style sheets.
 pub type Forms = HashMap<Vec<Mark>, usize>;
 
-fn hides_part(part: PseudoElement) -> bool {
-    matches!(part, PseudoElement::Scrollbar | PseudoElement::SpinButton)
-}
-
-/// What the declarations for such a part say about the element that has it.
-fn hidden_parts(part: PseudoElement, declarations: &[Declaration]) -> Rc<[Declaration]> {
-    let is_bar = part == PseudoElement::Scrollbar;
-    let is_nothing = |value: &Value| matches!(value, Value::Length(Length::Px(size) | Length::Percent(size)) if *size == 0.0);
+/// What the declarations for the arrows of a number say about the field.
+fn hidden_steps(declarations: &[Declaration]) -> Rc<[Declaration]> {
     let of = |declaration: &Declaration| {
-        let (part, hides) = match (declaration.property, &declaration.value) {
-            (Longhand::Display, Value::Display(display)) => {
-                let part = if is_bar { ScrollPart::NoBars } else { ScrollPart::NoSteps };
-                (part, *display == Display::None)
-            }
-            (Longhand::Appearance, Value::Appearance(name)) if !is_bar => {
-                (ScrollPart::NoSteps, *name == "none")
-            }
-            (Longhand::Width, value) if is_bar => (ScrollPart::NoBarDown, is_nothing(value)),
-            (Longhand::Height, value) if is_bar => (ScrollPart::NoBarAcross, is_nothing(value)),
+        let hides = match (declaration.property, &declaration.value) {
+            (Longhand::Display, Value::Display(display)) => *display == Display::None,
+            (Longhand::Appearance, Value::Appearance(name)) => *name == "none",
             _ => return None,
         };
-        let property = Longhand::Scroll(part);
-        Some(Declaration { property, value: Value::Flag(hides), logical: false, ..declaration.clone() })
+        let (property, value) = (Longhand::Scroll(ScrollPart::NoSteps), Value::Flag(hides));
+        Some(Declaration { property, value, logical: false, ..declaration.clone() })
     };
     declarations.iter().filter_map(of).collect()
 }
