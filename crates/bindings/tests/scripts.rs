@@ -54,6 +54,30 @@ fn scripts_run_in_the_order_of_the_document() {
 }
 
 #[test]
+fn large_scripts_run_in_order_and_throw_as_small_ones_do() {
+    // Large enough for other threads to parse them.
+    let large = |script: &str| format!("{script}\n{}", "function unused(a) { return a + 1 }\n".repeat(3000));
+    let broken = large("console.log('never');").replacen("a + 1", "a +", 1);
+    let scripts = [
+        ("one.js", large("var one = 'Ω'; console.log('one', document.currentScript.id);")),
+        ("two.js", broken),
+        ("three.js", large("console.log('three', one, unused(1)); throw new Error('thrown')")),
+        ("four.js", large("console.log('four')")),
+    ];
+    let scripts: Vec<_> = scripts.iter().map(|(name, text)| (*name, text.as_str())).collect();
+    let markup = "<script>onerror = (text, file, line) => {
+            console.log(text.split(':')[0], file.split('/').pop(), line);
+            return true;
+        }</script>
+        <script defer id=a src=one.js></script><script defer src=two.js></script>
+        <script defer src=three.js></script><script src=four.js></script>";
+    assert_eq!(
+        output(markup, &scripts),
+        "four\none a\nUncaught SyntaxError two.js 2\nthree Ω 2\nUncaught Error three.js 1"
+    );
+}
+
+#[test]
 fn promises_right_after_a_script_belong_to_it() {
     let markup = "<script id=one>
             Promise.resolve().then(() => console.log(document.currentScript.id));
