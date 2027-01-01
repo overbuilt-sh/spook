@@ -60,6 +60,10 @@ pub enum Request {
     /// Open these addresses or files, or a window if there are none.
     Open(Vec<String>),
     /// A camera or microphone was plugged in or taken out.
+    #[cfg_attr(
+        all(target_os = "macos", test),
+        expect(dead_code, reason = "tests never listen to real devices")
+    )]
     Devices,
     /// What became of something that the page in this tab has shown.
     Noticed(TabId, u64, Noticed),
