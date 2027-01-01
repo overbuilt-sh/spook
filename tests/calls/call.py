@@ -181,7 +181,8 @@ class Call:
             print(f"  FAIL  {what}: {error}", flush=True)
 
     def connect(self):
-        self.run("b", "start(true); await media()" if self.has_media else "start(true)")
+        # Who answers adds its tracks to what it is offered.
+        self.run("b", "start(true);" + ("globalThis.ready = media()" if self.has_media else ""))
         self.run("a", "start(false); listen(peer.createDataChannel('talk'));" + ("await media()" if self.has_media else ""))
         self.both("await until('connected', () => peer.connectionState === 'connected')")
         return self.both("const all = [...(await peer.getStats()).values()];"
@@ -287,6 +288,9 @@ def call(names: list[str], programs: dict, minutes: float, has_media: bool) -> i
         it = Call(signals, browsers)
         it.has_media = has_media
         it.step("connect", it.connect)
+        if it.failed:
+            print(f"  a offers: {it.run('a', 'return peer.localDescription?.sdp')}\n  b answers: {it.run('b', 'return peer.localDescription?.sdp')}")
+            return it.failed
         it.step("data", it.data)
         if has_media:
             for what, act in (("sound", it.sound), ("pictures", it.pictures), ("mute", it.mute), ("remove", it.remove)):

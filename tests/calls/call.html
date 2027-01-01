@@ -1,7 +1,7 @@
 <!doctype html>
 <meta charset="utf-8">
 <title>One side of a call</title>
-<video id="other" autoplay playsinline muted width="320" height="180"></video>
+<video id="other" autoplay playsinline width="320" height="180"></video>
 <script>
 // One side of a call. It gets code to run and signals of the other side from
 // `call.py`, and sends back what comes of them.
@@ -10,6 +10,9 @@ const log = [];
 const note = (...words) => log.push(`${((performance.now() - begin) / 1000).toFixed(1)} ${words.join(" ")}`);
 const begin = performance.now();
 const post = (path, body) => fetch(`/${path}?side=${side}`, { method: "POST", body: JSON.stringify(body) });
+// Signals must not overtake each other.
+let sent = Promise.resolve();
+const tell = (body) => (sent = sent.then(() => post("signal", body)));
 const pause = (seconds) => new Promise((done) => setTimeout(done, seconds * 1000));
 addEventListener("error", (event) => note("error", event.message));
 addEventListener("unhandledrejection", (event) => note("rejection", String(event.reason)));
@@ -40,18 +43,20 @@ function start(isPolite) {
         try {
             makes = true;
             await peer.setLocalDescription();
-            post("signal", { description: peer.localDescription });
+            tell({ description: peer.localDescription });
         } catch (error) {
             note("negotiation", error);
         } finally {
             makes = false;
         }
     };
-    peer.onicecandidate = ({ candidate }) => post("signal", { candidate });
+    peer.onicecandidate = ({ candidate }) => tell({ candidate });
     peer.ontrack = ({ track, streams }) => {
         note("track", track.kind, streams.length);
-        other.srcObject = streams[0];
-        other.play().catch((error) => note("play", error));
+        if (other.srcObject !== streams[0]) {
+            other.srcObject = streams[0];
+            other.play().catch((error) => note("play", error));
+        }
         for (const name of ["mute", "unmute", "ended"]) track.addEventListener(name, () => note(track.kind, name));
     };
     peer.ondatachannel = (event) => listen(event.channel);
@@ -67,7 +72,7 @@ async function signal({ description, candidate }) {
             await peer.setRemoteDescription(description);
             if (description.type !== "offer") return;
             await peer.setLocalDescription();
-            post("signal", { description: peer.localDescription });
+            tell({ description: peer.localDescription });
         } else {
             await peer.addIceCandidate(candidate);
         }
@@ -96,7 +101,10 @@ function light() {
 /** The numbers of a connection that tests look at. */
 async function numbers() {
     const all = [...(await peer.getStats()).values()];
-    const of = (type, kind) => all.find((it) => it.type === type && (!kind || it.kind === kind)) ?? {};
+    // Those of transceivers that are not used anymore stay.
+    const used = (way) => peer.getTransceivers().filter((it) => it.currentDirection?.match(way)).map((it) => it.mid);
+    const mids = { "inbound-rtp": used(/recv/), "outbound-rtp": used(/send/) };
+    const of = (type, kind) => all.find((it) => it.type === type && it.kind === kind && mids[type].includes(it.mid)) ?? {};
     const pick = (from, ...names) => Object.fromEntries(names.map((name) => [name, from[name]]));
     const codec = (of) => all.find((it) => it.id === of.codecId)?.mimeType;
     const [hears, sees, says, shows] = [
