@@ -265,6 +265,7 @@ const MAIN: &[&Interface] = &[
     &peer::ICE_ERROR_EVENT,
     &peer::DATA_CHANNEL,
     &peer::DATA_CHANNEL_EVENT,
+    &peer::ICE_PAIR,
     &peer::ICE_TRANSPORT,
     &peer::DTLS_TRANSPORT,
     &peer::SCTP_TRANSPORT,

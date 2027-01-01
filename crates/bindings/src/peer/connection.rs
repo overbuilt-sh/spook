@@ -89,6 +89,8 @@ pub struct Peer {
     complete: RefCell<Vec<String>>,
     connected: RefCell<Option<(Credentials, Credentials)>>,
     pub parts: Cell<Option<Parts>>,
+    /// The candidates in use, as scripts saw them last.
+    pub chosen: Cell<Option<Value>>,
     channels: RefCell<Vec<(u64, Value)>>,
     pub pairs: RefCell<Vec<Rc<Pair>>>,
     /// The streams of the other side, with their names.
@@ -102,6 +104,7 @@ impl State for Peer {
         if let Some(Parts { ice, dtls, sctp }) = self.parts.get() {
             [ice, dtls, sctp].into_iter().for_each(|part| tracer.value(part));
         }
+        self.chosen.get().into_iter().for_each(|it| tracer.value(it));
         self.channels.borrow().iter().for_each(|(_, channel)| tracer.value(*channel));
         for operation in &*self.operations.borrow() {
             tracer.value(operation.promise);
@@ -954,6 +957,7 @@ fn construct(cx: &mut Cx) -> JsResult {
         complete: RefCell::default(),
         connected: RefCell::default(),
         parts: Cell::new(None),
+        chosen: Cell::new(None),
         channels: RefCell::default(),
         pairs: RefCell::default(),
         streams: RefCell::default(),

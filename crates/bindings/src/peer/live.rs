@@ -126,6 +126,11 @@ fn react(cx: &mut Cx, object: Value, peer: &Rc<Peer>, said: Said) {
             }
             peer.set_ice(cx, object, state);
         }
+        Said::Chosen => {
+            if let Some(parts) = peer.parts.get() {
+                events::fire(cx, parts.ice, "selectedcandidatepairchange", false, false);
+            }
+        }
         Said::Lost => peer.set_ice(cx, object, "failed"),
         Said::Secured => {
             peer.set_dtls(cx, "connected");

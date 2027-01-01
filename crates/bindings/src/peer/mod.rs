@@ -26,7 +26,7 @@ pub use error::{CallProblem, RTC_ERROR, RTC_ERROR_EVENT};
 pub use live::Peers;
 pub use stats::REPORT;
 pub use transceiver::{RECEIVER, SENDER, TRACK_EVENT, TRANSCEIVER};
-pub use transports::{DTLS_TRANSPORT, ICE_TRANSPORT, SCTP_TRANSPORT};
+pub use transports::{DTLS_TRANSPORT, ICE_PAIR, ICE_TRANSPORT, SCTP_TRANSPORT};
 
 use crate::webidl::Cx;
 use spook_js::{JsResult, ObjectId, Value};

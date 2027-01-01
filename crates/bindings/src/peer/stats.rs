@@ -225,17 +225,21 @@ fn entries(cx: &mut Cx, peer: &Peer, about: About) -> Vec<Entry> {
     all
 }
 
+/// Which candidates of both sides are in use.
+pub fn find_way(traffic: &Traffic, owns: &[Given], others: &[Given]) -> Option<(usize, usize)> {
+    let (own, other) = traffic.way.as_ref()?;
+    let is_same = |it: &Given| {
+        Candidate::read(&it.text).is_some_and(|it| it.address == other.address && it.port == other.port)
+    };
+    let other = others.iter().position(is_same)?;
+    (*own < owns.len()).then_some((*own, other))
+}
+
 fn add_transport(all: &mut Vec<Entry>, peer: &Peer) {
     let traffic = peer.line.borrow().as_ref().map(|it| it.traffic()).unwrap_or_default();
     let (owns, others) = (peer.candidates(true), peer.candidates(false));
-    let Traffic { sent, received, way, .. } = traffic;
-    let is_same = |it: &Given, other: &Candidate| {
-        Candidate::read(&it.text).is_some_and(|it| it.address == other.address && it.port == other.port)
-    };
-    let way = way.and_then(|(own, other)| {
-        let other = others.iter().position(|it| is_same(it, &other))?;
-        (own < owns.len()).then_some((own, other))
-    });
+    let way = find_way(&traffic, &owns, &others);
+    let Traffic { sent, received, .. } = traffic;
     let fingerprint = peer.certificate.fingerprint();
     // Until both know each other, who made the offer decides.
     let offers = || peer.session.borrow().local().map(|it| it.kind == SessionKind::Offer);

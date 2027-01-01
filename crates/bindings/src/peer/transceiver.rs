@@ -537,7 +537,7 @@ pub fn add_transceiver(cx: &mut Cx) -> JsResult {
     };
     let is_word = |it: char| it.is_ascii_alphanumeric() || matches!(it, '-' | '_');
     let names: Vec<_> = encodings.iter().filter_map(|it| it.name.as_deref()).collect();
-    let is_named = |name: &&str| (1..=255).contains(&name.len()) && name.chars().all(is_word);
+    let is_named = |name: &&str| (1..=16).contains(&name.len()) && name.chars().all(is_word);
     let is_twice = names.iter().enumerate().any(|(at, it)| names[..at].contains(it));
     if (encodings.len() > 1 && names.len() < encodings.len()) || !names.iter().all(is_named) || is_twice {
         return cx.type_error("The encodings do not have names of their own");

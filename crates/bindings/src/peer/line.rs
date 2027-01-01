@@ -107,6 +107,8 @@ pub enum Said {
     },
     Gathered,
     Ways(Ways),
+    /// Another pair of candidates is used.
+    Chosen,
     /// No way was found for a long time.
     Lost,
     Secured,
@@ -699,6 +701,9 @@ impl Work {
                 let other = self.others.iter().find(|it| it.address == Some(to));
                 traffic.ends = Some((from, to));
                 traffic.way = own.zip(other.map(|it| it.candidate.clone()));
+                if traffic.way.is_some() {
+                    (self.tell)(Said::Chosen);
+                }
             }
             drop(traffic);
             ports.follow(ports::Order::Send { from, to, bytes });

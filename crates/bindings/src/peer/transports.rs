@@ -2,10 +2,11 @@
 //! <https://w3c.github.io/webrtc-pc/#rtcdtlstransport-interface>,
 //! <https://w3c.github.io/webrtc-pc/#rtcsctptransport-interface>
 //!
-//! Known gaps: which pair of candidates is used, and the certificates of the other side.
+//! Known gap: the certificates of the other side.
 
 use super::connection::Peer;
 use super::description::Given;
+use super::stats::find_way;
 use crate::webidl::Member::{Get, Handler, Method};
 use crate::webidl::{Cx, Interface, State, interface};
 use spook_calls::session::Credentials;
@@ -66,6 +67,50 @@ fn candidates(cx: &mut Cx, all: Vec<Given>) -> JsResult {
     Ok(cx.vm.new_array(list).into())
 }
 
+/// Two candidates that are in use, with their texts.
+struct Chosen {
+    sides: [Value; 2],
+    texts: [String; 2],
+}
+
+impl State for Chosen {
+    fn trace(&self, tracer: &mut Tracer) {
+        self.sides.iter().for_each(|it| tracer.value(*it));
+    }
+}
+
+/// The same object is given as long as the same candidates are used.
+fn chosen(cx: &mut Cx) -> JsResult {
+    let peer = cx.state::<Part>()?.peer.clone();
+    if matches!(peer.ice.get(), "new" | "closed") {
+        return Ok(Value::Null);
+    }
+    let traffic = peer.line.borrow().as_ref().map(|it| it.traffic()).unwrap_or_default();
+    let (owns, others) = (peer.candidates(true), peer.candidates(false));
+    let Some((own, other)) = find_way(&traffic, &owns, &others) else { return Ok(Value::Null) };
+    let sides = [owns[own].clone(), others[other].clone()];
+    let texts = sides.clone().map(|it| it.text);
+    if let Some(known) = peer.chosen.get()
+        && cx.state_of::<Chosen>(known).is_some_and(|it| it.texts == texts)
+    {
+        return Ok(known);
+    }
+    let mut objects = [Value::Null; 2];
+    for (object, given) in objects.iter_mut().zip(sides) {
+        *object = cx.create("RTCIceCandidate", given)?;
+        cx.hold(&[*object]);
+    }
+    let pair = cx.create("RTCIceCandidatePair", Chosen { sides: objects, texts })?;
+    cx.world.hold_new(pair);
+    peer.chosen.set(Some(pair));
+    Ok(pair)
+}
+
+pub const ICE_PAIR: Interface = interface("RTCIceCandidatePair").members(&[
+    Get("local", |cx| Ok(cx.state::<Chosen>()?.sides[0])),
+    Get("remote", |cx| Ok(cx.state::<Chosen>()?.sides[1])),
+]);
+
 pub const ICE_TRANSPORT: Interface = interface("RTCIceTransport").extends("EventTarget").members(&[
     Get("role", |cx| {
         let decides = cx.state::<Part>()?.peer.decides.get();
@@ -92,7 +137,7 @@ pub const ICE_TRANSPORT: Interface = interface("RTCIceTransport").extends("Event
         let all = cx.state::<Part>()?.peer.candidates(false);
         candidates(cx, all)
     }),
-    Method("getSelectedCandidatePair", 0, |_| Ok(Value::Null)),
+    Method("getSelectedCandidatePair", 0, chosen),
     Method("getLocalParameters", 0, |cx| {
         let own = cx.state::<Part>()?.peer.names().map(|it| it.0);
         credentials(cx, own)

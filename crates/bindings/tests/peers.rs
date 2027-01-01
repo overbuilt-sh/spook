@@ -41,6 +41,8 @@ fn two_pages_send_each_other_messages() {
             if (heard.length < 3) return;
             console.log(heard.join(' '), own.bufferedAmount, own.id % 2);
             console.log(a.connectionState, a.sctp.state, a.sctp.maxMessageSize, a.sctp.transport.state);
+            const ice = a.sctp.transport.iceTransport, pair = ice.getSelectedCandidatePair();
+            console.log(pair === ice.getSelectedCandidatePair(), pair.local.type, pair.remote.type);
             own.close();
             console.log(own.readyState);
         };
@@ -51,7 +53,7 @@ fn two_pages_send_each_other_messages() {
     assert_eq!(
         log,
         "connecting null arraybuffer null\nchat p 9 open\nGrüße! 50,7 3,7 0 1\n\
-         connected connected 65536 connected\nclosing\nclosed"
+         connected connected 65536 connected\ntrue host host\nclosing\nclosed"
     );
 }
 
