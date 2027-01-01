@@ -3618,7 +3618,7 @@ fn focus_reveals_the_box_after_styles_and_listeners_move_it() {
     page.load_html(html, None);
     assert_eq!(page.evaluate("field.getBoundingClientRect().top").unwrap(), "0");
     assert_eq!(page.evaluate("field.focus(); scrollY").unwrap(), "900");
-    let script = "field.style.top = '490px'; field.focus(); scrollY";
+    let script = "field.blur(); field.style.top = '490px'; field.focus(); scrollY";
     assert_eq!(page.evaluate(script).unwrap(), "400");
     let script = "field.blur(); field.onfocus = () => field.style.top = '1490px';
         field.focus({preventScroll:true}); scrollY";

@@ -1,6 +1,7 @@
 //! What hosts have the user choose for controls, and tell about them.
 
 use spook_engine::{Key, Modifiers, Page, PickerKind};
+use std::time::Duration;
 
 const NONE: Modifiers = Modifiers { shift: false, control: false, alt: false, meta: false };
 
@@ -81,8 +82,10 @@ fn fields_suggest_what_their_list_has() {
     press(&mut page, "a");
     assert_eq!(offers(&mut page), None);
     // What the page adds later.
-    page.evaluate("l.append(new Option('Panama'))").unwrap();
-    page.render(&mut vec![0; 200 * 100 * 4], 200, 100, 1.0);
+    let later = "l.append(new Option('Panama'));
+        requestAnimationFrame(() => requestAnimationFrame(() => document.title = 'later'))";
+    page.evaluate(later).unwrap();
+    page.run_until(Duration::from_secs(5), &mut |page| page.title() == "later");
     assert_eq!(offers(&mut page).as_deref(), Some("Paris,par,Panama"));
     page.evaluate("said = []").unwrap();
     page.give_value("Paris", true);
