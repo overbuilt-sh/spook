@@ -143,6 +143,9 @@ cuts the network:
 - **The page does not get addresses that it may not know, not even its process.** It gets a made-up address from
   `240.0.0.0/4`, which nobody has, for each local one and each name. The browser puts in the real one. `str0m` only
   needs them to tell candidates apart.
+- One way around this is left: who sees this computer under a local address says so in answers that only `str0m`
+  reads, and that cannot be changed on the way, as they are signed. Scripts do not see them, but a process that was
+  taken over does.
 - **The browser does not believe the page.** It checks itself whether the camera is allowed, which space the page is
   in, and whether a packet may go out. A process that breaks the limits is ended.
 - Each packet crosses twice. At 2 Mbit/s that is about 200 small messages a second, in groups. If that is too slow,

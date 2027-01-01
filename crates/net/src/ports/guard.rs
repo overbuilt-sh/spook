@@ -53,6 +53,7 @@ struct Way {
     asked: VecDeque<(Transaction, Instant)>,
     /// Questions that came from there, and may be answered.
     heard: VecDeque<Transaction>,
+    was_asked: bool,
     /// How long everything may be sent.
     until: Option<Instant>,
 }
@@ -84,6 +85,11 @@ impl Guard {
             IpAddr::V6(v6) => v6.is_multicast(),
         };
         address.port() != 0 && !ip.is_unspecified() && !is_for_many && Space::of(ip) <= self.space
+    }
+
+    /// Whether somebody at this address asked first, and so is no secret to be found out.
+    pub fn was_asked(&self, own: SocketAddr, other: SocketAddr) -> bool {
+        self.ways.get(&(own, other)).is_some_and(|way| way.was_asked)
     }
 
     /// Whether a packet may leave. Whoever asks has to know that the address itself
@@ -125,6 +131,7 @@ impl Guard {
                     way.heard.pop_front();
                 }
                 way.heard.push_back(transaction);
+                way.was_asked = true;
             }
             Some((Kind::Answer, transaction)) => {
                 let Some(way) = self.ways.get_mut(&(to, from)) else { return };

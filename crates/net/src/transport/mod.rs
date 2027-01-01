@@ -15,6 +15,7 @@ mod surroundings;
 pub use body::Body;
 pub use connect::{Wire, trust_only};
 pub use pool::{Group, Key};
+pub use surroundings::own_addresses;
 
 use crate::{Contents, Error, Upload};
 use body::Once;
