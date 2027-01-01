@@ -31,6 +31,9 @@ pub enum ScrollPart {
     SnapAlign,
     SnapStop,
     Anchor,
+    /// Whether the arrows of a number are hidden, which only
+    /// `::-webkit-inner-spin-button` says.
+    NoSteps,
 }
 
 impl ScrollPart {

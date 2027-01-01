@@ -174,6 +174,7 @@ pub const LONGHANDS: &[&str] = &[
     "hyphens",
     "image-orientation",
     "image-rendering",
+    "initial-letter",
     "interactivity",
     "interpolate-size",
     "isolation",

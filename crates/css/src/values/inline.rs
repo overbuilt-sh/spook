@@ -1,9 +1,9 @@
 //! How what is on a line is aligned, and what is trimmed from its edges:
 //! <https://drafts.csswg.org/css-inline-3/>
 
-use super::property::{Longhand, Value, keyword, length};
+use super::property::{Longhand, Value, integer, keyword, length, number};
 use super::{Length, LengthPercentage};
-use crate::syntax::Cursor;
+use crate::syntax::{Cursor, Token};
 
 /// How a box is aligned on a line, or the content of a cell.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -93,6 +93,43 @@ pub enum TextEdge {
     Alphabetic,
 }
 
+/// How large a first letter is, in lines:
+/// <https://drafts.csswg.org/css-inline-3/#sizing-drop-initials>
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct InitialLetter {
+    /// How many lines it is as high as.
+    pub size: f32,
+    pub sink: Sink,
+}
+
+/// How many lines a first letter goes down.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Sink {
+    /// The same as [`Self::Drop`], but not written.
+    Auto,
+    Drop,
+    Raise,
+    Lines(u32),
+}
+
+impl InitialLetter {
+    /// The line whose baseline the letter is on.
+    pub fn sink(&self) -> f32 {
+        match self.sink {
+            Sink::Auto | Sink::Drop => self.size.floor(),
+            Sink::Raise => 1.0,
+            Sink::Lines(lines) => lines as f32,
+        }
+    }
+
+    /// How many lines the letter sticks out of the text at the top.
+    pub fn raised(&self) -> f32 {
+        (self.size - self.sink()).max(0.0)
+    }
+}
+
+const SINKS: [(&str, Sink); 2] = [("drop", Sink::Drop), ("raise", Sink::Raise)];
+
 const SOURCES: [(&str, BaselineSource); 3] =
     [("auto", BaselineSource::Auto), ("first", BaselineSource::First), ("last", BaselineSource::Last)];
 
@@ -178,6 +215,31 @@ fn edges(cursor: &mut Cursor) -> Option<[TextEdge; 2]> {
     })
 }
 
+/// A number that is at least one. Math functions are clamped.
+fn one_or_more(cursor: &mut Cursor, is_whole: bool) -> Option<f32> {
+    let is_plain = matches!(cursor.peek(), Some(Token::Number(_)));
+    let number = if is_whole {
+        let Value::Number(number) = integer(cursor)? else { return None };
+        number
+    } else {
+        number(cursor)?
+    };
+    (!is_plain || number >= 1.0).then(|| number.max(1.0))
+}
+
+fn initial_letter(cursor: &mut Cursor) -> Option<InitialLetter> {
+    let before = keyword(cursor, &SINKS);
+    cursor.skip_whitespace();
+    let size = one_or_more(cursor, false)?;
+    cursor.skip_whitespace();
+    let sink = match before.or_else(|| keyword(cursor, &SINKS)) {
+        Some(sink) => sink,
+        None if cursor.is_empty() => Sink::Auto,
+        None => Sink::Lines(one_or_more(cursor, true)? as u32),
+    };
+    Some(InitialLetter { size, sink })
+}
+
 pub(super) fn parse(cursor: &mut Cursor, property: Longhand) -> Option<Value> {
     match property {
         Longhand::BaselineSource => keyword(cursor, &SOURCES).map(Value::BaselineSource),
@@ -186,6 +248,10 @@ pub(super) fn parse(cursor: &mut Cursor, property: Longhand) -> Option<Value> {
             // The initial value in SVG 1.1.
             let none = keyword(cursor, &[("baseline", Value::Initial)]);
             none.or_else(|| shift(cursor))
+        }
+        Longhand::InitialLetter => {
+            let normal = keyword(cursor, &[("normal", Value::InitialLetter(None))]);
+            normal.or_else(|| initial_letter(cursor).map(|letter| Value::InitialLetter(Some(letter))))
         }
         Longhand::TextBoxTrim => keyword(cursor, &TRIMS).map(Value::TextBoxTrim),
         Longhand::MarginTrim => {
@@ -263,6 +329,16 @@ pub mod write {
             Shift::Bottom => "bottom",
         };
         word.to_owned()
+    }
+
+    pub fn initial_letter(value: Option<InitialLetter>) -> String {
+        let Some(InitialLetter { size, sink }) = value else { return "normal".to_owned() };
+        let size = crate::cssom::number(size);
+        match sink {
+            Sink::Auto => size,
+            Sink::Lines(lines) => format!("{size} {lines}"),
+            sink => format!("{size} {}", name_of(&SINKS, &sink)),
+        }
     }
 
     pub fn trim(value: [bool; 2]) -> &'static str {

@@ -1,6 +1,6 @@
 //! What form controls show: <https://html.spec.whatwg.org/multipage/rendering.html#form-controls>
 
-use spook_dom::{Document, NodeId};
+use spook_dom::{Document, Element, NodeId};
 
 /// Keeps the height of a line that has nothing on it.
 pub const EMPTY: char = '\u{200b}';
@@ -74,16 +74,22 @@ pub fn control_text(document: &Document, node: NodeId) -> Option<ControlText> {
         "submit" => value().unwrap_or_else(|| "Submit".into()),
         "reset" => value().unwrap_or_else(|| "Reset".into()),
         "button" => value().unwrap_or_default(),
-        "file" => {
-            let files = element.extra.as_ref().map_or(&[] as &[String], |extra| &extra.files);
-            match files {
-                [] => "Choose File  No file chosen".into(),
-                [name] => format!("Choose File  {name}"),
-                files => format!("Choose File  {} files", files.len()),
-            }
-        }
+        "file" => files_text(element),
         _ => String::new(),
     })
+}
+
+/// What the button of a field for files says.
+pub const FILE_BUTTON: &str = "Choose File";
+
+/// What such a field says beside its button.
+fn files_text(element: &Element) -> String {
+    let files = element.extra.as_ref().map_or(&[] as &[String], |extra| &extra.files);
+    match files {
+        [] => "No file chosen".into(),
+        [name] => name.clone(),
+        files => format!("{} files", files.len()),
+    }
 }
 
 /// Where a place in a control's value is in the text it shows, in bytes.

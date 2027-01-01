@@ -244,7 +244,7 @@ fn parse_compound(cursor: &mut Cursor, place: Place, highlight: &mut Option<Rc<s
         match cursor.peek() {
             // Only the state of something elsewhere is known.
             Some(Token::Hash(..) | Token::Delim('.' | '&') | Token::OpenSquare)
-                if compound.reach.is_some() =>
+                if compound.reach.is_some() || compound.pseudo_element.is_some() =>
             {
                 return None;
             }
@@ -291,7 +291,15 @@ fn parse_compound(cursor: &mut Cursor, place: Place, highlight: &mut Option<Rc<s
                     if compound.pseudo_element.is_some() || compound.reach.replace(reach.into()).is_some() {
                         return None;
                     }
-                } else if let Some(element) =
+                    any = true;
+                    continue;
+                }
+                // Nothing can come after these, not even a state.
+                let ends = matches!(cursor.tokens(), [Token::Colon, Token::Ident(name), ..]
+                    if ["selection", "target-text", "spelling-error", "grammar-error"]
+                        .iter()
+                        .any(|end| name.eq_ignore_ascii_case(end)));
+                if let Some(element) =
                     parse_pseudo_element(cursor, place, highlight, &mut compound.cue_selector)?
                 {
                     if matches!(compound.reach.as_deref(), Some(Reach::ViewTransition { .. })) {
@@ -309,11 +317,23 @@ fn parse_compound(cursor: &mut Cursor, place: Place, highlight: &mut Option<Rc<s
                                 | PseudoElement::FirstLetter
                                 | PseudoElement::FirstLine
                                 | PseudoElement::TargetText
+                                | PseudoElement::Bar(_)
+                                | PseudoElement::Gauge(_)
+                                | PseudoElement::SpinButton
+                                | PseudoElement::FileButton
+                                | PseudoElement::SliderTrack
+                                | PseudoElement::SliderThumb
                                 | PseudoElement::Other
                         );
                         // This does not show there yet.
                         let nested = match element {
-                            PseudoElement::TargetText => PseudoElement::Other,
+                            PseudoElement::TargetText
+                            | PseudoElement::Bar(_)
+                            | PseudoElement::Gauge(_)
+                            | PseudoElement::SpinButton
+                            | PseudoElement::FileButton
+                            | PseudoElement::SliderTrack
+                            | PseudoElement::SliderThumb => PseudoElement::Other,
                             element => element,
                         };
                         if !nests || compound.nested.replace(nested).is_some() {
@@ -321,14 +341,30 @@ fn parse_compound(cursor: &mut Cursor, place: Place, highlight: &mut Option<Rc<s
                         }
                         continue;
                     }
-                    if compound.pseudo_element.replace(element).is_some() {
+                    // Known gap: this has no style of its own.
+                    if element == PseudoElement::Marker
+                        && matches!(
+                            compound.pseudo_element,
+                            Some(PseudoElement::Before | PseudoElement::After)
+                        )
+                    {
+                        if compound.nested.replace(PseudoElement::Other).is_some() {
+                            return None;
+                        }
+                        continue;
+                    }
+                    if compound.nested.is_some() || compound.pseudo_element.replace(element).is_some() {
                         return None;
                     }
-                    if element == PseudoElement::Highlight || compound.cue_selector.is_some() {
+                    if ends || element == PseudoElement::Highlight || compound.cue_selector.is_some() {
                         return Some(compound);
                     }
                 } else {
                     let pseudo = parse_pseudo(cursor, place)?;
+                    if compound.pseudo_element == Some(PseudoElement::FileButton) && !is_about_itself(&pseudo)
+                    {
+                        return None;
+                    }
                     // The select element says whether its picker is open.
                     if compound.pseudo_element == Some(PseudoElement::Picker)
                         && matches!(pseudo, PseudoClass::State(State::PopoverOpen))
@@ -632,11 +668,11 @@ fn parse_pseudo_element(
             }
             "target-text" if double => PseudoElement::TargetText,
             "cue" if double => PseudoElement::Cue,
-            "backdrop" | "file-selector-button" | "search-text" | "spelling-error" | "grammar-error"
-                if double =>
-            {
-                PseudoElement::Other
-            }
+            "file-selector-button" | "-webkit-file-upload-button" if double => PseudoElement::FileButton,
+            "-webkit-slider-runnable-track" if double => PseudoElement::SliderTrack,
+            "-webkit-slider-thumb" if double => PseudoElement::SliderThumb,
+            "search-text" | "spelling-error" | "grammar-error" if double => PseudoElement::Other,
+            "-webkit-inner-spin-button" if double => PseudoElement::SpinButton,
             // Nothing shows these, but they do not make selectors wrong.
             name if double && name.starts_with("-webkit-") && !place.is_strict => PseudoElement::Other,
             _ => return if double { None } else { Some(None) },
@@ -840,7 +876,7 @@ fn parse_pseudo(cursor: &mut Cursor, place: Place) -> Option<PseudoClass> {
             Some(match name.as_str() {
                 "root" => PseudoClass::Root,
                 "empty" => PseudoClass::Empty,
-                "link" | "any-link" => PseudoClass::Link,
+                "link" | "any-link" | "-webkit-any-link" => PseudoClass::Link,
                 "first-child" => nth(0, 1, false, false),
                 "last-child" => nth(0, 1, true, false),
                 "first-of-type" => nth(0, 1, false, true),
@@ -877,8 +913,6 @@ fn parse_pseudo(cursor: &mut Cursor, place: Place) -> Option<PseudoClass> {
                 "active-view-transition" => PseudoClass::ViewTypes(None),
                 "modal" => PseudoClass::State(State::Modal),
                 "fullscreen" | "-webkit-full-screen" => PseudoClass::State(State::Fullscreen),
-                // Nothing is filled in for the user yet. Rules that are for other fields too still count.
-                "autofill" | "-webkit-autofill" => PseudoClass::Never,
                 "open" => PseudoClass::State(State::Open),
                 "playing" => PseudoClass::State(State::Playing),
                 "paused" => PseudoClass::State(State::Paused),
@@ -886,6 +920,8 @@ fn parse_pseudo(cursor: &mut Cursor, place: Place) -> Option<PseudoClass> {
                 "muted" => PseudoClass::State(State::Muted),
                 "buffering" => PseudoClass::State(State::Buffering),
                 "stalled" => PseudoClass::State(State::Stalled),
+                // Nothing fills in forms for users, or shows videos on their own.
+                "autofill" | "-webkit-autofill" | "picture-in-picture" => PseudoClass::Never,
                 // Pages can always change it here.
                 "volume-locked" => PseudoClass::Never,
                 "defined" => PseudoClass::State(State::Defined),
@@ -955,6 +991,8 @@ fn parse_pseudo(cursor: &mut Cursor, place: Place) -> Option<PseudoClass> {
                 }
                 "not" => PseudoClass::Not(parse_nested(body, alternative)?),
                 "is" => PseudoClass::Is(parse_forgiving(body, alternative)?),
+                // What there was before it, which forgives nothing.
+                "-webkit-any" => PseudoClass::Is(parse_nested(body, alternative)?),
                 "where" => PseudoClass::Where(parse_forgiving(body, alternative)?),
                 "has" if !place.in_has => {
                     let inside = Place { in_has: true, ..inside };

@@ -19,7 +19,7 @@ use super::filter::{self, BlendMode, Filter};
 use super::font::{self, Alternate, FeatureGroup, Palette, Setting, Smoothing, Synthesis};
 use super::grid::{self, Areas, GridLine, Template, Track};
 use super::image::{self, Image, ObjectFit};
-use super::inline::{self, Baseline, BaselineSource, Shift, TextEdge};
+use super::inline::{self, Baseline, BaselineSource, InitialLetter, Shift, TextEdge};
 use super::link::{self, LinkParameter};
 use super::math::{self, MathDepth};
 use super::motion::{self, MotionPart, MotionValues};
@@ -98,6 +98,7 @@ pub enum Longhand {
     EmphasisColor,
     EmphasisPosition,
     BaselineSource,
+    InitialLetter,
     AlignmentBaseline,
     BaselineShift,
     TextBoxTrim,
@@ -376,6 +377,7 @@ pub enum Value {
     EmphasisPosition(emphasis::Position),
     FromFont,
     BaselineSource(BaselineSource),
+    InitialLetter(Option<InitialLetter>),
     Baseline(Baseline),
     BaselineShift(Shift<Length>),
     TextBoxTrim([bool; 2]),
@@ -639,43 +641,66 @@ const ALSO_WITH_PREFIX: [&str; 9] = [
     "user-select",
 ];
 
-/// What the sides and sizes that go by the direction of the text were called in
-/// WebKit before there was a standard, which Chrome and Safari both still know.
-#[rustfmt::skip]
-const OLD_NAMES: [(&str, &str); 31] = [
-    ("-webkit-margin-start", "margin-inline-start"), ("-webkit-margin-end", "margin-inline-end"),
-    ("-webkit-margin-before", "margin-block-start"), ("-webkit-margin-after", "margin-block-end"),
-    ("-webkit-padding-start", "padding-inline-start"), ("-webkit-padding-end", "padding-inline-end"),
-    ("-webkit-padding-before", "padding-block-start"), ("-webkit-padding-after", "padding-block-end"),
-    ("-webkit-border-start", "border-inline-start"), ("-webkit-border-end", "border-inline-end"),
-    ("-webkit-border-before", "border-block-start"), ("-webkit-border-after", "border-block-end"),
-    ("-webkit-border-start-width", "border-inline-start-width"),
-    ("-webkit-border-start-style", "border-inline-start-style"),
-    ("-webkit-border-start-color", "border-inline-start-color"),
-    ("-webkit-border-end-width", "border-inline-end-width"),
-    ("-webkit-border-end-style", "border-inline-end-style"),
-    ("-webkit-border-end-color", "border-inline-end-color"),
-    ("-webkit-border-before-width", "border-block-start-width"),
-    ("-webkit-border-before-style", "border-block-start-style"),
-    ("-webkit-border-before-color", "border-block-start-color"),
-    ("-webkit-border-after-width", "border-block-end-width"),
-    ("-webkit-border-after-style", "border-block-end-style"),
-    ("-webkit-border-after-color", "border-block-end-color"),
-    ("-webkit-logical-width", "inline-size"), ("-webkit-logical-height", "block-size"),
-    ("-webkit-min-logical-width", "min-inline-size"), ("-webkit-min-logical-height", "min-block-size"),
-    ("-webkit-max-logical-width", "max-inline-size"), ("-webkit-max-logical-height", "max-block-size"),
-    ("-webkit-text-decoration", "text-decoration"),
+/// Those that go by another name now, which Safari has and pages for it use.
+const RENAMED: [(&str, &str); 46] = [
+    ("hyphens", "hyphens"),
+    ("initial-letter", "initial-letter"),
+    ("line-break", "line-break"),
+    ("opacity", "opacity"),
+    ("text-decoration", "text-decoration"),
+    ("text-decoration-line", "text-decoration-line"),
+    ("text-decoration-style", "text-decoration-style"),
+    ("text-decoration-color", "text-decoration-color"),
+    ("text-emphasis", "text-emphasis"),
+    ("text-emphasis-style", "text-emphasis-style"),
+    ("text-emphasis-color", "text-emphasis-color"),
+    ("text-emphasis-position", "text-emphasis-position"),
+    ("text-underline-position", "text-underline-position"),
+    ("font-feature-settings", "font-feature-settings"),
+    ("font-kerning", "font-kerning"),
+    ("font-variant-ligatures", "font-variant-ligatures"),
+    ("margin-start", "margin-inline-start"),
+    ("margin-end", "margin-inline-end"),
+    ("margin-before", "margin-block-start"),
+    ("margin-after", "margin-block-end"),
+    ("padding-start", "padding-inline-start"),
+    ("padding-end", "padding-inline-end"),
+    ("padding-before", "padding-block-start"),
+    ("padding-after", "padding-block-end"),
+    ("border-start", "border-inline-start"),
+    ("border-start-width", "border-inline-start-width"),
+    ("border-start-style", "border-inline-start-style"),
+    ("border-start-color", "border-inline-start-color"),
+    ("border-end", "border-inline-end"),
+    ("border-end-width", "border-inline-end-width"),
+    ("border-end-style", "border-inline-end-style"),
+    ("border-end-color", "border-inline-end-color"),
+    ("border-before", "border-block-start"),
+    ("border-before-width", "border-block-start-width"),
+    ("border-before-style", "border-block-start-style"),
+    ("border-before-color", "border-block-start-color"),
+    ("border-after", "border-block-end"),
+    ("border-after-width", "border-block-end-width"),
+    ("border-after-style", "border-block-end-style"),
+    ("border-after-color", "border-block-end-color"),
+    ("logical-width", "inline-size"),
+    ("logical-height", "block-size"),
+    ("min-logical-width", "min-inline-size"),
+    ("min-logical-height", "min-block-size"),
+    ("max-logical-width", "max-inline-size"),
+    ("max-logical-height", "max-block-size"),
 ];
 
-fn old_name(name: &str) -> Option<&'static str> {
-    let is_same = |(old, _): &&(&str, &str)| old.eq_ignore_ascii_case(name);
-    name.starts_with('-').then(|| OLD_NAMES.iter().find(is_same)).flatten().map(|(_, now)| *now)
+/// What a property with `-webkit-` goes by now, if it is in [`RENAMED`].
+fn renamed(name: &str) -> Option<&'static str> {
+    let own = name.get(..8).filter(|start| start.eq_ignore_ascii_case("-webkit-")).map(|_| &name[8..])?;
+    RENAMED.iter().find(|(old, _)| own.eq_ignore_ascii_case(old)).map(|(_, new)| *new)
 }
 
 /// The name of a property without `-webkit-`, if both are the same property.
 pub(crate) fn without_prefix(name: &str) -> Option<&str> {
-    if let Some(now) = old_name(name) {
-        return Some(now);
+    if let Some(new) = renamed(name) {
+        return Some(new);
     }
     // These take other values, or set more.
     if matches!(name, "-webkit-mask-composite" | "-webkit-border-image") {
@@ -696,7 +721,7 @@ const SIDES: [&str; 4] = ["top", "right", "bottom", "left"];
 /// property or invalid value adds nothing.
 pub fn parse_property(name: &str, mut cursor: Cursor, important: bool, out: &mut Vec<Declaration>) {
     cursor.trim();
-    let name = old_name(name).unwrap_or(name);
+    let name = renamed(name).unwrap_or(name);
     let logical = is_logical(name, cursor.tokens());
     let mut push = |property, value| out.push(Declaration { property, value, important, logical });
     if name.starts_with("--") {
@@ -846,6 +871,11 @@ pub fn parse_property(name: &str, mut cursor: Cursor, important: bool, out: &mut
         }
         "page-break-before" | "page-break-after" | "page-break-inside" => {
             let value = columns::page_break(&mut cursor, targets[0] == Longhand::BreakInside);
+            cursor.skip_whitespace();
+            value.filter(|_| cursor.is_empty()).map(|value| vec![(targets[0], value)])
+        }
+        "-webkit-column-break-before" | "-webkit-column-break-after" | "-webkit-column-break-inside" => {
+            let value = columns::column_break(&mut cursor, targets[0] == Longhand::BreakInside);
             cursor.skip_whitespace();
             value.filter(|_| cursor.is_empty()).map(|value| vec![(targets[0], value)])
         }
@@ -1116,6 +1146,7 @@ pub fn longhands(name: &str) -> Option<Vec<Longhand>> {
             vec![Longhand::BaselineSource, Longhand::AlignmentBaseline, Longhand::BaselineShift]
         }
         "baseline-source" => vec![Longhand::BaselineSource],
+        "initial-letter" => vec![Longhand::InitialLetter],
         "alignment-baseline" => vec![Longhand::AlignmentBaseline],
         "baseline-shift" => vec![Longhand::BaselineShift],
         "text-box" => vec![Longhand::TextBoxTrim, Longhand::TextBoxEdge],
@@ -1299,9 +1330,9 @@ pub fn longhands(name: &str) -> Option<Vec<Longhand>> {
         "columns" | "-webkit-columns" => {
             vec![Longhand::ColumnWidth, Longhand::ColumnCount, Longhand::ColumnHeight]
         }
-        "break-before" | "page-break-before" => vec![Longhand::BreakBefore],
-        "break-after" | "page-break-after" => vec![Longhand::BreakAfter],
-        "break-inside" | "page-break-inside" => vec![Longhand::BreakInside],
+        "break-before" | "page-break-before" | "-webkit-column-break-before" => vec![Longhand::BreakBefore],
+        "break-after" | "page-break-after" | "-webkit-column-break-after" => vec![Longhand::BreakAfter],
+        "break-inside" | "page-break-inside" | "-webkit-column-break-inside" => vec![Longhand::BreakInside],
         "page" => vec![Longhand::Page],
         "orphans" => vec![Longhand::Orphans],
         "widows" => vec![Longhand::Widows],
@@ -1867,6 +1898,7 @@ pub(super) fn single(mut cursor: Cursor, property: Longhand) -> Option<Value> {
                 ("justify", Value::TextAlign(TextAlign::Justify)),
                 ("justify-all", Value::TextAlign(TextAlign::JustifyAll)),
                 ("match-parent", Value::MatchParent),
+                ("-webkit-match-parent", Value::MatchParent),
                 // For headings of tables: the center, unless something around them says otherwise.
                 ("-internal-center", Value::Auto),
                 ("center", Value::TextAlign(TextAlign::Center)),
@@ -1878,6 +1910,7 @@ pub(super) fn single(mut cursor: Cursor, property: Longhand) -> Option<Value> {
             ],
         )?,
         Longhand::BaselineSource
+        | Longhand::InitialLetter
         | Longhand::AlignmentBaseline
         | Longhand::BaselineShift
         | Longhand::TextBoxTrim
@@ -2926,8 +2959,8 @@ fn display(mut cursor: Cursor) -> Option<Value> {
         "none" => Display::None,
         "contents" => Display::Contents,
         "inline" | "inline flow" => Display::Inline,
-        "flex" | "block flex" => Display::Flex,
-        "inline-flex" | "inline flex" => Display::InlineFlex,
+        "flex" | "block flex" | "-webkit-flex" => Display::Flex,
+        "inline-flex" | "inline flex" | "-webkit-inline-flex" => Display::InlineFlex,
         "grid" | "block grid" => Display::Grid,
         "inline-grid" | "inline grid" => Display::InlineGrid,
         "grid-lanes" | "block grid-lanes" => Display::GridLanes,

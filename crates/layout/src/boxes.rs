@@ -1,7 +1,7 @@
 //! Box generation: <https://drafts.csswg.org/css-display/#box-generation>
 
 use crate::block::Cache;
-use crate::controls::{ControlText, EMPTY, columns, control_text};
+use crate::controls::{ControlText, EMPTY, FILE_BUTTON, columns, control_text};
 use crate::generated::{Counters, first_letter};
 use crate::math;
 use crate::math::Formula;
@@ -11,6 +11,7 @@ use crate::ruby;
 use crate::table::{self, Captioned, Table};
 use crate::turn::{change, combined, inner_style, outer_style};
 use crate::{Input, Origin, Picture, Pictures};
+use spook_css::align::Alignment;
 use spook_css::content::{Content, ContentItem};
 use spook_css::image::Image;
 use spook_css::math::italic;
@@ -18,9 +19,11 @@ use spook_css::ruby::Role;
 use spook_css::text::{TextIndent, TextTransform};
 use spook_css::writing::Combine;
 use spook_css::{
-    Color, ComputedStyle, CounterStyles, Display, Edges, Float, Gauge, LengthPercentage, ListStyle, Overflow,
-    Parts, Position, Size, StyleMap, TextAlign, UnicodeBidi, WhiteSpace, WritingMode,
+    ClipMargin, Color, ComputedStyle, CounterStyles, Display, Edges, FlexStyle, Float, Gauge,
+    LengthPercentage, ListStyle, Overflow, Parts, Position, Size, StyleMap, TextAlign, UnicodeBidi,
+    WhiteSpace, WritingMode,
 };
+use spook_dom::forms::range::Slider;
 use spook_dom::{Document, Element, Namespace, NodeId};
 use std::cell::Cell;
 use std::collections::HashMap;
@@ -55,6 +58,8 @@ pub struct BoxNode {
     pub is_centered: bool,
     /// Whether this is text in the place of one letter.
     pub is_combined: bool,
+    /// Whether this is a first letter that is several lines high.
+    pub is_letter: bool,
     /// Whether this block is a piece of the inline box that it splits, or in one.
     pub is_piece: bool,
     pub is_in_inline: Cell<bool>,
@@ -375,6 +380,7 @@ impl BoxNode {
             is_button: false,
             is_centered: false,
             is_combined: false,
+            is_letter: false,
             is_piece: false,
             is_in_inline: Cell::new(false),
             cache: Cache::default(),
@@ -402,6 +408,7 @@ impl BoxNode {
             is_button: self.is_button,
             is_centered: self.is_centered,
             is_combined: self.is_combined,
+            is_letter: self.is_letter,
             is_piece: self.is_piece,
             is_in_inline: self.is_in_inline.clone(),
             cache: Cache::default(),
@@ -542,6 +549,85 @@ impl Builder<'_> {
         Some(Item::Inline(InlineItem::Text { text, node: Some(id), style, origin: None }))
     }
 
+    /// Adds the track of a slider with the thumb in it, if the page says what one
+    /// of them looks like. What is on both sides of the thumb shares the room, so
+    /// that it is where the value is.
+    #[inline(never)]
+    fn slider(&self, id: NodeId, style: &Rc<ComputedStyle>, items: &mut Vec<Item>) {
+        let [track, thumb] = style.slider_parts();
+        let Some(element) = self.document.element(id).filter(|_| track.is_some() || thumb.is_some()) else {
+            return;
+        };
+        let slider = Slider::new(element);
+        let at = slider.fraction(slider.sanitize(&self.document.control_value(id))) as f32;
+        let plain = || {
+            let mut plain = ComputedStyle::inheriting(style);
+            plain.display = Display::Block;
+            Rc::new(plain)
+        };
+        let turned = |part: &Rc<ComputedStyle>| match self.writing.is_vertical() {
+            true => part.turned(self.writing),
+            false => part.clone(),
+        };
+        let track = track.map_or_else(plain, turned);
+        if track.display == Display::None {
+            return;
+        }
+        let thumb = thumb.map(turned).unwrap_or_else(|| {
+            const HALF: LengthPercentage = LengthPercentage::Percent(50.0);
+            let side = Size::Fixed(LengthPercentage::Px(16.0 * style.scale));
+            let ink = style.slider_colors(self.document.is_disabled(id))[1];
+            change(&plain(), |thumb| {
+                (thumb.width, thumb.height) = (side.clone(), side.clone());
+                thumb.background_color = ink;
+                thumb.border_radius = [const { [HALF; 2] }; 4];
+            })
+        });
+        let in_place = |part: &mut ComputedStyle| {
+            if part.position.leaves_flow() {
+                part.position = Position::Static;
+            }
+            part.float = Float::None;
+        };
+        let track = change(&track, |track| {
+            in_place(track);
+            track.display = Display::Flex;
+            track.flex = FlexStyle { align_items: Alignment::START, ..FlexStyle::default() };
+        });
+        let item = |style: &Rc<ComputedStyle>, grow: f32| {
+            let item = change(style, |item| {
+                in_place(item);
+                item.is_item = true;
+                item.flex = FlexStyle { grow, shrink: 0.0, ..FlexStyle::default() };
+            });
+            Rc::new(BoxNode::new(Some(id), item, BoxContent::Blocks(Vec::new())))
+        };
+        let mut parts = vec![item(&plain(), at)];
+        if thumb.display != Display::None {
+            parts.push(item(&change(&thumb, |thumb| thumb.display = Display::Block), 0.0));
+        }
+        parts.push(item(&plain(), 1.0 - at));
+        items.push(Item::Block(BoxNode::new(Some(id), track, BoxContent::Flex(parts)).into()));
+    }
+
+    /// Adds the button of a field for files, or what is in a slider.
+    #[inline(never)]
+    fn parts_of_control(&mut self, id: NodeId, style: &Rc<ComputedStyle>, items: &mut Vec<Item>) {
+        let is_range = |e: &Element| e.is_html("input") && e.input_type() == "range";
+        if self.document.element(id).is_some_and(is_range) {
+            return self.slider(id, style, items);
+        }
+        let button = style.parts.as_ref().and_then(|parts| parts.file_button.as_ref());
+        let is_file = |e: &Element| e.is_html("input") && e.input_type() == "file";
+        let Some(button) = button.filter(|_| self.document.element(id).is_some_and(is_file)) else { return };
+        let label =
+            Rc::new(Content { items: vec![ContentItem::Text(FILE_BUTTON.into())], alternative: None });
+        let button = change(button, |style| Rc::make_mut(&mut style.generated).content = Some(label.clone()));
+        let letter = self.letter.take();
+        self.child(Source::Generated(id), &button, &mut Vec::new(), items);
+        self.letter = letter;
+    }
+
     /// Makes the box of an element, or finds the one from before.
     #[inline(never)]
     fn boxed(&mut self, source: Source, style: &Rc<ComputedStyle>) -> Rc<BoxNode> {
@@ -653,7 +739,11 @@ impl Builder<'_> {
         if replaced.is_some() {
             flex = false;
         } else if let (Source::Element(_), Some(text)) = (source, self.stand_in(id, style)) {
-            items.push(text);
+            self.parts_of_control(id, style, &mut items);
+            // A slider shows no text.
+            if items.is_empty() || style.slider_parts() == [None; 2] {
+                items.push(text);
+            }
             flex = false;
         } else if style.gauge != Gauge::None {
             // What is inside is for browsers that do not know the element.
@@ -679,6 +769,9 @@ impl Builder<'_> {
         }
         let mut node = self.filled(source, style, items, flex, (replaced, picture.flatten()), marker);
         node.legend = legend;
+        if replaced.is_none() && style.clip_margin != ClipMargin::default() {
+            self.show_all_text(id, &mut node);
+        }
         let has_line = style.parts.as_ref().is_some_and(|parts| parts.first_line.is_some());
         if has_line && replaced.is_none() && style.first_lines().is_some() && !self.is_field(id) {
             self.start_line(&mut node, style, id);
@@ -687,6 +780,16 @@ impl Builder<'_> {
             self.strangers(id, &mut node);
         }
         node
+    }
+
+    /// Lets the text in place of a missing picture scroll in all of its box. By
+    /// default, pictures are cut off at their content, which is not about text.
+    #[inline(never)]
+    fn show_all_text(&self, id: NodeId, node: &mut BoxNode) {
+        let scrolls = node.style.overflow_x.scrolls() || node.style.overflow_y.scrolls();
+        if scrolls && self.document.element(id).is_some_and(|element| element.is_html("img")) {
+            node.style = change(&node.style, |style| style.clip_margin = ClipMargin::default());
+        }
     }
 
     /// Whether an element is a control with text of its own, which is in no line
@@ -879,6 +982,7 @@ impl Builder<'_> {
                 && !style.is_base_select()
                 && matches!(source, Source::Element(id) if is_centered(self.document, id)),
             is_combined: false,
+            is_letter: false,
             is_piece: false,
             is_in_inline: Cell::new(false),
             cache: Cache::default(),
@@ -1423,6 +1527,15 @@ impl Builder<'_> {
             return items.extend(plain(text, 0));
         };
         items.extend(plain(&text[..start], 0));
+        let is_large = letter.initial_letter.is_some() && letter.float == Float::None;
+        let letter = if is_large {
+            let mut style = (*letter).clone();
+            style.float = if style.rtl { Float::Right } else { Float::Left };
+            style.display = Display::Block;
+            Rc::new(style)
+        } else {
+            letter
+        };
         let content = InlineItem::Text {
             text: text[start..end].to_owned(),
             node: Some(id),
@@ -1434,7 +1547,8 @@ impl Builder<'_> {
             items.push(Item::Inline(content));
             items.push(Item::Inline(InlineItem::Close { end: true }));
         } else {
-            let float = BoxNode::new(Some(id), letter, BoxContent::Inlines(vec![content]));
+            let mut float = BoxNode::new(Some(id), letter, BoxContent::Inlines(vec![content]));
+            float.is_letter = is_large;
             items.push(Item::Inline(InlineItem::Float(float.into())));
         }
         items.extend(plain(&text[end..], end));
@@ -1520,18 +1634,22 @@ impl Builder<'_> {
         });
         style.change_on_lines(|style| {
             style.display = Display::Inline;
-            style.white_space = WhiteSpace::PRE;
-            style.text.transform = TextTransform::default();
             style.text_indent = TextIndent::default();
             style.text_align = TextAlign::Start;
             style.text.align_last = None;
+            // Style sheets can change these.
             if own.is_none() {
                 style.unicode_bidi = UnicodeBidi::Isolate;
+                style.white_space = WhiteSpace::PRE;
+                style.text.transform = TextTransform::default();
             }
             if is_symbol && style.generated.content.is_none() {
                 Rc::make_mut(&mut style.generated).is_symbol = true;
             }
         });
+        if style.generated.is_without {
+            return None;
+        }
         let style = Rc::new(style);
         let picture = item.list_image.as_ref().and_then(|image| self.marker_picture(id, image, &style));
         let mut content = Vec::new();
@@ -1591,6 +1709,8 @@ fn default_summary(details: &Rc<ComputedStyle>, is_open: bool) -> Rc<ComputedSty
     style.list_style = ListStyle::Named(triangle.into());
     let mut marker = ComputedStyle::inheriting(&style);
     marker.unicode_bidi = UnicodeBidi::Isolate;
+    marker.white_space = WhiteSpace::PRE;
+    marker.text.transform = TextTransform::default();
     Rc::make_mut(&mut marker.generated).is_default_summary = true;
     style.parts = Some(Parts { marker: Some(marker.into()), ..Parts::default() }.into());
     let generated = Rc::make_mut(&mut style.generated);

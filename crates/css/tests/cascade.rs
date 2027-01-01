@@ -3000,3 +3000,265 @@ fn weights_and_widths_of_fonts_can_have_fractions() {
         assert_eq!(style.value_text(name).as_deref(), Some(expected), "{value}");
     }
 }
+
+#[test]
+fn flexible_boxes_have_a_name_with_a_prefix() {
+    for (given, name, shown) in
+        [("-webkit-flex", "flex", Display::Flex), ("-WEBKIT-inline-flex", "inline-flex", Display::InlineFlex)]
+    {
+        assert_eq!(value_text("display", given).as_deref(), Some(name));
+        let style =
+            style_of(&format!("p {{ display: {given}; -webkit-flex-direction: column }}"), "<p id=t>");
+        assert_eq!(style.display, shown);
+        assert_eq!(style.value_text("display").as_deref(), Some(name));
+    }
+}
+
+#[test]
+fn old_boxes_keep_their_name_unless_their_lines_are_counted() {
+    for (css, name) in [
+        ("display: -webkit-box", "-webkit-box"),
+        ("display: -webkit-inline-box; -webkit-box-orient: vertical", "-webkit-inline-box"),
+        ("display: -webkit-inline-box; float: left", "-webkit-box"),
+        ("display: -webkit-box; -webkit-line-clamp: 3", "-webkit-box"),
+        ("display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3", "flow-root"),
+        ("display: -webkit-inline-box; -webkit-box-orient: vertical; line-clamp: 2", "inline-block"),
+        ("display: -webkit-box; display: flex", "flex"),
+    ] {
+        let style = style_of(&format!("p {{ {css} }}"), "<p id=t>");
+        assert_eq!(style.value_text("display").as_deref(), Some(name), "{css}");
+    }
+}
+
+#[test]
+fn line_clamp_stands_for_three_properties() {
+    let read = |list: &[DeclarationText], name: &str| find_sided(list, name).map(|d| d.value);
+    let list = declaration_texts("-webkit-line-clamp: 2");
+    for (name, value) in [
+        ("max-lines", "2"),
+        ("block-ellipsis", "ellipsis"),
+        ("continue", "-webkit-legacy"),
+        ("line-clamp", "2 -webkit-legacy"),
+        ("-webkit-line-clamp", "2"),
+    ] {
+        assert_eq!(read(&list, name).as_deref(), Some(value), "{name}");
+    }
+    // What is set later counts, whether it is all of it or a part.
+    let mut list = declaration_texts("-webkit-line-clamp: 2; continue: collapse; max-lines: 5");
+    assert_eq!(read(&list, "line-clamp").as_deref(), Some("5"));
+    assert_eq!(read(&list, "-webkit-line-clamp").as_deref(), Some(""));
+    let new = |name: &str, value: &str| DeclarationText {
+        name: name.to_owned(),
+        value: value.to_owned(),
+        important: false,
+    };
+    new("-webkit-line-clamp", "1").set_in(&mut list);
+    assert_eq!(list, [new("-webkit-line-clamp", "1")]);
+    new("line-clamp", "none").set_in(&mut list);
+    assert_eq!(list, [new("line-clamp", "none")]);
+}
+
+#[test]
+fn properties_that_pages_for_safari_use_have_another_name() {
+    for (old, new, value) in [
+        ("-webkit-hyphens", "hyphens", "none"),
+        ("-webkit-line-break", "line-break", "anywhere"),
+        ("-webkit-opacity", "opacity", "0.5"),
+        ("-webkit-text-decoration-line", "text-decoration-line", "underline"),
+        ("-webkit-text-decoration-style", "text-decoration-style", "dotted"),
+        ("-webkit-text-emphasis-style", "text-emphasis-style", "triangle"),
+        ("-webkit-font-kerning", "font-kerning", "none"),
+        ("-WEBKIT-Padding-after", "padding-block-end", "7px"),
+        ("-webkit-border-end-width", "border-inline-end-width", "7px"),
+        ("-webkit-max-logical-width", "max-inline-size", "70px"),
+    ] {
+        assert!(is_property(old), "{old}");
+        assert_eq!(current_name(&old.to_ascii_lowercase()), new);
+        let css = format!("p {{ border: 1px solid; {old}: {value} }}");
+        let style = style_of(&css, "<p id=t>");
+        assert_eq!(style.value_text(&style.placed_name(new)).as_deref(), Some(value), "{old}");
+    }
+    for unknown in ["-webkit-margin-inline-start", "-webkit-color", "-webkit-touch-callout"] {
+        assert!(!is_property(unknown), "{unknown}");
+    }
+}
+
+#[test]
+fn columns_break_where_old_names_say() {
+    let is = |css: &str, name: &str, value: &str| {
+        let style = style_of(&format!("p {{ {css} }}"), "<p id=t>");
+        assert_eq!(style.value_text(name).as_deref(), Some(value), "{css}");
+    };
+    is("-webkit-column-break-inside: avoid", "break-inside", "avoid");
+    is("-webkit-column-break-before: always", "break-before", "column");
+    is("-webkit-column-break-after: avoid", "break-after", "avoid");
+    is("-webkit-column-break-inside: always", "break-inside", "auto");
+}
+
+#[test]
+fn values_with_a_prefix_are_the_same_as_others() {
+    for (name, old, new) in [
+        ("cursor", "url(a.png), -webkit-zoom-in", "url(a.png), zoom-in"),
+        ("unicode-bidi", "-webkit-plaintext", "plaintext"),
+    ] {
+        let of = |value: &str| style_of(&format!("p {{ {name}: {value} }}"), "<p id=t>").value_text(name);
+        assert_eq!(of(old), of(new), "{name}: {old}");
+        assert_ne!(of(old), of("unset"), "{name}: {old}");
+    }
+    let css =
+        "div { direction: rtl; text-align: start } p { direction: ltr; text-align: -webkit-match-parent }";
+    let style = style_of(css, "<div><p id=t></div>");
+    assert_eq!(style.value_text("text-align").as_deref(), Some("right"));
+}
+
+#[test]
+fn outlines_can_have_the_color_of_the_focus() {
+    // Many style sheets have this, and without the color there was no outline.
+    let style = style_of("p { outline: 5px auto -webkit-focus-ring-color }", "<p id=t>");
+    let outline = style.outline.as_ref().unwrap();
+    assert_eq!((outline.width, outline.is_auto), (5.0, true));
+    assert_eq!(outline.color, Some(Color::rgb(0x00, 0x75, 0xff)));
+    let style = style_of("p { color-scheme: dark; color: -webkit-link }", "<p id=t>");
+    assert_eq!(style.color, style_of("p { color-scheme: dark; color: LinkText }", "<p id=t>").color);
+}
+
+#[test]
+fn old_names_of_pseudo_classes_leave_the_other_selectors_of_a_rule_valid() {
+    let is_red = |selector: &str| {
+        style_of(&format!("{selector} {{ color: red }}"), "<a id=t class=c href=x>").color == RED
+    };
+    for selector in [
+        "a:-webkit-any-link",
+        ":-webkit-any(b, .c)",
+        "a, input:autofill:hover",
+        "a, video:picture-in-picture",
+    ] {
+        assert!(is_red(selector), "{selector}");
+    }
+    for selector in ["a:-webkit-autofill", ":-webkit-any(b)", ":-webkit-any(a, :nothing)"] {
+        assert!(!is_red(selector), "{selector}");
+    }
+}
+
+#[test]
+fn arrows_of_numbers_can_be_hidden_as_in_webkit() {
+    let hides = |css: &str| style_of(css, "<input id=t>").hides_steps;
+    assert!(!hides(""));
+    assert!(hides("#t::-webkit-outer-spin-button, #t::-webkit-inner-spin-button { -webkit-appearance: none }"));
+    assert!(hides("::-webkit-inner-spin-button { display: none }"));
+    assert!(!hides("p::-webkit-inner-spin-button { display: none }"));
+    // The strongest rule counts, and the element itself stays as it is.
+    let css = "#t::-webkit-inner-spin-button { display: block } ::-webkit-inner-spin-button { display: none }";
+    assert!(!hides(css));
+    let css = "#t::-webkit-inner-spin-button { display: none; color: red }";
+    let style = style_of(css, "<input id=t>");
+    assert!(style.display != Display::None && style.color == Color::BLACK);
+}
+
+#[test]
+fn only_some_properties_apply_to_markers_and_first_letters() {
+    let of = |css: &str, html: &str, part: PseudoElement, name: &str| {
+        let style = style_of(css, html);
+        let own = style.parts.as_ref().and_then(|parts| parts.get(part)).expect("no such part");
+        own.value_text(name).unwrap()
+    };
+    let marker = |css: &str, name: &str| {
+        of(&format!("::marker {{ {css} }}"), "<ul><li id=t>a", PseudoElement::Marker, name)
+    };
+    for (css, name, value) in [
+        ("text-transform: uppercase", "text-transform", "uppercase"),
+        ("letter-spacing: 2px", "letter-spacing", "2px"),
+        ("white-space: nowrap", "white-space", "nowrap"),
+        ("color: red", "white-space", "pre"),
+        ("opacity: 0.5; position: absolute", "opacity", "1"),
+        ("opacity: 0.5; position: absolute", "position", "static"),
+        ("list-style-type: decimal", "list-style-type", "disc"),
+        ("text-indent: 5px", "text-indent", "0px"),
+        ("display: none", "display", "block"),
+        ("margin-left: 5px", "margin-left", "0px"),
+    ] {
+        assert_eq!(marker(css, name), value, "{css}");
+    }
+    let css = "p { display: list-item; text-transform: uppercase } ::marker { color: red }";
+    assert_eq!(of(css, "<p id=t>a", PseudoElement::Marker, "text-transform"), "none");
+    let css = "p::first-letter { position: absolute; transform: scale(2); float: left; padding: 3px }";
+    for (name, value) in
+        [("position", "static"), ("transform", "none"), ("float", "left"), ("padding-top", "3px")]
+    {
+        assert_eq!(of(css, "<p id=t>a", PseudoElement::FirstLetter, name), value, "{name}");
+    }
+}
+
+#[test]
+fn computed_fonts_have_a_shorthand() {
+    let font = |css: &str| style_of(&format!("p {{ {css} }}"), "<p id=t>").value_text("font").unwrap();
+    assert_eq!(font("font: 20px Ahem"), "20px Ahem");
+    assert_eq!(font("font: bold 1em/1.5 'Open Sans', serif"), "700 16px / 24px Open Sans, serif");
+    let all = "italic small-caps 900 expanded 25px / 50px Ahem";
+    assert_eq!(font(&format!("font: {all}")), all);
+    // It cannot say these.
+    for css in ["font-kerning: none", "font-stretch: 90%", "font-variant-numeric: tabular-nums"] {
+        assert_eq!(font(&format!("font: 20px Ahem; {css}")), "", "{css}");
+    }
+}
+
+#[test]
+fn initial_letters_have_a_size_and_a_line() {
+    let value = |css: &str| spook_css::value_text("initial-letter", css);
+    for (css, text) in [
+        ("normal", "normal"),
+        ("1.23", "1.23"),
+        ("1.23 456", "1.23 456"),
+        ("raise 1.23", "1.23 raise"),
+        ("1.23 drop", "1.23 drop"),
+    ] {
+        assert_eq!(value(css).as_deref(), Some(text));
+        let style = style_of(&format!("p {{ initial-letter: {css} }}"), "<p id=t>");
+        assert_eq!(style.value_text("initial-letter").as_deref(), Some(text));
+    }
+    for css in ["drop", "0.5", "-1", "0", "1 0", "1 1.5", "drop 1 2", "1 2 3", "1 raise 3", "1 foobar"] {
+        assert_eq!(value(css), None, "{css}");
+    }
+    let style = style_of("p { -webkit-initial-letter: 3 calc(1.6) }", "<p id=t>");
+    assert_eq!(style.value_text("initial-letter").as_deref(), Some("3 2"));
+}
+
+#[test]
+fn placeholders_go_the_way_of_their_field() {
+    let css = "input::placeholder { writing-mode: vertical-rl; direction: rtl; text-orientation: upright; color: red }";
+    let style = style_of(css, "<input id=t placeholder=a>");
+    let own = style.parts.as_ref().unwrap().placeholder.as_ref().unwrap();
+    for (name, value) in
+        [("writing-mode", "horizontal-tb"), ("direction", "ltr"), ("text-orientation", "mixed")]
+    {
+        assert_eq!(own.value_text(name).unwrap(), value);
+    }
+    assert_eq!(own.color, RED);
+}
+
+#[test]
+fn only_fields_have_parts_of_fields() {
+    let css = "::file-selector-button, ::-webkit-slider-thumb { color: red }";
+    let has = |html: &str| {
+        let parts = style_of(css, html).parts.clone();
+        parts.map_or([false; 2], |parts| [parts.file_button.is_some(), parts.slider_thumb.is_some()])
+    };
+    assert_eq!(has("<p id=t>"), [false; 2]);
+    assert_eq!(has("<input id=t type=file>"), [true, false]);
+    assert_eq!(has("<input id=t type=range>"), [false, true]);
+}
+
+#[test]
+fn markers_can_be_without_content() {
+    let of = |css: &str, html: &str, part: PseudoElement, name: &str| {
+        let style = style_of(css, html);
+        let own = style.parts.as_ref().and_then(|parts| parts.get(part)).expect("no such part");
+        own.value_text(name).unwrap()
+    };
+    let css = |content: &str| format!("p {{ display: list-item }} ::marker {{ content: {content} }}");
+    for (content, text) in [("none", "none"), ("normal", "normal"), ("'a'", "\"a\"")] {
+        assert_eq!(of(&css(content), "<p id=t>a", PseudoElement::Marker, "content"), text);
+    }
+    let list = style_of("p { list-style: inside decimal }", "<p id=t>").value_text("list-style");
+    assert_eq!(list.as_deref(), Some("inside none decimal"));
+}
