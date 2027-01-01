@@ -1,7 +1,7 @@
 //! Makes offers and answers.
 
 use super::{Credentials, Fault, Made, Session, Signaling, Transceiver, section, told};
-use crate::codecs::{common, extensions, renumbered};
+use crate::codecs::{common, extensions, renumbered, repeated};
 use crate::sdp::{Codec, Description, Direction, Media, Section, Setup};
 
 impl Session {
@@ -178,15 +178,19 @@ impl Session {
     }
 
     fn with_track(&self, section: Section, transceiver: &Transceiver, direction: Direction) -> Section {
-        let (mut streams, mut sources) = (Vec::new(), Vec::new());
+        let (mut streams, mut sources, mut source_groups) = (Vec::new(), Vec::new(), Vec::new());
         if direction.sends() {
             streams = told(&transceiver.streams)
                 .into_iter()
                 .map(|it| (it, Some(transceiver.track.clone())))
                 .collect();
             sources.push((transceiver.source, Some(self.source_name.clone())));
+            if section.codecs.iter().any(|it| repeated(it).is_some()) {
+                sources.push((transceiver.repeats, Some(self.source_name.clone())));
+                source_groups.push(("FID".to_owned(), vec![transceiver.source, transceiver.repeats]));
+            }
         }
-        Section { direction, streams, sources, ..section }
+        Section { direction, streams, sources, source_groups, ..section }
     }
 
     fn media_section(&self, transceiver: &Transceiver, setup: Setup, credentials: &Credentials) -> Section {

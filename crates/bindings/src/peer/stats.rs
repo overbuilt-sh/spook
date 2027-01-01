@@ -1,7 +1,6 @@
 //! Numbers about connections: <https://w3c.github.io/webrtc-stats/>
 //!
-//! Known gaps: what the other side reports, its certificate, how long packets take,
-//! and everything about pictures.
+//! Known gaps: what the other side reports, its certificate, and how long packets take.
 
 use super::channel::Ready;
 use super::connection::Peer;
@@ -334,7 +333,12 @@ fn add_pair(cx: &mut Cx, all: &mut Vec<Entry>, peer: &Peer, pair: &Pair, about: 
                 .with("totalAudioEnergy", tally.spoken.energy)
                 .with("totalSamplesDuration", seconds(tally.spoken.moments))
         } else {
+            let source = &tally.seen.source;
             entry
+                .with("width", source.size[0])
+                .with("height", source.size[1])
+                .with("frames", source.all)
+                .with("framesPerSecond", source.rate() as f64)
         });
     }
     let session = peer.session.borrow();
@@ -357,35 +361,63 @@ fn add_pair(cx: &mut Cx, all: &mut Vec<Entry>, peer: &Peer, pair: &Pair, about: 
         );
     }
     if is_sender && current.sends() {
-        all.push(
-            Entry::new(format!("O{}", transceiver.source), "outbound-rtp")
-                .with("ssrc", transceiver.source)
-                .with("kind", kind)
-                .with("transportId", TRANSPORT)
-                .with_some("codecId", codec_id.clone())
-                .with("mid", mid.as_str())
-                .with_some("mediaSourceId", track.map(|_| source))
-                .with("active", pair.is_active())
-                .with("packetsSent", tally.sent)
-                .with("bytesSent", tally.bytes_sent),
-        );
+        let entry = Entry::new(format!("O{}", transceiver.source), "outbound-rtp")
+            .with("ssrc", transceiver.source)
+            .with("kind", kind)
+            .with("transportId", TRANSPORT)
+            .with_some("codecId", codec_id.clone())
+            .with("mid", mid.as_str())
+            .with_some("mediaSourceId", track.map(|_| source))
+            .with("active", pair.is_active())
+            .with("packetsSent", tally.sent)
+            .with("bytesSent", tally.bytes_sent);
+        let seen = &tally.seen;
+        all.push(if pair.media == Media::Video {
+            entry
+                .with("rtxSsrc", transceiver.repeats)
+                .with("frameWidth", seen.sent.size[0])
+                .with("frameHeight", seen.sent.size[1])
+                .with("framesPerSecond", seen.sent.rate() as f64)
+                .with("framesEncoded", seen.sent.all)
+                .with("framesSent", seen.sent.all)
+                .with("keyFramesEncoded", seen.sent.keys)
+                .with("totalEncodeTime", seen.sent.time)
+                .with("targetBitrate", seen.target)
+                .with("pliCount", seen.asked[0])
+        } else {
+            entry
+        });
     }
     let Some((other, _, _, at)) = tally.last.filter(|_| is_receiver) else { return };
     let when = now - at.elapsed().as_secs_f64() * 1000.0;
     let remote = cx.state_of::<Track>(pair.remote);
-    all.push(
-        Entry::new(format!("I{other}"), "inbound-rtp")
-            .with("ssrc", other)
-            .with("kind", kind)
-            .with("transportId", TRANSPORT)
-            .with_some("codecId", codec_id)
-            .with("trackIdentifier", remote.map(|it| it.id().to_owned()).unwrap_or_default())
-            .with("mid", mid)
-            .with("packetsReceived", tally.received)
-            .with("bytesReceived", tally.bytes_received)
-            .with("packetsLost", tally.lost)
-            .with("jitter", tally.jitter / 48_000.0)
-            .with("lastPacketReceivedTimestamp", when)
+    let clock = if pair.media == Media::Video { 90_000.0 } else { 48_000.0 };
+    let entry = Entry::new(format!("I{other}"), "inbound-rtp")
+        .with("ssrc", other)
+        .with("kind", kind)
+        .with("transportId", TRANSPORT)
+        .with_some("codecId", codec_id)
+        .with("trackIdentifier", remote.map(|it| it.id().to_owned()).unwrap_or_default())
+        .with("mid", mid)
+        .with("packetsReceived", tally.received)
+        .with("bytesReceived", tally.bytes_received)
+        .with("packetsLost", tally.lost)
+        .with("jitter", tally.jitter / clock)
+        .with("lastPacketReceivedTimestamp", when);
+    let seen = &tally.seen;
+    all.push(if pair.media == Media::Video {
+        entry
+            .with("frameWidth", seen.came.size[0])
+            .with("frameHeight", seen.came.size[1])
+            .with("framesPerSecond", seen.came.rate() as f64)
+            .with("framesReceived", seen.came.all + seen.dropped)
+            .with("framesDecoded", seen.came.all)
+            .with("framesDropped", seen.dropped)
+            .with("keyFramesDecoded", seen.came.keys)
+            .with("totalDecodeTime", seen.came.time)
+            .with("pliCount", seen.asked[1])
+    } else {
+        entry
             .with("jitterBufferDelay", tally.waited)
             .with("jitterBufferEmittedCount", tally.heard.moments)
             .with("totalSamplesReceived", tally.heard.moments)
@@ -393,8 +425,8 @@ fn add_pair(cx: &mut Cx, all: &mut Vec<Entry>, peer: &Peer, pair: &Pair, about: 
             .with("concealmentEvents", tally.gaps)
             .with("audioLevel", tally.heard.level)
             .with("totalAudioEnergy", tally.heard.energy)
-            .with("totalSamplesDuration", seconds(tally.heard.moments)),
-    );
+            .with("totalSamplesDuration", seconds(tally.heard.moments))
+    });
 }
 
 fn seconds(moments: u64) -> f64 {

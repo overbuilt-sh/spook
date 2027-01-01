@@ -13,3 +13,4 @@ workspace = true
 fabric_opus.workspace = true
 opus-pure.workspace = true
 str0m.workspace = true
+vp8-encoder.workspace = true

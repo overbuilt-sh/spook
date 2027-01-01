@@ -115,6 +115,12 @@ impl Splitter {
         Ok(Self { length, parameters })
     }
 
+    /// One that learns the parameters from the frames.
+    #[cfg(any(target_os = "macos", test))]
+    pub fn open() -> Self {
+        Self { length: 4, parameters: Parameters::default() }
+    }
+
     /// Finds the slices of a frame. Parameters that are in it as well come in
     /// place of those from before, and nothing else is kept.
     pub fn split(&mut self, frame: &[u8]) -> Result<Slices, Broken> {

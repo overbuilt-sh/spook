@@ -39,7 +39,8 @@ which has less `unsafe` code and more users.
 without `unsafe`, MIT or Apache-2.0 and BSD-3-Clause. Its authors say that they wrote it from the RFC, without reading
 `libvpx`. It has one author and is two months old, so it stays behind an interface of ours. On the build machine, a
 picture of 640 × 360 takes 11 ms (at worst 22) and one of 1280 × 720 takes 30 ms (at worst 62), and `fabric_vp8` reads
-them. So 360p at 30 pictures a second is easy, and 720p needs a whole core: we start at 360p and only send more when
+them. It brings `vp8-decoder` of the same author (5600 lines), which we do not use for what others send, and which has
+`unsafe` code for vector instructions in two modules. 360p at 30 pictures a second is easy, and 720p needs a whole core: we start at 360p and only send more when
 there is time for it.
 
 **H.264:** only on macOS, through VideoToolbox, as for films. Elsewhere offers do not name it. The standard ([RFC

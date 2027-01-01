@@ -5,6 +5,7 @@
 
 use super::connection::{Peer, chain_on};
 use super::line::Order;
+use super::sight::Easel;
 use super::stats;
 use super::voice::{Tally, Wanted, lock};
 use super::{frozen, word};
@@ -16,16 +17,20 @@ use crate::webidl::Field::{Any, RequiredOf};
 use crate::webidl::Member::{Async, Attr, Field, Get, Method, Static};
 use crate::webidl::{Cx, Interface, State, interface};
 use spook_calls::codecs::{self, Abilities};
+use spook_calls::painter::Wishes;
+use spook_calls::picture;
 use spook_calls::sdp::{Codec, Direction, Extension, Media};
 use spook_calls::session::{Change, Fault, Transceiver};
 use spook_js::{Error, JsResult, ObjectId, Tracer, Value};
-use spook_media::{Live, LiveSource, Moment, Taker};
+use spook_media::{Live, LiveSource, Moment, Picture, Taker};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+/// Which pictures can be sent.
+const WRITES: &[picture::Kind] = &[picture::Kind::Vp8];
 const DIRECTIONS: [&str; 5] = ["sendrecv", "sendonly", "recvonly", "inactive", "stopped"];
 /// How many a connection may have, which is also how many sections can be read.
 const MAX_PAIRS: usize = 500;
@@ -63,6 +68,8 @@ pub struct Pair {
     /// What is sent, or null.
     pub track: Cell<Value>,
     taker: RefCell<Option<Taker>>,
+    /// What encodes the pictures of the track while it is sent.
+    easel: RefCell<Option<Arc<Easel>>>,
     encodings: RefCell<Vec<Encoding>>,
     last: RefCell<Option<Parameters>>,
     has_sent: Cell<bool>,
@@ -119,11 +126,12 @@ impl Pair {
     /// Sends nothing anymore.
     pub fn fall_silent(&self) {
         self.taker.take();
+        self.easel.take();
     }
 
     /// Ends what comes from the other side. Scripts hear of it.
     fn end(&self, cx: &Cx) {
-        self.taker.take();
+        self.fall_silent();
         if let Some(source) = cx.state_of::<Track>(self.remote).and_then(|it| it.source()) {
             source.feeder().give(&Live::End);
         }
@@ -131,7 +139,7 @@ impl Pair {
 
     /// The same without telling.
     pub fn end_quietly(&self, cx: &Cx) {
-        self.taker.take();
+        self.fall_silent();
         if let Some(track) = cx.state_of::<Track>(self.remote) {
             track.end();
         }
@@ -165,6 +173,7 @@ fn make(
         objects: Cell::default(),
         track: Cell::new(track),
         taker: RefCell::default(),
+        easel: RefCell::default(),
         encodings: RefCell::new(vec![Encoding {
             name: None,
             is_active: true,
@@ -298,7 +307,7 @@ impl Peer {
         let line = self.line.borrow();
         let Some(line) = &*line else { return };
         let mut all = Vec::new();
-        for (key, mut flow) in self.session.borrow().flows() {
+        for (key, mut flow) in self.session.borrow().flows(WRITES) {
             let Some(pair) = self.pair(key) else { continue };
             let track = cx.state_of::<Track>(pair.track.get());
             let source = track.as_ref().and_then(|it| it.source());
@@ -306,10 +315,32 @@ impl Peer {
             if source.is_none() || !encoding.as_ref().is_some_and(|it| it.is_active) {
                 flow.sends = None;
             }
+            let easel = (pair.media == Media::Video && flow.sends.is_some()).then(|| {
+                let known = pair.easel.borrow().clone();
+                let easel =
+                    known.unwrap_or_else(|| Arc::new(Easel::new(key, line.mouth(), pair.tally.clone())));
+                easel.set_wishes(Wishes {
+                    frames: encoding.as_ref().and_then(|it| it.frames),
+                    scale: encoding.as_ref().and_then(|it| it.scale).unwrap_or(1.0),
+                    rate: encoding.as_ref().and_then(|it| it.rate),
+                });
+                easel
+            });
+            pair.easel.replace(easel.clone());
+            let own = easel.clone();
             let taker = source.filter(|_| flow.sends.is_some()).zip(track).map(|(source, track)| {
                 let (mouth, is_enabled) = (line.mouth(), track.is_enabled.clone());
                 source.take(move |live| {
-                    let Live::Sound(sound) = live else { return };
+                    let sound = match (live, &own) {
+                        (Live::Sound(sound), None) => sound,
+                        (Live::Picture(picture), Some(easel)) => {
+                            // The same as silence for sound.
+                            let black = || Arc::new(Picture::black(picture.width, picture.height));
+                            let is_shown = is_enabled.load(Ordering::Relaxed);
+                            return easel.show(if is_shown { picture.clone() } else { black() });
+                        }
+                        _ => return,
+                    };
                     // The other side hears silence then, and not nothing.
                     let silence = || vec![Moment::default(); sound.len()].into();
                     let is_heard = is_enabled.load(Ordering::Relaxed);
@@ -325,11 +356,13 @@ impl Peer {
                 rate: encoding.and_then(|it| it.rate),
                 delay: Duration::from_secs_f64(pair.delay.get().unwrap_or_default() / 1000.0),
                 tally: pair.tally.clone(),
+                easel,
+                mouth: line.mouth(),
             });
         }
         for pair in &*self.pairs.borrow() {
             if all.iter().all(|it| it.key != pair.key) {
-                pair.taker.take();
+                pair.fall_silent();
             }
         }
         line.follow(Order::Voices(all));

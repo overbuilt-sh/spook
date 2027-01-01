@@ -1738,3 +1738,59 @@ fn others_hear_the_microphone_while_it_is_on() {
     page.evaluate("stream.getTracks()[0].stop()").unwrap();
     assert!(!feeder.is_wanted());
 }
+
+#[test]
+fn others_see_the_camera_while_it_is_on() {
+    let (mut page, _) = asking_page(Permit::Granted);
+    let call = "said = ''; a = new RTCPeerConnection(); b = new RTCPeerConnection(); light = -1;
+        a.onicecandidate = e => b.addIceCandidate(e.candidate);
+        b.onicecandidate = e => a.addIceCandidate(e.candidate);
+        v = document.createElement('video'); v.muted = true; document.body.append(v);
+        canvas = document.createElement('canvas').getContext('2d', {willReadFrequently: true});
+        look = () => { if (v.videoWidth) { canvas.drawImage(v, 0, 0, 8, 8);
+            light = canvas.getImageData(4, 4, 1, 1).data[1] } return light };
+        b.ontrack = e => { v.srcObject = e.streams[0]; v.play(); e.track.onunmute = () => say('on') };
+        navigator.mediaDevices.getUserMedia({video: true}).then(async s => {
+            stream = s; sender = a.addTrack(s.getTracks()[0], s);
+            await a.setLocalDescription(); await b.setRemoteDescription(a.localDescription);
+            await b.setLocalDescription(); await a.setRemoteDescription(b.localDescription);
+        })";
+    page.evaluate(call).unwrap();
+    next(&mut page, Page::device_lists)(devices());
+    let opening = next(&mut page, Page::openings);
+    let feeder = opening.source.feeder();
+    (opening.answer)(Ok(()));
+    drop(opening.source);
+    let until = |page: &mut Page, source: &str| {
+        for _ in 0..600 {
+            let mut picture = Picture::black(64, 48);
+            picture.planes[0].data.fill(200);
+            feeder.give(&Live::Picture(Arc::new(picture)));
+            std::thread::sleep(std::time::Duration::from_millis(33));
+            page.poll();
+            if page.evaluate(source).unwrap() == "true" {
+                return;
+            }
+        }
+        let state = "said + a.connectionState + v.videoWidth + ' ' + look() + ' ' + window.numbers";
+        panic!("never {source}: {}", page.evaluate(state).unwrap());
+    };
+    until(&mut page, "said.includes('on') && v.videoWidth === 64 && v.videoHeight === 48 && look() > 190");
+    let numbers = "a.getStats().then(async r => { const of = (r, type) => [...r.values()].find(it => it.type === type);
+        const out = of(r, 'outbound-rtp'), film = r.get(out.mediaSourceId), into = of(await b.getStats(), 'inbound-rtp');
+        numbers = [r.get(out.codecId).mimeType, film.width, out.frameHeight, out.framesEncoded > 5, out.keyFramesEncoded > 0,
+            into.framesDecoded > 5, into.frameWidth, into.keyFramesDecoded > 0].join() })";
+    let wanted = "window.numbers === 'video/VP8,64,48,true,true,true,64,true'";
+    until(&mut page, &format!("{numbers}; {wanted}"));
+    // One that is turned off is black, and one in half the size is smaller.
+    page.evaluate("stream.getTracks()[0].enabled = false").unwrap();
+    until(&mut page, "look() < 10");
+    page.evaluate(
+        "stream.getTracks()[0].enabled = true; p = sender.getParameters();
+         p.encodings[0].scaleResolutionDownBy = 2; sender.setParameters(p)",
+    )
+    .unwrap();
+    until(&mut page, "v.videoWidth === 32 && look() > 190");
+    page.evaluate("stream.getTracks()[0].stop()").unwrap();
+    assert!(!feeder.is_wanted());
+}

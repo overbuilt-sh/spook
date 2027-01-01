@@ -8,9 +8,10 @@ mod tests;
 
 mod flow;
 
-pub use flow::Flow;
+pub use flow::{Flow, Repeats};
 
 use crate::candidate;
+use crate::picture;
 use crate::sdp::{Codec, Extension, Fingerprint};
 use crate::session::Credentials;
 use std::collections::VecDeque;
@@ -18,6 +19,7 @@ use std::net::SocketAddr;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
 use std::time::Instant;
+use str0m::bwe::BweKind;
 use str0m::channel::{ChannelConfig, ChannelId, Reliability};
 use str0m::config::{CryptoProvider, DtlsCert};
 use str0m::net::{Protocol, Receive};
@@ -131,6 +133,23 @@ pub enum News {
         level: Option<i8>,
         bytes: Vec<u8>,
     },
+    /// A packet with a part of a picture. Empty ones only fill the line.
+    Picture {
+        mid: String,
+        source: u32,
+        number: u64,
+        time: u64,
+        kind: picture::Kind,
+        /// Whether the picture ends with it.
+        is_last: bool,
+        bytes: Vec<u8>,
+    },
+    /// The other side wants a picture of this section that needs no other.
+    WantsKey {
+        mid: String,
+    },
+    /// How many bits a second the connection seems to carry.
+    Room(u64),
     /// Nothing comes of this connection anymore.
     Failed(String),
 }
@@ -164,7 +183,7 @@ pub struct Start<'a> {
     pub begins: bool,
     /// The longest message that is taken.
     pub max_message: u32,
-    /// What numbers in packets with sound mean, as far as it is agreed on.
+    /// What numbers in packets with sound and pictures mean, as far as it is agreed on.
     pub codecs: &'a [Codec],
     pub extensions: &'a [Extension],
 }
@@ -195,6 +214,8 @@ pub struct Link {
     way: Option<(SocketAddr, SocketAddr)>,
     was_refused: bool,
     flows: Vec<flow::Open>,
+    /// Which codec each number is, for pictures.
+    kinds: Vec<(u8, picture::Kind)>,
 }
 
 impl Link {
@@ -209,8 +230,10 @@ impl Link {
             .set_sctp_max_message_size(start.max_message)
             .set_rtp_mode(true)
             .clear_codecs()
+            .enable_bwe(Some(flow::FIRST_RATE.into()))
             .set_extension_map(flow::meanings(start.extensions));
         flow::register(config.codec_config(), start.codecs);
+        let kinds = flow::register_pictures(config.codec_config(), start.codecs);
         let mut rtc = config.build(now);
         let mut api = rtc.direct_api();
         api.set_remote_fingerprint(str0m::config::Fingerprint {
@@ -233,6 +256,7 @@ impl Link {
             way: None,
             was_refused: false,
             flows: Vec::new(),
+            kinds,
         })
     }
 
@@ -444,6 +468,14 @@ impl Link {
                 news.push(News::Opened { channel: number, stream, kind });
             }
             Event::RtpPacket(packet) => self.heard(&packet, news),
+            Event::KeyframeRequest(request) => {
+                if let Some(open) = self.flows.iter().find(|it| it.mid() == request.mid) {
+                    news.push(News::WantsKey { mid: open.name().to_owned() });
+                }
+            }
+            Event::EgressBitrateEstimate(BweKind::Twcc { estimate, .. }) => {
+                news.push(News::Room(estimate.as_u64()));
+            }
             Event::ChannelData(data) => {
                 if let Some(channel) = self.number(data.id) {
                     news.push(News::Message { channel, is_binary: data.binary, bytes: data.data });

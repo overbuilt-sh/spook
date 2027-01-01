@@ -76,7 +76,7 @@ pub fn parameter<'a>(codec: &'a Codec, name: &str) -> Option<&'a str> {
 }
 
 /// Which payload this one repeats.
-fn repeated(codec: &Codec) -> Option<u8> {
+pub fn repeated(codec: &Codec) -> Option<u8> {
     if !codec.name.eq_ignore_ascii_case(REPEATS) {
         return None;
     }

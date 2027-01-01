@@ -90,6 +90,8 @@ pub struct Transceiver {
     pub track: String,
     /// The number of its source in packets.
     pub source: u32,
+    /// That of packets that are sent again.
+    pub repeats: u32,
     /// The streams that the other side puts its track into.
     pub remote_streams: Vec<String>,
     /// What scripts chose, in their order.
@@ -234,8 +236,12 @@ impl Session {
 
     pub fn add(&mut self, media: Media, direction: Direction, streams: Vec<String>, track: String) -> u32 {
         self.last_key += 1;
-        let is_free = |number: &u32| *number != 0 && self.transceivers.iter().all(|it| it.source != *number);
+        let is_free = |number: &u32| {
+            *number != 0 && self.transceivers.iter().all(|it| it.source != *number && it.repeats != *number)
+        };
         let source = std::iter::repeat_with(self.number).find(is_free).unwrap_or(self.last_key);
+        let is_other = |number: &u32| is_free(number) && *number != source;
+        let repeats = std::iter::repeat_with(self.number).find(is_other).unwrap_or(self.last_key);
         self.transceivers.push(Transceiver {
             key: self.last_key,
             media,
@@ -246,6 +252,7 @@ impl Session {
             streams,
             track,
             source,
+            repeats,
             remote_streams: Vec::new(),
             preferred: None,
             is_stopping: false,

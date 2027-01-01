@@ -1,4 +1,5 @@
 use super::*;
+use crate::picture::{Frame, Joiner};
 use crate::sound::Spoken;
 use std::time::Duration;
 
@@ -242,8 +243,15 @@ fn sound_goes_both_ways() {
     // Only the first side says before which source it has.
     for side in [0, 1_u32] {
         let (source, sources) = (500 + side, if side == 1 { vec![500] } else { Vec::new() });
-        let flow =
-            Flow { mid: "0".to_owned(), source, sends: Some(111), receives: true, is_stereo: false, sources };
+        let flow = Flow {
+            mid: "0".to_owned(),
+            source,
+            sends: Some(111),
+            receives: true,
+            is_stereo: false,
+            sources,
+            repeats: None,
+        };
         call.sides[side as usize].set_flows(&[flow]);
     }
     call.until("both trust each other", |news| {
@@ -277,6 +285,7 @@ fn sound_goes_both_ways() {
         receives: false,
         is_stereo: false,
         sources: vec![500],
+        repeats: None,
     };
     call.sides[1].set_flows(&[quiet]);
     for index in 10..15 {
@@ -292,9 +301,98 @@ fn sound_goes_both_ways() {
         receives: true,
         is_stereo: false,
         sources: vec![0, 500, 501, 9],
+        repeats: None,
     };
     call.sides[1].set_flows(&[odd("", 1), odd("a name that is far too long", 2), odd("x", 0), odd("y", 9)]);
     call.sides[1].set_flows(&[]);
     call.step();
     assert!(call.news.iter().flatten().all(|it| !matches!(it, News::Failed(_))));
+}
+
+fn vp8(is_key: bool, length: usize, time: u64) -> Frame {
+    let mut bytes = vec![5; length];
+    bytes[0] = u8::from(!is_key);
+    Frame { kind: picture::Kind::Vp8, is_key, time, bytes }
+}
+
+#[test]
+fn pictures_arrive_whole_even_if_packets_are_lost() {
+    for says_sources in [true, false] {
+        let mut call = Call::new(|_| {});
+        let flow = |side: u32| {
+            let other = 600 + (1 - side) * 10;
+            let (sources, others) =
+                if says_sources { (vec![other], vec![(other, other + 1)]) } else { (Vec::new(), Vec::new()) };
+            Flow {
+                mid: "v".to_owned(),
+                source: 600 + side * 10,
+                sends: Some(96),
+                receives: true,
+                is_stereo: false,
+                sources,
+                repeats: Some(Repeats { own: 601 + side * 10, others }),
+            }
+        };
+        for side in [0, 1] {
+            call.sides[side as usize].set_flows(&[flow(side)]);
+            call.sides[side as usize].set_wish(1_000_000);
+        }
+        call.until("both trust each other", |news| news.iter().all(|it| it.contains(&News::Secured)));
+        call.loses = 15;
+        let mut joiner = Joiner::default();
+        let (mut frames, mut read) = (Vec::new(), 0);
+        for at in 0..90_u64 {
+            let wants_key = call.news[0].iter().any(|it| *it == News::WantsKey { mid: "v".to_owned() });
+            call.news[0].retain(|it| !matches!(it, News::WantsKey { .. }));
+            let frame = vp8(at == 0 || wants_key, 3000, at * 3000);
+            call.sides[0].show("v", &frame, call.now);
+            let end = call.now + Duration::from_millis(33);
+            while call.now < end {
+                call.step();
+                for news in &call.news[1][read..] {
+                    if let News::Picture { number, time, kind, is_last, bytes, .. } = news {
+                        joiner.came(*kind, *number, *time, *is_last, bytes.clone());
+                    }
+                }
+                read = call.news[1].len();
+                frames.extend(joiner.take(call.now));
+                if joiner.has_to_ask(call.now) {
+                    call.sides[1].ask_for_key("v");
+                }
+            }
+        }
+        assert!(frames.len() > 70, "{says_sources}: {} {}", frames.len(), joiner.dropped);
+        assert!(frames.iter().all(|it| it.bytes.len() == 3000 && it.bytes[1..].iter().all(|it| *it == 5)));
+        assert!(frames.windows(2).all(|it| it[0].time < it[1].time));
+        assert!(call.news[0].iter().any(|it| matches!(it, News::Room(rate) if *rate > 50_000)));
+    }
+}
+
+#[test]
+fn the_other_side_can_ask_for_a_picture_that_needs_no_other() {
+    let mut call = Call::new(|_| {});
+    for side in [0, 1_u32] {
+        let flow = Flow {
+            mid: "v".to_owned(),
+            source: 600 + side * 10,
+            sends: Some(120),
+            receives: true,
+            is_stereo: false,
+            sources: Vec::new(),
+            repeats: Some(Repeats { own: 601 + side * 10, others: Vec::new() }),
+        };
+        call.sides[side as usize].set_flows(&[flow]);
+    }
+    // Before anything came, there is nobody to ask.
+    call.sides[1].ask_for_key("v");
+    call.until("both trust each other", |news| news.iter().all(|it| it.contains(&News::Secured)));
+    call.sides[0].show("v", &vp8(false, 10, 0), call.now);
+    call.until("something comes", |news| news[1].iter().any(|it| matches!(it, News::Picture { .. })));
+    call.sides[1].ask_for_key("v");
+    call.until("it is asked", |news| news[0].contains(&News::WantsKey { mid: "v".to_owned() }));
+    // Pictures in a codec that was not agreed on do not go out.
+    let count = call.news[1].len();
+    call.sides[0].show("v", &Frame { kind: picture::Kind::H264, ..vp8(true, 10, 9) }, call.now);
+    call.step();
+    assert_eq!(call.news[1].len(), count);
 }

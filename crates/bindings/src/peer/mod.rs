@@ -12,6 +12,7 @@ mod description;
 mod error;
 mod line;
 mod live;
+mod sight;
 mod stats;
 mod transceiver;
 mod transports;

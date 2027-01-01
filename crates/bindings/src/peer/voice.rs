@@ -1,5 +1,7 @@
 //! The sound of one transceiver, on the thread of the connections.
 
+use super::line::Mouth;
+use super::sight::{Easel, Seen};
 use spook_calls::link::{Flow, Link};
 use spook_calls::sound::{Listener, Speaker};
 use spook_media::{Feeder, Live, Moment};
@@ -32,6 +34,42 @@ pub struct Tally {
     pub gaps: u64,
     /// The last packet that came: its source, time and loudness, and when that was.
     pub last: Option<(u32, u32, Option<i8>, Instant)>,
+    pub seen: Seen,
+}
+
+impl Tally {
+    /// Counts a packet with its source, number and time, of which there are `clock` in
+    /// a second.
+    pub fn count(
+        &mut self,
+        now: Instant,
+        [source, number, time]: [u64; 3],
+        level: Option<i8>,
+        length: usize,
+        clock: f64,
+    ) {
+        let (source, time) = (source as u32, time as u32);
+        self.received += 1;
+        self.bytes_received += length as u64;
+        let new = Span { source, first: number, last: number, count: 0 };
+        let span = self.span.get_or_insert(new);
+        if span.source != source {
+            *span = new;
+        }
+        (span.first, span.last) = (span.first.min(number), span.last.max(number));
+        span.count += 1;
+        self.lost = (span.last - span.first + 1).saturating_sub(span.count);
+        if let Some((_, before, _, then)) = self.last.filter(|it| it.0 == source) {
+            let passed = now.saturating_duration_since(then).as_secs_f64() * clock;
+            let step = time.wrapping_sub(before).cast_signed();
+            let change = (passed - f64::from(step)).abs();
+            // After silence, the time in packets may not have gone on.
+            if change < clock {
+                self.jitter += (change - self.jitter) / 16.0;
+            }
+        }
+        self.last = Some((source, time, level, now));
+    }
 }
 
 /// The packets of one source: their lowest and highest number, and how many came.
@@ -72,6 +110,9 @@ pub struct Wanted {
     /// How long packets should wait at least.
     pub delay: Duration,
     pub tally: Arc<Mutex<Tally>>,
+    /// What encodes pictures, if this side sends some.
+    pub easel: Option<Arc<Easel>>,
+    pub mouth: Mouth,
 }
 
 pub struct Voice {
@@ -152,29 +193,8 @@ impl Voice {
         level: Option<i8>,
         bytes: Vec<u8>,
     ) -> bool {
-        {
-            let mut tally = lock(&self.wanted.tally);
-            tally.received += 1;
-            tally.bytes_received += bytes.len() as u64;
-            let new = Span { source, first: number, last: number, count: 0 };
-            let span = tally.span.get_or_insert(new);
-            if span.source != source {
-                *span = new;
-            }
-            (span.first, span.last) = (span.first.min(number), span.last.max(number));
-            span.count += 1;
-            tally.lost = (span.last - span.first + 1).saturating_sub(span.count);
-            if let Some((_, before, _, then)) = tally.last.filter(|it| it.0 == source) {
-                let passed = now.saturating_duration_since(then).as_secs_f64() * 48_000.0;
-                let step = (time as u32).wrapping_sub(before).cast_signed();
-                let change = (passed - f64::from(step)).abs();
-                // After silence, the time in packets may not have gone on.
-                if change < 48_000.0 {
-                    tally.jitter += (change - tally.jitter) / 16.0;
-                }
-            }
-            tally.last = Some((source, time as u32, level, now));
-        }
+        let packet = [source.into(), number, time];
+        lock(&self.wanted.tally).count(now, packet, level, bytes.len(), 48_000.0);
         let is_first = self.listener.is_none();
         if self.listener.as_ref().is_none_or(|it| it.0 != source) {
             let Some(mut listener) = Listener::new(now) else { return false };

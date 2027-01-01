@@ -1,10 +1,12 @@
 //! What keeps connections going while scripts do something else. One thread does this
 //! for all connections of a process. It sleeps unless there is something to do.
 
+use super::sight::Sight;
 use super::voice::{Voice, Wanted, lock};
 use crate::embedder::Loader;
 use spook_calls::candidate::{Candidate, Kind};
 use spook_calls::link::{Certificate, ChannelKind, Flow, Link, News, Packet, Start, Ways};
+use spook_calls::picture::Frame;
 use spook_calls::sdp::{Codec, Extension, Fingerprint};
 use spook_calls::session::Credentials;
 use spook_media::Moment;
@@ -29,6 +31,10 @@ const HANDSHAKE: Duration = Duration::from_secs(15);
 const GOODBYE: Duration = Duration::from_secs(5);
 /// Channels of the other side have numbers from here on.
 const THEIRS: u64 = 1 << 32;
+/// How many bits a second a connection is thought to carry until that is known, and
+/// how many of them each sound takes.
+const FIRST_ROOM: u64 = 500_000;
+const SOUND_ROOM: u64 = 50_000;
 
 /// How a connection begins, once both sides know of each other.
 pub struct Connect {
@@ -78,6 +84,15 @@ pub enum Order {
     Speak {
         key: u32,
         moments: Arc<[Moment]>,
+    },
+    /// A picture that is to be sent.
+    Show {
+        key: u32,
+        frame: Frame,
+    },
+    /// A picture that came could not be decoded.
+    Tear {
+        key: u32,
     },
 }
 
@@ -170,6 +185,7 @@ pub struct Traffic {
 }
 
 /// Gives a connection what is to be sent, from any thread.
+#[derive(Clone)]
 pub struct Mouth {
     number: u64,
     events: Sender<(u64, Event)>,
@@ -178,6 +194,14 @@ pub struct Mouth {
 impl Mouth {
     pub fn speak(&self, key: u32, moments: Arc<[Moment]>) {
         let _ = self.events.send((self.number, Event::Order(Order::Speak { key, moments })));
+    }
+
+    pub fn show(&self, key: u32, frame: Frame) {
+        let _ = self.events.send((self.number, Event::Order(Order::Show { key, frame })));
+    }
+
+    pub fn tear(&self, key: u32) {
+        let _ = self.events.send((self.number, Event::Order(Order::Tear { key })));
     }
 }
 
@@ -213,6 +237,9 @@ impl Line {
             channels: Vec::new(),
             early: Vec::new(),
             voices: Vec::new(),
+            sights: Vec::new(),
+            room: FIRST_ROOM,
+            wish: 0,
             next: None,
             deadline: None,
         };
@@ -305,6 +332,10 @@ struct Work {
     /// What the page wanted of channels before there was a link.
     early: Vec<Order>,
     voices: Vec<Voice>,
+    sights: Vec<Sight>,
+    /// How many bits a second there is room for, and how many would be of use.
+    room: u64,
+    wish: u64,
     next: Option<Instant>,
     /// When it is lost, if no way is found until then.
     deadline: Option<Instant>,
@@ -356,12 +387,33 @@ impl Work {
             }
             Order::Voices(wanted) => {
                 let mut before = std::mem::take(&mut self.voices);
-                for wanted in wanted {
+                let mut seen = std::mem::take(&mut self.sights);
+                let (pictures, sounds): (Vec<_>, Vec<_>) =
+                    wanted.into_iter().partition(|it| it.flow.repeats.is_some());
+                for wanted in pictures {
+                    let known = seen.iter().position(|it| it.key() == wanted.key);
+                    let known = known.map(|at| seen.swap_remove(at));
+                    self.sights.push(Sight::new(wanted, known, self.is_secured));
+                }
+                for wanted in sounds {
                     let known = before.iter().position(|it| it.key() == wanted.key);
                     let known = known.map(|at| before.swap_remove(at));
                     self.voices.push(Voice::new(wanted, known));
                 }
                 self.set_flows();
+                self.share();
+            }
+            Order::Show { key, frame } => {
+                let sight = self.sights.iter().find(|it| it.key() == key);
+                if let (Some(sight), Some(link)) = (sight, &mut self.link) {
+                    sight.show(link, &frame, Instant::now());
+                }
+                self.share();
+            }
+            Order::Tear { key } => {
+                if let Some(sight) = self.sights.iter_mut().find(|it| it.key() == key) {
+                    sight.tear();
+                }
             }
             Order::Speak { key, moments } => {
                 let voice = self.voices.iter_mut().find(|it| it.key() == key);
@@ -395,8 +447,24 @@ impl Work {
 
     fn set_flows(&mut self) {
         if let Some(link) = &mut self.link {
-            let flows: Vec<Flow> = self.voices.iter().map(|it| it.flow().clone()).collect();
+            let flows = self.voices.iter().map(Voice::flow).chain(self.sights.iter().map(Sight::flow));
+            let flows: Vec<Flow> = flows.cloned().collect();
             link.set_flows(&flows);
+        }
+    }
+
+    /// Divides what the connection carries between all pictures, after sound.
+    fn share(&mut self) {
+        let sounds = self.voices.iter().filter(|it| it.flow().sends.is_some()).count() as u64 * SOUND_ROOM;
+        let count = self.sights.iter().filter(|it| it.is_sending()).count() as u64;
+        if count > 0 {
+            let room = self.room.saturating_sub(sounds) / count;
+            self.sights.iter().for_each(|it| it.set_room(room));
+        }
+        let wish = self.sights.iter().map(Sight::wish).sum::<u64>() + sounds;
+        if let Some(link) = self.link.as_mut().filter(|_| wish != self.wish) {
+            link.set_wish(wish);
+            self.wish = wish;
         }
     }
 
@@ -540,6 +608,7 @@ impl Work {
                 }
                 News::Secured => {
                     self.is_secured = true;
+                    self.sights.iter().for_each(Sight::open);
                     if self.has_way {
                         self.deadline = None;
                     }
@@ -574,6 +643,25 @@ impl Work {
                     }
                     Said::Heard { key: voice.key() }
                 }
+                News::Picture { mid, source, number, time, kind, is_last, bytes } => {
+                    let Some(sight) = self.sights.iter_mut().find(|it| it.flow().mid == mid) else {
+                        continue;
+                    };
+                    let packet = [source.into(), number, time];
+                    if !sight.came(Instant::now(), packet, kind, is_last, bytes) {
+                        continue;
+                    }
+                    Said::Heard { key: sight.key() }
+                }
+                News::WantsKey { mid } => {
+                    self.sights.iter().filter(|it| it.flow().mid == mid).for_each(Sight::is_asked);
+                    continue;
+                }
+                News::Room(room) => {
+                    self.room = room;
+                    self.share();
+                    continue;
+                }
                 News::Ended => Said::Ended,
                 News::Failed(why) => Said::Failed(why),
             };
@@ -586,7 +674,15 @@ impl Work {
         }
         let now = Instant::now();
         let heard = self.voices.iter_mut().filter_map(|voice| voice.play(now)).min();
-        self.next = [self.next, self.deadline, heard].into_iter().flatten().min();
+        let mut next = [self.next, self.deadline, heard].into_iter().flatten().min();
+        if let Some(link) = &mut self.link {
+            for sight in &mut self.sights {
+                let (due, asks) = sight.play(link, now);
+                // What the connection has to send only leaves with the next turn.
+                next = next.into_iter().chain(due).chain(asks.then_some(now)).min();
+            }
+        }
+        self.next = next;
     }
 
     fn send(&self, packets: Vec<Packet>) {
@@ -732,10 +828,19 @@ mod tests {
             let (source, sends) = (7 + side as u32, (side == 0).then_some(111));
             let (mid, is_stereo, sources_of) = ("s".to_owned(), true, Vec::new());
             let receives = side == 1;
-            let flow = Flow { mid, source, sends, receives, is_stereo, sources: sources_of };
+            let flow = Flow { mid, source, sends, receives, is_stereo, sources: sources_of, repeats: None };
             let ear = Some(sources[side].feeder());
             let (rate, delay, tally) = (None, Duration::ZERO, Arc::default());
-            line.follow(Order::Voices(vec![Wanted { key: 3, flow, ear, rate, delay, tally }]));
+            line.follow(Order::Voices(vec![Wanted {
+                key: 3,
+                flow,
+                ear,
+                rate,
+                delay,
+                tally,
+                easel: None,
+                mouth: line.mouth(),
+            }]));
         }
         let mouth = one.mouth();
         for _ in 0..30 {

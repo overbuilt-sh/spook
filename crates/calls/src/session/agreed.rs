@@ -2,7 +2,8 @@
 
 use super::{Agreed, Kind, Session, section};
 use crate::codecs::parameter;
-use crate::link::Flow;
+use crate::link::{Flow, Repeats};
+use crate::picture;
 use crate::sdp::{Codec, Extension, Media, Section};
 
 impl Session {
@@ -22,23 +23,37 @@ impl Session {
         section(&answer.description, mid).filter(|it| !it.is_rejected)
     }
 
-    /// What goes through each transceiver for sound, with its key.
-    pub fn flows(&self) -> Vec<(u32, Flow)> {
+    /// What goes through each transceiver, with its key. `writes` says which pictures
+    /// this side can write.
+    pub fn flows(&self, writes: &[picture::Kind]) -> Vec<(u32, Flow)> {
         let Some((_, remote)) = self.pair() else { return Vec::new() };
         let flow = |it: &super::Transceiver| {
             let (mid, current) = (it.mid.as_ref()?, it.current?);
-            if it.media != Media::Audio || it.is_stopping || self.agreed(mid).is_none() {
+            if it.is_stopping || self.agreed(mid).is_none() {
                 return None;
             }
             let theirs = section(&remote.description, mid)?;
-            let opus = theirs.codecs.iter().find(|it| it.name.eq_ignore_ascii_case("opus"))?;
+            let groups = theirs.source_groups.iter().filter(|it| it.0 == "FID");
+            let others: Vec<_> = groups.filter_map(|it| Some((*it.1.first()?, *it.1.get(1)?))).collect();
+            // Those that repeat are no sources of their own.
+            let is_first = |it: &u32| others.iter().all(|pair| pair.1 != *it);
+            let sources = theirs.sources.iter().map(|it| it.0).filter(is_first).collect();
+            let codec = theirs.codecs.iter().find(|codec| match it.media {
+                Media::Video => picture::Kind::of(&codec.name).is_some_and(|it| writes.contains(&it)),
+                _ => codec.name.eq_ignore_ascii_case("opus"),
+            });
+            // Without a codec for it, pictures can still come.
+            if codec.is_none() && it.media != Media::Video {
+                return None;
+            }
             let flow = Flow {
                 mid: mid.clone(),
                 source: it.source,
-                sends: current.sends().then_some(opus.payload),
+                sends: codec.map(|it| it.payload).filter(|_| current.sends()),
                 receives: current.receives(),
-                is_stereo: parameter(opus, "stereo") == Some("1"),
-                sources: theirs.sources.iter().map(|it| it.0).collect(),
+                is_stereo: codec.is_some_and(|it| parameter(it, "stereo") == Some("1")),
+                sources,
+                repeats: (it.media == Media::Video).then(|| Repeats { own: it.repeats, others }),
             };
             Some((it.key, flow))
         };
