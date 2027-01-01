@@ -68,6 +68,9 @@ around the pages are in `theme.rs` too, and a test compares them.
 | `timing` | comparing two commits, profiling | the same, not incremental, with line numbers |
 | `release` | what users get, WPT, published numbers | thin LTO, one codegen unit |
 
+What `quick` saves in building it costs in speed: Speedometer takes about 1.3 times as long as with `release` (4 pairs on
+Linux, 1.14 to 1.54 by test). So it is for trying changes, and says nothing about how fast Spook is.
+
 ## A Mac app from GitHub
 
 `gh workflow run mac-app.yml --ref BRANCH -f trial=true [-f commit=COMMIT]` builds only the app, on Apple silicon. Its
