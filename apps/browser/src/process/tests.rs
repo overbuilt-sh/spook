@@ -733,11 +733,13 @@ fn pages_do_not_say_which_files_were_dropped() {
     ear.hear(wants()).unwrap();
     ear.hear(wants()).unwrap();
     let Ok(Event::News(_, News::WantsDropped(1, wanted))) = inbox.try_recv() else { panic!() };
-    assert_eq!(wanted.paths, [real.clone()]);
+    assert_eq!(wanted.paths, [real.as_path()]);
     assert!(inbox.try_recv().is_err());
     ear.hear(leaves()).unwrap();
     ear.hear(leaves()).unwrap();
-    assert!(matches!(inbox.try_recv(), Ok(Event::News(_, News::LeavesDropped(1, paths))) if paths == [real]));
+    assert!(
+        matches!(inbox.try_recv(), Ok(Event::News(_, News::LeavesDropped(1, paths))) if paths == [real.as_path()])
+    );
     assert!(inbox.try_recv().is_err());
 }
 

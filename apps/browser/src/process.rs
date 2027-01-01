@@ -343,8 +343,9 @@ fn host(own: Channel) -> Result<(), Error> {
         };
         // This only fails once nobody hears the browser.
         let _ = ready.send(jobs.clone());
-        let host = Host::new(first, jobs, own, outbox, can, (awaited, is_urgent));
-        Host { is_apart: true, ..host }.run(&inbox);
+        let mut host = Host::new(first, jobs, own, outbox, can, (awaited, is_urgent));
+        host.is_apart = true;
+        host.run(&inbox);
     };
     spook_engine::spawn_for_pages("pages", run)?;
     let jobs: mpsc::Sender<Job> = jobs.recv().map_err(|_| Error::Closed)?;
