@@ -105,7 +105,13 @@ struct Line<'a> {
 impl Line<'_> {
     /// <https://drafts.csswg.org/css-flexbox/#cross-sizing>
     fn measure(&mut self, layout: &Layout, container: &Container) {
+        let is_known = container.row && !container.wraps && container.height.is_some();
         for item in &mut self.items {
+            // The line is as high as the container and the item as the line, so its
+            // content has no say. Then that is only laid out once it has its height.
+            if is_known && item.stretch && item.baseline.is_none() && item.keyword.is_none() {
+                continue;
+            }
             layout.measure_cross(item, container);
             let outer = item.cross.outer();
             if let Some(baseline) = item.baseline {

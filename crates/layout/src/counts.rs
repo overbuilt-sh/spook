@@ -143,6 +143,21 @@ mod tests {
     }
 
     #[test]
+    fn items_that_fill_a_row_are_not_measured_first() {
+        let body = format!("<main><section>{}</section></main>", "<p>some text</p>".repeat(9));
+        let cut = |css: &str| {
+            let css = format!(
+                "body{{display:flex;height:100px}} main{{flex:1;display:flex;flex-direction:column}} \
+                 section{{flex:1;overflow:auto}} {css}"
+            );
+            count(Work::Text, &css, &body)
+        };
+        assert_eq!(cut(""), 9);
+        // Here the height of the text counts.
+        assert!(cut("body{height:auto}") > 9);
+    }
+
+    #[test]
     fn nested_subgrids_do_not_double_the_work() {
         let css = "div,section{display:grid} section{grid-template:subgrid/subgrid;align-items:baseline}";
         let body = |depth: usize| nested("<p>a</p>", "", depth);
