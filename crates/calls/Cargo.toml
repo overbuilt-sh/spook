@@ -10,4 +10,6 @@ description = "Calls between pages: what offers and answers say, and the connect
 workspace = true
 
 [dependencies]
+fabric_opus.workspace = true
+opus-pure.workspace = true
 str0m.workspace = true
