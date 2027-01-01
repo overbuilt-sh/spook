@@ -119,7 +119,9 @@ pub const ICE_CANDIDATE: Interface = interface("RTCIceCandidate")
         if given.mid.is_none() && given.index.is_none() {
             return cx.type_error("A candidate needs an sdpMid or an sdpMLineIndex");
         }
-        given.fragment = given.fragment.or_else(|| given.parts().and_then(|it| it.fragment));
+        if given.fragment.is_none() {
+            given.fragment = given.parts().and_then(|it| it.fragment);
+        }
         cx.construct(given)
     })
     .members(&[
