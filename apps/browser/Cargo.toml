@@ -34,7 +34,7 @@ rustix.workspace = true
 futures-core = "0.3"
 serde.workspace = true
 tikv-jemallocator.workspace = true
-zbus = { version = "6.9", default-features = false, features = ["default-rt"] }
+zbus = { version = "6.12", default-features = false, features = ["default-rt"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 # On a Mac too it only compiles with one of the two ways it knows for Windows.
