@@ -332,7 +332,8 @@ impl Session {
                 let mut known: Vec<&str> = local.streams.iter().map(|it| it.0.as_str()).collect();
                 let wanted = told(&transceiver.streams);
                 let mut wanted: Vec<&str> = wanted.iter().map(String::as_str).collect();
-                (known.sort_unstable(), wanted.sort_unstable());
+                known.sort_unstable();
+                wanted.sort_unstable();
                 known != wanted
             } {
                 return true;

@@ -344,7 +344,8 @@ fn pictures_arrive_whole_even_if_packets_are_lost() {
         for at in 0..90_u64 {
             let wants_key = call.news[0].iter().any(|it| *it == News::WantsKey { mid: "v".to_owned() });
             call.news[0].retain(|it| !matches!(it, News::WantsKey { .. }));
-            let frame = vp8(at == 0 || wants_key, 3000, at * 3000);
+            // As much as a connection carries before it knows better.
+            let frame = vp8(at == 0 || wants_key, 1500, at * 3000);
             call.sides[0].show("v", &frame, call.now);
             let end = call.now + Duration::from_millis(33);
             while call.now < end {
@@ -362,7 +363,7 @@ fn pictures_arrive_whole_even_if_packets_are_lost() {
             }
         }
         assert!(frames.len() > 70, "{says_sources}: {} {}", frames.len(), joiner.dropped);
-        assert!(frames.iter().all(|it| it.bytes.len() == 3000 && it.bytes[1..].iter().all(|it| *it == 5)));
+        assert!(frames.iter().all(|it| it.bytes.len() == 1500 && it.bytes[1..].iter().all(|it| *it == 5)));
         assert!(frames.windows(2).all(|it| it[0].time < it[1].time));
         assert!(call.news[0].iter().any(|it| matches!(it, News::Room(rate) if *rate > 50_000)));
     }

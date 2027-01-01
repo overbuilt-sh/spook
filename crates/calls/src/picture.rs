@@ -238,9 +238,8 @@ impl Joiner {
 
     /// The last packet of the picture that starts here, if all of it is there.
     fn end_of(&self, start: u64) -> Option<u64> {
-        let mut wanted = start;
         let mut time = None;
-        for (number, part) in self.parts.range(start..) {
+        for (wanted, (number, part)) in (start..).zip(self.parts.range(start..)) {
             if *number != wanted {
                 return None;
             }
@@ -252,7 +251,6 @@ impl Joiner {
                 return Some(*number);
             }
             time = Some(part.time);
-            wanted += 1;
         }
         None
     }

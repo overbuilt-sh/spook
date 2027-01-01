@@ -212,8 +212,8 @@ impl Press {
         .and_then(|()| {
             fill(1, half[0] * 2, half[1], &|at, bytes| {
                 let (blue, red) = (row(blue, strides[1], at, half[0])?, row(red, strides[1], at, half[0])?);
-                for (pair, both) in bytes.chunks_exact_mut(2).zip(blue.into_iter().zip(red)) {
-                    pair.copy_from_slice(&[both.0, both.1]);
+                for (pair, both) in bytes.as_chunks_mut::<2>().0.iter_mut().zip(blue.into_iter().zip(red)) {
+                    *pair = [both.0, both.1];
                 }
                 Some(())
             })

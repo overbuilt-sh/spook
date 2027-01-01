@@ -44,8 +44,8 @@ them. It brings `vp8-decoder` of the same author (5600 lines), which we do not u
 we start at 360p and only send more when there is time for it.
 
 **H.264:** only on macOS, through VideoToolbox, as for films. Elsewhere offers do not name it. The standard ([RFC
-7742](https://www.rfc-editor.org/rfc/rfc7742)) wants both, but VP8 is enough to talk to any other browser. So VP8 comes first on macOS too, unless the other side prefers H.264. Nobody has tried the
-encoder on a real Mac yet.
+7742](https://www.rfc-editor.org/rfc/rfc7742)) wants both, but VP8 is enough to talk to any other browser. So VP8 comes
+first on macOS too, unless the other side prefers H.264. Nobody has tried the encoder on a real Mac yet.
 
 ### Not taken
 
