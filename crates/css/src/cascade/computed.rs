@@ -2530,7 +2530,8 @@ impl ComputedStyle {
             }
             (Longhand::Quotes, Value::Quotes(quotes)) => self.quotes = quotes.clone(),
             (Longhand::Content, Value::Content(content)) => {
-                let mut content = content.clone();
+                let is_without = content.as_ref().is_some_and(|content| content.items.is_empty());
+                let mut content = content.clone().filter(|_| !is_without);
                 let is_set = |item: &ContentItem| matches!(item, ContentItem::Set(_));
                 if let Some(content) = content.as_mut().filter(|content| content.items.iter().any(is_set)) {
                     for item in &mut Rc::make_mut(content).items {
@@ -2544,7 +2545,8 @@ impl ComputedStyle {
                         }
                     }
                 }
-                self.generated_mut().content = content;
+                let generated = self.generated_mut();
+                (generated.content, generated.is_without) = (content, is_without);
             }
             (Longhand::ViewTransitionName, Value::ViewNames(names)) => {
                 if names.first().is_some_and(|name| &**name == "root")
@@ -3515,7 +3517,11 @@ impl ComputedStyle {
             Longhand::TableLayout => self.fixed_table = from.fixed_table,
             Longhand::ListImage => self.list_image = from.list_image.clone(),
             Longhand::Quotes => self.quotes = from.quotes.clone(),
-            Longhand::Content => self.generated_mut().content = from.generated.content.clone(),
+            Longhand::Content => {
+                let generated = self.generated_mut();
+                generated.content = from.generated.content.clone();
+                generated.is_without = from.generated.is_without;
+            }
             Longhand::CounterReset => self.generated_mut().reset = from.generated.reset.clone(),
             Longhand::ViewTransitionName => self.generated_mut().view_name = from.generated.view_name.clone(),
             Longhand::ViewTransitionClass => {

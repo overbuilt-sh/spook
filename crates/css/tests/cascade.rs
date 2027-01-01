@@ -3217,3 +3217,18 @@ fn only_fields_have_parts_of_fields() {
     assert_eq!(has("<input id=t type=file>"), [true, false]);
     assert_eq!(has("<input id=t type=range>"), [false, true]);
 }
+
+#[test]
+fn markers_can_be_without_content() {
+    let of = |css: &str, html: &str, part: PseudoElement, name: &str| {
+        let style = style_of(css, html);
+        let own = style.parts.as_ref().and_then(|parts| parts.get(part)).expect("no such part");
+        own.value_text(name).unwrap()
+    };
+    let css = |content: &str| format!("p {{ display: list-item }} ::marker {{ content: {content} }}");
+    for (content, text) in [("none", "none"), ("normal", "normal"), ("'a'", "\"a\"")] {
+        assert_eq!(of(&css(content), "<p id=t>a", PseudoElement::Marker, "content"), text);
+    }
+    let list = style_of("p { list-style: inside decimal }", "<p id=t>").value_text("list-style");
+    assert_eq!(list.as_deref(), Some("inside none decimal"));
+}

@@ -6103,3 +6103,32 @@ fn first_letters_have_the_punctuation_around_them() {
     let sizes = texts("p::first-letter{font-size:40px}", "<p><b>“</b>abc");
     assert_eq!(sizes.iter().map(|text| text[3]).collect::<Vec<_>>(), [40.0, 20.0]);
 }
+
+#[test]
+fn markers_without_content_are_not_there() {
+    let css = |content: &str| {
+        format!("li {{ list-style: inside decimal }} ::marker {{ content: {content} }}")
+    };
+    assert_eq!(lengths(&css("none"), "<li>abc"), [3]);
+    assert_eq!(lengths(&css("'ab'"), "<li>abc"), [2, 3]);
+}
+
+#[test]
+fn large_first_letters_are_next_to_floats() {
+    let css = "p { margin: 0 } p::first-letter { initial-letter: 2 } i { float: left; clear: left; width: 30px; height: 20px }";
+    let letter = |html: &str| texts(css, html)[0];
+    let alone = letter("<p>ab");
+    // It stays on its line, next to all of those that it is beside.
+    let [x, y, ..] = letter("<p><i></i><i style='width: 40px'></i>ab");
+    assert_eq!([x, y], [40.0, alone[1]]);
+    // Floats on its side go below it, but lines do not.
+    let bottom = alone[1] + alone[3];
+    let place = boxes(css, "<p>ab<br><i id=t></i>cd", "t")[0];
+    assert!(place[0] == 0.0 && place[1] >= bottom.min(40.0), "{place:?} {alone:?}");
+    // It sinks into more lines than it is high.
+    let css = "p { margin: 0 } p::first-letter { initial-letter: 2 3 }";
+    let all = texts(css, "<p>ab<br>c<br>d<br>e");
+    assert_eq!(all[0], alone);
+    assert!(all[1..4].iter().all(|text| text[0] == alone[2]), "{all:?}");
+    assert_eq!(all[4][0], 0.0);
+}

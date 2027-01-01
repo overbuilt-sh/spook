@@ -44,15 +44,12 @@ impl Layout<'_> {
         let own = self.extent(&style);
         let before = turned([own.above, own.below])[0];
 
-        let lines = letter.size.max(letter.sink());
         let mut baseline = turned([line.above, line.below])[0];
         if metrics.sunk != 0.0 {
             // This baseline is in the middle of the letter.
-            baseline += (lines - 1.0 - (letter.size - 1.0) / 2.0) * line_height;
-        } else if is_flipped {
-            baseline += (lines - letter.size) * line_height;
-        } else {
-            baseline += (lines - 1.0) * line_height;
+            baseline += (letter.size - 1.0) / 2.0 * line_height;
+        } else if !is_flipped {
+            baseline += (letter.size - 1.0) * line_height;
         }
         let indent = block.text_indent.starts(basis)[0];
         let start = if style.rtl { &mut style.margin.right } else { &mut style.margin.left };
@@ -62,6 +59,12 @@ impl Layout<'_> {
         let margin = style.margin.top.resolve(basis).unwrap_or(0.0);
         style.margin.top = fixed(margin + baseline - before - inset(&style, basis).top);
         style.height = fixed((before + after).max(0.0));
+        if letter.sink() > letter.size {
+            // The lines under it that it sinks into are beside it as well.
+            let below = letter.sink() * line_height - baseline - after - inset(&style, basis).bottom;
+            let margin = style.margin.bottom.resolve(basis).unwrap_or(0.0);
+            style.margin.bottom = fixed(margin + below.max(0.0));
+        }
         let style = Rc::new(style);
         let items = items.iter().cloned().map(|item| match item {
             InlineItem::Text { text, node, origin, .. } => {

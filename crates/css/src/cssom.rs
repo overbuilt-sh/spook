@@ -1918,6 +1918,9 @@ impl ComputedStyle {
                 Some(marker) => quoted(marker),
                 None => on(self.wants_ellipsis, "ellipsis", "clip"),
             },
+            "list-style" => ["position", "image", "type"]
+                .map(|part| self.value_text(&format!("list-style-{part}")).unwrap_or_default())
+                .join(" "),
             "list-style-type" => generated::list_style(&self.list_style),
             "list-style-position" => on(self.list_inside, "inside", "outside"),
             "list-style-image" => self.list_image.as_deref().map_or_else(|| word("none"), image),
@@ -2237,6 +2240,7 @@ impl ComputedStyle {
             "reading-flow" => {
                 crate::ReadingFlow::NAMES.iter().find(|(_, flow)| *flow == flex.reading_flow)?.0.to_owned()
             }
+            "content" if self.generated.is_without => word("none"),
             "content" => generated::content(self.generated.content.as_deref()),
             "quotes" => generated::quotes(&self.quotes),
             "counter-reset" => generated::resets(self.generated.reset.as_deref()),

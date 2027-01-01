@@ -379,9 +379,36 @@ impl Flow {
         outline: Option<Rc<Outline>>,
     ) -> [f32; 2] {
         let [dx, dy] = self.origin;
+        // Nothing is beside a letter on the same side but text.
+        let y = self.below_letters(y, Some(on_left)).max((self.last_top - dy) as f32);
+        self.place_at(y, (size, 0.0), width, on_left, outline)
+    }
+
+    /// The same for a first letter that is several lines high, which stays on its
+    /// line, next to all of the floats before it:
+    /// <https://drafts.csswg.org/css-inline-3/#initial-letter-floats>
+    pub fn place_letter(&mut self, y: f32, size: [f32; 2], width: f32, on_left: bool) -> [f32; 2] {
+        let last_top = self.last_top;
+        let place = self.place_at(y, (size, size[1]), width, on_left, None);
+        self.last_top = self.last_top.max(last_top);
+        if let Some(last) = self.boxes.last_mut().filter(|_| size[1] > 0.0) {
+            last.is_letter = true;
+        }
+        place
+    }
+
+    /// There has to be room for the width, and as far down as `tall`.
+    fn place_at(
+        &mut self,
+        y: f32,
+        (size, tall): ([f32; 2], f32),
+        width: f32,
+        on_left: bool,
+        outline: Option<Rc<Outline>>,
+    ) -> [f32; 2] {
+        let [dx, dy] = self.origin;
         self.ask(f64::from(y) + dy);
-        let y = y.max((self.last_top - dy) as f32);
-        let (y, left, right) = self.find(y, [size[0], 0.0], width, Seeker::Float);
+        let (y, left, right) = self.find(y, [size[0], tall], width, Seeker::Float);
         let x = if on_left { left } else { right - size[0] };
         let (left, top) = (f64::from(x) + dx, f64::from(y) + dy);
         let (right, bottom) = (left + f64::from(size[0]), top + f64::from(size[1]));
@@ -399,19 +426,13 @@ impl Flow {
         [x, y]
     }
 
-    /// Notes that the float placed last is a first letter that is several lines
-    /// high.
-    pub fn mark_letter(&mut self) {
-        if let Some(last) = self.boxes.last_mut() {
-            last.is_letter = true;
-        }
-    }
-
-    /// The first place from `y` on that is not beside such a letter:
+    /// The first place from `y` on that is not beside such a letter, on one side or
+    /// on both:
     /// <https://drafts.csswg.org/css-inline-3/#short-para-initial-letter>
-    pub fn below_letters(&self, y: f32) -> f32 {
+    pub fn below_letters(&self, y: f32, on_left: Option<bool>) -> f32 {
         let dy = self.origin[1];
-        self.near(y).filter(|float| float.is_letter).map(|float| (float.bottom - dy) as f32).fold(y, f32::max)
+        let is_there = |float: &&FloatBox| float.is_letter && on_left.is_none_or(|left| left == float.on_left);
+        self.near(y).filter(is_there).map(|float| (float.bottom - dy) as f32).fold(y, f32::max)
     }
 
     /// How far the floats on the left and right reach below `y`. Negative

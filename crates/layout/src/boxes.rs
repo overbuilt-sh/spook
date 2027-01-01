@@ -1633,6 +1633,9 @@ impl Builder<'_> {
                 Rc::make_mut(&mut style.generated).is_symbol = true;
             }
         });
+        if style.generated.is_without {
+            return None;
+        }
         let style = Rc::new(style);
         let picture = item.list_image.as_ref().and_then(|image| self.marker_picture(id, image, &style));
         let mut content = Vec::new();

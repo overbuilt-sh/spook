@@ -84,6 +84,8 @@ pub struct GeneratedStyle {
     pub view_classes: Option<Rc<[Rc<str>]>>,
     /// `None` is `normal` or `none`.
     pub content: Option<Rc<Content>>,
+    /// Whether that is `none`, as only `normal` leaves markers as they are.
+    pub is_without: bool,
     pub reset: Option<CounterResets>,
     pub increment: Option<CounterChanges>,
     pub set: Option<CounterChanges>,
@@ -191,7 +193,9 @@ pub fn content(mut cursor: Cursor) -> Option<Option<Rc<Content>>> {
                 match word.as_str() {
                     "none" | "normal" if items.is_empty() => {
                         cursor.skip_whitespace();
-                        return cursor.is_empty().then_some(None);
+                        // Nothing at all is `none`.
+                        let content = (word == "none").then(Rc::default);
+                        return cursor.is_empty().then_some(content);
                     }
                     "open-quote" => quote(true, true),
                     "close-quote" => quote(false, true),
@@ -206,7 +210,7 @@ pub fn content(mut cursor: Cursor) -> Option<Option<Rc<Content>>> {
                 let is_text = |item: &ContentItem| {
                     !matches!(item, ContentItem::Image(_) | ContentItem::Set(_) | ContentItem::Quote { .. })
                 };
-                if spoken.alternative.is_some() || !spoken.items.iter().all(is_text) {
+                if spoken.items.is_empty() || spoken.alternative.is_some() || !spoken.items.iter().all(is_text) {
                     return None;
                 }
                 alternative = Some(spoken.items.clone());

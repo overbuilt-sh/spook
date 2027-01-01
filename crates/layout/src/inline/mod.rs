@@ -1331,7 +1331,7 @@ impl Layout<'_> {
                 if float.is_letter {
                     // It is not beside earlier ones, and what is above the first
                     // line because of it moves that down.
-                    let top = flow.below_letters(lines.contents.height);
+                    let top = flow.below_letters(lines.contents.height, None);
                     let raised = float.style.initial_letter.map_or(0.0, |letter| letter.raised());
                     lines.contents.height = top + raised * line_height;
                     // The line goes on where the letter ends, which is the one
