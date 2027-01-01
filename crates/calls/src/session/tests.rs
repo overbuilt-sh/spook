@@ -2,9 +2,9 @@ use super::*;
 use crate::sdp::Setup;
 use std::cell::Cell;
 
-/// Different ones each time, which is all that counts here.
-thread_local!(static NUMBER: std::cell::Cell<u32> = const { std::cell::Cell::new(1000) });
+thread_local!(static NUMBER: Cell<u32> = const { Cell::new(1000) });
 
+/// Different ones each time, which is all that counts here.
 fn fresh() -> Credentials {
     thread_local!(static COUNT: Cell<u32> = const { Cell::new(0) });
     COUNT.set(COUNT.get() + 1);

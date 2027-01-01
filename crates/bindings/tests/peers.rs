@@ -212,7 +212,7 @@ fn transceivers_follow_offers_and_answers() {
     assert_eq!(
         log,
         "null sendrecv null null true\naudio true 1 true recvonly true true\n0 sendonly recvonly\n\
-         true new\nsendrecv\nleft true\ninactive\nstopped inactive live\nstopped null 0 0\nended"
+         true new\nsendrecv\nleft true\ninactive\nstopped inactive live\nended\nstopped null 0 0"
     );
 }
 
@@ -240,6 +240,7 @@ fn parameters_and_codecs_can_be_read_and_set() {
         await fails(() => a.getTransceivers()[0].setCodecPreferences([{ mimeType: 'audio/x', clockRate: 1 }]));
         await agree(a, b);
         console.log(receiver.getParameters().codecs[0].payloadType, sender.getParameters().rtcp.cname.length);
+        b.onicecandidate = null;
         a.close();
         console.log(receiver.track.readyState, a.getSenders().length, a.getTransceivers()[0].direction);
     ");

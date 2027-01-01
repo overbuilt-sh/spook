@@ -820,11 +820,16 @@ fn add_candidate(cx: &mut Cx) -> JsResult {
             return cx.throw("InvalidStateError", "There is no description of the other side yet");
         };
         let sections = &description.sections;
+        if given.text.is_empty() && given.mid.is_none() && given.index.is_none() {
+            // The end counts for all of them, also if none is in use anymore.
+            let all = sections.iter().filter_map(|it| it.fragment.clone());
+            peer.complete.borrow_mut().extend(all);
+            return Ok(Value::Undefined);
+        }
         let index = match (&given.mid, given.index) {
             (Some(mid), _) => sections.iter().position(|it| it.mid.as_ref() == Some(mid)),
             (None, Some(index)) => Some(usize::from(index)).filter(|index| *index < sections.len()),
-            // The end counts for all of them.
-            (None, None) => sections.iter().position(|it| !it.is_rejected),
+            (None, None) => None,
         };
         let Some((index, section)) = index.and_then(|index| Some((index, sections.get(index)?))) else {
             return cx.throw("OperationError", "There is no such section");
@@ -841,10 +846,7 @@ fn add_candidate(cx: &mut Cx) -> JsResult {
         if named.is_some_and(|named| named != current) {
             return cx.throw("OperationError", "The candidate is for another description");
         }
-        if given.text.is_empty() && given.mid.is_none() && given.index.is_none() {
-            let all = sections.iter().filter_map(|it| it.fragment.clone());
-            peer.complete.borrow_mut().extend(all);
-        } else if given.text.is_empty() {
+        if given.text.is_empty() {
             peer.complete.borrow_mut().push(current);
         } else {
             peer.add_other(index, &current, given, false);

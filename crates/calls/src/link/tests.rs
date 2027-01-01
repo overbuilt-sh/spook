@@ -194,6 +194,8 @@ fn weak_fingerprints_are_not_enough() {
         decides: true,
         begins: true,
         max_message: 1000,
+        codecs: &[],
+        extensions: &[],
     };
     assert!(Link::new(&start, Instant::now()).is_none());
 }
