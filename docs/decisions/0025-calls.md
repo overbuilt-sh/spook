@@ -165,6 +165,8 @@ there is nothing yet, and `echoCancellation` goes on to say `false`.
 - Names of local addresses are only known inside this browser at first. Two computers in one network then meet through
   their public address or TURN. Asking the network also makes macOS 15 and later ask the user, so it should wait for a
   page that needs it.
+- TURN over TCP and TLS works, but not over DTLS, and servers only give addresses for UDP. MD5 is there for their
+  passwords alone, as they want it (`md-5`, one new crate).
 - No identity providers, no connections without `BUNDLE`, no AV1, VP9 or H.265 to send.
 - Simulcast and DTMF come after plain calls.
 - Empty messages are not sent. `sctp-proto` counts them without sending them, and all that follow would be stuck.
