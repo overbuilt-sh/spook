@@ -114,6 +114,9 @@ fn damaged_offers_do_no_harm() {
     for _ in 0..20_000 {
         let mut bytes = whole.clone();
         for _ in 0..=random(3) {
+            if bytes.is_empty() {
+                break;
+            }
             let at = random(bytes.len());
             match random(4) {
                 0 => bytes[at] = b" :/=~;*-09azA\r\n\xFF"[random(16)],
