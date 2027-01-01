@@ -60,6 +60,7 @@ use spook_bindings::{
 };
 use spook_css::filter::Filter;
 use spook_css::font::FontFace;
+use spook_css::hash::{FastMap, FastSet};
 use spook_css::link;
 use spook_css::registered::Registration;
 use spook_css::scroll::Overscroll;
@@ -1299,8 +1300,8 @@ impl View {
         if changes.all || changes.styles.is_empty() {
             return;
         }
-        let mut turned: HashMap<NodeId, Vec<Target>> = HashMap::new();
-        let mut others = HashSet::new();
+        let mut turned: FastMap<NodeId, Vec<Target>> = FastMap::default();
+        let mut others = FastSet::default();
         for (node, old) in &changes.styles {
             match old.as_ref().zip(styles.get(node)).and_then(|(old, new)| old.turned_parts(new)) {
                 Some(parts) => {

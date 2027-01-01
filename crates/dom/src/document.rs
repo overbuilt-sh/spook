@@ -130,6 +130,8 @@ pub struct Document {
     /// Avoid group maintenance on pages that have never had a radio input.
     pub(crate) has_radios: bool,
     pub(crate) has_options: bool,
+    /// Avoid looking for the `<select>` around nodes on pages that never had any.
+    pub(crate) has_selects: bool,
     /// Avoid looking for what shows a choice on pages that never had any.
     pub(crate) has_selectedcontent: bool,
     /// Selects whose `<selectedcontent>` may be out of date.
@@ -182,6 +184,7 @@ impl Document {
             names: Mutex::default(),
             has_radios: false,
             has_options: false,
+            has_selects: false,
             has_selectedcontent: false,
             changed_selects: Vec::new(),
             single_selections: HashMap::new(),
@@ -470,6 +473,7 @@ impl Document {
         let is_title = matches!(&data, NodeData::Element(element) if element.is_html("title"));
         self.has_radios |= matches!(&data, NodeData::Element(e) if crate::forms::radio::is_radio(e));
         self.has_options |= matches!(&data, NodeData::Element(e) if e.is_html("option"));
+        self.has_selects |= matches!(&data, NodeData::Element(e) if e.is_html("select"));
         self.has_selectedcontent |= matches!(&data, NodeData::Element(e) if e.is_html("selectedcontent"));
         let is_shadow_root = matches!(data, NodeData::ShadowRoot { .. });
         let id = self.add(owner, data);
