@@ -922,7 +922,7 @@ impl Vm {
             {
                 return Some(Packed::number(length.into()));
             }
-            cache = self.loads.find(object.shape, site.key)?;
+            cache = *self.loads.find(object.shape, site.key)?;
             site.cache.set(cache);
         }
         self.found_at(object, &cache)
@@ -947,7 +947,7 @@ impl Vm {
         if let Value::Object(id) = value {
             let object = &self.heap.objects[id];
             let cache = self.loads.find(object.shape, key);
-            if let Some(found) = cache.and_then(|cache| self.found_at(object, &cache)) {
+            if let Some(found) = cache.and_then(|cache| self.found_at(object, cache)) {
                 return Ok(found.get());
             }
         }
@@ -1045,7 +1045,7 @@ impl Vm {
         let object = &self.heap[start];
         let mut cache = site.cache.get();
         if object.shape != cache.shape {
-            cache = shared(self).find(object.shape, site.key)?;
+            cache = *shared(self).find(object.shape, site.key)?;
             site.cache.set(cache);
         }
         if cache.slot < Cache::ACCESSOR || cache.slot == Cache::MISSING {
@@ -1096,8 +1096,8 @@ impl Vm {
         if object.shape != cache.shape {
             match self.stores.find(object.shape, site.key) {
                 Some(found) => {
-                    cache = found;
-                    site.cache.set(found);
+                    cache = *found;
+                    site.cache.set(cache);
                 }
                 None => return false,
             }
