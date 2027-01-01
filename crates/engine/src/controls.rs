@@ -55,7 +55,7 @@ impl<'a> Control<'a> {
     fn new(document: &Document, fonts: &'a Fonts, fragment: &'a Fragment, node: NodeId) -> Option<Self> {
         let shown = control_text(document, node)?;
         let text = if shown.is_placeholder { String::new() } else { shown.text };
-        let step_width = number_step_width(document, fragment);
+        let step_width = sign_width(document, fragment);
         let mut control = Self { fonts, fragment, text, runs: Vec::new(), step_width };
         for child in &fragment.children {
             control.collect(child, 0.0, 0.0);
