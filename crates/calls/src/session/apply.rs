@@ -64,6 +64,8 @@ impl Session {
         if let Some(section) = sections.iter().find(|it| !it.is_rejected)
             && let (Some(fragment), Some(password)) = (&section.fragment, &section.password)
         {
+            // An answer with new names is as good as an offer with them.
+            self.wants_restart &= kind != Kind::Answer || *fragment == self.credentials.fragment;
             self.credentials = super::Credentials { fragment: fragment.clone(), password: password.clone() };
         }
         match kind {
@@ -109,6 +111,17 @@ impl Session {
             _ => self.pending_local.as_ref(),
         };
         check(&description, before.map(|it| &*it.description), kind)?;
+        if let Some(known) = &self.current_remote {
+            let is_other = |(new, old): (&Section, &Section)| {
+                !new.is_rejected
+                    && !old.is_rejected
+                    && new.fragment == old.fragment
+                    && !new.fingerprints.iter().any(|it| old.fingerprints.contains(it))
+            };
+            if description.sections.iter().zip(&known.description.sections).any(is_other) {
+                return Err(Fault::Access("Somebody else can only answer after new names for ICE"));
+            }
+        }
 
         let mut changes = if takes_back { self.roll_back()? } else { Vec::new() };
         if kind == Kind::Offer && self.state == Signaling::Stable {
@@ -269,7 +282,8 @@ impl Session {
         self.transceivers.retain(|it| !changes.contains(&Change::Removed(it.key)));
         (self.data_mid, self.credentials) = (undo.data_mid, undo.credentials);
         (self.pending_local, self.pending_remote) = (None, None);
-        (self.last_offer, self.last_answer) = (None, None);
+        // An offer from before fits again.
+        self.last_answer = None;
         self.state = Signaling::Stable;
         Ok(changes)
     }

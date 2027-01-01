@@ -230,6 +230,7 @@ impl Line {
             begins: false,
             is_secured: false,
             has_way: false,
+            last: None,
             waits_for_data: false,
             others: Vec::new(),
             last_other: 0,
@@ -323,6 +324,8 @@ struct Work {
     begins: bool,
     is_secured: bool,
     has_way: bool,
+    /// Where the last packet came to, and from.
+    last: Option<(SocketAddr, SocketAddr)>,
     waits_for_data: bool,
     others: Vec<Other>,
     last_other: u64,
@@ -459,8 +462,7 @@ impl Work {
     fn share(&mut self) {
         let sounds = self.voices.iter().filter(|it| it.flow().sends.is_some()).count() as u64 * SOUND_ROOM;
         let count = self.sights.iter().filter(|it| it.is_sending()).count() as u64;
-        if count > 0 {
-            let room = self.room.saturating_sub(sounds) / count;
+        if let Some(room) = self.room.saturating_sub(sounds).checked_div(count) {
             self.sights.iter().for_each(|it| it.set_room(room));
         }
         let wish = self.sights.iter().map(Sight::wish).sum::<u64>() + sounds;
@@ -572,6 +574,7 @@ impl Work {
                     traffic.received[0] += 1;
                     traffic.received[1] += packet.bytes.len() as u64;
                 }
+                self.last = Some((packet.to, packet.from));
                 // What keeps the connection is read all the same.
                 let is_encrypted = packet.bytes.first().is_some_and(|first| (20..64).contains(first));
                 if is_encrypted && self.unread.load(Ordering::Relaxed) > MAX_UNREAD {
@@ -606,6 +609,13 @@ impl Work {
                         Ways::Connected | Ways::Completed => Some(Instant::now() + HANDSHAKE),
                         _ => self.deadline.or_else(|| Some(Instant::now() + PATIENCE)),
                     };
+                    // The last answer made the way, until something else is sent.
+                    if let (true, Some((own, other))) = (self.has_way, self.last) {
+                        let mut traffic = lock(&self.traffic);
+                        if traffic.ends.is_none() {
+                            self.choose(&mut traffic, own, other);
+                        }
+                    }
                     Said::Ways(ways)
                 }
                 News::Secured => {
@@ -687,6 +697,18 @@ impl Work {
         self.next = next;
     }
 
+    /// Takes in which way is used now.
+    fn choose(&self, traffic: &mut Traffic, from: SocketAddr, to: SocketAddr) {
+        let is_own = |it: &Own| it.address == from && (it.relay.is_some() || it.server.is_none());
+        let own = self.owns.iter().position(is_own);
+        let other = self.others.iter().find(|it| it.address == Some(to));
+        traffic.ends = Some((from, to));
+        traffic.way = own.zip(other.map(|it| it.candidate.clone()));
+        if traffic.way.is_some() {
+            (self.tell)(Said::Chosen);
+        }
+    }
+
     fn send(&self, packets: Vec<Packet>) {
         let Some(ports) = &self.ports else { return };
         for Packet { from, to, bytes } in packets {
@@ -696,14 +718,7 @@ impl Work {
             // All but the questions of ICE takes the way that was chosen.
             let is_known = traffic.ends == Some((from, to)) && traffic.way.is_some();
             if !is_known && bytes.first().is_some_and(|it| *it >= 20) {
-                let is_own = |it: &Own| it.address == from && (it.relay.is_some() || it.server.is_none());
-                let own = self.owns.iter().position(is_own);
-                let other = self.others.iter().find(|it| it.address == Some(to));
-                traffic.ends = Some((from, to));
-                traffic.way = own.zip(other.map(|it| it.candidate.clone()));
-                if traffic.way.is_some() {
-                    (self.tell)(Said::Chosen);
-                }
+                self.choose(&mut traffic, from, to);
             }
             drop(traffic);
             ports.follow(ports::Order::Send { from, to, bytes });

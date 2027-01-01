@@ -4,6 +4,7 @@ use super::channel::{self, Channel};
 use super::connection::Peer;
 use super::error::{self, CallProblem};
 use super::line::Said;
+use crate::capture::track;
 use crate::dom::events;
 use crate::post::Rest;
 use crate::webidl::Cx;
@@ -182,6 +183,9 @@ fn react(cx: &mut Cx, object: Value, peer: &Rc<Peer>, said: Said) {
         Said::Ended => {
             peer.set_dtls(cx, "closed");
             peer.set_sctp(cx, "closed");
+            for pair in peer.pairs.borrow().clone() {
+                track::mute(cx, pair.remote, true);
+            }
             end_channels(cx, peer, "sctp-failure", "The other side ended the connection");
             if !peer.is_closed() {
                 peer.set_ice(cx, object, "disconnected");

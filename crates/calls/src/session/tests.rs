@@ -195,3 +195,37 @@ fn nothing_in_common_rejects_only_that_section() {
     assert_eq!(answer.sections.iter().map(|it| it.is_rejected).collect::<Vec<_>>(), [true, false]);
     assert_eq!(answer.bundles, [["1"]]);
 }
+
+#[test]
+fn who_answers_stays_the_same_until_ice_starts_again() {
+    let (mut one, mut other) = (side(), side());
+    add_track(&mut one, Media::Audio, "stream");
+    exchange(&mut one, &mut other);
+    let (known, strange) =
+        (format!("sha-256 {}", ["07"; 32].join(":")), format!("sha-256 {}", ["08"; 32].join(":")));
+    let offer = one.create_offer(false).unwrap();
+    assert!(offer.contains(&known));
+    let changed = offer.replace(&known, &strange);
+    assert!(matches!(other.set_remote(Kind::Offer, &changed), Err(Fault::Access(_))));
+    // With new names, it may be somebody else, and both have new ones then.
+    other.restart();
+    assert!(other.needs_negotiation());
+    let changed = one.create_offer(true).unwrap().replace(&known, &strange);
+    other.set_remote(Kind::Offer, &changed).unwrap();
+    let answer = other.create_answer().unwrap();
+    other.set_local(Kind::Answer, &answer).unwrap();
+    assert!(!other.needs_negotiation());
+}
+
+#[test]
+fn an_offer_fits_again_after_that_of_the_other_side_is_taken_back() {
+    let (mut one, mut other) = (side(), side());
+    add_track(&mut one, Media::Audio, "one");
+    add_track(&mut other, Media::Video, "other");
+    let (own, theirs) = (one.create_offer(false).unwrap(), other.create_offer(false).unwrap());
+    one.set_remote(Kind::Offer, &theirs).unwrap();
+    one.create_answer().unwrap();
+    one.set_remote(Kind::Rollback, "").unwrap();
+    one.set_local(Kind::Offer, &own).unwrap();
+    other.set_remote(Kind::Offer, &own).unwrap();
+}
