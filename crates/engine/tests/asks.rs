@@ -1475,7 +1475,7 @@ fn devices() -> Vec<Device> {
     let modes = vec![Mode { size: [64, 48], rate: 30.0 }];
     vec![
         device("one", "Front", DeviceKind::Camera { modes, facing: None }),
-        device("two", "Desk", DeviceKind::Microphone { rate: 48_000, channels: 1 }),
+        device("two", "Desk", DeviceKind::Microphone { rate: 48_000, channels: 2, can_clean: true }),
     ]
 }
 
@@ -1621,6 +1621,48 @@ fn windows_that_are_gone_do_not_hold_up_others() {
         });
         says(&mut page, "2");
     }
+}
+
+#[test]
+fn microphones_leave_out_echo_unless_the_page_wants_all() {
+    let (mut page, _) = asking_page(Permit::Granted);
+    let ask = |page: &mut Page, wanted: &str| {
+        let ask =
+            "said = ''; tell = t => (s => [s.echoCancellation, s.noiseSuppression, s.channelCount].join())(
+                t.getSettings());
+            navigator.mediaDevices.getUserMedia({audio: WANTED}).then(s => {
+                track = s.getTracks()[0]; say(tell(track)) }, e => say(e.name + e.constraint))";
+        page.evaluate(&ask.replace("WANTED", wanted)).unwrap();
+        next(page, Page::device_lists)(devices());
+    };
+    let open = |page: &mut Page| {
+        let opening = next(page, Page::openings);
+        (opening.answer)(Ok(()));
+        opening.is_clean
+    };
+    for (wanted, is_clean, settings) in [
+        ("true", true, "true,true,1"),
+        ("{echoCancellation: false}", false, "false,false,2"),
+        ("{echoCancellation: {exact: true}, channelCount: 2}", true, "true,true,1"),
+    ] {
+        ask(&mut page, wanted);
+        assert_eq!(open(&mut page), is_clean, "{wanted}");
+        says(&mut page, settings);
+    }
+    ask(&mut page, "{echoCancellation: {exact: true}, channelCount: {exact: 2}}");
+    says(&mut page, "OverconstrainedErrorchannelCount");
+
+    // It opens again if that changes, and only then.
+    let look =
+        "JSON.stringify([track.getCapabilities().echoCancellation, track.getCapabilities().channelCount])";
+    assert_eq!(page.evaluate(look).unwrap(), r#"[[true,false],{"max":2,"min":1}]"#);
+    let change = "said = ''; track.applyConstraints({echoCancellation: WANTED}).then(() => say(tell(track)))";
+    page.evaluate(&change.replace("WANTED", "true")).unwrap();
+    says(&mut page, "true,true,1");
+    assert!(page.openings().is_empty());
+    page.evaluate(&change.replace("WANTED", "false")).unwrap();
+    assert!(!open(&mut page));
+    says(&mut page, "false,false,2");
 }
 
 #[test]

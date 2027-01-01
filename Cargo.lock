@@ -4441,6 +4441,7 @@ version = "0.1.0"
 dependencies = [
  "arboard",
  "block2 0.6.2",
+ "coreaudio-rs",
  "cpal",
  "dispatch2",
  "futures-core",
@@ -4449,8 +4450,10 @@ dependencies = [
  "iana-time-zone",
  "objc2 0.6.5",
  "objc2-app-kit 0.3.2",
+ "objc2-audio-toolbox",
  "objc2-av-foundation",
  "objc2-avf-audio",
+ "objc2-core-audio",
  "objc2-core-audio-types",
  "objc2-core-foundation",
  "objc2-core-graphics",

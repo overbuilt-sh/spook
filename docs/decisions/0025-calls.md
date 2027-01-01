@@ -157,9 +157,16 @@ addresses, so their calls never connect.
 ## Echo
 
 What the loudspeakers play must not go back to the others. On macOS the system can take it out
-(`kAudioUnitSubType_VoiceProcessingIO`). It may only know about sound that is played through it, so the output has to
-go the same way while a microphone with `echoCancellation` is open. This has to be tried on a real Mac. Elsewhere
-there is nothing yet, and `echoCancellation` goes on to say `false`.
+(`kAudioUnitSubType_VoiceProcessingIO`). Microphones then open through that unit instead of AVFoundation
+(`platform/voice.rs`, with `coreaudio-rs`, which `cpal` brings already). It is told which loudspeakers are in use and
+takes out what they play, whoever plays it, so the output of pages stays as it is. Chromium does the same. It starts
+again when the loudspeakers change, and is told to leave other sound as loud as it can (macOS 14 and later).
+
+The unit takes out echo and noise and evens out how loud somebody is, all with one channel. So a microphone has two
+ways to open, with all three or with none, and pages that do not say what they want get the first.
+
+Nobody tried this on a real Mac yet, as that turns on a microphone. Until then it is only there with `SPOOK_VOICE=1`,
+and `echoCancellation` says `false` otherwise. Linux and Windows have nothing for it yet.
 
 ## Known gaps
 
