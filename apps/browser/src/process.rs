@@ -1492,10 +1492,15 @@ impl Ear {
                             self.voice.say(ToPages::Order(no));
                             return Ok(None);
                         }
-                        for text in [&mut notice.title, &mut notice.body] {
-                            let end = (0..=MAX_NOTICE).rev().find(|at| text.is_char_boundary(*at));
-                            text.truncate(end.unwrap_or(0));
-                        }
+                        [&mut notice.title, &mut notice.body].into_iter().for_each(shorten);
+                    }
+                    News::Plays(_, Some(now)) => {
+                        [&mut now.title, &mut now.artist, &mut now.album].into_iter().for_each(shorten);
+                        now.artwork.retain(|[url, ..]| Url::parse(url).is_ok_and(|url| !is_led(&url)));
+                        // The system gets these numbers.
+                        now.duration = now.duration.filter(|length| length.is_finite() && *length >= 0.0);
+                        now.position = if now.position.is_finite() { now.position } else { 0.0 };
+                        now.rate = if now.rate.is_finite() { now.rate } else { 1.0 };
                     }
                     News::Menu(_, _, context) => {
                         context.link.take_if(|url| is_led(url));
@@ -1510,6 +1515,12 @@ impl Ear {
         }
         Ok(Some(news))
     }
+}
+
+/// Nobody reads more than this outside of the window.
+fn shorten(text: &mut String) {
+    let end = (0..=MAX_NOTICE).rev().find(|at| text.is_char_boundary(*at));
+    text.truncate(end.unwrap_or(0));
 }
 
 /// The tab that something is about, if it is about one.
@@ -1532,6 +1543,7 @@ pub fn tab_of(news: &News) -> Option<TabId> {
         | News::Wants(tab, ..)
         | News::Seeks(tab, _)
         | News::Notices(tab, ..)
+        | News::Plays(tab, _)
         | News::WantsChoice(tab, _)
         | News::WantsValue(tab, _)
         | News::Problem(tab, _)

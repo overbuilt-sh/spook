@@ -460,7 +460,7 @@ fn draw_gauge(
         // Good enough with padding too, which hardly any have.
         fragment.corner_radii().inset([top, right, bottom, left])
     };
-    let mut bar = |from: f32, length: f32, color| {
+    let mut bar = |from: f32, length: f32, color, own: Option<&ComputedStyle>| {
         let edge = (breadth - thickness) / 2.0;
         let [x, y] = [rect.x + x, rect.y + y];
         let rect = if vertical {
@@ -468,22 +468,36 @@ fn draw_gauge(
         } else {
             [x + from, y + edge, length, thickness]
         };
-        items.push(DisplayItem::Rect { rect, radii: radii.fitted([rect[2], rect[3]]), color });
+        // What the page says about a part goes first.
+        let (color, radii) = match own {
+            Some(own) => (own.background_color, own.corner_radii(rect[2], rect[3])),
+            None => (color, radii.fitted([rect[2], rect[3]])),
+        };
+        items.push(DisplayItem::Rect { rect, radii, color });
     };
     // A background of the page shows in place of the rail.
     let is_bare = style.background_color.a == 0
         && style.background.images.iter().all(|image| *image == image::Image::None);
-    if is_native || is_bare {
-        bar(0.0, length, rail);
+    let look = style.gauge_look.as_deref();
+    let own_rail = look.and_then(|look| look.rail.as_ref());
+    if is_native || is_bare || own_rail.is_some() {
+        bar(0.0, length, rail, own_rail);
     }
     let (from, filled) = match gauge.fraction() {
         Some(at) => (0.0, length * at as f32),
         // Known gap: this does not move.
         None => (length / 3.0, length / 3.0),
     };
+    let place = match gauge.level() {
+        _ if is_progress => 0,
+        Level::Best => 0,
+        Level::Middling => 1,
+        Level::Worst => 2,
+    };
+    let value = look.and_then(|look| look.values[place].as_ref());
     if filled > 0.0 {
         let is_reversed = matches!(style.writing.side(if style.rtl { 1 } else { 3 }), 1 | 2);
-        bar(if is_reversed { length - from - filled } else { from }, filled, ink);
+        bar(if is_reversed { length - from - filled } else { from }, filled, ink, value);
     }
 }
 

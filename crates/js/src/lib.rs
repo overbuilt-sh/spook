@@ -29,6 +29,7 @@
 // Operations like ToNumber keep the names of the specification.
 #![allow(clippy::wrong_self_convention)]
 
+mod ahead;
 mod builtins;
 mod compiler;
 mod hash;
@@ -44,6 +45,7 @@ mod temporal;
 mod value;
 mod vm;
 
+pub use ahead::ParsedScript;
 pub use compiler::Place;
 pub use hash::{FastMap, FastSet};
 pub use heap::{Atom, Flags, Memory, ObjectId, PropertyKey, SharedBytes, SharedMemory, Waker};

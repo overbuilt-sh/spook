@@ -133,6 +133,45 @@ impl Names {
     }
 }
 
+/// Names without what belongs to one thread: the strings one after another.
+pub struct LooseNames {
+    latin1: Vec<u8>,
+    /// Where each ends in `latin1`, or those that do not fit in there.
+    strings: Vec<Result<usize, Vec<u16>>>,
+    hashes: Vec<u32>,
+    slots: Vec<u32>,
+    has_surrogates: bool,
+}
+
+impl From<Names> for LooseNames {
+    fn from(names: Names) -> Self {
+        let has_surrogates = names.has_surrogates;
+        let Table { strings, hashes, slots } = Rc::unwrap_or_clone(names.table);
+        let mut latin1 = Vec::new();
+        let strings = strings.iter().map(|string| match string {
+            JsString::Latin1(bytes) => {
+                latin1.extend_from_slice(bytes);
+                Ok(latin1.len())
+            }
+            JsString::Utf16(units) => Err(units.to_vec()),
+        });
+        let strings = strings.collect();
+        Self { latin1, strings, hashes, slots, has_surrogates }
+    }
+}
+
+impl From<LooseNames> for Names {
+    fn from(loose: LooseNames) -> Self {
+        let mut start = 0;
+        let strings = loose.strings.into_iter().map(|string| match string {
+            Ok(end) => JsString::from_latin1(&loose.latin1[std::mem::replace(&mut start, end)..end]),
+            Err(units) => JsString::Utf16(units.into()),
+        });
+        let table = Table { strings: strings.collect(), hashes: loose.hashes, slots: loose.slots };
+        Self { table: Rc::new(table), has_surrogates: loose.has_surrogates }
+    }
+}
+
 impl Table {
     /// The matching name, or the empty slot where it belongs.
     fn find(&self, hash: u32, matches: impl Fn(&JsString) -> bool) -> Result<Name, usize> {

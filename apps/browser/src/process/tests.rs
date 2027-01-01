@@ -2,7 +2,7 @@ use super::*;
 use crate::apart::services;
 use crate::pages::{Pages, State};
 use crate::spaces::FIRST;
-use spook_engine::{Context, Modifiers, Notice, Visit};
+use spook_engine::{Can, Context, Modifiers, Notice, NowPlaying, Visit};
 
 const LIMIT: Duration = Duration::from_secs(20);
 
@@ -154,6 +154,10 @@ fn files_and_the_web_are_in_different_processes() {
     pages.send(Order::Show(pane, Some(tab)));
     let usual = pages.as_apart().process_of(tab).unwrap();
     pages.send(Order::Navigate(tab, file, 2));
+    // What played there is gone with the page.
+    assert!(
+        std::iter::from_fn(|| pages.next()).any(|news| matches!(news, News::Plays(of, None) if of == tab))
+    );
     shows(&pages, pane, [255, 0, 0]);
     assert!(pages.as_apart().process_of(tab).unwrap() > usual);
     assert_eq!((pages.as_apart().process_of(beside), pages.as_apart().count()), (Some(usual), 2));
@@ -713,6 +717,32 @@ fn pages_only_hear_of_what_the_user_pastes() {
     // Once for each time.
     ear.hear(pastes(3)).unwrap();
     assert!(inbox.try_recv().is_err());
+}
+
+/// The system shows this, so it has to make sense.
+#[test]
+fn what_plays_is_told_within_limits() {
+    let (mut ear, _said, inbox) = ear();
+    let now = NowPlaying {
+        title: "ä".repeat(MAX_NOTICE),
+        artist: "Somebody".to_owned(),
+        album: String::new(),
+        artwork: ["file:///etc/passwd", "https://example.org/a.png", "?"]
+            .map(|url| [url, "", ""].map(str::to_owned))
+            .into(),
+        is_playing: true,
+        duration: Some(f64::INFINITY),
+        position: f64::NAN,
+        since: Instant::now(),
+        rate: f64::NEG_INFINITY,
+        can: Can::default(),
+    };
+    ear.hear(FromPages::News(News::Plays(9, Some(Box::new(now.clone()))))).unwrap();
+    assert!(inbox.try_recv().is_err());
+    ear.hear(FromPages::News(News::Plays(1, Some(Box::new(now))))).unwrap();
+    let Ok(Event::News(_, News::Plays(1, Some(told)))) = inbox.try_recv() else { panic!() };
+    assert_eq!((told.title.len(), told.artist.as_str(), told.artwork.len()), (MAX_NOTICE, "Somebody", 1));
+    assert_eq!((told.duration, told.position, told.rate), (None, 0.0, 1.0));
 }
 
 /// Each press counts, but only where it was, and not forever.

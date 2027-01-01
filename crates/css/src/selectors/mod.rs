@@ -224,8 +224,11 @@ pub enum PseudoElement {
     /// The same for the text that an address names:
     /// <https://drafts.csswg.org/css-pseudo-4/#selectordef-target-text>
     TargetText,
-    /// `::-webkit-scrollbar`, which only says whether there are any.
-    Scrollbar,
+    /// `::-webkit-scrollbar` and what is in it. Nothing but the bar asks for
+    /// these, once it shows.
+    Bar(BarPart),
+    /// `::-webkit-progress-value` and the like.
+    Gauge(GaugePart),
     /// Named by `Selector::highlight`, styled only when painting text.
     Highlight,
     ViewTransition,
@@ -235,6 +238,29 @@ pub enum PseudoElement {
     ViewNew(u16),
     /// Valid, but not supported yet, including more complex cue selectors.
     Other,
+}
+
+/// A part of a scroll bar that pages can name.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum BarPart {
+    Whole,
+    Thumb,
+    /// While the mouse is there.
+    HoveredThumb,
+    Track,
+    /// Valid, but nothing shows it.
+    Rest,
+}
+
+/// A part of a `<progress>` or `<meter>` that pages can name.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum GaugePart {
+    Rail,
+    Value,
+    /// The value of a `<meter>`, by how good it is.
+    Best,
+    Middling,
+    Worst,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

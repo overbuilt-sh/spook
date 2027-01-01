@@ -1,6 +1,6 @@
 use super::{
-    AttributeMatch, AttributeSelector, Combinator, Compound, CueSelector, Namespaces, PseudoClass,
-    PseudoElement, Reach, Selector, SelectorList, State,
+    AttributeMatch, AttributeSelector, BarPart, Combinator, Compound, CueSelector, GaugePart, Namespaces,
+    PseudoClass, PseudoElement, Reach, Selector, SelectorList, State,
 };
 use crate::cssom::write_tokens;
 use crate::syntax::{Cursor, Token, tokenize};
@@ -279,6 +279,14 @@ fn parse_compound(cursor: &mut Cursor, place: Place, highlight: &mut Option<Rc<s
                     compound.current_marker = true;
                     continue;
                 }
+                if let Some(PseudoElement::Bar(part)) = &mut compound.pseudo_element
+                    && let Some(Token::Ident(name)) = cursor.peek()
+                    && let Some(now) = bar_in_state(*part, name)
+                {
+                    cursor.next();
+                    *part = now;
+                    continue;
+                }
                 if let Some(reach) = parse_reach(cursor, place)? {
                     if compound.pseudo_element.is_some() || compound.reach.replace(reach.into()).is_some() {
                         return None;
@@ -350,6 +358,21 @@ fn parse_compound(cursor: &mut Cursor, place: Place, highlight: &mut Option<Rc<s
             }
         }
         any = true;
+    }
+}
+
+/// What a part of a scroll bar becomes with a pseudo-class after it, which says
+/// something about the bar: <https://webkit.org/blog/363/styling-scrollbars/>
+fn bar_in_state(part: BarPart, name: &str) -> Option<BarPart> {
+    match name.to_ascii_lowercase().as_str() {
+        "hover" | "active" if matches!(part, BarPart::Thumb | BarPart::HoveredThumb) => {
+            Some(BarPart::HoveredThumb)
+        }
+        "hover" | "active" | "horizontal" | "vertical" | "decrement" | "increment" | "start" | "end"
+        | "double-button" | "single-button" | "no-button" | "corner-present" | "window-inactive" => {
+            Some(BarPart::Rest)
+        }
+        _ => None,
     }
 }
 
@@ -586,7 +609,27 @@ fn parse_pseudo_element(
             "checkmark" if double => PseudoElement::Checkmark,
             "placeholder" | "-webkit-input-placeholder" if double => PseudoElement::Placeholder,
             "selection" if double => PseudoElement::Selection,
-            "-webkit-scrollbar" if double && !place.is_strict => PseudoElement::Scrollbar,
+            name if double && !place.is_strict && name.starts_with("-webkit-scrollbar") => {
+                PseudoElement::Bar(match name {
+                    "-webkit-scrollbar" => BarPart::Whole,
+                    "-webkit-scrollbar-thumb" => BarPart::Thumb,
+                    "-webkit-scrollbar-track" => BarPart::Track,
+                    _ => BarPart::Rest,
+                })
+            }
+            "-webkit-progress-bar" | "-webkit-meter-bar" if double && !place.is_strict => {
+                PseudoElement::Gauge(GaugePart::Rail)
+            }
+            "-webkit-progress-value" if double && !place.is_strict => PseudoElement::Gauge(GaugePart::Value),
+            "-webkit-meter-optimum-value" if double && !place.is_strict => {
+                PseudoElement::Gauge(GaugePart::Best)
+            }
+            "-webkit-meter-suboptimum-value" if double && !place.is_strict => {
+                PseudoElement::Gauge(GaugePart::Middling)
+            }
+            "-webkit-meter-even-less-good-value" if double && !place.is_strict => {
+                PseudoElement::Gauge(GaugePart::Worst)
+            }
             "target-text" if double => PseudoElement::TargetText,
             "cue" if double => PseudoElement::Cue,
             "backdrop" | "file-selector-button" | "search-text" | "spelling-error" | "grammar-error"

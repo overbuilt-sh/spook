@@ -59,6 +59,7 @@ fn target(order: &Order) -> For {
         | Order::Drop(tab, ..)
         | Order::Broke(tab)
         | Order::Noticed(tab, ..)
+        | Order::Media(tab, _)
         | Order::Assist(tab, ..)
         | Order::Wake(tab) => For::Tab(*tab),
         Order::Show(pane, _)
@@ -434,6 +435,8 @@ impl Apart {
             ((!held.visits.is_empty()).then(|| (held.visits.clone(), held.current)), held.space)
         };
         self.asking.borrow_mut().take_if(|(asking, _)| *asking == tab);
+        // The new process does not know that anything played.
+        self.early.borrow_mut().push_back(News::Plays(tab, None));
         if self.has_process(tab, new) {
             self.pass_on(Order::Open { tab, space, is_private: new.whose == Whose::Private, history });
             panes.iter().for_each(|pane| self.show(*pane, Some(tab)));

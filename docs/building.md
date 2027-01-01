@@ -64,9 +64,9 @@ around the pages are in `theme.rs` too, and a test compares them.
 
 | | for | |
 |---|---|---|
-| `quick` | trying a change, `update-spook` | as a release, but incremental and without optimization across crates |
+| `quick` | trying a change | as a release, but incremental and without optimization across crates |
 | `timing` | comparing two commits, profiling | the same, not incremental, with line numbers |
-| `release` | what users get, WPT, published numbers | thin LTO, one codegen unit |
+| `release` | what users get, `update-spook`, WPT, published numbers | thin LTO, one codegen unit |
 
 What `quick` saves in building it costs in speed: Speedometer takes about 1.3 times as long as with `release` (4 pairs on
 Linux, 1.14 to 1.54 by test). So it is for trying changes, and says nothing about how fast Spook is.

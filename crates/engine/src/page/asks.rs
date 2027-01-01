@@ -4,9 +4,9 @@ use super::{NavigationKind, Page, navigation_to};
 use crate::downloads::Download;
 use crate::network::{Network, Signal, lock};
 use spook_bindings::{
-    ChoiceRequest, ChosenFile, Clip, ClipItem, Dialog, FileRequest, Notice, Noticed, Permission, Permit,
-    PickerRequest, Problem, Seeker, Tell, TellItem, TellPermit, give_files, give_value, may_object, noticed,
-    objects, permits_changed, pick_choice,
+    ChoiceRequest, ChosenFile, Clip, ClipItem, Dialog, FileRequest, MediaCommand, Notice, Noticed,
+    NowPlaying, Permission, Permit, PickerRequest, Problem, Seeker, Tell, TellItem, TellPermit, give_files,
+    give_value, may_object, media_command, noticed, objects, permits_changed, pick_choice,
 };
 use spook_dom::NodeId;
 use spook_net::{Files, Request, Response, Url};
@@ -223,6 +223,19 @@ impl Page {
     /// is in the clipboard. The user has to be asked just the same.
     pub fn clip_item_requests(&mut self) -> Vec<TellItem> {
         self.tabs.asks.item_pastes.take()
+    }
+
+    /// What plays or is paused here, if the keys of the system should be for it.
+    pub fn now_playing(&self) -> Option<NowPlaying> {
+        self.shown.scripts.as_ref()?.world.sessions.now_playing()
+    }
+
+    /// Does what the user wants with that.
+    pub fn media_command(&mut self, command: MediaCommand) {
+        if let Some(scripts) = &mut self.shown.scripts {
+            media_command(&mut scripts.vm, &scripts.world, command);
+            self.after_scripts();
+        }
     }
 
     /// What a script put into the clipboard since the last call, if a picture is

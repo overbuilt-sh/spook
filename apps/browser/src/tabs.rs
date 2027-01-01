@@ -47,6 +47,8 @@ pub struct Tab {
     pub declined: Vec<(Power, String)>,
     /// What its pages have shown outside of the browser, by number.
     pub notices: Vec<u64>,
+    /// Whether it has something that the media keys could be for.
+    pub plays: bool,
     /// Who gets what is in the clipboard.
     pub pastes: Vec<Tell>,
     pub item_pastes: Vec<TellItem>,
@@ -76,6 +78,7 @@ impl Tab {
             asked: None,
             declined: Vec::new(),
             notices: Vec::new(),
+            plays: false,
             pastes: Vec::new(),
             item_pastes: Vec::new(),
             refuses_sign_in: false,

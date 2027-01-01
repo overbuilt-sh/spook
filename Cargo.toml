@@ -138,8 +138,8 @@ unused_must_use = "deny"
 lto = "thin"
 codegen-units = 1
 
-# To try changes, and what tools/update-spook installs: no optimization across crates, and only what changed is compiled
-# again. Never for a release. See docs/building.md.
+# To try changes: no optimization across crates, and only what changed is compiled again. Speedometer takes about 28%
+# longer in it, so neither a release nor what tools/update-spook installs by itself. See docs/building.md.
 [profile.quick]
 inherits = "release"
 lto = "off"

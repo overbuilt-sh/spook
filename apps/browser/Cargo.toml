@@ -63,6 +63,9 @@ objc2-quartz-core = { version = "0.3", default-features = false, features = ["st
 objc2-core-location = { version = "0.3", default-features = false, features = [
   "std", "CLLocation", "CLLocationManager", "CLLocationManagerDelegate",
 ] }
+objc2-media-player = { version = "0.3", default-features = false, features = [
+  "std", "bitflags", "MPMediaEntity", "MPMediaItem", "MPNowPlayingInfoCenter", "MPRemoteCommand", "MPRemoteCommandCenter", "MPRemoteCommandEvent",
+] }
 objc2-user-notifications = { version = "0.3", default-features = false, features = [
   "std", "bitflags", "block2", "UNNotification", "UNNotificationAction", "UNNotificationCategory", "UNNotificationContent",
   "UNNotificationRequest", "UNNotificationResponse", "UNNotificationSound", "UNNotificationTrigger", "UNUserNotificationCenter",

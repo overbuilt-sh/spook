@@ -5,7 +5,7 @@ use std::cell::Cell;
 use std::ops::{Index, IndexMut};
 use std::rc::Rc;
 
-use super::names::{Name, Names};
+use super::names::{LooseNames, Name, Names};
 use super::scope::{Scope, ScopeId};
 
 macro_rules! id {
@@ -29,6 +29,33 @@ pub struct Ast {
     /// For a function that was parsed again: the tree of the whole source,
     /// which has the scopes, and the functions around this one.
     whole: Option<Rc<Ast>>,
+}
+
+/// The tree of a whole source, in a form that can go to another thread.
+pub struct LooseAst {
+    names: LooseNames,
+    exprs: Vec<(Expr, u32)>,
+    stmts: Vec<(Stmt, u32)>,
+    patterns: Vec<(Pattern, u32)>,
+    functions: Numbered<Function>,
+    classes: Vec<Class>,
+    scopes: Numbered<Scope>,
+    module: ModuleInfo,
+}
+
+impl From<Ast> for LooseAst {
+    fn from(ast: Ast) -> Self {
+        let Ast { names, exprs, stmts, patterns, functions, classes, scopes, module, whole } = ast;
+        debug_assert!(whole.is_none(), "a part of a tree stays with the rest");
+        Self { names: names.into(), exprs, stmts, patterns, functions, classes, scopes, module }
+    }
+}
+
+impl From<LooseAst> for Ast {
+    fn from(loose: LooseAst) -> Self {
+        let LooseAst { names, exprs, stmts, patterns, functions, classes, scopes, module } = loose;
+        Self { names: names.into(), exprs, stmts, patterns, functions, classes, scopes, module, whole: None }
+    }
 }
 
 /// Things with ids that count up, which may start later and leave some out.

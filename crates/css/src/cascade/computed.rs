@@ -198,6 +198,8 @@ pub struct ComputedStyle {
     /// scripts hear of.
     pub has_native_corners: bool,
     pub gauge: Gauge,
+    /// What the page says about its parts, unless it looks like the system's.
+    pub gauge_look: Option<Rc<GaugeLook>>,
     /// The word for that, which scripts can read.
     pub appearance_name: &'static str,
     pub field_sizing_content: bool,
@@ -525,6 +527,27 @@ pub struct Parts {
     pub cue_classes: CueClasses,
 }
 
+/// How the parts of a `<progress>` or `<meter>` look, as far as a page says so.
+#[derive(Clone, Debug, PartialEq)]
+pub struct GaugeLook {
+    /// All of it.
+    pub rail: Option<ComputedStyle>,
+    /// What is reached, by how good that is. A `<progress>` only has the first.
+    pub values: [Option<ComputedStyle>; 3],
+}
+
+/// How scroll bars look, as far as a page says so with `::-webkit-scrollbar`.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct BarLook {
+    /// Across and down, like the next one.
+    pub is_hidden: [bool; 2],
+    pub thickness: [Option<f32>; 2],
+    pub thumb: Option<Rc<ComputedStyle>>,
+    /// The color of the thumb while the mouse is there.
+    pub hovered: Option<Color>,
+    pub track: Option<Color>,
+}
+
 /// A line around a box that takes up no space.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Outline {
@@ -636,6 +659,7 @@ impl Default for ComputedStyle {
             appearance: false,
             has_native_corners: false,
             gauge: Gauge::None,
+            gauge_look: None,
             appearance_name: "none",
             field_sizing_content: false,
             interpolate_size: false,
@@ -1160,6 +1184,7 @@ impl ComputedStyle {
         like.cursor_pictures.clone_from(&other.cursor_pictures);
         if like.gauge != Gauge::None && other.gauge != Gauge::None {
             like.gauge = other.gauge;
+            like.gauge_look.clone_from(&other.gauge_look);
         }
         like.pointer_events = other.pointer_events;
         like.touch_action = other.touch_action;

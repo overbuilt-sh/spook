@@ -215,7 +215,10 @@ impl Browser {
                 note(tab, &mut space.history.borrow_mut());
                 self.is_stale = true;
             }
-            News::Broken(_) => tab.broke(),
+            News::Broken(_) => {
+                tab.broke();
+                self.take_playing(id, None);
+            }
             News::Opened { opener, tab, .. } => {
                 tabs.add(Tab { opener: Some(opener), ..Tab::new(tab, None) });
                 self.is_stale = true;
@@ -413,6 +416,9 @@ impl Browser {
         // Nobody would hear of a click.
         for notice in &tab.notices {
             self.effects.push(Effect::Notice(tab.id, String::new(), NoticeOrder::Close(*notice)));
+        }
+        if tab.plays {
+            self.effects.push(Effect::Plays(tab.id, None));
         }
         if let Some(name) = &tab.icon_name {
             self.shared.interface.set_picture(name, None);

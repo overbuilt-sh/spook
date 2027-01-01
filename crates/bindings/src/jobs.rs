@@ -115,6 +115,13 @@ impl Jobs {
         self.waiting.borrow().values().flat_map(|job| &job.values).for_each(|value| tracer.value(*value));
     }
 
+    /// Does `work` in another thread if one gets to it. Nothing hears of its
+    /// end, and it may never start.
+    pub fn help(&self, work: impl FnOnce() + Send + 'static) {
+        let at_end = move || _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(work));
+        self.crew.add(Box::new(at_end));
+    }
+
     /// Forgets what a window waits for.
     pub fn close(&self, window: Option<&Rc<Window>>) {
         let is_own = |of: &Weak<Window>| {
