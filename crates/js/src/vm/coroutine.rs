@@ -38,7 +38,7 @@ impl Vm {
     pub(crate) fn suspend(&mut self, at: Suspension) {
         let Some(frame) = self.frames.pop() else { return };
         self.realm = frame.caller_realm as u32;
-        let values = self.stack.split_off(frame.base - 2);
+        let values = self.stack.split_off(frame.registers);
         let Some(id) = frame.coroutine else { return };
         self.heap.allocated += values.len() * size_of::<Packed>() + 256;
         let saved = Box::new(SavedFrame { frame, values, at });
@@ -62,7 +62,7 @@ impl Vm {
         let SavedFrame { mut frame, values, at } = *saved;
         let depth = self.frames.len();
         let height = self.stack.len();
-        frame.base = height + 2;
+        frame.registers = height;
         frame.caller_realm = self.realm as usize;
         if let Some(closure) =
             self.heap[values.first().and_then(|f| f.as_object()).unwrap_or(id)].kind.closure()

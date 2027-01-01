@@ -361,7 +361,7 @@ impl Vm {
         if frame.is_construct() || frame.coroutine.is_some() || !frame.handlers.is_empty() {
             return false;
         }
-        let to = frame.base - 2;
+        let to = frame.registers;
         self.stack.copy_within(from.., to);
         self.stack.truncate(to + count + 2);
         self.realm = frame.caller_realm as u32;
@@ -494,7 +494,7 @@ impl Vm {
         let Some(frame) = self.frames.last() else { return Value::Undefined };
         let (arguments, environment) = (frame.arguments.clone(), frame.environment);
         let code = Rc::clone(&frame.code);
-        let callee = self.stack[frame.base - 2].get();
+        let callee = self.stack[frame.registers].get();
         let count = arguments.len();
         let mapped = match (&code.mapped_params, environment) {
             (Some(slots), Some(environment)) => {
