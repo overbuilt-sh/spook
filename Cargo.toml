@@ -34,6 +34,7 @@ spook-animation = { path = "crates/animation" }
 spook-bindings = { path = "crates/bindings" }
 spook-engine = { path = "crates/engine" }
 spook-ipc = { path = "crates/ipc" }
+spook-decode = { path = "crates/decode" }
 spook-sandbox = { path = "crates/sandbox" }
 
 av1oxide = "0.6.2"

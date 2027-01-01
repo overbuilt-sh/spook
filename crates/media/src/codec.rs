@@ -10,7 +10,7 @@ use av1oxide::ChromaFormat;
 use lewton::audio::{PreviousWindowRight, read_audio_packet_generic};
 use lewton::header::{IdentHeader, SetupHeader, read_header_ident, read_header_setup};
 use lewton::samples::InterleavedSamples;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 /// The largest pictures, which is a little more than those of 4K.
 pub const MAX_PIXELS: usize = 4096 * 2304;
@@ -19,11 +19,13 @@ pub const MAX_CHANNELS: usize = 8;
 /// Moments in a second, as in other browsers. With few, a small file is hours long.
 pub(crate) const RATES: std::ops::RangeInclusive<u32> = 3000..=768_000;
 
+/// The decoder of pictures of one track.
 pub trait Pictures: Send {
     /// Decodes a frame, and gives the pictures that it shows.
     fn decode(&mut self, data: &[u8]) -> Result<Vec<Arc<Picture>>, Broken>;
 }
 
+/// The decoder of sound of one track.
 pub trait Sounds: Send {
     /// How many numbers a second has, and for how many speakers.
     fn shape(&self) -> (u32, usize);
@@ -32,27 +34,70 @@ pub trait Sounds: Send {
     fn decode(&mut self, data: &[u8], out: &mut Vec<f32>) -> Result<(), Broken>;
 }
 
-pub fn pictures(track: &Track) -> Result<Box<dyn Pictures>, Broken> {
+/// Decodes H.264 and AAC for a process that cannot reach the decoders of the
+/// system, as that of pages.
+pub trait Elsewhere: Send + Sync {
+    /// The bytes are what the file says about the track, see [`Track::private`].
+    fn pictures(&self, config: &[u8]) -> Result<Box<dyn Pictures>, Broken>;
+    fn sounds(&self, config: &[u8]) -> Result<Box<dyn Sounds>, Broken>;
+}
+
+static ELSEWHERE: OnceLock<Box<dyn Elsewhere>> = OnceLock::new();
+
+/// Has all of H.264 and AAC in this process decoded there. Only the first call
+/// counts.
+pub fn decode_elsewhere(there: Box<dyn Elsewhere>) {
+    let _ = ELSEWHERE.set(there);
+}
+
+/// Decodes H.264 with what the system has. Whoever goes on in the middle of a film
+/// gets no pictures before one that decoding can start with.
+pub fn system_pictures(config: &[u8], goes_on: bool) -> Result<Box<dyn Pictures>, Broken> {
+    #[cfg(target_os = "macos")]
+    return Ok(Box::new(H264 { lost: usize::from(goes_on), ..H264::new(config)? }));
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = (config, goes_on);
+        Err(Broken("no decoder knows these pictures"))
+    }
+}
+
+/// Decodes AAC with what the system has.
+pub fn system_sounds(config: &[u8]) -> Result<Box<dyn Sounds>, Broken> {
+    #[cfg(target_os = "macos")]
+    return Ok(Box::new(Aac::new(config)?));
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = config;
+        Err(Broken("no decoder knows this sound"))
+    }
+}
+
+pub(crate) fn pictures(track: &Track) -> Result<Box<dyn Pictures>, Broken> {
     let Use::Pictures(look) = track.kind else { return Err(Broken("it has no pictures")) };
     match track.codec {
         Codec::Vp8 => Ok(Box::new(Vp8 { decoder: Default::default(), look })),
         Codec::Vp9 => Ok(Box::new(Vp9 { look, ..Vp9::default() })),
         Codec::Av1 => Ok(Box::new(Av1::new(look)?)),
-        #[cfg(target_os = "macos")]
-        Codec::H264 => Ok(Box::new(H264::new(&track.private)?)),
+        Codec::H264 => match ELSEWHERE.get() {
+            Some(there) => there.pictures(&track.private),
+            None => system_pictures(&track.private, false),
+        },
         _ => Err(Broken("no decoder knows these pictures")),
     }
 }
 
-pub fn sounds(track: &Track) -> Result<Box<dyn Sounds>, Broken> {
+pub(crate) fn sounds(track: &Track) -> Result<Box<dyn Sounds>, Broken> {
     let Use::Sound { channels, .. } = track.kind else { return Err(Broken("it has no sound")) };
     match track.codec {
         Codec::Opus => Ok(Box::new(Opus::new(&track.private, channels)?)),
         Codec::Vorbis => Ok(Box::new(Vorbis::new(&track.private)?)),
         Codec::Wav => Ok(Box::new(crate::wav::Decoder::new(&track.private)?)),
         Codec::Mp3 => Ok(Box::new(Mp3::new(&track.kind)?)),
-        #[cfg(target_os = "macos")]
-        Codec::Aac => Ok(Box::new(Aac::new(&track.private)?)),
+        Codec::Aac => match ELSEWHERE.get() {
+            Some(there) => there.sounds(&track.private),
+            None => system_sounds(&track.private),
+        },
         _ => Err(Broken("no decoder knows this sound")),
     }
 }

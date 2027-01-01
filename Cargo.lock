@@ -4265,8 +4265,10 @@ dependencies = [
  "serde_json",
  "softbuffer",
  "spook-compositor",
+ "spook-decode",
  "spook-engine",
  "spook-ipc",
+ "spook-media",
  "spook-pdf",
  "spook-remote",
  "spook-sandbox",
@@ -4328,6 +4330,16 @@ name = "spook-databases"
 version = "0.1.0"
 dependencies = [
  "redb",
+]
+
+[[package]]
+name = "spook-decode"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "spook-ipc",
+ "spook-media",
+ "spook-sandbox",
 ]
 
 [[package]]

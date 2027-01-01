@@ -1,0 +1,18 @@
+[package]
+name = "spook-decode"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+description = "Decodes films and sound in a process of its own, with what the system has"
+
+[lints]
+workspace = true
+
+[dependencies]
+serde.workspace = true
+spook-ipc.workspace = true
+spook-media.workspace = true
+
+[dev-dependencies]
+spook-sandbox.workspace = true

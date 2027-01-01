@@ -45,6 +45,12 @@ pub const ARGUMENTS: &[&str] = &["--pages"];
 #[cfg(test)]
 pub const ARGUMENTS: &[&str] = &["process::tests::be_pages", "--exact", "--ignored", "--nocapture"];
 
+/// What makes it the process that decodes films and sound for them.
+#[cfg(not(test))]
+const DECODERS: &[&str] = &["--decoders"];
+#[cfg(test)]
+const DECODERS: &[&str] = &["process::tests::be_decoders", "--exact", "--ignored", "--nocapture"];
+
 /// What has the browser start such processes. Without it, all pages are in its own.
 const SEPARATE: &str = "--separate-pages";
 
@@ -55,6 +61,15 @@ pub fn is_wanted() -> bool {
         return std::env::var_os("SPOOK_APART").is_some();
     }
     std::env::args().skip(1).any(|argument| argument == SEPARATE)
+}
+
+/// Runs what this process was started for, if that is not the browser.
+pub fn run() -> Option<Result<(), Box<dyn std::error::Error>>> {
+    let is_for = |arguments: &[&str]| std::env::args().any(|argument| arguments == [argument.as_str()]);
+    if is_for(ARGUMENTS) {
+        return Some(main());
+    }
+    is_for(DECODERS).then(decode)
 }
 
 /// For developers only, such as those who look at a process with other tools.
@@ -82,6 +97,10 @@ pub struct Group {
     pub whose: Whose,
     pub is_files: bool,
 }
+
+/// How often the process that decodes can start in some time.
+const MAX_STARTS: usize = 10;
+const STARTS: Duration = Duration::from_secs(60);
 
 /// How many downloads can go on.
 const MAX_FILES: usize = 200;
@@ -132,6 +151,8 @@ enum ToPages {
     Mix(usize, #[serde(with = "wire::moment")] Instant),
     TookFile(u64, usize),
     StopFile(u64),
+    /// Comes with a channel to the process that decodes, unless there is none.
+    Decoders,
     /// Has everything written, which is answered with the same number.
     Save(u64),
 }
@@ -177,6 +198,8 @@ enum FromPages {
     },
     /// Nobody waits for that any more.
     StopsSeeking(u64),
+    /// Films or sound need the decoders of the system, which pages cannot reach.
+    WantsDecoders,
     /// There is something to hear.
     Plays,
     /// The next moments of it, and whether nothing comes after them.
@@ -240,6 +263,33 @@ pub fn main() -> Result<(), Box<dyn std::error::Error>> {
         Err(Error::Closed) | Ok(()) => std::process::exit(0),
         Err(error) => Err(error.into()),
     }
+}
+
+/// What the program does as the process that decodes. It knows neither the browser nor
+/// whose films these are, only the pages at the other end.
+fn decode() -> Result<(), Box<dyn std::error::Error>> {
+    if has_sandbox() {
+        spook_sandbox::enter(&[])?;
+    }
+    let handle = io::stdin().as_fd().try_clone_to_owned()?;
+    match spook_decode::serve(Channel::from_handle(handle)?, spook_decode::System) {
+        Error::Closed => std::process::exit(0),
+        error => Err(error.into()),
+    }
+}
+
+/// Has films and sound decoded by another process, which the browser starts.
+fn decode_elsewhere(mouth: Mouth) -> mpsc::Sender<Option<Channel>> {
+    let (given, decoders) = mpsc::channel();
+    let decoders = Mutex::new(decoders);
+    let connect = move || {
+        let decoders = lock(&decoders);
+        // One that came too late.
+        while decoders.try_recv().is_ok() {}
+        mouth.say(&FromPages::WantsDecoders).then(|| decoders.recv_timeout(RECENT).ok().flatten()).flatten()
+    };
+    spook_media::decode_elsewhere(Box::new(spook_decode::Decoders::new(Box::new(connect))));
+    given
 }
 
 /// Ends the process along with the thread that has the pages.
@@ -310,6 +360,8 @@ fn host(own: Channel) -> Result<(), Error> {
     let (outbox, news) = mpsc::channel();
     let waiting = Arc::<Mutex<Waiting>>::default();
     let canvases = Arc::<Mutex<Canvases>>::default();
+    // Nobody else has decoders that we use.
+    let decoders = cfg!(target_os = "macos").then(|| decode_elsewhere(mouth.clone()));
     let plays = mouth.clone();
     let mixer = Arc::new(Mixer::new(move || _ = plays.say(&FromPages::Plays)));
     let speakers = has_sound.then(|| mixer.clone());
@@ -458,6 +510,12 @@ fn host(own: Channel) -> Result<(), Error> {
             ToPages::StopFile(id) => {
                 if let Some(file) = lock(&waiting).files.get(&id) {
                     file.hear(Taken::Stop);
+                }
+            }
+            ToPages::Decoders => {
+                let channel = handles.into_iter().next().map(Channel::from_handle).transpose()?;
+                if let Some(decoders) = &decoders {
+                    let _ = decoders.send(channel);
                 }
             }
             ToPages::Save(id) => {
@@ -747,6 +805,7 @@ impl Process {
             sound: asks_for_sound(&voice),
             speakers,
             files: HashMap::new(),
+            decoders: Decoders::default(),
             challenges,
         };
         let ear =
@@ -1060,6 +1119,54 @@ fn asks_for_sound(voice: &Voice) -> Arc<Remote> {
     Arc::new(Remote::new(move |count, heard| voice.say(ToPages::Mix(count, heard))))
 }
 
+/// The process that decodes for that of the pages.
+#[derive(Default)]
+struct Decoders {
+    child: Option<Child>,
+    starts: VecDeque<Instant>,
+}
+
+impl Decoders {
+    /// Starts another one instead of the last, and gives the end for the pages. They
+    /// only ask for it if they lost that.
+    fn start(&mut self) -> Result<Handle, Error> {
+        self.end();
+        self.starts.retain(|start| start.elapsed() < STARTS);
+        if self.starts.len() >= MAX_STARTS {
+            return Err(Error::Broken("what decodes films ends too often"));
+        }
+        self.starts.push_back(Instant::now());
+        let (own, other) = std::os::unix::net::UnixStream::pair()?;
+        let mut command = if has_sandbox() {
+            spook_sandbox::decoders()?
+        } else {
+            let mut command = Command::new(std::env::current_exe()?);
+            command.arg(NO_SANDBOX);
+            command
+        };
+        command.args(DECODERS).stdin(Stdio::from(Handle::from(own)));
+        if cfg!(test) {
+            command.stdout(Stdio::null());
+        }
+        self.child = Some(command.spawn()?);
+        Ok(other.into())
+    }
+
+    fn end(&mut self) {
+        if let Some(mut child) = self.child.take() {
+            // It may have ended by itself.
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+    }
+}
+
+impl Drop for Decoders {
+    fn drop(&mut self) {
+        self.end();
+    }
+}
+
 /// Lets the process ask for things, and gives the other end of that.
 fn open_services(services: Services, rules: Rules, child: &Arc<Mutex<Child>>) -> Result<Handle, Error> {
     let (own, other) = Channel::pair()?;
@@ -1132,6 +1239,7 @@ struct Ear {
     speakers: Option<Arc<Mixer>>,
     /// Files that the pages want to save.
     files: HashMap<u64, Inlet>,
+    decoders: Decoders,
     challenges: Challenges,
 }
 
@@ -1260,6 +1368,20 @@ impl Ear {
                 }
                 let reply = Answering::new(move |item| due.say(ToPages::PasteItem(id, Some(item))));
                 News::PasteRequested(PasteRequest { tab, reply })
+            }
+            FromPages::WantsDecoders if !cfg!(target_os = "macos") => {
+                return Err(Error::Broken("there are no decoders on this system"));
+            }
+            FromPages::WantsDecoders => {
+                let handles = match self.decoders.start() {
+                    Ok(handle) => vec![handle],
+                    Err(error) => {
+                        eprintln!("films cannot be decoded: {error}");
+                        Vec::new()
+                    }
+                };
+                self.voice.say_with(ToPages::Decoders, handles);
+                return Ok(());
             }
             FromPages::Saved(id) => {
                 self.tell(Event::Saved(self.number, id));

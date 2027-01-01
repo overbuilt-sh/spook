@@ -13,6 +13,13 @@ fn be_pages() {
     main().unwrap();
 }
 
+/// The same for the process that decodes.
+#[test]
+#[ignore = "this is no test"]
+fn be_decoders() {
+    decode().unwrap();
+}
+
 fn wait_for<T>(pages: &Pages, find: impl Fn(News) -> Option<T>) -> T {
     let end = Instant::now() + LIMIT;
     while Instant::now() < end {
@@ -326,11 +333,21 @@ fn processes_write_everything_before_they_end() {
 /// Processes have no sound card, and films go by what the browser plays.
 #[test]
 fn films_are_heard() {
-    let film = include_bytes!("../../../../crates/media/tests/flash-vp9-opus.webm");
-    let path = std::env::temp_dir().join(format!("spook-heard-{}", std::process::id()));
+    are_heard("webm", include_bytes!("../../../../crates/media/tests/flash-vp9-opus.webm"));
+}
+
+/// Only another process can decode these, and the browser has to start it.
+#[cfg(target_os = "macos")]
+#[test]
+fn films_that_the_system_decodes_are_heard() {
+    are_heard("mp4", include_bytes!("../../../../crates/media/tests/flash-h264-aac.mp4"));
+}
+
+fn are_heard(kind: &str, film: &[u8]) {
+    let path = std::env::temp_dir().join(format!("spook-heard-{kind}-{}", std::process::id()));
     std::fs::create_dir_all(&path).unwrap();
-    std::fs::write(path.join("film.webm"), film).unwrap();
-    let html = "<title>film</title><body><video src=film.webm></video><script>
+    std::fs::write(path.join("film"), film).unwrap();
+    let html = "<title>film</title><body><video src=film></video><script>
         const film = document.querySelector('video');
         onclick = () => film.play().catch(error => document.title = error);
         film.onended = () => document.title = 'ended';</script>";
@@ -410,6 +427,7 @@ fn ear() -> (Ear, Said, mpsc::Receiver<Event>) {
         events,
         wake: Arc::new(|| {}),
         files: HashMap::new(),
+        decoders: Decoders::default(),
         challenges: Challenges::default(),
     };
     (ear, said, inbox)

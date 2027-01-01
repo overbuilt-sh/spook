@@ -29,13 +29,52 @@ const PROFILE: &str = r#"(version 1)
   (sysctl-name "kern.usrstack64") (sysctl-name "kern.version") (sysctl-name "sysctl.proc_translated"))
 "#;
 
+/// What the process that decodes films and sound gets as well. Pages get none of it.
+///
+/// - The system decodes H.264 in a service of its own, which gives pictures back in
+///   memory of the driver `IOSurface`. That wants to know the application, and some
+///   of it whether the computer is a virtual one.
+/// - It decodes AAC in this process, and the service knows where the decoder is.
+///
+/// Everyone can read these files, and they are the same on all computers.
+const DECODERS: &str = r#"
+(allow mach-lookup (xpc-service-name "com.apple.coremedia.videodecoder")
+  (global-name "com.apple.audio.AudioComponentRegistrar"))
+(allow iokit-open (iokit-user-client-class "IOSurfaceRootUserClient"))
+(allow file-read* (subpath "/System/Library/Video/Plug-Ins")
+  (subpath "/System/Library/Components/AudioCodecs.component"))
+(allow file-read-metadata (literal (param "APPLICATION")))
+(allow sysctl-read (sysctl-name "kern.hv_vmm_present"))
+"#;
+
 pub fn command(program: &Path, paths: &[PathBuf]) -> std::io::Result<Command> {
+    start(program, paths, "", None)
+}
+
+pub fn decoders(program: &Path) -> std::io::Result<Command> {
+    let program = program.canonicalize()?;
+    let folder = program.parent().unwrap_or(&program);
+    // `Spook.app/Contents/MacOS/Spook`, or just a program.
+    let bundle = folder.ancestors().find(|path| path.extension().is_some_and(|kind| kind == "app"));
+    let application = bundle.unwrap_or(folder);
+    start(&program, &[], DECODERS, Some(application))
+}
+
+fn start(
+    program: &Path,
+    paths: &[PathBuf],
+    more: &str,
+    application: Option<&Path>,
+) -> std::io::Result<Command> {
     let mut command = Command::new("/usr/bin/sandbox-exec");
-    let mut profile = PROFILE.to_owned();
+    let mut profile = PROFILE.to_owned() + more;
     // Paths are values and not part of the profile, so they can have any name. The
     // system compares them with where files really are.
     let program = program.canonicalize()?;
     command.arg("-D").arg(value("PROGRAM", &program));
+    if let Some(application) = application {
+        command.arg("-D").arg(value("APPLICATION", application));
+    }
     let there = paths.iter().filter_map(|path| path.canonicalize().ok());
     for (index, path) in there.enumerate() {
         let name = format!("PATH{index}");

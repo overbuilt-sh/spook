@@ -154,10 +154,44 @@ both ends.
 - **The browser plays the sound.** A process cannot reach the sound card. The browser asks it for the next moments
   whenever the card needs more, 80 ms ahead, and says when they will be heard, as films go by that. More than it asked
   for is against the rules.
+- **Films and sound that the system decodes** go to a third process, see below.
 - **A process writes everything before it ends**, for which it has two seconds.
 
 Until there is a process per site, a page process can still act as any site with the same logins, and the part of the
 sandbox against new code is not verified on macOS 26 yet.
+
+### Decoding H.264 and AAC
+
+On macOS, VideoToolbox and AudioToolbox decode these. What they need was measured on macOS 27 with a small program and
+one rule at a time, and is the same with and without the hardware:
+
+| | H.264 | AAC |
+|---|---|---|
+| Services | `com.apple.coremedia.videodecoder`, which does the decoding in a process of the system | `com.apple.audio.AudioComponentRegistrar` |
+| Drivers | `IOSurfaceRootUserClient`, for the memory that pictures come in | none |
+| Files | `/System/Library/Video/Plug-Ins`, and that the application exists | `/System/Library/Components/AudioCodecs.component` |
+
+There were three ways:
+
+| | Opens | |
+|---|---|---|
+| All of this in the profile of pages | two services and a driver of the kernel, to every script that breaks the engine, whether a page has films or not | no |
+| A process that only decodes | the same, but only to someone who breaks the engine and then, through frames of films, this process too. It has no scripts, files or connections, and knows neither sites nor the browser | **yes** |
+| Decoding in the browser's process | nothing in any sandbox, but AAC from the web would be decoded where the files and passwords of the user are | no |
+
+- `spook-decode` has both ends. The browser starts the process when a page first needs it, one for each process of pages,
+  and gives each an end of a channel. It never sees what goes through that.
+- Each track has a channel and a thread of its own. The process takes frames apart again with the code that the pages
+  have for it, as they may have been taken over. Pages check that pictures have the size that they say.
+- If it ends, as a broken file could make it, films go on at the next frame that decoding can start with. It starts at
+  most ten times in a minute.
+- A picture takes 0.4 ms to get there at 1080p and 1.7 ms at 4K, on an M4 Pro. With the buffers that macOS gives sockets by
+  itself it was 2.2 and 9 ms.
+- Tests let it and the pages decode both in their sandboxes, and show that the pages reach none of 29 services and 15 drivers,
+  and this process only the registrar and the driver above.
+- Our own decoders, as for VP9 and AV1, still run in the process of the pages. They need nothing from the system.
+
+### Who shares a process
 
 A process never serves two logins, and never both files of the user and the web:
 
