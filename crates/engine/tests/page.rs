@@ -2231,7 +2231,13 @@ fn underlines_of_vertical_text_go_to_the_side_they_ask_for() {
         let over = draw(mode, "ja", "overline", "text-underline-position:left");
         assert!(draw(mode, "ja", "underline", "") == over, "{mode}");
     }
-    // Horizontal text has no such sides.
+    // Neither text that is only turned as a whole nor horizontal text has such sides.
+    for (mode, more) in
+        [("sideways-rl", ""), ("sideways-lr", ""), ("vertical-rl", "text-orientation:sideways;")]
+    {
+        let on = |side: &str| draw(mode, "en", "underline", &format!("{more}text-underline-position:{side}"));
+        assert!(on("right") == on("auto") && on("left") == on("auto"), "{mode}");
+    }
     let flat = |more: &str| draw("horizontal-tb", "en", "underline", more);
     assert!(flat("text-underline-position:right") == flat(""));
 }

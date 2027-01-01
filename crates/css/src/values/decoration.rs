@@ -85,19 +85,19 @@ pub(crate) fn underline_position_text(position: UnderlinePosition, side: Option<
 }
 
 impl AppliedDecoration {
-    /// Where underlines go in text whose letters stand on each other or lie on
-    /// their side, and whether that is where overlines are otherwise. These
-    /// change places with them then.
+    /// Where underlines go in vertical lines, and whether that is where overlines
+    /// are otherwise. These change places with them then. Text that is only turned as
+    /// a whole has no such sides.
     /// <https://drafts.csswg.org/css-text-decor-4/#text-underline-position-property>
     pub fn beside(&self) -> (UnderlinePosition, bool) {
-        let is_upright = self.font.vertical.is_some();
-        match self.side {
-            Some(side) => (UnderlinePosition::Under, side == UnderlineSide::Right),
-            None if is_upright => {
-                (UnderlinePosition::Under, matches!(self.font.language.name(), "ja" | "ko"))
-            }
-            None => (self.position, false),
+        if self.font.vertical.is_none() {
+            return (self.position, false);
         }
+        let is_right = match self.side {
+            Some(side) => side == UnderlineSide::Right,
+            None => matches!(self.font.language.name(), "ja" | "ko"),
+        };
+        (UnderlinePosition::Under, is_right)
     }
 }
 

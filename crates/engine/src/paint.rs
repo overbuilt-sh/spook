@@ -1499,7 +1499,12 @@ impl<'a> Painter<'a, '_> {
                 .node
                 .filter(|_| whole.is_none() && !is_fixed && !source.fragment.style.is_part);
             let style = &source.fragment.style;
-            backgrounds::layer(&layer, style, [origin, clip], node, self.pictures, items);
+            // That of the page follows the root, even if it comes from the `<body>`.
+            let mover = whole.map_or(style, |_| &self.root.style);
+            let pictures = |picture: Picture| {
+                (self.pictures)(picture).map(|image| played(image, source.fragment, mover))
+            };
+            backgrounds::layer(&layer, style, [origin, clip], node, &pictures, items);
             items.extend(
                 (0..usize::from(clipped)
                     + usize::from(is_fixed)
@@ -1646,6 +1651,7 @@ impl<'a> Painter<'a, '_> {
         });
         // Nobody waits for one in there.
         let image = (!is_svg).then(|| (self.pictures)(picture)).flatten();
+        let image = image.map(|image| played(image, fragment, &fragment.style));
         if let Some(image) = image {
             let object = {
                 let natural = image.natural_size().zoomed(fragment.style.scale);
@@ -1960,9 +1966,12 @@ impl<'a> Painter<'a, '_> {
                     && image.source != image::Image::None
                 {
                     self.use_link(around.flow);
+                    let pictures = |picture: Picture| {
+                        (self.pictures)(picture).map(|image| played(image, fragment, style))
+                    };
                     let items = &mut self.list.items;
                     let image = (&**image, &**style);
-                    has_picture = border_images::draw(image, rect, widths, self.pictures, items);
+                    has_picture = border_images::draw(image, rect, widths, &pictures, items);
                 }
                 if !has_picture && !is_nothing && widths.iter().any(|w| *w > 0.0) {
                     self.use_link(around.flow);
@@ -2697,6 +2706,11 @@ fn unnamed_cells(fragment: &Fragment, [x, y]: [f32; 2], found: &mut Vec<Rect>) {
             _ => {}
         }
     }
+}
+
+/// A picture as the box of `fragment` shows it, which moves as `style` says.
+fn played(image: Image, fragment: &Fragment, style: &ComputedStyle) -> Image {
+    image.played((fragment.node, fragment.style.is_part), style.picture_motion())
 }
 
 fn sides(rect: Rect) -> [f32; 4] {

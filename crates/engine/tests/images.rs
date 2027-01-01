@@ -103,6 +103,49 @@ fn animated_pictures_play_where_somebody_sees_them() {
 }
 
 #[test]
+fn pages_say_where_pictures_move() {
+    let (red, lime) = ([255, 0, 0, 255], [0, 255, 0, 255]);
+    let show = |page: &mut Page, millis: u64| {
+        page.run_until(Duration::from_millis(millis), &mut |page| {
+            pixel(page, 1);
+            false
+        });
+        pixel(page, 1)
+    };
+    let behind = format!("width:50px;height:50px;background:url({MOVING})");
+    for (html, shown) in [
+        (format!("<img src='{MOVING}' style='image-animation:paused'>"), red),
+        (format!("<img src='{MOVING}' style='image-animation:stopped'>"), red),
+        (format!("<img src='{MOVING}' style='image-animation:running'>"), lime),
+        (format!("<div style='{behind};image-animation:paused'></div>"), red),
+        (format!("<video poster='{MOVING}' style='image-animation:paused;display:block'></video>"), red),
+        // The background of the page follows the root.
+        (format!("<style>body{{{behind};image-animation:paused}}</style>"), lime),
+        (
+            format!("<style>html{{image-animation:stopped}}body{{{behind};image-animation:normal}}</style>"),
+            red,
+        ),
+    ] {
+        let mut page = Page::new(200.0, 100.0);
+        page.load_html(&format!("<!doctype html><body style='margin:0'>{html}"), None);
+        page.wait();
+        assert_eq!(show(&mut page, 500), shown, "{html}");
+        assert!(page.is_at_rest(), "{html}");
+    }
+    // One that stops keeps the frame that shows, and another one goes on.
+    let mut page = Page::new(200.0, 100.0);
+    page.load_html(&format!("<!doctype html><body style='margin:0'><img id=a src='{MOVING}'>"), None);
+    page.wait();
+    assert_eq!(show(&mut page, 500), lime);
+    for (motion, shown) in [("paused", lime), ("stopped", red), ("paused", red), ("normal", lime)] {
+        page.evaluate(&format!("a.style.imageAnimation = '{motion}'")).unwrap();
+        assert_eq!(show(&mut page, 200), shown, "{motion}");
+    }
+    let read = "a.setAttribute('image-animation', 'paused'); getComputedStyle(a).imageAnimation";
+    assert_eq!(page.evaluate(read).as_deref(), Ok("normal"));
+}
+
+#[test]
 fn calculated_media_limits_reselect_images_at_the_inclusive_breakpoint() {
     let mut page = Page::new(280.0, 200.0);
     let (small, large) = (square("red", 120), square("lime", 240));

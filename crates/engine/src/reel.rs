@@ -4,8 +4,11 @@
 use crate::network::{Signal, Workers, lock};
 use crate::onlookers::Onlookers;
 use crate::room::{ROOM, Share};
+use spook_css::PictureMotion;
+use spook_dom::NodeId;
 use spook_graphics::{Animation, Bitmap};
 use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
 use std::ops::Range;
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
 use std::sync::{Arc, Mutex};
@@ -18,11 +21,19 @@ const LATE: Duration = Duration::from_millis(250);
 /// the one that it draws on, and what the decoder needs.
 const PARTS: usize = 4;
 
+/// More boxes than this are not known, and start over with the first frame.
+const MAX_PLACES: usize = 4096;
+
+/// What shows a picture: the box of an element, or one of its parts.
+pub type Place = (Option<NodeId>, bool);
+
 pub struct Reel {
     /// What there is where nothing can move.
     pub still: Arc<Bitmap>,
     now: RefCell<Arc<Bitmap>>,
     state: RefCell<State>,
+    /// The frames that boxes stopped at, and those boxes that it moves in.
+    held: RefCell<HashMap<Place, Option<Arc<Bitmap>>>>,
     pub onlookers: Onlookers,
     /// Whether it found no room for its frames.
     is_waiting: Cell<bool>,
@@ -101,6 +112,7 @@ impl Reel {
             still,
             sizes: [animation.file_bytes(), animation.frame_bytes()],
             state: State::Resting(animation.into(), None).into(),
+            held: RefCell::default(),
             onlookers: Onlookers::default(),
             is_waiting: Cell::new(false),
             was_unseen: Cell::new(false),
@@ -111,6 +123,26 @@ impl Reel {
     pub fn draw(&self) -> Arc<Bitmap> {
         self.onlookers.add();
         self.now.borrow().clone()
+    }
+
+    /// The frame that a box keeps, if it does not move there.
+    pub fn held(&self, place: Place, motion: PictureMotion) -> Option<Arc<Bitmap>> {
+        let mut held = self.held.borrow_mut();
+        if held.len() >= MAX_PLACES && !held.contains_key(&place) {
+            held.clear();
+        }
+        let frame = match motion {
+            PictureMotion::Running => None,
+            PictureMotion::Stopped => Some(self.still.clone()),
+            PictureMotion::Paused => Some(match held.get(&place) {
+                Some(Some(frame)) => return Some(frame.clone()),
+                Some(None) => self.now.borrow().clone(),
+                // It never moved there.
+                None => self.still.clone(),
+            }),
+        };
+        held.insert(place, frame.clone());
+        frame
     }
 
     /// Whether the next frame is being made for somebody.

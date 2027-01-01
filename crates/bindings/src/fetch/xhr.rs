@@ -458,7 +458,21 @@ fn send(cx: &mut Cx) -> JsResult {
     cx.world.watch_upload(id, move |cx, values, sent| {
         let xhr = cx.state_of::<Xhr>(values[0]).filter(|xhr| xhr.turn.get() == turn);
         match xhr {
-            Some(_) if sent >= size => uploaded(cx, values[0], size),
+            // The system has all of it, but it can still be on its way. An answer says
+            // that it arrived.
+            Some(_) if sent >= size => {
+                let end = cx.vm.new_function_from("", 0, move |vm, arguments| {
+                    let this = arguments.arg(vm, 0);
+                    if let Some(world) = crate::webidl::world_of(vm) {
+                        let cx = &mut Cx::new(vm, &world);
+                        if cx.state_of::<Xhr>(this).is_some_and(|xhr| xhr.turn.get() == turn) {
+                            uploaded(cx, this, size);
+                        }
+                    }
+                    Ok(Value::Undefined)
+                });
+                crate::html::timers::start(cx, end.into(), vec![values[0]], PAUSE.as_millis() as f64, false);
+            }
             Some(xhr) if xhr.uploads.get() => progress(cx, xhr.upload.get(), "progress", sent, size),
             _ => {}
         }

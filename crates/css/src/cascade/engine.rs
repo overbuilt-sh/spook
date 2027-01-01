@@ -2251,6 +2251,8 @@ fn applies(part: PseudoElement, property: Longhand) -> bool {
             | Longhand::TextAlignLast => false,
             Longhand::Content
             | Longhand::UnicodeBidi
+            // It belongs to the pictures in `content`.
+            | Longhand::LinkParameters
             | Longhand::Motion(_)
             | Longhand::Custom
             | Longhand::Named(_)

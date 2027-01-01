@@ -14,16 +14,22 @@ pub const GRIP: f32 = 15.0;
 // Known gap: frames, pictures and films have no such corner, which is up to browsers.
 fn is_resizable(document: &Document, fragment: &Fragment) -> bool {
     let style = &fragment.style;
-    let is_area = || {
+    let is_html = |name| {
         let element = fragment.node.and_then(|node| document.element(node));
-        element.is_some_and(|element| element.is_html("textarea"))
+        element.is_some_and(|element| element.is_html(name))
     };
     let is_cut = style.overflow_x != Overflow::Visible || style.overflow_y != Overflow::Visible;
     let is_box = matches!(fragment.content, FragmentContent::Box)
         && !matches!(style.display, Display::Inline | Display::Row)
         && !style.display.is_table()
         && !style.display.is_row_group();
-    style.resizes() != [false; 2] && style.visible && !style.is_part && is_box && (is_cut || is_area())
+    style.resizes() != [false; 2]
+        && style.visible
+        && !style.is_part
+        && is_box
+        && (is_cut || is_html("textarea"))
+        // Fields on one line have none in any browser.
+        && !is_html("input")
 }
 
 /// Places are relative to the border box.

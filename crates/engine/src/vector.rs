@@ -11,7 +11,9 @@ use crate::sheets;
 use crate::web_fonts::OwnFonts;
 use spook_css::background::Layer;
 use spook_css::link;
-use spook_css::{ComputedStyle, CounterStyles, StyleEngine, StyleInput, StyleMap, Styles, Viewport};
+use spook_css::{
+    ComputedStyle, CounterStyles, PictureMotion, StyleEngine, StyleInput, StyleMap, Styles, Viewport,
+};
 use spook_dom::{Attribute, Document, NodeId};
 use spook_graphics::{DisplayItem, DisplayList, Rasterizer, surface};
 use spook_layout::{Input, Natural, Picture, Rect, Sources, layout, svg_size};
@@ -136,7 +138,9 @@ impl Host for Surroundings<'_> {
     }
 
     fn draw_picture(&self, node: NodeId, area: Area, is_sharp: bool, out: &mut Vec<DisplayItem>) {
-        match (self.pictures)(Picture::Element(node)) {
+        let motion =
+            self.styles.map().get(&node).map_or(PictureMotion::Running, |style| style.picture_motion());
+        match (self.pictures)(Picture::Element(node)).map(|image| image.played((Some(node), false), motion)) {
             // The element has its own say in how they fit.
             Some(Image::Vector(vector)) => vector.draw_as(area, Some("none"), out),
             Some(image) => image.draw(area, is_sharp, out),

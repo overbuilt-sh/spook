@@ -446,6 +446,24 @@ fn pages_pass_values_to_pictures() {
 }
 
 #[test]
+fn pages_pass_values_to_pictures_in_markers() {
+    let mut page = Page::new(WIDTH as f32, HEIGHT as f32);
+    let picture = "data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' width='40' height='40'>\
+                   <rect width='40' height='40' fill='env(--c, red)'/></svg>";
+    page.load_html(
+        &format!(
+            "<!DOCTYPE html><style>body,ul{{margin:0;padding:0;list-style-position:inside}}\
+             li::marker{{content:url(\"{picture}\");link-parameters:param(--c: lime)}}</style><ul><li></ul>"
+        ),
+        None,
+    );
+    page.wait();
+    let mut pixels = vec![0; WIDTH * HEIGHT * 4];
+    assert!(page.render(&mut pixels, WIDTH as u32, HEIGHT as u32, 1.0));
+    assert_eq!(Drawing(pixels).at(20, 20), [0, 255, 0]);
+}
+
+#[test]
 fn references_stay_in_their_shadow_tree() {
     let mut page = Page::new(WIDTH as f32, HEIGHT as f32);
     let icon = |color: &str| {

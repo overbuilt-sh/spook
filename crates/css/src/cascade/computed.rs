@@ -118,6 +118,16 @@ pub(super) struct MadeColors {
     borders: Edges<Option<Rc<[Token]>>>,
 }
 
+/// What pictures with frames do in a box.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PictureMotion {
+    Running,
+    /// They stay as they are.
+    Paused,
+    /// They show their first frame.
+    Stopped,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct ComputedStyle {
     // Inherited.
@@ -1153,6 +1163,18 @@ impl ComputedStyle {
     /// <https://drafts.csswg.org/css-images-3/#the-image-orientation>
     pub fn turns_pictures(&self) -> bool {
         self.svg.word(crate::svg::SvgProperty::ImageOrientation) != "none"
+    }
+
+    /// Whether pictures with frames move:
+    /// <https://drafts.csswg.org/css-image-animation-1/#image-animation>
+    ///
+    /// Known gap: those that are `running` move along with all others.
+    pub fn picture_motion(&self) -> PictureMotion {
+        match self.svg.word(crate::svg::SvgProperty::ImageAnimation) {
+            "paused" => PictureMotion::Paused,
+            "stopped" => PictureMotion::Stopped,
+            _ => PictureMotion::Running,
+        }
     }
 
     /// Whether the pixels of pictures keep their edges when those are scaled:

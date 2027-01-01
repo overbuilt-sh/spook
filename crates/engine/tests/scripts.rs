@@ -692,6 +692,42 @@ fn pages_hear_how_far_an_upload_is() {
     assert_eq!(heard.replace("3 3", "3"), "1 loadstart progress load loadend 2 3 4 true true thanks");
 }
 
+/// That the system took all of it does not mean that it arrived.
+#[test]
+fn uploads_can_be_late_while_nobody_answers() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = Url::parse(&format!("http://{}/", listener.local_addr().unwrap())).unwrap();
+    std::thread::spawn(move || {
+        let mut open = Vec::new();
+        for mut stream in listener.incoming().flatten() {
+            let mut start = [0; 4];
+            let _ = stream.read_exact(&mut start);
+            if start == *b"GET " {
+                let _ = stream.write_all(
+                    b"HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: 6\r\nConnection: close\r\n\r\n<body>",
+                );
+            }
+            open.push(stream);
+        }
+    });
+    let mut page = load(url);
+    let script = "const heard = [];
+        for (const timeout of [5, 300]) {
+            const xhr = new XMLHttpRequest();
+            for (const [name, target] of [['', xhr], ['up.', xhr.upload]])
+                for (const kind of ['loadstart', 'load', 'timeout', 'loadend'])
+                    target.addEventListener(kind, () => heard.push(name + kind));
+            xhr.timeout = timeout;
+            xhr.open('POST', '/never');
+            xhr.send('some text');
+            await new Promise(done => xhr.addEventListener('loadend', done));
+        }
+        return heard.join(' ')";
+    let expected = "loadstart up.loadstart up.timeout up.loadend timeout loadend \
+        loadstart up.loadstart up.load up.loadend timeout loadend";
+    assert_eq!(run_async(&mut page, script), expected);
+}
+
 #[test]
 fn service_workers_do_not_hide_who_asks() {
     // A server that trusts these cookies must not get them because of another site.

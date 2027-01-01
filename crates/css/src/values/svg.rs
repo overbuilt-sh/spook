@@ -40,6 +40,8 @@ pub enum SvgProperty {
     ImageRendering,
     /// Whether pictures turn the way that the camera says.
     ImageOrientation,
+    /// Whether pictures with frames move.
+    ImageAnimation,
     /// These are for text outside of SVG.
     TextFillColor,
     TextStrokeWidth,
@@ -111,7 +113,7 @@ const PLACE: Grammar = Grammar::Length { negative: true, plain: false, words: &[
 const RADIUS: Grammar = Grammar::Length { negative: false, plain: false, words: &["auto"] };
 
 /// By name, with what it is at first.
-const PROPERTIES: [(SvgProperty, &str, Grammar, &str); 46] = [
+const PROPERTIES: [(SvgProperty, &str, Grammar, &str); 47] = [
     (P::Fill, "fill", Grammar::Paint, "rgb(0, 0, 0)"),
     (P::FillOpacity, "fill-opacity", Grammar::Opacity, "1"),
     (P::FillRule, "fill-rule", Grammar::Words(&["nonzero", "evenodd"]), "nonzero"),
@@ -174,6 +176,12 @@ const PROPERTIES: [(SvgProperty, &str, Grammar, &str); 46] = [
         "auto",
     ),
     (P::ImageOrientation, "image-orientation", Grammar::Words(&["from-image", "none"]), "from-image"),
+    (
+        P::ImageAnimation,
+        "image-animation",
+        Grammar::Words(&["normal", "paused", "stopped", "running"]),
+        "normal",
+    ),
     (P::TextFillColor, "-webkit-text-fill-color", Grammar::Color, "currentcolor"),
     (P::TextStrokeWidth, "-webkit-text-stroke-width", Grammar::Line, "0px"),
     (P::TextStrokeColor, "-webkit-text-stroke-color", Grammar::Color, "currentcolor"),

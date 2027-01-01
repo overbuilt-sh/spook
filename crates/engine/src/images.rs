@@ -3,11 +3,11 @@
 
 use crate::network::{GivenPictures, Network, Signal, Workers};
 use crate::onlookers::{Onlookers, Sight};
-use crate::reel::Reel;
+use crate::reel::{Place, Reel};
 use crate::responsive;
 use crate::vector::Vector;
 use spook_bindings::{PictureSource, SharedSurface};
-use spook_css::ComputedStyle;
+use spook_css::{ComputedStyle, PictureMotion};
 use spook_dom::{Document, Element, NodeId};
 use spook_graphics::{Animation, Bitmap, DisplayItem, Tiling};
 use spook_layout::{Natural, Picture};
@@ -266,6 +266,22 @@ impl Image {
             Self::Vector(vector) => vector.onlookers.name(node),
             Self::Dense(image, _) => image.name_onlooker(node),
             _ => {}
+        }
+    }
+
+    /// The same as some box shows it, which can keep it from moving.
+    ///
+    /// Known gap: drawings that move go on.
+    pub fn played(self, place: Place, motion: PictureMotion) -> Self {
+        match self {
+            Self::Reel(reel) => match reel.held(place, motion) {
+                Some(frame) => Self::Bitmap(frame),
+                None => Self::Reel(reel),
+            },
+            Self::Dense(image, density) => {
+                Self::Dense((*image).clone().played(place, motion).into(), density)
+            }
+            other => other,
         }
     }
 

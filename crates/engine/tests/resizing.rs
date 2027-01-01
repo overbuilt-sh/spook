@@ -106,7 +106,8 @@ fn only_boxes_that_cut_and_text_areas_can_be_resized() {
         "<style>p, textarea { width: 100px; height: 40px; margin: 0; box-sizing: border-box; display: block }</style>
          <p id=a style='resize: both'></p><p id=b style='overflow: auto'></p>
          <textarea id=c></textarea><textarea id=d style='resize: none'></textarea>
-         <textarea id=e disabled style='overflow: visible'></textarea>",
+         <textarea id=e disabled style='overflow: visible'></textarea>
+         <input id=f style='resize: both; width: 100px; height: 40px; display: block; box-sizing: border-box'>",
     );
     for (index, (name, wanted)) in [
         ("a", ",,100,40"),
@@ -114,6 +115,7 @@ fn only_boxes_that_cut_and_text_areas_can_be_resized() {
         ("c", "110px,,110,40"),
         ("d", ",,100,40"),
         ("e", "110px,,110,40"),
+        ("f", "100px,40px,100,40"),
     ]
     .into_iter()
     .enumerate()
