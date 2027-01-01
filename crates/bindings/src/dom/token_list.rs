@@ -65,6 +65,16 @@ pub const DOM_TOKEN_LIST: Interface = interface("DOMTokenList").class(|| Rc::new
     Method("toggle", 1, |cx| {
         let token = arguments(cx, 1)?.remove(0);
         let force = cx.has(1).then(|| cx.bool(1));
+        // Most calls ask for what is so already, and then even spaces and repeated tokens stay.
+        let (element, attribute) = target(cx)?;
+        let is_there = |value: &str| value.split_ascii_whitespace().any(|known| known == token);
+        if let Some(force) = force
+            && is_there(
+                cx.world.document.borrow().element(element).and_then(|e| e.attr(attribute)).unwrap_or(""),
+            ) == force
+        {
+            return Ok(force.into());
+        }
         let text = text(cx)?;
         let mut tokens = tokens(&text);
         let known = tokens.contains(&token.as_str());

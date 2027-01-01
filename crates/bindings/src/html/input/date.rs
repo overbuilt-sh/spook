@@ -1,6 +1,6 @@
 //! Keyboard, pointer and clipboard editing of the three parts of a date field.
 
-use super::super::{assist, forms};
+use super::super::{assist, forms, pickers};
 use super::{Key, Typed, changed, edit_event, editable_part};
 use crate::dom::range;
 use crate::webidl::Cx;
@@ -72,6 +72,9 @@ pub(super) fn key(cx: &mut Cx, node: NodeId, key: &Key) -> Option<bool> {
         return None;
     }
     let modifiers = key.modifiers;
+    if key.key == "ArrowDown" && modifiers.alt && !modifiers.control && !modifiers.meta {
+        return Some(pickers::open(cx, node));
+    }
     if modifiers.control || modifiers.meta || modifiers.alt {
         let all = !modifiers.alt && key.key.eq_ignore_ascii_case("a");
         if all {

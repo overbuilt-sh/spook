@@ -53,10 +53,10 @@ use spook_bindings::media_controls::{Act, Look};
 use spook_bindings::{
     Alignment, Behavior, BlobLoader, ChoiceRequest, Clip, ClipItem, Connect, Dialog, Embedder, FileRequest,
     FontState, HighlightRegistry, LiveRange, Loader, MAX_STEPS, Navigation, NewTab, Notice, Permission,
-    Permit, Picture as PictureState, PictureChoice, PictureSource, Pixels, Point, Post, Rect, Region,
-    Request, Response, ScriptSheet, Scrolling, Seeker, ServiceWorkers, SessionAreas, SharedSurface,
-    SheetRule, ShownContent, Side, Sight, StorageArea, SvgLetter, Tab, TabFrame, Tell, TellItem, TellPermit,
-    TextPlace, TextStep, TextUnit,
+    Permit, PickerRequest, Picture as PictureState, PictureChoice, PictureSource, Pixels, Point, Post,
+    Problem, Rect, Region, Request, Response, ScriptSheet, Scrolling, Seeker, ServiceWorkers, SessionAreas,
+    SharedSurface, SheetRule, ShownContent, Side, Sight, StorageArea, SvgLetter, Tab, TabFrame, Tell,
+    TellItem, TellPermit, TextPlace, TextStep, TextUnit,
 };
 use spook_css::filter::Filter;
 use spook_css::font::FontFace;
@@ -3807,7 +3807,7 @@ impl View {
     }
 
     /// The same value with addresses that make sense everywhere. Those that are
-    /// only a fragment always mean the page itself.
+    /// only a fragment always mean the page itself, and empty ones nothing.
     fn with_whole_addresses(&self, value: &str) -> String {
         let base =
             loader::base(&self.document.borrow(), self.root, self.url.borrow().as_ref(), self.encoding.get());
@@ -3822,7 +3822,8 @@ impl View {
                 is_end
             });
             let Some((address, after)) = end.map(|end| after.split_at(end)) else { break };
-            let whole = if address.starts_with('#') { None } else { loader::resolve(base.as_ref(), address) };
+            let stays = address.is_empty() || address.starts_with('#');
+            let whole = if stays { None } else { loader::resolve(base.as_ref(), address) };
             let whole = whole.map_or_else(|| address.to_owned(), |url| url.to_string());
             out += &format!("{before}url(\"{whole}");
             rest = after;
@@ -3979,6 +3980,27 @@ fn take_steps(waiting: &mut Vec<Navigation>, index: usize, is_new: bool) -> Vec<
         }
     }
     steps
+}
+
+impl View {
+    /// Whether a point in the window is in the upper half of a part of a control,
+    /// or nothing if it is not in that part.
+    fn is_in_upper_half(
+        &self,
+        node: NodeId,
+        [x, y]: [f64; 2],
+        part: impl Fn(&spook_layout::Fragment) -> Option<spook_layout::Rect>,
+    ) -> Option<bool> {
+        let laid = self.lay_out(true);
+        let (fragment, matrix, link) = laid.locate(&self.document.borrow(), node)?;
+        let [a, b, c, d, e, f] = geometry::invert(matrix)?;
+        let [left, top] = laid.movers.on_window(link, self.scroll.get());
+        let (x, y) = (x as f32 - left, y as f32 - top);
+        let (x, y) = (a * x + c * y + e, b * x + d * y + f);
+        let area = part(fragment)?;
+        (x >= area.x && x < area.x + area.width && y >= area.y && y < area.y + area.height)
+            .then_some(y < area.y + area.height / 2.0)
+    }
 }
 
 impl Embedder for View {
@@ -4360,6 +4382,16 @@ impl Embedder for View {
 
     fn show_choices(&self, request: ChoiceRequest) {
         self.tabs.asks.choices.replace(Some(request));
+        self.signal.wake();
+    }
+
+    fn show_picker(&self, request: PickerRequest) {
+        self.tabs.asks.picker.replace(Some(request));
+        self.signal.wake();
+    }
+
+    fn show_problem(&self, problem: Problem) {
+        self.tabs.asks.problem.replace(Some(problem));
         self.signal.wake();
     }
 
@@ -4781,15 +4813,12 @@ impl Embedder for View {
     }
 
     fn number_step_at(&self, node: NodeId, x: f64, y: f64) -> Option<bool> {
-        let laid = self.lay_out(true);
-        let (fragment, matrix, link) = laid.locate(&self.document.borrow(), node)?;
-        let [a, b, c, d, e, f] = geometry::invert(matrix)?;
-        let [left, top] = laid.movers.on_window(link, self.scroll.get());
-        let (x, y) = (x as f32 - left, y as f32 - top);
-        let (x, y) = (a * x + c * y + e, b * x + d * y + f);
-        let area = controls::stepper(fragment)?;
-        (x >= area.x && x < area.x + area.width && y >= area.y && y < area.y + area.height)
-            .then_some(y < area.y + area.height / 2.0)
+        self.is_in_upper_half(node, [x, y], controls::stepper)
+    }
+
+    fn is_picker_sign_at(&self, node: NodeId, x: f64, y: f64) -> bool {
+        let is_dated = self.document.borrow().element(node).is_some_and(Element::is_dated);
+        is_dated && self.is_in_upper_half(node, [x, y], controls::sign).is_some()
     }
 
     fn slider_at(&self, node: NodeId, x: f64, y: f64) -> Option<(f64, f64)> {

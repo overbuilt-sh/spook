@@ -19,7 +19,8 @@ use spook_engine::media::Mixer;
 use spook_engine::{
     Arrivals, ChoiceRequest, ChosenFile, Clip, ClipItem, Context, Dialog, Download, Failure, FileRequest,
     Finding, Key, Landing, Modifiers, MouseCursor, Needs, NodeId, NoticeOrder, Noticed, Page, Permission,
-    Permit, Permits, Picture, Region, Seeker, SignIn, SiteData, TellPermit, Url, Visit, Wish,
+    Permit, Permits, PickerRequest, Picture, Problem, Region, Seeker, SignIn, SiteData, TellPermit, Url,
+    Visit, Wish,
 };
 use spook_engine::{Assist, BlockKey};
 use std::cell::{Cell, Ref, RefCell};
@@ -202,6 +203,9 @@ pub enum Order {
     Drop(TabId, Dropped, Vec<ChosenFile>),
     /// The option that the user chose for what the page asked last.
     Pick(TabId, NodeId),
+    /// What the user chose for the control that asked last, such as a date. More
+    /// can follow unless this is final.
+    Give(TabId, String, bool),
     /// Saves something as a file.
     Download(TabId, Url),
     /// Makes a file of the page on paper of this size, see [`News::Printed`].
@@ -346,6 +350,9 @@ pub enum News {
     Notices(TabId, Url, NoticeOrder),
     /// A control of the page wants to show its options.
     WantsChoice(TabId, ChoiceRequest),
+    WantsValue(TabId, PickerRequest),
+    /// Something is wrong with a control.
+    Problem(TabId, Problem),
     /// A file to save, or why there is none.
     Download(TabId, Result<Download, String>),
     /// The page wants to be printed.
@@ -1180,6 +1187,9 @@ impl Host {
                     self.send(News::LeavesDropped(tab, paths));
                 }
             }
+            Order::Give(tab, value, is_final) => {
+                self.with(tab, |tab| tab.page.give_value(&value, is_final));
+            }
             Order::Pick(tab, option) => _ = self.with(tab, |tab| tab.page.pick(option)),
             Order::Download(tab, url) => {
                 self.with(tab, |tab| {
@@ -1421,8 +1431,17 @@ impl Host {
                 if let Some(ChoiceRequest { area, .. }) = &mut choices {
                     *area = area.map(|length| length * tab.zoom);
                 }
+                let zoom = tab.zoom;
+                let zoomed = |area: [i32; 4]| area.map(|length| (length as f32 * zoom).round() as i32);
+                let picker = tab.page.picker_request().map(|request| {
+                    News::WantsValue(opener, PickerRequest { area: zoomed(request.area), ..request })
+                });
+                let problem = tab
+                    .page
+                    .problem()
+                    .map(|problem| News::Problem(opener, Problem { area: zoomed(problem.area), ..problem }));
                 let site = tab.page.url().cloned();
-                let mut wants: Vec<News> = Vec::new();
+                let mut wants: Vec<News> = picker.into_iter().chain(problem).collect();
                 if let Some(site) = site {
                     let pastes = tab.page.clipboard_requests().into_iter();
                     wants.extend(

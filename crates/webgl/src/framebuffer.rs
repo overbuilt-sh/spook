@@ -64,7 +64,14 @@ impl Framebuffer {
     }
     pub fn status(&self) -> Status {
         let Some(color) = &self.color else {
-            return if self.aux.is_some() { Status::Unsupported } else { Status::MissingAttachment };
+            let Some(r) = &self.aux else {
+                return Status::MissingAttachment;
+            };
+            return if r.try_borrow().is_ok_and(|b| b.width > 0 && b.height > 0 && b.color.is_none()) {
+                Status::Complete
+            } else {
+                Status::IncompleteAttachment
+            };
         };
         let size = match color {
             Color::Texture(t, face) => {
@@ -167,6 +174,20 @@ impl Context {
         if fb.status() != Status::Complete {
             return Err(Error::InvalidFramebufferOperation);
         }
+        if fb.color.is_none() {
+            let mut aux = fb.aux.as_ref().unwrap().try_borrow_mut().map_err(|_| Error::InvalidOperation)?;
+            let mut empty = self.color.budget.allocate(0)?;
+            let mut exchange = |gl: &mut Self| {
+                std::mem::swap(&mut gl.width, &mut aux.width);
+                std::mem::swap(&mut gl.height, &mut aux.height);
+                std::mem::swap(&mut gl.aux, &mut aux.aux);
+                std::mem::swap(&mut gl.color, &mut empty);
+            };
+            exchange(self);
+            let result = command(self);
+            exchange(self);
+            return result;
+        }
         let mut tex;
         let mut render;
         let (mut width, mut height, mut alpha, color) = match fb.color.as_ref().unwrap() {
@@ -213,6 +234,27 @@ impl Context {
     pub fn read_target(&mut self, x: i32, y: i32, w: usize, h: usize, out: &mut [u8]) -> Result<(), Error> {
         self.with_target(|gl| gl.read_pixels(x, y, w, h, out))
     }
+}
+
+#[test]
+fn point_depth() {
+    let mut gl = Context::new(&Default::default(), 4, 4, Default::default()).unwrap();
+    let fb = gl.create_framebuffer();
+    let depth = gl.create_renderbuffer(RenderFormat::Depth16, 3, 3).unwrap();
+    fb.borrow_mut().renderbuffer(false, Some(depth.clone())).unwrap();
+    gl.bind_framebuffer(Some(fb)).unwrap();
+    gl.clear_mask(0x100).unwrap();
+    gl.state.depth_test = true;
+    gl.state.viewport.width = 3;
+    gl.state.viewport.height = 3;
+    let program = crate::Program::link(
+        "void main(){gl_Position=vec4(0.,0.,0.,1.);gl_PointSize=1.;}",
+        "void main(){gl_FragColor=vec4(1.);}",
+    )
+    .unwrap();
+    gl.draw_arrays(&program, crate::Primitive::Points, 0, 1).unwrap();
+    assert_eq!(&depth.borrow().aux.depth.as_ref().unwrap().bytes[8..10], &32768u16.to_ne_bytes());
+    assert_eq!(gl.read_target(0, 0, 1, 1, &mut [0; 4]), Err(Error::InvalidOperation));
 }
 
 #[test]

@@ -10,6 +10,9 @@ impl Context {
         height: usize,
         dst: &mut [u8],
     ) -> Result<(), Error> {
+        if self.color.bytes.is_empty() {
+            return Err(Error::InvalidOperation);
+        }
         if width == 0 || height == 0 {
             return Ok(());
         }

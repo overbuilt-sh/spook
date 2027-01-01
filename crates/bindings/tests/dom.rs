@@ -759,6 +759,174 @@ fn trees_change() {
 }
 
 #[test]
+fn class_list_toggle_only_writes_when_membership_changes() {
+    let mut page = page("<div></div>");
+    let log = page.run(
+        "const node = document.querySelector('div'), list = node.classList;
+         const observer = new MutationObserver(() => {});
+         observer.observe(node, {attributes:true, attributeOldValue:true});
+         console.log(list.toggle('x', false), node.hasAttribute('class'), observer.takeRecords().length);
+         console.log(list.toggle('x'), list.toggle('x', false), node.getAttribute('class') === '',
+             observer.takeRecords().length);
+         const raw = ' xx\\tx x  y ';
+         const token = { toString() { node.className = raw; return 'x' } };
+         console.log(list.toggle(token, true), list.toggle('z', false), list.value === raw,
+             observer.takeRecords().length);
+         const live = document.getElementsByClassName('x');
+         console.log(live.length, list.toggle('x', false), live.length, list.value);
+         console.log(list.toggle('x', true), live.length, list.value, document.querySelector('.x') === node);
+         const records = observer.takeRecords();
+         console.log(records.length, records[0].oldValue === raw, records[1].oldValue);
+         for (const bad of ['', 'a b']) {
+             try { list.toggle(bad, false) } catch (e) { console.log(e.name) }
+         }",
+    );
+    assert_eq!(
+        log,
+        "false false 0\n\
+         true false true 2\n\
+         true false true 1\n\
+         1 false 0 xx y\n\
+         true 1 xx y x true\n\
+         2 true xx y\n\
+         SyntaxError\nInvalidCharacterError"
+    );
+}
+
+#[test]
+fn the_sanitizer_has_the_default_config_and_modifiers() {
+    let mut page = page("");
+    let log = page.run(
+        "const s = new Sanitizer();
+        const log = [];
+        log.push(s instanceof Sanitizer, s.get().comments, s.get().javascriptURLs, s.get().dataAttributes);
+        const empty = new Sanitizer({});
+        log.push(empty.get().comments, empty.get().javascriptURLs, 'dataAttributes' in empty.get());
+        log.push(s.setComments(true), s.setComments(true), s.get().comments);
+        log.push(s.removeElement('p'), s.removeElement('p'));
+        log.push(s.allowElement({name: 'p', attributes: ['id']}));
+        log.push(JSON.stringify(s.get().elements.filter(e => e.name === 'p')));
+        log.push(s.allowElement('p'));
+        log.push(JSON.stringify(s.get().elements.filter(e => e.name === 'p')));
+        log.push(JSON.stringify(new Sanitizer({elements: ['b', 'a']}).get().elements.map(e => e.name)));
+        console.log(log.join('|'));",
+    );
+    assert_eq!(
+        log,
+        "true|false|false|false|true|true|false|true|false|true|true|false|true|[{\"name\":\"p\",\"namespace\":\"http://www.w3.org/1999/xhtml\",\"attributes\":[{\"name\":\"id\",\"namespace\":null}]}]|true|[{\"name\":\"p\",\"namespace\":\"http://www.w3.org/1999/xhtml\",\"removeAttributes\":[]}]|[\"a\",\"b\"]"
+    );
+}
+
+#[test]
+fn the_sanitizer_safe_markup_never_keeps_scripts_handlers_or_javascript_urls() {
+    let mut page = page("");
+    let log = page.run(
+        "const log = [];
+        const d = document.createElement('div');
+        const SVG = 'http://www.w3.org/2000/svg', MATH = 'http://www.w3.org/1998/Math/MathML';
+        const config = {
+            elements: ['div', 'script', 'img', 'a', 'template', 'noscript',
+                {name: 'svg', namespace: SVG}, {name: 'a', namespace: SVG}, {name: 'text', namespace: SVG},
+                {name: 'animate', namespace: SVG}, {name: 'script', namespace: SVG},
+                {name: 'math', namespace: MATH}, {name: 'mi', namespace: MATH}, {name: 'a', namespace: MATH}],
+            attributes: ['onerror', 'onclick', 'href', 'attributeName', 'src'],
+            javascriptURLs: true,
+            comments: true,
+        };
+        d.setHTML(
+            `<script>window.ran = true</script>` +
+            `<img src=x onerror='window.ran = true'>` +
+            `<a href='java\\tscript:alert(1)'>x</a>` +
+            `<svg><a xlink:href='JaVaScRiPt:alert(1)'><text>x</text></a><animate attributeName='href'></animate><script><text>bad</text></script></svg>` +
+            `<math><mi href='&#10;javascript:alert(1)'>x</mi></math>` +
+            `<template><img src=x onerror='window.ran = true'><script><text>bad</text></script></template>` +
+            `<noscript><p title='</noscript><img src=x onerror=alert(1)>'>`,
+            { sanitizer: config },
+        );
+        const all = [...d.querySelectorAll('*')];
+        log.push(all.filter(e => e.localName === 'script').length);
+        log.push(all.filter(e => [...e.attributes].some(a => a.name.startsWith('on') || a.value.toLowerCase().includes('javascript'))).length);
+        log.push(all.filter(e => e.getAttribute('href') !== null || e.getAttribute('xlink:href') !== null || e.getAttribute('attributeName') !== null).length);
+        const t = d.querySelector('template');
+        log.push(!!t, !!t && t.content.querySelector('img') !== null, !!t && t.content.querySelector('script') === null, !!t && t.content.querySelector('img') !== null && t.content.querySelector('img').getAttribute('onerror') === null);
+        log.push(String(window.ran));
+        console.log(log.join('|'));",
+    );
+    assert_eq!(log, "0|0|0|true|true|true|true|undefined");
+}
+
+#[test]
+fn unsanitized_and_sanitized_unsafe_methods_differ_by_config() {
+    let mut page = page("");
+    let log = page.run(
+        "const log = [];
+        const a = document.createElement('div');
+        a.setHTMLUnsafe('<a href=\"javascript:alert(1)\" onclick=\"x\">x</a>');
+        log.push(a.firstChild.getAttribute('href'), a.firstChild.getAttribute('onclick'));
+        const b = document.createElement('div');
+        b.setHTMLUnsafe('<a href=\"javascript:alert(1)\" onclick=\"x\">x</a>', { sanitizer: {} });
+        log.push(b.firstChild.getAttribute('href'), b.firstChild.getAttribute('onclick'));
+        const c = document.createElement('div');
+        c.setHTMLUnsafe('<a href=\"javascript:alert(1)\" onclick=\"x\">x</a>', { sanitizer: new Sanitizer() });
+        log.push(c.firstChild.getAttribute('href'), c.firstChild.getAttribute('onclick'));
+        const doc = Document.parseHTML('<p onclick=x>Hello<script>bad</script><a href=\"javascript:alert(1)\">x</a>');
+        log.push(doc.body.innerHTML);
+        const doc2 = Document.parseHTMLUnsafe('<p onclick=x>Hello</p>', { sanitizer: {} });
+        log.push(doc2.body.innerHTML);
+        console.log(log.join('|'));",
+    );
+    assert_eq!(
+        log,
+        "javascript:alert(1)|x|javascript:alert(1)|x|||<p>Hello<a>x</a></p>|<p onclick=\"x\">Hello</p>"
+    );
+}
+
+#[test]
+fn the_sanitizer_removes_unsafe_elements_and_attributes_everywhere() {
+    let mut page = page("");
+    let log = page.run(
+        "const log = [];
+        const s = new Sanitizer();
+        s.allowElement('img');
+        s.allowElement('script');
+        s.allowAttribute('onclick');
+        s.setJavascriptURLs(true);
+        log.push(s.removeUnsafe(), s.get().javascriptURLs);
+        log.push(s.get().elements.some(e => e.name === 'script'));
+        const d = document.createElement('div');
+        d.setHTML('<svg><a href=\"javascript:alert(1)\" onclick=\"x\">x</a></svg><math><a href=\"javascript:alert(1)\">x</a></math>', { sanitizer: s });
+        const links = [...d.querySelectorAll('a')];
+        log.push(links.length, links.every(a => !a.hasAttribute('href') && !a.hasAttribute('onclick')));
+        const template = document.createElement('template');
+        document.body.append(template);
+        template.setHTML('<img src=x onerror=alert(1)><p onclick=x>ok</p>', { sanitizer: s });
+        log.push(template.content.querySelector('img').hasAttribute('onerror'), template.content.querySelector('p').hasAttribute('onclick'));
+        console.log(log.join('|'));",
+    );
+    assert_eq!(log, "true|false|false|2|true|false|false");
+}
+
+#[test]
+fn sanitized_markup_keeps_the_children_of_what_it_replaces_and_looks_into_shadow_roots() {
+    let mut page = page("");
+    let log = page.run(
+        "const div = document.createElement('div');
+        const clean = (markup, sanitizer) => { div.setHTML(markup, { sanitizer }); return div.innerHTML };
+        console.log(clean('<b>a<i onclick=x>b<b>c</b></i></b>d<!--e-->', { replaceWithChildrenElements: ['b'] }));
+        clean('<p><template shadowrootmode=open><i onclick=x>a</i><script>b</script></template></p>',
+            { removeElements: [] });
+        console.log(div.firstChild.shadowRoot.innerHTML);
+        const deep = '<b>'.repeat(300) + '<i onclick=x>';
+        console.log(clean(deep.repeat(9), { removeElements: [] }).includes('onclick'));
+        const items = ['b', { get name() { for (let i = 0; i < 99999; i++) [i]; return 'i' } }, { name: 'u' }];
+        console.log(clean('<b>a</b><i>b</i><u>c</u><s>d</s>', { elements: items }));
+        try { div.setHTML('', { sanitizer: { elements: [], removeElements: [] } }) } catch (e) { console.log(e.name) }",
+    );
+    let expected = "a<i>bc</i>d\n<i>a</i>\nfalse\n<b>a</b><i>b</i><u>c</u>\nTypeError";
+    assert_eq!(log, expected);
+}
+
+#[test]
 fn xml_dom_parser_keeps_document_identity_and_reports_namespace_errors() {
     let log = page("").run(
         r#"const parser = new DOMParser(), results = [];

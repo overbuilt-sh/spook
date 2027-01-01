@@ -142,6 +142,7 @@ pub(super) fn pointer(cx: &mut Cx) -> JsResult {
 pub(super) fn draw(cx: &mut Cx, indexed: bool) -> JsResult {
     let gl = cx.state::<Gl>()?;
     let mode = match cx.ulong(0)? {
+        0 => Primitive::Points,
         4 => Primitive::Triangles,
         5 => Primitive::TriangleStrip,
         6 => Primitive::TriangleFan,
@@ -171,4 +172,52 @@ pub(super) fn draw(cx: &mut Cx, indexed: bool) -> JsResult {
         gl.gl.borrow_mut().draw_arrays(p, mode, a as usize, b as usize)
     };
     gl.finish(cx, result)
+}
+pub(super) fn constant(cx: &mut Cx, n: usize, array: bool) -> JsResult {
+    let gl = cx.state::<Gl>()?;
+    let index = cx.ulong(0)? as usize;
+    let mut values = [0., 0., 0., 1.];
+    if array {
+        let Some(v) = programs::floats(cx, 1, n)? else {
+            return gl.error(Error::InvalidValue);
+        };
+        values[..n].copy_from_slice(&v);
+    } else {
+        for (i, x) in values[..n].iter_mut().enumerate() {
+            *x = cx.double(i + 1)? as f32;
+        }
+    }
+    let result = gl.gl.borrow_mut().attribute_value(index, values);
+    done(&gl, result)
+}
+pub(super) fn get_attribute(cx: &mut Cx) -> JsResult {
+    let gl = cx.state::<Gl>()?;
+    let (index, key) = (cx.ulong(0)? as usize, cx.ulong(1)?);
+    let state = gl.gl.borrow().attribute_state(index);
+    let Some((layout, enabled, current)) = state else {
+        gl.error(Error::InvalidValue)?;
+        return Ok(Value::Null);
+    };
+    Ok(match key {
+        34338 => enabled.into(),
+        34339 => (layout.size as i32).into(),
+        34340 => (layout.stride as i32).into(),
+        34341 => match layout.component {
+            Component::Byte => 5120u32,
+            Component::UnsignedByte => 5121,
+            Component::Short => 5122,
+            Component::UnsignedShort => 5123,
+            Component::Float => 5126,
+        }
+        .into(),
+        34922 => layout.normalized.into(),
+        34342 => {
+            let buf = cx.vm.new_array_buffer(current.into_iter().flat_map(f32::to_ne_bytes).collect());
+            cx.vm.new_view("Float32Array", buf, 0, 4).into()
+        }
+        _ => {
+            gl.error(Error::InvalidEnum)?;
+            Value::Null
+        }
+    })
 }

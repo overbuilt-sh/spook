@@ -127,7 +127,10 @@ impl State for Event {
         self.fields.borrow().iter().for_each(|(_, v)| tracer.value(*v));
         for step in self.path.borrow().iter() {
             tracer.value(step.object);
-            tracer.value(step.target.unwrap_or_default());
+            // Other steps inherit a target already traced.
+            if step.at_target {
+                tracer.value(step.target);
+            }
             tracer.value(step.related);
         }
     }
@@ -560,9 +563,10 @@ fn remove_event_listener(cx: &mut Cx) -> JsResult {
 struct Step {
     object: Value,
     node: Option<NodeId>,
-    /// Set where the event's target changes, at the target itself and at the
-    /// hosts of shadow trees.
-    target: Option<Value>,
+    /// The target seen here, fixed before any listener can change the tree.
+    target: Value,
+    /// The original target or a host where the event was retargeted.
+    at_target: bool,
     related: Value,
     is_closed_root: bool,
     is_slot_in_closed_tree: bool,
@@ -654,7 +658,7 @@ fn dispatch_inner(
         if is_click && activate {
             let steps = event.path.borrow();
             let nodes: Vec<(NodeId, bool)> =
-                steps.iter().filter_map(|s| Some((s.node?, s.target.is_some()))).collect();
+                steps.iter().filter_map(|s| Some((s.node?, s.at_target))).collect();
             drop(steps);
             activation = crate::html::activation::click_target(cx, &nodes, event.bubbles.get());
         }
@@ -662,7 +666,7 @@ fn dispatch_inner(
         // Animations can begin and end with events.
         let heard = target_node.filter(|_| smil::listens(&cx.world)).map(|_| {
             let steps = event.path.borrow();
-            let steps = steps.iter().filter(|step| event.bubbles.get() || step.target.is_some());
+            let steps = steps.iter().filter(|step| event.bubbles.get() || step.at_target);
             let nodes: Vec<NodeId> = steps.filter_map(|step| step.node).collect();
             (event.kind.borrow().clone(), nodes)
         });
@@ -677,7 +681,7 @@ fn dispatch_inner(
         event.stopped_now.set(false);
         event.dispatching.set(false);
         // Scripts must not see into a shadow tree afterwards.
-        let last = event.path.borrow().iter().rev().find_map(|s| s.target);
+        let last = event.path.borrow().last().map(|s| s.target);
         event.path.borrow_mut().clear();
         let mut timed_target = last;
         if let Some(last) = last {
@@ -747,7 +751,7 @@ fn build_path(
     cx: &mut Cx,
     event: &Event,
     target: Value,
-    shown_target: Value,
+    mut shown_target: Value,
     target_node: Option<NodeId>,
     first_related: Value,
     retargeted: &dyn Fn(&mut Cx, Option<NodeId>) -> Value,
@@ -759,17 +763,17 @@ fn build_path(
         let is_slot = document.element(node).is_some_and(|e| e.is_html("slot"));
         (is_closed(node), is_slot && is_closed(document.root_of(node)))
     };
-    let step = |cx: &Cx, object, node, target, related| {
+    let step = |cx: &Cx, object, node, target, at_target, related| {
         let (is_closed_root, is_slot_in_closed_tree) = closed(cx, node);
-        Step { object, node, target, related, is_closed_root, is_slot_in_closed_tree }
+        Step { object, node, target, at_target, related, is_closed_root, is_slot_in_closed_tree }
     };
-    let first = step(cx, target, target_node, Some(shown_target), first_related);
+    let first = step(cx, target, target_node, shown_target, true, first_related);
     event.path.borrow_mut().push(first);
     let Some(mut node) = target_node else {
         let parent = |cx: &Cx, object| cx.world.platform(cx.vm, object).and_then(|p| p.state.event_parent());
         let mut next = parent(cx, target);
         while let Some(object) = next.filter(|object| object.is_object()) {
-            let next_step = step(cx, object, None, None, Value::Null);
+            let next_step = step(cx, object, None, shown_target, false, Value::Null);
             event.path.borrow_mut().push(next_step);
             next = parent(cx, object);
         }
@@ -796,15 +800,14 @@ fn build_path(
                     parent_node.is_some_and(|p| document.is_shadow_including_ancestor(document.root_of(c), p))
                 })
         };
-        let new_target = if is_inside {
-            None
-        } else if parent == related {
-            break;
-        } else {
+        if !is_inside {
+            if parent == related {
+                break;
+            }
             current = parent_node;
-            Some(parent)
-        };
-        let next = step(cx, parent, parent_node, new_target, related);
+            shown_target = parent;
+        }
+        let next = step(cx, parent, parent_node, shown_target, !is_inside, related);
         event.path.borrow_mut().push(next);
         match parent_node {
             Some(parent) => node = parent,
@@ -815,7 +818,7 @@ fn build_path(
 
 fn run_path(cx: &mut Cx, event: &Event, object: Value) {
     let length = event.path.borrow().len();
-    let at_target = |index: usize| event.path.borrow()[index].target.is_some();
+    let at_target = |index: usize| event.path.borrow()[index].at_target;
     for index in (0..length).rev() {
         event.phase.set(if at_target(index) { 2 } else { 1 });
         invoke(cx, event, object, index, true);
@@ -836,8 +839,8 @@ fn run_path(cx: &mut Cx, event: &Event, object: Value) {
 fn invoke(cx: &mut Cx, event: &Event, object: Value, index: usize, capturing: bool) {
     let (current, target, related) = {
         let path = event.path.borrow();
-        let target = path[..=index].iter().rev().find_map(|s| s.target).unwrap_or(Value::Null);
-        (path[index].object, target, path[index].related)
+        let step = &path[index];
+        (step.object, step.target, step.related)
     };
     event.target.set(target);
     if event.field("relatedTarget") != Value::Null {

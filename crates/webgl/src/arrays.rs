@@ -2,6 +2,7 @@ use super::{Buffer, Context, Error, Target};
 
 #[derive(Clone, Copy)]
 pub enum Primitive {
+    Points,
     Triangles,
     TriangleStrip,
     TriangleFan,
@@ -9,12 +10,14 @@ pub enum Primitive {
 impl Primitive {
     pub(super) fn count(self, n: usize) -> usize {
         match self {
+            Self::Points => n,
             Self::Triangles => n / 3,
             _ => n.saturating_sub(2),
         }
     }
     pub(super) fn vertices(self, i: usize) -> [usize; 3] {
         match self {
+            Self::Points => [i; 3],
             Self::Triangles => [3 * i, 3 * i + 1, 3 * i + 2],
             Self::TriangleFan => [0, i + 1, i + 2],
             Self::TriangleStrip if i % 2 == 1 => [i + 1, i, i + 2],
@@ -92,6 +95,9 @@ impl Attribute {
 }
 
 impl Context {
+    pub fn attribute_state(&self, index: usize) -> Option<(Layout, bool, [f32; 4])> {
+        self.arrays.get(index).map(|a| (a.layout, a.enabled, a.current))
+    }
     fn attribute(&mut self, index: usize) -> Result<&mut Attribute, Error> {
         self.arrays.get_mut(index).ok_or(Error::InvalidValue)
     }
