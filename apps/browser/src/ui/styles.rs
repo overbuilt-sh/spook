@@ -106,7 +106,6 @@ pub mod live {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use crate::ui::Theme;
 
     #[test]

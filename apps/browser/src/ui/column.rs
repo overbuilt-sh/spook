@@ -1,7 +1,7 @@
 //! The column at the side of the window that holds the tabs, for those who chose
 //! that instead of the strip.
 
-use super::strip::{Look, Places, STYLE, TAB_HEIGHT, write_tab};
+use super::strip::{Look, Places, TAB_HEIGHT, write_tab};
 use super::{Button, LOGO, escape, icon, icons, styles};
 use crate::platform::title_bar::TitleBar;
 use crate::spaces;
