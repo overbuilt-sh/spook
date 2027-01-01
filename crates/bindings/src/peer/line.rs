@@ -21,6 +21,8 @@ const MAX_OTHERS: usize = 100;
 const MAX_UNREAD: usize = 1 << 24;
 /// How long to look for a way, and to wait for one to come back.
 const PATIENCE: Duration = Duration::from_secs(20);
+/// How long one that ended only counts as disconnected.
+const GOODBYE: Duration = Duration::from_secs(5);
 /// Channels of the other side have numbers from here on.
 const THEIRS: u64 = 1 << 32;
 
@@ -465,8 +467,10 @@ impl Work {
                 News::Ended => Said::Ended,
                 News::Failed(why) => Said::Failed(why),
             };
-            if matches!(said, Said::Ended | Said::Failed(_)) {
-                self.deadline = None;
+            match said {
+                Said::Ended => self.deadline = Some(Instant::now() + GOODBYE),
+                Said::Failed(_) => self.deadline = None,
+                _ => {}
             }
             (self.tell)(said);
         }

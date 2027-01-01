@@ -59,6 +59,8 @@ pub struct Peer {
     checks_later: Cell<bool>,
     needs_negotiation: Cell<bool>,
     pub had_channel: Cell<bool>,
+    /// Whether the line knows that there is data.
+    sends_data: Cell<bool>,
     is_blocked: OnceCell<bool>,
 
     pub gathering: Cell<&'static str>,
@@ -68,6 +70,8 @@ pub struct Peer {
     state: Cell<&'static str>,
     pub decides: Cell<Option<bool>>,
     pub max_sent: Cell<usize>,
+    /// The state that scripts see, while it is one that is only passed through.
+    seen: Cell<Option<Signaling>>,
 
     /// The name for ICE that candidates were last looked for with.
     gathered_for: RefCell<Option<String>>,
@@ -429,8 +433,16 @@ impl Peer {
         if kind == Kind::Rollback {
             let session = self.session.borrow();
             let fragment = open_section(session.local()).and_then(|(_, it)| it.fragment.clone());
+            if self.connected.borrow().is_none() {
+                self.sctp.set("new");
+            }
+            let is_new = fragment.is_none();
             self.gathered_for.replace(fragment);
+            if is_new {
+                self.set_gathering(cx, object, "new");
+            }
         } else {
+            self.make_parts(cx)?;
             if is_own {
                 self.gather(cx, object);
             } else {
@@ -441,14 +453,44 @@ impl Peer {
             }
         }
         let after = self.session.borrow().state();
+        // An own offer that gives way passes through the state before it.
+        let takes_back = !is_own && kind == Kind::Offer && before == Signaling::LocalOffer;
         if after == Signaling::Stable {
             self.needs_negotiation.set(false);
             self.checks_later.set(true);
         }
-        if before != after {
+        if takes_back {
+            self.seen.set(Some(Signaling::Stable));
+            events::fire(cx, object, "signalingstatechange", false, false);
+            self.seen.set(None);
+        }
+        if before != after && !self.is_closed() {
             events::fire(cx, object, "signalingstatechange", false, false);
         }
         Ok(Value::Undefined)
+    }
+
+    /// Makes the objects for the transport once a description wants one.
+    fn make_parts(self: &Rc<Self>, cx: &mut Cx) -> JsResult<()> {
+        let has_data = {
+            let session = self.session.borrow();
+            let last = [session.pending_local.as_ref(), session.pending_remote.as_ref()];
+            let last = last.into_iter().flatten().chain(session.local()).chain(session.remote()).next();
+            let sections = last.iter().flat_map(|it| &it.description.sections);
+            sections.filter(|it| !it.is_rejected).any(|it| it.media == Media::Data)
+        };
+        if self.parts.get().is_none() {
+            let parts = Parts::make(cx, self)?;
+            [parts.ice, parts.dtls, parts.sctp].into_iter().for_each(|it| cx.world.hold_new(it));
+            self.parts.set(Some(parts));
+        }
+        match self.sctp.get() {
+            "new" if has_data => self.sctp.set("connecting"),
+            // The other side wants no data.
+            "connecting" if !has_data => self.sctp.set("new"),
+            _ => {}
+        }
+        Ok(())
     }
 
     /// Takes the candidates that are in the description of the other side.
@@ -517,15 +559,7 @@ impl Peer {
             };
             (order, data.is_some())
         };
-        if self.parts.get().is_none() {
-            let parts = Parts::make(cx, self)?;
-            [parts.ice, parts.dtls, parts.sctp].into_iter().for_each(|it| cx.world.hold_new(it));
-            self.parts.set(Some(parts));
-        }
-        let begins_data = has_data && self.sctp.get() == "new";
-        if begins_data {
-            self.sctp.set("connecting");
-        }
+        let begins_data = has_data && !self.sends_data.replace(true);
         if *self.is_blocked.get_or_init(|| !policy::allows_webrtc(cx)) {
             let (window, own) = (cx.window(), self.clone());
             cx.world.clone().queue_for(Some(&window), vec![object], move |cx, values| {
@@ -576,10 +610,19 @@ fn show_fault(cx: &mut Cx, fault: Fault) -> Value {
 // Operations.
 
 /// Does one thing after the other: <https://w3c.github.io/webrtc-pc/#dfn-chain>
-fn chain(cx: &mut Cx, run: impl FnOnce(&mut Cx, Value, &Rc<Peer>) -> JsResult + 'static) -> JsResult {
+fn chain(
+    cx: &mut Cx,
+    check: impl FnOnce(&Session) -> Result<(), Fault>,
+    run: impl FnOnce(&mut Cx, Value, &Rc<Peer>) -> JsResult + 'static,
+) -> JsResult {
     let peer = cx.state::<Peer>()?;
     if peer.is_closed() {
         return cx.throw("InvalidStateError", "The connection is closed");
+    }
+    // If nothing is before it, what cannot be done is told at once.
+    let checked = if peer.operations.borrow().is_empty() { check(&peer.session.borrow()) } else { Ok(()) };
+    if let Err(fault) = checked {
+        return Err(Error::Exception(show_fault(cx, fault)));
     }
     let promise = new_promise(cx);
     cx.world.hold_new(promise);
@@ -652,7 +695,11 @@ fn create_offer(cx: &mut Cx) -> JsResult {
     let restarts = cx.member_bool(options, "iceRestart")?;
     let wants_sound = cx.member_bool(options, "offerToReceiveAudio")?;
     let wants_picture = cx.member_bool(options, "offerToReceiveVideo")?;
-    let promise = chain(cx, move |cx, _, peer| {
+    let can_offer = |session: &Session| match session.state() {
+        Signaling::Stable | Signaling::LocalOffer => Ok(()),
+        _ => Err(Fault::State("An offer cannot be made now")),
+    };
+    let promise = chain(cx, can_offer, move |cx, _, peer| {
         let result = {
             let mut session = peer.session.borrow_mut();
             for (media, is_wanted) in [(Media::Audio, wants_sound), (Media::Video, wants_picture)] {
@@ -674,7 +721,11 @@ fn create_answer(cx: &mut Cx) -> JsResult {
     if !is_old {
         cx.dict(0)?;
     }
-    let promise = chain(cx, |cx, _, peer| {
+    let can_answer = |session: &Session| match session.state() {
+        Signaling::RemoteOffer | Signaling::LocalPranswer => Ok(()),
+        _ => Err(Fault::State("There is no offer to answer")),
+    };
+    let promise = chain(cx, can_answer, |cx, _, peer| {
         let result = peer.session.borrow_mut().create_answer();
         answer_with(cx, Kind::Answer, result)
     });
@@ -693,7 +744,14 @@ fn set_description(cx: &mut Cx, is_own: bool) -> JsResult {
     if kind.is_none() && !is_own {
         return cx.type_error("The description has no type");
     }
-    let promise = chain(cx, move |cx, object, peer| peer.describe(cx, object, is_own, kind, &sdp));
+    let fits = move |session: &Session| {
+        let wanted = if is_own { Signaling::LocalOffer } else { Signaling::RemoteOffer };
+        if kind == Some(Kind::Rollback) && session.state() != wanted {
+            return Err(Fault::State("There is no offer to take back"));
+        }
+        Ok(())
+    };
+    let promise = chain(cx, fits, move |cx, object, peer| peer.describe(cx, object, is_own, kind, &sdp));
     let (success, failure) = (cx.arg(1), cx.arg(2));
     if cx.vm.is_function(success) { with_callbacks(cx, promise, success, failure) } else { promise }
 }
@@ -705,7 +763,11 @@ fn add_candidate(cx: &mut Cx) -> JsResult {
     if !given.text.is_empty() && given.mid.is_none() && given.index.is_none() {
         return cx.type_error("A candidate needs an sdpMid or an sdpMLineIndex");
     }
-    let promise = chain(cx, move |cx, _, peer| {
+    let has_other = |session: &Session| match session.remote() {
+        Some(_) => Ok(()),
+        None => Err(Fault::State("There is no description of the other side yet")),
+    };
+    let promise = chain(cx, has_other, move |cx, _, peer| {
         let description = peer.session.borrow().remote().map(|it| it.description.clone());
         let Some(description) = description else {
             return cx.throw("InvalidStateError", "There is no description of the other side yet");
@@ -732,7 +794,10 @@ fn add_candidate(cx: &mut Cx) -> JsResult {
         if named.is_some_and(|named| named != current) {
             return cx.throw("OperationError", "The candidate is for another description");
         }
-        if given.text.is_empty() {
+        if given.text.is_empty() && given.mid.is_none() && given.index.is_none() {
+            let all = sections.iter().filter_map(|it| it.fragment.clone());
+            peer.complete.borrow_mut().extend(all);
+        } else if given.text.is_empty() {
             peer.complete.borrow_mut().push(current);
         } else {
             peer.add_other(index, &current, given, false);
@@ -809,6 +874,7 @@ fn construct(cx: &mut Cx) -> JsResult {
         checks_later: Cell::new(false),
         needs_negotiation: Cell::new(false),
         had_channel: Cell::new(false),
+        sends_data: Cell::new(false),
         is_blocked: OnceCell::new(),
         gathering: Cell::new("new"),
         ice: Cell::new("new"),
@@ -817,6 +883,7 @@ fn construct(cx: &mut Cx) -> JsResult {
         state: Cell::new("new"),
         decides: Cell::new(None),
         max_sent: Cell::new(MAX_SENT),
+        seen: Cell::new(None),
         gathered_for: RefCell::default(),
         own: RefCell::default(),
         others: RefCell::default(),
@@ -864,8 +931,10 @@ pub const CONNECTION: Interface =
         Get("currentRemoteDescription", |cx| show(cx, 2)),
         Get("pendingRemoteDescription", |cx| show(cx, 3)),
         Get("signalingState", |cx| {
-            let state = cx.state::<Peer>()?.session.borrow().state();
-            cx.new_string(state.name())
+            let peer = cx.state::<Peer>()?;
+            let state = peer.session.borrow().state();
+            let seen = peer.seen.get().filter(|_| state != Signaling::Closed);
+            cx.new_string(seen.unwrap_or(state).name())
         }),
         Get("iceGatheringState", |cx| {
             let state = cx.state::<Peer>()?.gathering.get();
@@ -892,7 +961,8 @@ pub const CONNECTION: Interface =
         }),
         Method("restartIce", 0, |cx| {
             let peer = cx.state::<Peer>()?;
-            if !peer.is_closed() {
+            // Before the first description there is nothing to do again.
+            if !peer.is_closed() && peer.session.borrow().local().is_some() {
                 peer.session.borrow_mut().restart();
                 peer.check_negotiation(cx, cx.this);
             }

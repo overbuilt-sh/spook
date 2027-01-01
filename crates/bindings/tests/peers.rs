@@ -149,3 +149,36 @@ fn a_policy_turns_calls_off() {
     ));
     assert_eq!(log, "gathering 0\ncomplete 0\nfailed failed");
 }
+
+#[test]
+fn an_offer_gives_way_to_that_of_the_other_side() {
+    let log = run("
+        for (const it of [a, b]) it.createDataChannel('x');
+        await a.setLocalDescription();
+        await b.setLocalDescription();
+        console.log(a.sctp.state, b.sctp.maxChannels);
+        a.onsignalingstatechange = () => console.log(a.signalingState);
+        await a.setRemoteDescription(b.localDescription);
+        await a.setRemoteDescription({ type: 'rollback' });
+        console.log(a.sctp, a.iceGatheringState);
+        try { await a.setLocalDescription({ type: 'rollback' }) } catch (error) { console.log(error.name) }
+    ");
+    assert_eq!(log, "connecting null\nstable\nhave-remote-offer\nstable\nnull new\nInvalidStateError");
+}
+
+#[test]
+fn wrong_certificates_end_in_failure() {
+    let log = run("
+        a.createDataChannel('x');
+        const ends = [a, b].map(it => new Promise(done => it.onconnectionstatechange = () =>
+            it.connectionState === 'failed' && done()));
+        await a.setLocalDescription();
+        const sdp = a.localDescription.sdp.replace(/(sha-256 )(..:..)/, '$100:00');
+        await b.setRemoteDescription({ type: 'offer', sdp });
+        await b.setLocalDescription();
+        await a.setRemoteDescription(b.localDescription);
+        await Promise.all(ends);
+        console.log('failed');
+    ");
+    assert_eq!(log, "failed");
+}

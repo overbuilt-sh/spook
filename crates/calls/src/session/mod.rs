@@ -128,6 +128,7 @@ struct Undo {
 }
 
 /// A description that was made here, and which transceivers its sections are for.
+#[derive(Clone)]
 struct Made {
     text: String,
     description: Description,

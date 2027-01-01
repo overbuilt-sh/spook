@@ -8,7 +8,8 @@ impl Session {
     /// Takes a description that was made here. An empty text means the one that fits.
     pub fn set_local(&mut self, kind: Kind, text: &str) -> Result<Vec<Change>, Fault> {
         let made = match kind {
-            Kind::Rollback => return self.roll_back(),
+            Kind::Rollback if self.state == Signaling::LocalOffer => return self.roll_back(),
+            Kind::Rollback => return Err(Fault::State("There is no own offer to take back")),
             Kind::Offer => {
                 if !matches!(self.state, Signaling::Stable | Signaling::LocalOffer) {
                     return Err(Fault::State("An offer does not fit now"));
@@ -28,8 +29,13 @@ impl Session {
                 &mut self.last_answer
             }
         };
-        let Made { description, keys, text } =
-            made.take_if(|made| text.is_empty() || made.text == text).ok_or(Fault::Modified)?;
+        // A first answer may be said again, also as the last one.
+        let keeps = kind == Kind::Pranswer;
+        let fitting = made.as_ref().filter(|made| text.is_empty() || made.text == text);
+        let Made { description, keys, text } = fitting.cloned().ok_or(Fault::Modified)?;
+        if !keeps {
+            *made = None;
+        }
         self.version = description.version;
         let agreed = Agreed { kind, text: text.into(), description: Rc::new(description) };
         let sections = &agreed.description.sections;
@@ -78,7 +84,10 @@ impl Session {
     /// Takes a description of the other side.
     pub fn set_remote(&mut self, kind: Kind, text: &str) -> Result<Vec<Change>, Fault> {
         if kind == Kind::Rollback {
-            return self.roll_back();
+            return match self.state {
+                Signaling::RemoteOffer => self.roll_back(),
+                _ => Err(Fault::State("There is no offer of the other side to take back")),
+            };
         }
         let fits = match kind {
             Kind::Offer => {

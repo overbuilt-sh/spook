@@ -165,6 +165,10 @@ fn react(cx: &mut Cx, object: Value, peer: &Rc<Peer>, said: Said) {
                 channel::ended(cx, target, &channel, None);
             }
         }
+        // Who goes before both know each other does not trust this side.
+        Said::Ended if peer.dtls.get() != "connected" => {
+            react(cx, object, peer, Said::Failed("The other side ended the connection".to_owned()));
+        }
         Said::Ended => {
             peer.set_dtls(cx, "closed");
             peer.set_sctp(cx, "closed");

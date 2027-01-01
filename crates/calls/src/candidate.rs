@@ -58,7 +58,7 @@ impl Candidate {
         let foundation = words.next().filter(|it| it.len() <= 32 && it.bytes().all(is_ice_char))?;
         let component = words.next()?.parse().ok().filter(|it| (1..=256).contains(it))?;
         let protocol = words.next()?.to_ascii_lowercase();
-        let priority = words.next()?.parse().ok()?;
+        let priority = words.next()?.parse().ok().filter(|it| (1..1 << 31).contains(it))?;
         let address = words.next().filter(|it| is_address(it))?;
         let port = words.next()?.parse().ok()?;
         if words.next()? != "typ" {
@@ -78,6 +78,11 @@ impl Candidate {
                 "ufrag" => fragment = Some(value.to_owned()),
                 _ => {}
             }
+        }
+        if related_address.is_some() != related_port.is_some()
+            || (kind != Kind::Host && related_port.is_none())
+        {
+            return None;
         }
         Some(Self {
             foundation: foundation.to_owned(),
