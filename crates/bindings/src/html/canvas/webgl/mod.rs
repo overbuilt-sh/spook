@@ -200,6 +200,22 @@ fn read_pixels(cx: &mut Cx) -> JsResult {
     Ok(Value::Undefined)
 }
 pub const CONTEXT: Interface = interface("WebGLRenderingContext").members(&[
+    Const("POINTS", 0.),
+    Const("VERTEX_ATTRIB_ARRAY_ENABLED", 34338.),
+    Const("VERTEX_ATTRIB_ARRAY_SIZE", 34339.),
+    Const("VERTEX_ATTRIB_ARRAY_STRIDE", 34340.),
+    Const("VERTEX_ATTRIB_ARRAY_TYPE", 34341.),
+    Const("CURRENT_VERTEX_ATTRIB", 34342.),
+    Const("VERTEX_ATTRIB_ARRAY_NORMALIZED", 34922.),
+    Method("getVertexAttrib", 2, draw::get_attribute),
+    Method("vertexAttrib1f", 2, |cx| draw::constant(cx, 1, false)),
+    Method("vertexAttrib2f", 3, |cx| draw::constant(cx, 2, false)),
+    Method("vertexAttrib3f", 4, |cx| draw::constant(cx, 3, false)),
+    Method("vertexAttrib4f", 5, |cx| draw::constant(cx, 4, false)),
+    Method("vertexAttrib1fv", 2, |cx| draw::constant(cx, 1, true)),
+    Method("vertexAttrib2fv", 2, |cx| draw::constant(cx, 2, true)),
+    Method("vertexAttrib3fv", 2, |cx| draw::constant(cx, 3, true)),
+    Method("vertexAttrib4fv", 2, |cx| draw::constant(cx, 4, true)),
     Method("compressedTexImage2D", 7, |cx| textures::compressed(cx, 6)),
     Method("compressedTexSubImage2D", 8, |cx| textures::compressed(cx, 7)),
     Method("copyTexImage2D", 8, |cx| textures::copy(cx, false)),

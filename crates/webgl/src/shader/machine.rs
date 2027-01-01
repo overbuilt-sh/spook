@@ -130,6 +130,15 @@ impl<'a> Machine<'a> {
         }
         self.set(self.shader.globals["gl_FrontFacing"].value.r[0], [f32::from(front); 4]);
     }
+    pub(crate) fn point_size(&self) -> f32 {
+        self.get(self.shader.globals["gl_PointSize"].value.r[0])[0]
+    }
+    pub(crate) fn point_coord(&mut self, coord: [f32; 2]) {
+        let regs = self.shader.globals["gl_PointCoord"].value;
+        for (&reg, v) in regs.regs().iter().zip(coord) {
+            self.set(reg, [v; 4]);
+        }
+    }
     pub(crate) fn get(&self, r: Reg) -> [f32; 4] {
         self.regs[r as usize]
     }

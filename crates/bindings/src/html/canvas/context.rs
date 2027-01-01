@@ -217,8 +217,9 @@ impl Context {
 
     /// Fills a path in the way of `style`.
     fn paint(&self, cx: &Cx, path: &Path, even_odd: bool, style: &Style) {
-        let ink = style.ink(self.attributes.space);
-        self.put(cx, path, even_odd, &self.settings.borrow().pen(&ink));
+        style.with_ink(self.attributes.space, |ink| {
+            self.put(cx, path, even_odd, &self.settings.borrow().pen(ink));
+        });
         self.backing.changed(cx);
     }
 

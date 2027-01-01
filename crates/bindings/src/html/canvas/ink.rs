@@ -25,16 +25,17 @@ pub struct Gradient {
 impl State for Gradient {}
 
 impl Gradient {
-    fn ink(&self, space: Space) -> Ink {
+    fn with_ink(&self, space: Space, draw: impl FnOnce(&Ink)) {
+        if space == Space::Srgb {
+            return draw(&self.ink.borrow());
+        }
         let mut ink = self.ink.borrow().clone();
-        if space != Space::Srgb
-            && let Ink::Linear { stops, .. } | Ink::Radial { stops, .. } | Ink::Conic { stops, .. } = &mut ink
-        {
+        if let Ink::Linear { stops, .. } | Ink::Radial { stops, .. } | Ink::Conic { stops, .. } = &mut ink {
             for ((_, color), written) in stops.iter_mut().zip(&*self.written.borrow()) {
                 *color = written.shown_in(space);
             }
         }
-        ink
+        draw(&ink);
     }
 }
 
@@ -105,15 +106,16 @@ impl Style {
         if let Self::Color(color) = self { color.shown } else { Color::BLACK }
     }
 
-    pub fn ink(&self, space: Space) -> Ink {
+    /// The stops of a gradient are only borrowed for the drawing, as there can be many.
+    pub fn with_ink(&self, space: Space, draw: impl FnOnce(&Ink)) {
         match self {
-            Self::Color(color) => Ink::Color(color.shown_in(space)),
-            Self::Gradient(_, gradient) => gradient.ink(space),
-            Self::Pattern(_, pattern) => Ink::Pattern {
+            Self::Color(color) => draw(&Ink::Color(color.shown_in(space))),
+            Self::Gradient(_, gradient) => gradient.with_ink(space, draw),
+            Self::Pattern(_, pattern) => draw(&Ink::Pattern {
                 picture: pattern.picture.clone(),
                 repeats: pattern.repeats,
                 transform: pattern.transform.get().map(|n| n as f32),
-            },
+            }),
         }
     }
 
@@ -184,3 +186,30 @@ pub const CANVAS_PATTERN: Interface =
         }
         Ok(Value::Undefined)
     })]);
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn stops_are_borrowed_and_can_change_between_drawings() {
+        let ink = Ink::Linear { from: [0.0; 2], to: [1.0, 0.0], stops: vec![(0.0, Color::BLACK)] };
+        let gradient = Rc::new(Gradient { ink: RefCell::new(ink), written: RefCell::default() });
+        let saved = Style::Gradient(Value::Undefined, gradient.clone()).clone();
+        let count = |style: &Style| {
+            let mut count = 0;
+            style.with_ink(Space::Srgb, |ink| {
+                assert!(std::ptr::eq(ink, &*gradient.ink.borrow()));
+                if let Ink::Linear { stops, .. } = ink {
+                    count = stops.len();
+                }
+            });
+            count
+        };
+        assert_eq!(count(&saved), 1);
+        if let Ink::Linear { stops, .. } = &mut *gradient.ink.borrow_mut() {
+            stops.push((1.0, Color::WHITE));
+        }
+        assert_eq!(count(&saved), 2);
+    }
+}

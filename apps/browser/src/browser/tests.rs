@@ -67,7 +67,9 @@ fn find(browser: &mut Browser, id: &str) -> (f32, f32) {
     for y in (2..browser.size.1 as usize).step_by(3) {
         for x in (2..browser.size.0 as usize).step_by(3) {
             let (x, y) = (x as f32, y as f32);
+            let popup = browser.popup.as_mut().and_then(|shown| shown.panel.id_at(x, y));
             let found = match browser.menu.is_some() {
+                _ if browser.popup.is_some() => popup,
                 true => browser.menu_item_at(x, y).map(|item| format!("item-{item}")),
                 false => browser.control_at(x, y).or_else(|| field_at(browser, x, y)),
             };
@@ -959,9 +961,9 @@ fn save(directory: &std::path::Path, browser: &mut Browser, name: &str, sizes: &
     for (width, height, scale) in sizes {
         for theme in [Theme::Light, Theme::Dark] {
             browser.theme = theme;
-            let menu = browser.menu.take();
+            let (menu, popup) = (browser.menu.take(), browser.popup.take());
             browser.resize(*width, *height, *scale, BAR);
-            browser.menu = menu;
+            (browser.menu, browser.popup) = (menu, popup);
             let (w, h) = ((width * scale) as u32, (height * scale) as u32);
             let mut canvas = spook_compositor::Software::default();
             canvas.start((w, h));
@@ -993,6 +995,34 @@ fn pictures() {
     let usual = [(1100.0, 720.0, 2.0)];
     let mut browser = browser();
     save(&mut browser, "new", &[(1100.0, 720.0, 2.0), (460.0, 420.0, 1.0)]);
+    let small = [(620.0, 520.0, 2.0)];
+    for (kind, value) in [
+        ("date", "2026-12-24"),
+        ("week", ""),
+        ("month", ""),
+        ("datetime-local", "2026-12-24T10:35"),
+        ("color", "#3a70f0"),
+    ] {
+        let html = format!(
+            "<title>0</title><body style='font:14px sans-serif;margin:20px'><input type={kind} value='{value}' \
+             style='width:220px;height:32px' autofocus><button onclick='document.querySelector(`input`).showPicker()' \
+             style='position:absolute;left:0;top:0;width:200px;height:100px;opacity:0'></button>"
+        );
+        go(&mut browser, &page(&format!("{kind}.html"), &html), "0");
+        click_page(&mut browser);
+        until(&mut browser, |browser| browser.popup.is_some());
+        save(&mut browser, kind, &small);
+    }
+    let html = "<title>0</title><body style='font:14px sans-serif;margin:20px'><input list=l value=a \
+        style='width:260px;height:32px;font-size:14px;box-sizing:border-box;margin:0'><datalist id=l>\
+        <option value='Amsterdam' label='Netherlands'><option value='Barcelona' label='Spain'>\
+        <option value='Copenhagen Kastrup' label='Denmark'><option value='Casablanca' label='Morocco'>\
+        <option value='Dakar'><option value='Havana'></datalist>";
+    go(&mut browser, &page("list.html", html), "0");
+    click_page(&mut browser);
+    until(&mut browser, |browser| browser.popup.is_some());
+    browser.key_pressed(&key("ArrowDown"), None);
+    save(&mut browser, "list", &small);
     let welcome = concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/pages/welcome.html");
     go(&mut browser, welcome, "Hello from Spook");
     for (name, title) in [("news", "Morning news and other things"), ("mail", "Inbox (3)"), ("docs", "Plan")]
@@ -3084,6 +3114,124 @@ fn a_site_knows_someone_else_in_each_space() {
     std::fs::remove_dir_all(directory).unwrap();
 }
 
+/// What a server is told about who asks: which one it is, the path, the cookies
+/// and the password.
+type Told = Arc<std::sync::Mutex<Vec<[String; 4]>>>;
+
+#[test]
+fn servers_see_another_login_in_each_space_and_private_window() {
+    const PAGE: &str = "<title>wait</title><body><script>(async () => {
+        const own = path => path + location.search;
+        const loads = element => new Promise(done => {
+            element.onload = element.onerror = done;
+            document.body.append(element);
+        });
+        const image = new Image(), frame = document.createElement('iframe');
+        [image.src, frame.src] = [own('/image'), own('/frame')];
+        await Promise.all([loads(image), loads(frame)]);
+        await fetch(own('/fetch'), { credentials: 'include' });
+        navigator.sendBeacon(own('/beacon'), 'x');
+        await new Promise(done => new WebSocket(`ws://${location.host}${own('/socket')}`).onclose = done);
+        await fetch(own('/end'));
+        document.title = 'done' + document.cookie;
+    })()</script>";
+    let told = Told::default();
+    let notes = told.clone();
+    let url = server(move |lines| {
+        let path = lines[0].split(' ').nth(1).unwrap();
+        let header = |name: &str| {
+            let line = lines.iter().find(|line| line.to_lowercase().starts_with(name));
+            line.and_then(|line| line.split_once(": ")).map_or(String::new(), |(_, value)| value.to_owned())
+        };
+        // Icons only say which page wants them.
+        let referrer = header("referer:");
+        let from = |text: &str| text.split_once("?who=").map(|(_, who)| who.to_owned());
+        let who = from(path).or_else(|| from(&referrer)).unwrap_or("nobody".to_owned());
+        let path = path.split('?').next().unwrap();
+        let (cookies, password) = (header("cookie:"), header("authorization:"));
+        let is_closed = path == "/door" && password.is_empty();
+        notes.lock().unwrap().push([who.clone(), path.to_owned(), cookies, password]);
+        let keep = format!("Set-Cookie: id={who}; HttpOnly; Max-Age=9999; Path=/");
+        match path {
+            "/door" if is_closed => answer("401 No\r\nWWW-Authenticate: Basic realm=\"Door\"", ""),
+            "/door" => answer("200 OK", "<title>inside</title>"),
+            "/page" => answer(&format!("200 OK\r\n{keep}"), PAGE),
+            _ => answer("200 OK", ""),
+        }
+    });
+    let at = |path: &str, who: &str| url.join(&format!("{path}?who={who}")).unwrap();
+    let visit = |browser: &mut Browser, who: &str| {
+        browser.navigate(at("page", who));
+        let own = at("page", who);
+        until(browser, |b| b.tabs.active().url() == Some(&own) && b.tabs.active().title() == "done");
+    };
+    let sign_in = |browser: &mut Browser, who: &str| {
+        browser.navigate(at("door", who));
+        until(browser, is_asked);
+        type_text(browser, who);
+        draw(browser);
+        browser.key_pressed(&key("Tab"), None);
+        type_text(browser, "right");
+        browser.key_pressed(&key("Enter"), None);
+        until(browser, |b| b.tabs.active().title() == "inside");
+    };
+    let open_private = |browser: &Browser| {
+        let mut private = Browser::new(browser.shared.clone(), browser.space.clone(), true);
+        private.new_tab();
+        private.resize(900.0, 600.0, 1.0, BAR);
+        private
+    };
+    let mut browser = browser();
+    visit(&mut browser, "first");
+    sign_in(&mut browser, "first");
+    let mut private = open_private(&browser);
+    visit(&mut private, "private");
+    sign_in(&mut private, "private");
+    let work = new_space(&mut browser, "Work");
+    visit(&mut browser, "work");
+    sign_in(&mut browser, "work");
+    // All of them again, while the others are signed in.
+    for _ in 0..2 {
+        visit(&mut private, "private");
+        visit(&mut browser, "work");
+        browser.navigate(at("door", "work"));
+        until(&mut browser, |b| b.tabs.active().title() == "inside");
+        browser.switch_to(FIRST);
+        visit(&mut browser, "first");
+        browser.navigate(at("door", "first"));
+        until(&mut browser, |b| b.tabs.active().title() == "inside");
+        browser.switch_to(work);
+    }
+    private.close();
+    browser.shared.forget_private();
+    let mut late = open_private(&browser);
+    visit(&mut late, "late");
+    sign_in(&mut late, "late");
+
+    let told = told.lock().unwrap();
+    let mut passwords: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+    for [who, path, cookies, password] in told.iter() {
+        assert!(cookies.is_empty() || *cookies == format!("id={who}"), "{who} at {path}: {cookies}");
+        if !password.is_empty() {
+            passwords.entry(who).or_default().push(password);
+        }
+    }
+    for path in ["/page", "/image", "/frame", "/fetch", "/beacon", "/socket", "/end"] {
+        for who in ["first", "work", "private"] {
+            let known =
+                |[one, at, cookies, _]: &&[String; 4]| one == who && at == path && !cookies.is_empty();
+            assert!(told.iter().filter(known).count() >= 2, "{who} at {path}: {told:?}");
+        }
+    }
+    let mut all: Vec<&str> = passwords.values().flat_map(|all| all.iter().copied()).collect();
+    all.sort_unstable();
+    all.dedup();
+    assert_eq!((passwords.len(), all.len()), (4, 4), "{passwords:?}");
+    for own in passwords.values() {
+        assert!(own.iter().all(|password| password == &own[0]), "{passwords:?}");
+    }
+}
+
 #[test]
 fn what_was_interrupted_is_finished() {
     let directory = made_up("interrupted");
@@ -3251,4 +3399,79 @@ fn questions_are_not_answered_by_what_has_the_keys_behind_them() {
     // The first button is the one that changes nothing.
     browser.key_pressed(&key(" "), None);
     assert!(browser.condemned.is_none() && browser.effects.is_empty());
+}
+
+#[test]
+fn dates_and_colors_are_chosen_next_to_their_controls() {
+    let mut browser = browser();
+    let html = "<title>0</title><input type=date id=d value=2026-12-24 onclick='showPicker()' \
+        onchange='document.title = value' oninput='seen = value' \
+        style='position:absolute;left:0;top:0;width:200px;height:60px'>";
+    go(&mut browser, &page("dates.html", html), "0");
+    click_page(&mut browser);
+    until(&mut browser, |browser| browser.popup.is_some());
+    draw(&mut browser);
+    let rect = browser.popup.as_ref().unwrap().panel.rect;
+    let place = browser.page_rect();
+    assert!(rect[0] == place[0].max(8.0) && rect[1] >= place[1] + 60.0, "{rect:?} {place:?}");
+    browser.key_pressed(&key("ArrowRight"), None);
+    browser.key_pressed(&key("Enter"), None);
+    until(&mut browser, |browser| browser.tabs.active().title() == "2026-12-25");
+    assert!(browser.popup.is_none());
+
+    let html = "<title>0</title><input type=color value='#ff0000' onchange='document.title = value' \
+        style='position:absolute;left:0;top:0;width:200px;height:60px'>";
+    go(&mut browser, &page("colors.html", html), "0");
+    click_page(&mut browser);
+    until(&mut browser, |browser| browser.popup.is_some());
+    click(&mut browser, "swatch-0");
+    // Pressing somewhere else is the end of it.
+    browser.mouse_moved(850.0, 550.0, Modifiers::default());
+    browser.mouse_pressed(0, Modifiers::default());
+    until(&mut browser, |browser| browser.tabs.active().title() == "#000000");
+}
+
+#[test]
+fn forms_say_what_is_missing() {
+    let mut browser = browser();
+    let html = format!(
+        "<title>0</title><form><button {BUTTON}>Send</button>\
+        <input required style='position:absolute;top:150px;left:0'></form>"
+    );
+    go(&mut browser, &page("missing.html", &html), "0");
+    click_page(&mut browser);
+    until(&mut browser, |browser| browser.popup.is_some());
+    // It goes with the next key, which the page gets.
+    browser.key_pressed(&key("a"), Some("a"));
+    assert!(browser.popup.is_none());
+}
+
+#[test]
+fn suggestions_of_pages_are_chosen_while_typing() {
+    let mut browser = browser();
+    let html = "<title>0</title><input list=l onchange='document.title = value' \
+        style='position:absolute;left:0;top:0;width:200px;height:60px'>\
+        <datalist id=l><option>Paris<option>London<option>Lyon</datalist>";
+    go(&mut browser, &page("suggestions.html", html), "0");
+    click_page(&mut browser);
+    until(&mut browser, |browser| browser.popup.is_some());
+    // The page still gets what is typed.
+    browser.key_pressed(&key("l"), Some("l"));
+    let has_two = |browser: &mut Browser| {
+        draw(browser);
+        let mut panel = browser.popup.as_mut().map(|shown| &mut shown.panel);
+        let mut has = |id: &str| panel.as_mut().is_some_and(|panel| panel.rect_of(id).is_some());
+        has("offer-1") && !has("offer-2")
+    };
+    let end = Instant::now() + Duration::from_secs(20);
+    while !has_two(&mut browser) {
+        assert!(Instant::now() < end);
+        let pause = Instant::now() + Duration::from_millis(20);
+        until(&mut browser, |_| Instant::now() > pause);
+    }
+    browser.key_pressed(&key("ArrowDown"), None);
+    browser.key_pressed(&key("ArrowDown"), None);
+    browser.key_pressed(&key("Enter"), None);
+    assert!(browser.popup.is_none());
+    until(&mut browser, |browser| browser.tabs.active().title() == "Lyon");
 }

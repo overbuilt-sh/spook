@@ -5,6 +5,7 @@ use super::custom_elements::registry::{self, is_boundary};
 use super::elements;
 use super::history;
 use super::policy;
+use super::sanitizer;
 use super::script::{self, AnyParser};
 use super::selectedcontent;
 use super::trusted_types::{self, Kind};
@@ -14,6 +15,7 @@ use crate::webidl::Member::{self, Attr, Method, Static};
 use crate::webidl::{Cx, Interface, State, interface};
 use spook_dom::{Element, Mode, Namespace, NodeData, NodeId};
 use spook_html::Options;
+use spook_html::sanitizer::Config;
 use spook_js::{JsResult, Value};
 use std::rc::Rc;
 
@@ -42,7 +44,7 @@ pub const DOM_PARSER: Interface = interface("DOMParser")
 
 /// A document of its own that has the address of another one.
 pub fn parse_for(cx: &mut Cx, text: &str, kind: &str, is_html: bool, from: NodeId) -> NodeId {
-    let document = parse_document(cx, text, kind, is_html, false, from).0;
+    let document = parse_document(cx, text, kind, is_html, false, from, None).0;
     let url = cx.world.info(from).url.borrow().clone();
     *cx.world.info(document).url.borrow_mut() = url;
     document
@@ -51,7 +53,7 @@ pub fn parse_for(cx: &mut Cx, text: &str, kind: &str, is_html: bool, from: NodeI
 /// The same without a document if XML is not well-formed, for those who are not
 /// told what is wrong.
 pub fn parse_well_formed(cx: &mut Cx, text: &str, kind: &str, is_html: bool, from: NodeId) -> Option<NodeId> {
-    let (document, is_well_formed) = parse_document(cx, text, kind, is_html, false, from);
+    let (document, is_well_formed) = parse_document(cx, text, kind, is_html, false, from, None);
     is_well_formed.then_some(document)
 }
 
@@ -63,6 +65,7 @@ fn parse_document(
     is_html: bool,
     shadow_roots: bool,
     from: NodeId,
+    allowed: Option<&Config>,
 ) -> (NodeId, bool) {
     let document = new_document(cx, !is_html, kind, Some(from));
     let mut is_well_formed = true;
@@ -72,6 +75,9 @@ fn parse_document(
             let mut parser =
                 spook_html::Parser::new(text, document, Options { shadow_roots, scripting: false });
             while parser.run(&mut tree) != spook_html::Step::Done {}
+            if let Some(allowed) = allowed {
+                spook_html::sanitizer::sanitize(&mut tree, document, allowed);
+            }
         } else {
             let mut parser = spook_html::XmlParser::new(text, document);
             while parser.run(&mut tree) != spook_html::Step::Done {}
@@ -132,17 +138,19 @@ fn settle(cx: &mut Cx, root: NodeId, owner: NodeId) {
 /// Parses markup as it would be inside of an element:
 /// <https://html.spec.whatwg.org/multipage/dynamic-markup-insertion.html#fragment-parsing-algorithm-steps>
 pub fn parse_fragment(cx: &mut Cx, context: NodeId, markup: &str, shadow_roots: bool) -> JsResult<NodeId> {
-    parse_within(cx, context, context, markup, shadow_roots)
+    parse_within(cx, context, context, markup, shadow_roots, None)
 }
 
 /// The same for what goes into a `holder`, which is a shadow root if it is not
-/// the context itself. The custom elements are those that this knows.
+/// the context itself. The custom elements are those that this knows. What is
+/// not `allowed` is gone before anything else sees it.
 fn parse_within(
     cx: &mut Cx,
     context: NodeId,
     holder: NodeId,
     markup: &str,
     shadow_roots: bool,
+    allowed: Option<&Config>,
 ) -> JsResult<NodeId> {
     let (element, owner, is_xml) = {
         let document = cx.world.document.borrow();
@@ -154,7 +162,7 @@ fn parse_within(
     } else {
         owner
     };
-    // Only the unsafe methods take shadow roots, and they always read HTML.
+    // Only `setHTML` and `setHTMLUnsafe` take shadow roots, and they always read HTML.
     let fragment = if is_xml && !shadow_roots {
         let declarations = declarations(cx, context);
         let mut tree = cx.world.document.borrow_mut();
@@ -175,6 +183,9 @@ fn parse_within(
         let mut tree = cx.world.document.borrow_mut();
         let outer = tree.set_current(target);
         let fragment = spook_html::parse_fragment(&mut tree, &element, markup, options);
+        if let Some(allowed) = allowed {
+            spook_html::sanitizer::sanitize(&mut tree, fragment, allowed);
+        }
         tree.set_current(outer);
         fragment
     };
@@ -293,10 +304,25 @@ pub const ELEMENT_MARKUP: &[Member] = &[
         mutation::pre_insert(cx, target, fragment, before)?;
         Ok(Value::Undefined)
     }),
+    // What this keeps is harmless, so that it takes any text.
+    Method("setHTML", 1, |cx| {
+        let (node, markup) = (cx.this_node()?, cx.string(0)?);
+        let allowed = sanitizer::for_options(cx, 1, true)?;
+        let is_script =
+            |e: &Element| e.name == "script" && matches!(e.namespace, Namespace::Html | Namespace::Svg);
+        if cx.world.document.borrow().element(node).is_some_and(is_script) {
+            return Ok(Value::Undefined);
+        }
+        let fragment = parse_within(cx, node, node, &markup, true, allowed.as_ref())?;
+        let target = inside(cx, node);
+        mutation::replace_all(cx, target, Some(fragment));
+        Ok(Value::Undefined)
+    }),
     Method("setHTMLUnsafe", 1, |cx| {
         let node = cx.this_node()?;
         let markup = trusted_types::argument(cx, Some(node), Kind::Html, 0, "Element setHTMLUnsafe")?;
-        let fragment = parse_fragment(cx, node, &markup, true)?;
+        let allowed = sanitizer::for_options(cx, 1, false)?;
+        let fragment = parse_within(cx, node, node, &markup, true, allowed.as_ref())?;
         let target = inside(cx, node);
         mutation::replace_all(cx, target, Some(fragment));
         Ok(Value::Undefined)
@@ -316,20 +342,32 @@ pub const SHADOW_MARKUP: &[Member] = &[
             let node = cx.this_node()?;
             let markup =
                 trusted_types::argument_or_empty(cx, Some(node), Kind::Html, "ShadowRoot innerHTML")?;
-            set_shadow(cx, node, &markup, false)
+            set_shadow(cx, node, &markup, false, None)
         },
     ),
+    Method("setHTML", 1, |cx| {
+        let (node, markup) = (cx.this_node()?, cx.string(0)?);
+        let allowed = sanitizer::for_options(cx, 1, true)?;
+        set_shadow(cx, node, &markup, true, allowed.as_ref())
+    }),
     Method("setHTMLUnsafe", 1, |cx| {
         let node = cx.this_node()?;
         let markup = trusted_types::argument(cx, Some(node), Kind::Html, 0, "ShadowRoot setHTMLUnsafe")?;
-        set_shadow(cx, node, &markup, true)
+        let allowed = sanitizer::for_options(cx, 1, false)?;
+        set_shadow(cx, node, &markup, true, allowed.as_ref())
     }),
     Method("getHTML", 0, get_html),
 ];
 
-fn set_shadow(cx: &mut Cx, root: NodeId, markup: &str, shadow_roots: bool) -> JsResult {
+fn set_shadow(
+    cx: &mut Cx,
+    root: NodeId,
+    markup: &str,
+    shadow_roots: bool,
+    allowed: Option<&Config>,
+) -> JsResult {
     let host = crate::dom::shadow::host_of(&cx.world.document.borrow(), root).unwrap_or(root);
-    let fragment = parse_within(cx, host, root, markup, shadow_roots)?;
+    let fragment = parse_within(cx, host, root, markup, shadow_roots, allowed)?;
     mutation::replace_all(cx, root, Some(fragment));
     Ok(Value::Undefined)
 }
@@ -436,11 +474,21 @@ pub const XML_SERIALIZER: Interface = interface("XMLSerializer")
         cx.new_string(&xml)
     })]);
 
-/// `Document.parseHTMLUnsafe(markup)`
+/// `Document.parseHTML(markup, options)`
+pub const PARSE_HTML: Member = Static("parseHTML", 1, |cx| {
+    let text = cx.string(0)?;
+    let allowed = sanitizer::for_options(cx, 1, true)?;
+    let from = cx.window().document.get();
+    let (document, _) = parse_document(cx, &text, "text/html", true, true, from, allowed.as_ref());
+    cx.wrap(document)
+});
+
+/// `Document.parseHTMLUnsafe(markup, options)`
 pub const PARSE_UNSAFE: Member = Static("parseHTMLUnsafe", 1, |cx| {
     let text = trusted_types::argument(cx, None, Kind::Html, 0, "Document parseHTMLUnsafe")?;
+    let allowed = sanitizer::for_options(cx, 1, false)?;
     let from = cx.window().document.get();
-    let (document, _) = parse_document(cx, &text, "text/html", true, true, from);
+    let (document, _) = parse_document(cx, &text, "text/html", true, true, from, allowed.as_ref());
     cx.wrap(document)
 });
 

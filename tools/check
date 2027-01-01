@@ -1,0 +1,110 @@
+#!/usr/bin/env python3
+"""Checks what a change can break: formatting, clippy, and the tests of the changed crates and of those that use them.
+
+    tools/check [--at COMMIT] [--own] [--no-tests] [SINCE]
+    tools/check [--at COMMIT] all
+
+SINCE is a commit or a branch, "origin/main" unless told. What is not committed counts too. --own leaves out the tests
+of crates that only use what changed. "all" runs every test, and those of the engine again with each of its shortcuts
+compared with the long way: once, before a merge. --at checks out a commit or a branch from GitHub first.
+
+Everything is always built with the same features, those of the whole workspace: with `-p` alone cargo picks others for
+each choice of crates, and builds most of them again. Build files stay, see tools/build. On the Mac it only looks at the formatting, or with SPOOK_ON_MAC=1 at clippy too;
+tests never run there.
+"""
+import os, re, sys
+import building
+from building import ROOT, git
+
+
+def changed(since):
+    files = git("diff", "--name-only", git("merge-base", since, "HEAD")).splitlines()
+    return files + git("ls-files", "--others", "--exclude-standard").splitlines()
+
+
+def touched(files, crates):
+    """The crates that have a file of these, and none for a file that no crate is built from."""
+    found = set()
+    for file in files:
+        if file in ("Cargo.toml", "Cargo.lock") or file.startswith(".cargo/"):
+            return set(crates)
+        found |= {name for name, (folder, _) in crates.items() if file.startswith(folder + "/")}
+        # Some use a file of another by its path.
+        if not file.endswith(".rs") or "/tests/" in file:
+            end = "/".join(file.split("/")[-2:])
+            for name, (folder, _) in crates.items():
+                if any(end in text for text in sources(folder)):
+                    found.add(name)
+    return found
+
+
+def sources(folder, kept={}):
+    if folder not in kept:
+        kept[folder] = [path.read_text() for path in (ROOT / folder).rglob("*.rs")]
+    return kept[folder]
+
+
+def users(names, crates):
+    """These and all that use them, in any number of steps."""
+    names = set(names)
+    while more := {name for name, (_, uses) in crates.items() if uses & names} - names:
+        names |= more
+    return names
+
+
+def test(name, only, *args, **env):
+    # Cargo starts each test program through this, which leaves out those of other crates.
+    host = re.search(r"host: (.*)", os.popen(" ".join(["rustc", *building.CARGO[-1:], "-vV"])).read())[1]
+    runner = f"CARGO_TARGET_{host.upper().replace('-', '_')}_RUNNER"
+    env |= {runner: str(ROOT / "tools/run-test"), "SPOOK_TEST_ONLY": " ".join(sorted(only))}
+    ok, log = building.run(name, ["test", "--workspace", "--locked", "--no-fail-fast", *args], **env)
+    text = log.read_text(errors="replace")
+    results = [list(map(int, found)) for found in re.findall(r"test result:.*?(\d+) passed; (\d+) failed; (\d+) ignored", text)]
+    print("  {} passed, {} failed, {} ignored".format(*(map(sum, zip(*results)) if results else (0, 0, 0))))
+    if not ok:
+        told = re.findall(r"^(?:error|.*panicked at|.*signal: |.*overflowed).*(?:\n(?!note|test ).+){0,6}", text, re.M)
+        print("\n".join(t[:600] for t in told[:25]))
+    return ok
+
+
+def main():
+    args = sys.argv[1:]
+    if "-h" in args or "--help" in args:
+        sys.exit(__doc__)
+    lock = building.alone()
+    if args[:1] == ["--at"]:
+        building.go_to(args[1])
+        args = args[2:]
+    own, no_tests = "--own" in args, "--no-tests" in args
+    args = [a for a in args if a not in ("--own", "--no-tests")]
+    since = args[0] if args else "origin/main"
+    crates = building.packages()
+    some = set(crates) if since == "all" else touched(changed(since), crates)
+    if not some:
+        print("No crate changed.")
+        return
+    affected = users(some, crates)
+    short = lambda names: " ".join(sorted(n.removeprefix("spook-") for n in names))
+    print("changed:", short(some), "\nuse them:", short(affected - some) or "none", flush=True)
+    building.make_room()
+
+    # Only looks: writing the files, even to put them back, has their crates built again.
+    ok, log = building.run("format", ["fmt", "--all", "--check"])
+    if not ok:
+        print("\n".join(line for line in log.read_text().splitlines() if line.startswith("Diff in"))[:2000])
+    if sys.platform == "darwin":
+        no_tests = True
+        building.elsewhere("tools/check")
+    good, log = building.run("clippy", ["clippy", "--workspace", "--all-targets", "--locked", "--keep-going", "--", "-D", "warnings"])
+    if not good:
+        print("\n".join(re.findall(r"^error.*(?:\n[ 0-9].*)*", log.read_text(), re.M)[:15])[:8000])
+    ok &= good
+    if not no_tests:
+        ok &= test("tests", some if own else affected, *([] if since == "all" else ["--tests"]))
+        if since == "all":
+            ok &= test("tests-checked", ["spook-engine"], "--tests", SPOOK_CHECK="1")
+    building.mark_used("debug")
+    sys.exit(not ok)
+
+
+main()

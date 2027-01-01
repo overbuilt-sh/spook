@@ -129,3 +129,18 @@ unused_must_use = "deny"
 [profile.release]
 lto = "thin"
 codegen-units = 1
+
+# To try changes, and what tools/update-spook installs: no optimization across crates, and only what changed is compiled
+# again. Never for a release. See docs/building.md.
+[profile.quick]
+inherits = "release"
+lto = "off"
+codegen-units = 16
+incremental = true
+
+# To compare the speed of two commits, and to see where time goes.
+[profile.timing]
+inherits = "release"
+lto = "off"
+codegen-units = 16
+debug = "line-tables-only"

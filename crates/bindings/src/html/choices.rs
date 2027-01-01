@@ -2,7 +2,7 @@
 
 use super::activation::fire_input;
 use super::overlays::popover::picker;
-use super::{custom_elements, files, focus, forms, input, user_activation};
+use super::{custom_elements, files, focus, forms, input, pickers, user_activation};
 use crate::dom::events;
 use crate::embedder::Embedder;
 use crate::webidl::Cx;
@@ -127,7 +127,7 @@ fn visible(document: &Document, view: &dyn Embedder, select: NodeId, option: Nod
 
 /// <https://html.spec.whatwg.org/multipage/input.html#dom-input-showpicker>
 ///
-/// Only files have a picker so far. The others use up what the user did as well.
+/// Those without a picker use up what the user did as well.
 pub fn show_input_picker(cx: &mut Cx) -> JsResult {
     let node = cx.this_node()?;
     let (is_mutable, is_file, is_anywhere) = {
@@ -163,6 +163,8 @@ pub fn show_input_picker(cx: &mut Cx) -> JsResult {
     }
     if is_file {
         files::choose(cx, node);
+    } else {
+        pickers::open(cx, node);
     }
     user_activation::use_up(&cx.world);
     Ok(Value::Undefined)

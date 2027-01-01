@@ -3163,7 +3163,7 @@ fn only_some_properties_apply_to_markers_and_first_letters() {
 fn computed_fonts_have_a_shorthand() {
     let font = |css: &str| style_of(&format!("p {{ {css} }}"), "<p id=t>").value_text("font").unwrap();
     assert_eq!(font("font: 20px Ahem"), "20px Ahem");
-    assert_eq!(font("font: bold 1em/1.5 'Open Sans', serif"), "700 16px / 24px \"Open Sans\", serif");
+    assert_eq!(font("font: bold 1em/1.5 'Open Sans', serif"), "700 16px / 24px Open Sans, serif");
     let all = "italic small-caps 900 expanded 25px / 50px Ahem";
     assert_eq!(font(&format!("font: {all}")), all);
     // It cannot say these.

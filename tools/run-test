@@ -1,0 +1,3 @@
+#!/bin/sh
+# Cargo starts test programs through this for tools/check: it leaves out those of crates that are not to be tested.
+case " ${SPOOK_TEST_ONLY:-$CARGO_PKG_NAME} " in *" $CARGO_PKG_NAME "*) exec "$@" ;; esac

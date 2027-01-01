@@ -8,21 +8,33 @@ on:
       test:
         description: Packages to test first, such as "-p spook-text"
         default: ""
+      trial:
+        description: Only the app, to try or to install with tools/update-spook. It is marked, and never a release
+        type: boolean
+        default: false
+      commit:
+        description: "For a trial: a full commit of this branch, instead of its newest"
+        default: ""
+      profile:
+        description: "For a trial: release, timing or quick"
+        type: choice
+        options: [release, timing, quick]
+        default: release
 
 permissions:
   contents: read
-
-env:
-  ARCH_TARGET: aarch64-apple-darwin
-  # macOS shows an application in the way of the SDK that it was made with.
-  DEVELOPER_DIR: /Applications/Xcode_26.3.app/Contents/Developer
 
 jobs:
   # Made for Apple silicon on an Intel Mac, of which GitHub has more to spare. It cannot run there: apple.yml opens a
   # page with one that it makes itself.
   app:
+    if: ${{ !inputs.trial }}
     runs-on: macos-15-intel
     timeout-minutes: 90
+    env:
+      ARCH_TARGET: aarch64-apple-darwin
+      # macOS shows an application in the way of the SDK that it was made with.
+      DEVELOPER_DIR: /Applications/Xcode_26.3.app/Contents/Developer
     steps:
       - uses: actions/checkout@v5
       - run: rustup toolchain install 1.101.0 --profile minimal --target aarch64-apple-darwin && rustup default 1.101.0
@@ -75,4 +87,75 @@ jobs:
           name: spook-mac-${{ github.sha }}
           path: out
           retention-days: 7
+          if-no-files-found: error
+
+  # On the Macs that people have, which are faster too, and can open it.
+  #
+  #   gh workflow run mac-app.yml --ref <branch> -f trial=true [-f commit=<commit>]
+  trial:
+    if: ${{ inputs.trial }}
+    runs-on: macos-latest
+    timeout-minutes: 45
+    env:
+      COMMIT: ${{ inputs.commit || github.sha }}
+      PROFILE: ${{ inputs.profile }}
+      TRIAL: "1"
+    steps:
+      - name: The commit has to be one of this branch
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          [[ "$COMMIT" =~ ^[0-9a-f]{40}$ ]]
+          test "$(gh api "repos/$GITHUB_REPOSITORY/compare/$COMMIT...$GITHUB_SHA" --jq .behind_by)" = 0
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ env.COMMIT }}
+          persist-credentials: false
+      - run: rustup toolchain install 1.101.0 --profile minimal && rustup default 1.101.0
+      # What apple.yml keeps of main.
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: app
+          save-if: false
+      - uses: actions/cache/restore@v4
+        with:
+          path: target/Spook.iconset
+          key: icon-${{ hashFiles('apps/browser/assets/spook.svg', 'apps/browser/examples/icon.rs') }}
+      - run: sh apps/browser/macos/bundle.sh
+      - name: Check
+        run: |
+          app=target/Spook.app
+          test "$(lipo -archs "$app/Contents/MacOS/Spook")" = arm64
+          if otool -L "$app/Contents/MacOS/Spook" | tail -n +2 | grep -vE '^[[:space:]]+(/System/Library/|/usr/lib/)'; then
+            echo "It needs more than what comes with macOS."
+            exit 1
+          fi
+          test "$(plutil -extract SpookCommit raw "$app/Contents/Info.plist")" = "$COMMIT"
+          test "$(plutil -extract SpookTrial raw "$app/Contents/Info.plist")" = true
+      - name: Open a page in it
+        run: |
+          mkdir "$RUNNER_TEMP/site" out
+          echo '<!DOCTYPE html><title>It works</title><script>requestAnimationFrame(() => fetch("drawn.txt"))</script>' > "$RUNNER_TEMP/site/index.html"
+          echo yes > "$RUNNER_TEMP/site/drawn.txt"
+          python3 -u -m http.server 8123 --bind 127.0.0.1 --directory "$RUNNER_TEMP/site" 2> server.log &
+          sleep 2
+          SPOOK_PROFILE="$RUNNER_TEMP/profile" target/Spook.app/Contents/MacOS/Spook http://127.0.0.1:8123/ 2> app.log &
+          app=$!
+          for _ in $(seq 60); do grep -q "GET /drawn.txt" server.log && break; sleep 1; done
+          cat app.log server.log
+          grep -q "GET /drawn.txt" server.log
+          kill -0 $app
+          kill $app
+      - name: Pack
+        run: |
+          ditto -c -k --keepParent target/Spook.app out/Spook.app.zip
+          echo "$COMMIT" > out/commit.txt
+          (cd out && shasum -a 256 Spook.app.zip | tee sums.txt)
+      # Not the name of a release, so that whoever looks for those does not find it.
+      - uses: actions/upload-artifact@v4
+        with:
+          name: spook-trial-${{ env.COMMIT }}
+          path: out
+          retention-days: 7
+          compression-level: 0
           if-no-files-found: error

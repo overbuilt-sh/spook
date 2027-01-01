@@ -59,7 +59,7 @@ impl Context {
         let mut fuel = 128_000_000usize;
         let (width, height) = self.size();
         let mut polygon = crate::clip::Polygon::default();
-        for i in 0..mode.count(count) {
+        'primitive: for i in 0..mode.count(count) {
             let mut triangle = [crate::clip::Vertex::ZERO; 3];
             let mut indices = mode.vertices(i);
             if let Some(kind) = index {
@@ -77,6 +77,35 @@ impl Context {
                 }
                 vertex.execute(&mut fuel, &self.units)?;
                 v.position = vertex.output(0).map(f64::from);
+                if matches!(mode, Primitive::Points) {
+                    let [x, y, z, w] = v.position;
+                    if w <= 0. || !v.position.iter().all(|n| n.is_finite() && n.abs() <= w) {
+                        continue 'primitive;
+                    }
+                    let cx = viewport.x as f64 + (x / w + 1.) * 0.5 * viewport.width as f64;
+                    let cy = viewport.y as f64 + (y / w + 1.) * 0.5 * viewport.height as f64;
+                    let depth = (near + (far - near) * (z / w + 1.) * 0.5) as f32;
+                    let size = f64::from(vertex.point_size().clamp(1., 64.).round());
+                    for &(src, dst) in &program.varyings {
+                        fragment.set(dst, vertex.get(src));
+                    }
+                    let left = (cx - size / 2.).round();
+                    let bottom = (cy - size / 2.).round();
+                    for py in bottom as usize..((bottom + size) as usize).min(height) {
+                        for px in left as usize..((left + size) as usize).min(width) {
+                            let x = px as f64 + 0.5;
+                            let y = py as f64 + 0.5;
+                            fragment
+                                .point_coord([((x - left) / size) as f32, (1. - (y - bottom) / size) as f32]);
+                            fragment.coordinates([[x as f32, y as f32, depth, w.recip() as f32]; 4], true);
+                            fragment.execute(&mut fuel, &self.units)?;
+                            if !fragment.discarded(0) {
+                                self.fragment(px, py, true, depth, fragment.output(0));
+                            }
+                        }
+                    }
+                    continue 'primitive;
+                }
                 for (k, &(r, _)) in program.varyings.iter().enumerate() {
                     v.values[k] = vertex.get(r)[0] as f64;
                 }

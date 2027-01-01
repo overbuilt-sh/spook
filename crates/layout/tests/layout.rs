@@ -6063,33 +6063,38 @@ fn first_letters_can_be_several_lines_high() {
 
 #[test]
 fn fields_for_files_have_a_button() {
-    // "Choose File" has 11 letters, and "No file chosen" has 14.
+    // "Choose File" has 11 letters, and "No file chosen" has 14. Every word is a text.
     let css = "#t { all: unset; display: block; font-size: 20px; white-space: pre }";
     let html = "<input type=file id=t>";
     let button = "display: inline-block; border: 0; margin: 0; padding: 0 5px";
-    let of = |own: &str| texts(&format!("{css} #t::file-selector-button {{ {button}; {own} }}"), html);
-    assert_eq!(of(""), [[5.0, 0.0, 110.0, 20.0], [120.0, 0.0, 140.0, 20.0]]);
-    assert_eq!(of("display: none"), [[0.0, 0.0, 140.0, 20.0]]);
-    assert_eq!(of("float: right; width: 60px; overflow: hidden").last(), Some(&[0.0, 0.0, 140.0, 20.0]));
+    let places = |css: &str| texts(css, html).iter().map(|text| (text[0], text[2])).collect::<Vec<_>>();
+    let of = |own: &str| places(&format!("{css} #t::file-selector-button {{ {button}; {own} }}"));
+    assert_eq!(of(""), [(5.0, 70.0), (75.0, 40.0), (120.0, 30.0), (150.0, 50.0), (200.0, 60.0)]);
+    assert_eq!(of("display: none"), [(0.0, 30.0), (30.0, 50.0), (80.0, 60.0)]);
+    assert_eq!(of("float: right; width: 60px; overflow: hidden").last(), Some(&(80.0, 60.0)));
     let old = format!("{css} #t::-webkit-file-upload-button {{ {button}; padding: 0 }}");
-    assert_eq!(texts(&old, html), [[0.0, 0.0, 110.0, 20.0], [110.0, 0.0, 140.0, 20.0]]);
+    assert_eq!(places(&old), [(0.0, 70.0), (70.0, 40.0), (110.0, 30.0), (140.0, 50.0), (190.0, 60.0)]);
 }
 
 #[test]
 fn first_letters_have_the_punctuation_around_them() {
-    let first = |text: &str| lengths("p::first-letter{color:red}", &format!("<p>{text}"))[0];
+    // It is twice as large as the rest, and every word is a text.
+    let first = |text: &str| {
+        let all = texts("p::first-letter{font-size:40px}", &format!("<p>{text}"));
+        all.iter().filter(|text| text[3] == 40.0).map(|text| text[2] / 20.0).sum::<f32>()
+    };
     for (text, length) in [
-        ("«\u{a0}Test", 3),
-        ("\u{201c} Test", 3),
-        ("(T)est", 3),
-        ("T(est)", 1),
-        ("T–est", 1),
-        ("T\u{a0}»est", 1),
-        ("T\u{2003}.est", 3),
-        ("T.\u{2003}est", 2),
-        ("T\u{300}!\u{300}est", 4),
+        ("«\u{a0}Test", 3.0),
+        ("\u{201c} Test", 3.0),
+        ("(T)est", 3.0),
+        ("T(est)", 1.0),
+        ("T–est", 1.0),
+        ("T\u{a0}»est", 1.0),
+        ("T\u{2003}.est", 3.0),
+        ("T.\u{2003}est", 2.0),
+        ("T\u{300}!\u{300}est", 4.0),
         // Hindi writes several consonants as one.
-        ("\u{938}\u{94d}\u{925}\u{932}", 3),
+        ("\u{938}\u{94d}\u{925}\u{932}", 3.0),
     ] {
         assert_eq!(first(text), length, "{text}");
     }
