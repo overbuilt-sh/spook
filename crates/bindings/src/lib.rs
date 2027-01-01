@@ -350,6 +350,7 @@ const MAIN: &[&Interface] = &[
     &html::plugins::PLUGIN_ARRAY,
     &html::plugins::MIME_TYPE_ARRAY,
     &html::navigator::SCREEN,
+    &html::navigator::SCREEN_ORIENTATION,
     &window::BAR,
     &window::EXTERNAL,
     &cssom::visual_viewport::VISUAL_VIEWPORT,
