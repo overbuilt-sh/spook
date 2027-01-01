@@ -145,7 +145,7 @@ pub struct Input {
     pub(super) choices: choices::State,
     /// What was last suggested for the control that the user types in, and the
     /// version of the document that had it.
-    pub(super) suggested: RefCell<Option<(NodeId, u64, Vec<pickers::Offer>)>>,
+    pub(crate) suggested: RefCell<Option<(NodeId, u64, Vec<pickers::Offer>)>>,
     /// The control that got a value from the host which may still change.
     pub(super) gave: Cell<Option<NodeId>>,
     history: RefCell<undo::History>,
