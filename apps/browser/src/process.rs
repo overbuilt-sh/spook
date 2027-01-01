@@ -713,7 +713,9 @@ impl Process {
             command.stdout(Stdio::null());
         }
         let child = Arc::new(Mutex::new(command.spawn()?));
-        let can = platform::permissions();
+        // Known gap: pictures and sound of devices do not get to a process of pages.
+        let mut can = platform::permissions();
+        can.retain(|which| !matches!(which, Permission::Camera | Permission::Microphone));
         let agreed = Agreed::new(can.clone());
         let known = Arc::new(Mutex::new(Known { agreed, ..Known::default() }));
         let (say, sayings) = channel();
@@ -1274,6 +1276,11 @@ impl Ear {
                         let due = due(ToPages::Paste(id, None));
                         Reply::Paste(Box::new(move |text| due.say(ToPages::Paste(id, text))))
                     }
+                    // No process of pages was told that it can ask for these.
+                    Power::Camera | Power::Microphone => {
+                        self.voice.say(ToPages::Permit(id, Permit::Denied));
+                        return Ok(());
+                    }
                     Power::Location | Power::Notifications => {
                         let due = due(ToPages::Permit(id, Permit::Denied));
                         let (known, own) = (self.known.clone(), url.clone());
@@ -1413,6 +1420,8 @@ impl Ear {
                     Some(url) => known.shown.insert(*tab, url.clone()),
                     None => known.shown.remove(tab),
                 };
+                // They have no devices, whatever they say.
+                state.records = [false; 2];
                 let wants = [state.fullscreen, state.pointer_lock];
                 let holds = known.can_hold(*tab, wants);
                 [state.fullscreen, state.pointer_lock] = holds;

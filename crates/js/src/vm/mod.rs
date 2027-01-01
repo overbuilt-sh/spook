@@ -130,12 +130,14 @@ pub(crate) struct Handler {
     environment: Option<EnvironmentId>,
 }
 
-/// A running function. On the stack below `base` are the function and `this`.
+/// A running function.
 #[derive(Debug)]
 pub(crate) struct Frame {
     pub code: Rc<Code>,
     pub pc: usize,
-    pub base: usize,
+    /// Where its registers start on the stack: the function, `this` and then the
+    /// locals. Nearly every instruction counts from here.
+    pub registers: usize,
     pub environment: Option<EnvironmentId>,
     pub new_target: Packed,
     /// All arguments, if the function needs more than its parameters.

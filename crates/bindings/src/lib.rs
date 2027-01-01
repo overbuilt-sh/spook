@@ -6,6 +6,7 @@
 
 mod animations;
 mod caches;
+mod capture;
 mod cpu;
 mod crypto;
 mod cssom;
@@ -33,6 +34,7 @@ mod workers;
 mod world;
 mod wrappers;
 
+pub use capture::devices_changed;
 pub use cssom::highlights::HighlightRegistry;
 pub use cssom::sheets::{ImportedSheet, ScriptSheet, SheetRule};
 pub use cssom::view::union;
@@ -247,6 +249,13 @@ const MAIN: &[&Interface] = &[
     &html::media::session::METADATA,
     &html::media::session::SESSION,
     &html::notifications::NOTIFICATION,
+    &capture::MEDIA_DEVICES,
+    &capture::DEVICE_INFO,
+    &capture::INPUT_INFO,
+    &capture::STREAM,
+    &capture::TRACK,
+    &capture::TRACK_EVENT,
+    &capture::OVERCONSTRAINED,
     &html::permission_status::PERMISSIONS,
     &html::permission_status::PERMISSION_STATUS,
     &html::permissions::PERMISSIONS_POLICY,

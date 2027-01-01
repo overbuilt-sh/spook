@@ -5,6 +5,7 @@ use super::{DeclarationText, SIDES, border_image, flexes, four, grids, layers, m
 use crate::cascade::has_substitutions;
 use crate::corners;
 use crate::syntax::tokenize;
+use crate::values::clamp::{self, LineClamp};
 use crate::values::columns::gaps;
 use crate::values::inline::write as inline;
 use crate::values::{WIDE_KEYWORDS, position_try, route};
@@ -106,6 +107,7 @@ pub fn part_names(shorthand: &str) -> Option<Vec<String>> {
         "text-decoration" => &DECORATION,
         "vertical-align" => &["baseline-source", "alignment-baseline", "baseline-shift"],
         "marker" => &["marker-start", "marker-mid", "marker-end"],
+        "line-clamp" | "-webkit-line-clamp" => &clamp::PARTS,
         "background-position" => &["background-position-x", "background-position-y"],
         "mask" => &layers::MASK_PARTS,
         "border-image" => &border_image::PARTS,
@@ -803,6 +805,9 @@ impl DeclarationText {
         match self.name.as_str() {
             "background" => is_background_part(name),
             "background-position" => matches!(name, "background-position-x" | "background-position-y"),
+            // They set the same.
+            "line-clamp" if name == "-webkit-line-clamp" => true,
+            "-webkit-line-clamp" if name == "line-clamp" => true,
             _ => self.value_of(name).is_some(),
         }
     }
@@ -946,6 +951,8 @@ impl DeclarationText {
                 | "grid-column"
                 | "vertical-align"
                 | "marker"
+                | "line-clamp"
+                | "-webkit-line-clamp"
                 | "mask"
                 | "border-image"
                 | "border-radius"
@@ -968,6 +975,10 @@ impl DeclarationText {
                     return Some(self.with(&super::grid_line(line)));
                 }
                 "marker" => return Some(self.clone()),
+                "line-clamp" | "-webkit-line-clamp" => {
+                    let clamp = LineClamp::read(&self.value, self.name != "line-clamp")?;
+                    return Some(self.with(&clamp.parts()[at]));
+                }
                 "position-try" => return Some(self.with(position_try::part(&self.value, at))),
                 "offset" => return Some(self.with(&offset(&self.value)?[at])),
                 "border-radius" => return Some(self.with(&corners(&self.value)?[at])),
@@ -1036,6 +1047,7 @@ pub fn find_sided(list: &[DeclarationText], name: &str) -> Option<DeclarationTex
                 || (name.contains("rule") || name.starts_with("corner-") || name.ends_with("-radius"))
                     && part_names(&d.name).is_some_and(|v| v.iter().any(|n| names.contains(n)))
                 || name == "grid" && d.name == "grid-template"
+                || name.ends_with("line-clamp") && d.name.ends_with("line-clamp")
                 || name == "grid-area" && matches!(d.name.as_str(), "grid-row" | "grid-column")
         })
     };
@@ -1093,6 +1105,9 @@ pub fn find_sided(list: &[DeclarationText], name: &str) -> Option<DeclarationTex
                 return nothing;
             }
             values[0].clone()
+        }
+        "line-clamp" | "-webkit-line-clamp" => {
+            LineClamp::join(&values.collect::<Vec<_>>())?.text(name != "line-clamp")
         }
         _ if motion::part_names(name).is_some() => match motion::join(name, &values.collect::<Vec<_>>()) {
             Some(value) => value,

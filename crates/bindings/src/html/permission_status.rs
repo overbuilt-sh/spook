@@ -2,6 +2,7 @@
 //! exist here is denied. Workers know what the window that started them may do.
 
 use super::{geolocation, notifications, storage_access};
+use crate::capture;
 use crate::dom::events;
 use crate::service_workers;
 use crate::webidl::Member::{Async, Get, Handler};
@@ -9,6 +10,7 @@ use crate::webidl::{Cx, Interface, State, interface};
 use crate::workers;
 use crate::world::World;
 use spook_js::{JsResult, ObjectId, Tracer, Value, Vm};
+use spook_net::policies::Feature;
 use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
 use std::rc::Rc;
@@ -41,6 +43,8 @@ const NAMES: &[&str] = &[
 pub enum Permission {
     Location,
     Notifications,
+    Camera,
+    Microphone,
 }
 
 /// What the user said about it.
@@ -61,15 +65,24 @@ pub type TellPermit = Box<dyn FnOnce(Permit) + Send>;
 pub struct Permits {
     location: Permit,
     notifications: Permit,
+    camera: Permit,
+    microphone: Permit,
 }
 
 impl Permits {
-    pub const NONE: Self = Self { location: Permit::Denied, notifications: Permit::Denied };
+    pub const NONE: Self = Self {
+        location: Permit::Denied,
+        notifications: Permit::Denied,
+        camera: Permit::Denied,
+        microphone: Permit::Denied,
+    };
 
     pub fn of(cx: &Cx) -> Self {
         Self {
             location: permit(cx, Permission::Location),
             notifications: permit(cx, Permission::Notifications),
+            camera: permit(cx, Permission::Camera),
+            microphone: permit(cx, Permission::Microphone),
         }
     }
 
@@ -77,6 +90,8 @@ impl Permits {
         match permission {
             Permission::Location => self.location,
             Permission::Notifications => self.notifications,
+            Permission::Camera => self.camera,
+            Permission::Microphone => self.microphone,
         }
     }
 }
@@ -94,6 +109,8 @@ pub fn permit(cx: &Cx, permission: Permission) -> Permit {
     let is_allowed = match permission {
         Permission::Location => geolocation::is_allowed(cx),
         Permission::Notifications => notifications::is_allowed(cx),
+        Permission::Camera => capture::is_allowed(cx, Feature::CAMERA),
+        Permission::Microphone => capture::is_allowed(cx, Feature::MICROPHONE),
     };
     if is_allowed { cx.world.embedder.permit(permission) } else { Permit::Denied }
 }
@@ -141,6 +158,7 @@ pub fn tell(vm: &mut Vm, world: &Rc<World>) {
             });
         });
     }
+    world.task(vm, capture::permits_changed);
     world.task(vm, workers::permits_changed);
 }
 
@@ -162,6 +180,8 @@ fn query(cx: &mut Cx) -> JsResult {
     let permission = match name.as_str() {
         "geolocation" => Some(Permission::Location),
         "notifications" => Some(Permission::Notifications),
+        "camera" => Some(Permission::Camera),
+        "microphone" => Some(Permission::Microphone),
         _ => None,
     };
     if let Some(permission) = permission {

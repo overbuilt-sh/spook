@@ -9,7 +9,8 @@ use spook_css::{ComputedStyle, CounterStyles, Display, Language, StyleMap};
 use spook_dom::{Document, NodeId};
 use std::collections::HashMap;
 use std::rc::Rc;
-use unicode_properties::{GeneralCategoryGroup, UnicodeGeneralCategory};
+use unicode_properties::{GeneralCategory, GeneralCategoryGroup, UnicodeGeneralCategory};
+use unicode_segmentation::UnicodeSegmentation;
 
 /// Numbers the items of lists by itself.
 const LIST_ITEM: &str = "list-item";
@@ -602,26 +603,56 @@ impl Speaker<'_> {
     }
 }
 
-/// Where the first letter is, together with the punctuation around it:
+/// Where the first letter is, together with the punctuation around it. Without a
+/// letter in the text that is all of the punctuation, as nothing else is looked at:
 /// <https://drafts.csswg.org/css-pseudo/#first-letter-pattern>
 pub fn first_letter(text: &str, language: &Language) -> Option<(usize, usize)> {
+    use GeneralCategory::{DashPunctuation, OpenPunctuation, SpaceSeparator};
     let is = |c: char, group| c.general_category_group() == group;
-    let punctuation = |c: &(usize, char)| is(c.1, GeneralCategoryGroup::Punctuation);
+    let is_mark = |c: char| is(c, GeneralCategoryGroup::Mark);
+    let is_punctuation = |c: char| is(c, GeneralCategoryGroup::Punctuation);
+    let is_space =
+        |c: char| c != '\u{3000}' && (c.is_ascii_whitespace() || c.general_category() == SpaceSeparator);
     let start = text.find(|c: char| !c.is_whitespace())?;
-    let mut rest = text[start..].char_indices().peekable();
-    while rest.next_if(punctuation).is_some() {}
-    let (_, letter) = rest.next()?;
-    if letter.is_whitespace() {
-        return None;
+    // How far the punctuation goes, and where the letter could be.
+    let (mut end, mut at) = (start, start);
+    for c in text[start..].chars() {
+        let is_part = is_punctuation(c) || at > start && at == end && is_mark(c);
+        if !is_part && !(at > start && is_space(c)) {
+            break;
+        }
+        at += c.len_utf8();
+        if is_part {
+            end = at;
+        }
     }
+    // A letter with all of its marks, or several that are written as one.
+    let Some(letter) = text[at..].graphemes(true).next().filter(|letter| !letter.trim().is_empty()) else {
+        return (end > start).then_some((start, end));
+    };
+    at += letter.len();
     // In Dutch these are one letter.
     let pair = match letter {
-        'i' if language.name() == "nl" => Some('j'),
-        'I' if language.name() == "nl" => Some('J'),
-        _ => None,
+        "i" => 'j',
+        "I" => 'J',
+        _ => '\0',
     };
-    rest.next_if(|(_, c)| Some(*c) == pair);
-    while rest.next_if(|(_, c)| is(*c, GeneralCategoryGroup::Mark)).is_some() {}
-    while rest.next_if(punctuation).is_some() {}
-    Some((start, rest.peek().map_or(text.len(), |(at, _)| start + at)))
+    if language.name() == "nl" && text[at..].starts_with(pair) {
+        at += 1;
+    }
+    let mut end = at;
+    for c in text[at..].chars() {
+        let is_closing = is_punctuation(c)
+            && !matches!(c.general_category(), OpenPunctuation | DashPunctuation)
+            || at == end && is_mark(c);
+        // Spaces between words end this.
+        if !is_closing && !(is_space(c) && !c.is_ascii_whitespace() && c != '\u{a0}') {
+            break;
+        }
+        at += c.len_utf8();
+        if is_closing {
+            end = at;
+        }
+    }
+    Some((start, end))
 }

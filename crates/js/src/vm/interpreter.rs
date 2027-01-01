@@ -100,7 +100,7 @@ impl Vm {
                 if let Some(handler) = frame.handlers.pop() {
                     frame.pc = handler.target as usize;
                     frame.environment = handler.environment;
-                    let height = frame.base + handler.height as usize;
+                    let height = frame.registers + 2 + handler.height as usize;
                     // What an `await` waited for may be gone already.
                     self.stack.resize(height, Packed::UNDEFINED);
                     self.push(value);
@@ -117,7 +117,7 @@ impl Vm {
                 self.was_muted = frame.code.source.is_muted();
                 self.thrown_at = Some((Rc::clone(&frame.code), frame.pc.saturating_sub(1)));
             }
-            self.stack.truncate(frame.base - 2);
+            self.stack.truncate(frame.registers);
             self.realm = frame.caller_realm as u32;
             self.frames.leave();
             if let Some(coroutine) = coroutine {
@@ -151,7 +151,9 @@ impl Vm {
             let Some(frame) = self.frames.last() else { return Ok(Packed::UNDEFINED) };
             let code = Rc::clone(&frame.code);
             let mut pc = frame.pc;
-            let base = frame.base;
+            // Registers count from the function on, before `this` and the locals.
+            let registers = frame.registers;
+            let base = registers + 2;
             let mut environment = frame.environment;
 
             macro_rules! frame {
@@ -223,8 +225,6 @@ impl Vm {
             }
 
             let ops = code.ops.as_slice();
-            // Registers count from the function on, before `this` and the locals.
-            let registers = base - 2;
             let end = base + code.frame_size as usize;
             // After a call there mostly is enough already.
             if self.stack.len() < end {
@@ -376,9 +376,11 @@ impl Vm {
             }
 
             loop {
-                let op = ops[pc];
+                // Each instruction reads its own operands. With all of them at hand
+                // here, the compiler has no registers left for anything else.
+                let op = &ops[pc];
                 pc += 1;
-                match op {
+                match *op {
                     Op::Move { to, from } => set!(to, get!(from)),
                     Op::MoveTwo { to, first, second } => {
                         set!(to, get!(first));
@@ -920,7 +922,7 @@ impl Vm {
             {
                 return Some(Packed::number(length.into()));
             }
-            cache = self.loads.find(object.shape, site.key)?;
+            cache = *self.loads.find(object.shape, site.key)?;
             site.cache.set(cache);
         }
         self.found_at(object, &cache)
@@ -945,7 +947,7 @@ impl Vm {
         if let Value::Object(id) = value {
             let object = &self.heap.objects[id];
             let cache = self.loads.find(object.shape, key);
-            if let Some(found) = cache.and_then(|cache| self.found_at(object, &cache)) {
+            if let Some(found) = cache.and_then(|cache| self.found_at(object, cache)) {
                 return Ok(found.get());
             }
         }
@@ -1043,7 +1045,7 @@ impl Vm {
         let object = &self.heap[start];
         let mut cache = site.cache.get();
         if object.shape != cache.shape {
-            cache = shared(self).find(object.shape, site.key)?;
+            cache = *shared(self).find(object.shape, site.key)?;
             site.cache.set(cache);
         }
         if cache.slot < Cache::ACCESSOR || cache.slot == Cache::MISSING {
@@ -1094,8 +1096,8 @@ impl Vm {
         if object.shape != cache.shape {
             match self.stores.find(object.shape, site.key) {
                 Some(found) => {
-                    cache = found;
-                    site.cache.set(found);
+                    cache = *found;
+                    site.cache.set(cache);
                 }
                 None => return false,
             }

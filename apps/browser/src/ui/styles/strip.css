@@ -20,6 +20,8 @@ body{background:var(--chrome)}
 .tab.waiting .tile{opacity:.55}
 .title{flex:1;margin-left:8px}
 .spin{color:var(--accent)}
+.records{width:16px;height:16px;flex:none;color:var(--bad)}
+.records svg{width:16px;height:16px}
 .close{width:20px;height:20px;flex:none;margin:0 -5px 0 4px;border-radius:10px;display:flex;
        align-items:center;justify-content:center;color:var(--dim);visibility:hidden}
 .close svg{width:13px;height:13px}

@@ -28,11 +28,11 @@ impl Frames {
         coroutine: Option<ObjectId>,
         caller_realm: u32,
     ) {
-        let caller_realm = caller_realm as usize;
+        let (registers, caller_realm) = (base - 2, caller_realm as usize);
         if let Some(frame) = self.frames.get_mut(self.count) {
             frame.code = code;
             frame.pc = 0;
-            frame.base = base;
+            frame.registers = registers;
             frame.environment = environment;
             frame.new_target = new_target;
             frame.coroutine = coroutine;
@@ -41,7 +41,7 @@ impl Frames {
             self.add(Frame {
                 code,
                 pc: 0,
-                base,
+                registers,
                 environment,
                 new_target,
                 arguments: Vec::new(),

@@ -886,6 +886,11 @@ impl Browser {
         self.all_tabs().filter(|tab| tab.plays).map(|tab| tab.id)
     }
 
+    /// Tells the pages of all windows that a camera or microphone came or went.
+    pub fn devices_changed(&self) {
+        self.send(Order::DevicesChanged);
+    }
+
     /// Passes on what the user wants with what plays in a tab. Returns whether
     /// that is here.
     pub fn media(&self, id: TabId, command: MediaCommand) -> bool {

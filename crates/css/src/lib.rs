@@ -17,9 +17,9 @@ pub mod typed;
 mod values;
 
 pub use cascade::{
-    AnchorUse, BarLook, Changes, ComputedStyle, CounterStyles, CueClasses, CueStyle, Edges, Effect, Effects,
-    FirstLines, FontRequest, FontUnits, GaugeLook, HighlightPaint, Keyframe, Mixed, Moving, Needs, Outline,
-    Owned, PARTS, PageStyle, Parts, StyleEngine, StyleInput, StyleMap, Styles, TableStyle, ViewBox,
+    AnchorUse, Around, BarLook, Changes, ComputedStyle, CounterStyles, CueClasses, CueStyle, Edges, Effect,
+    Effects, FirstLines, FontRequest, FontUnits, GaugeLook, HighlightPaint, Keyframe, Mixed, Moving, Needs,
+    Outline, Owned, PARTS, PageStyle, Parts, StyleEngine, StyleInput, StyleMap, Styles, TableStyle, ViewBox,
     ViewGroup, Viewport, tree_at,
 };
 pub use corners::{Radii, fit_corners, is_in_corners};

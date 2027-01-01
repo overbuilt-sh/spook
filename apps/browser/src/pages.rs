@@ -19,7 +19,7 @@ use crate::spaces::FIRST;
 use crate::trace::{Asked, Round};
 use serde::{Deserialize, Serialize};
 use spook_engine::accessibility::{Id, Spot, Update};
-use spook_engine::media::Mixer;
+use spook_engine::media::{Mixer, Opening};
 use spook_engine::{
     Arrivals, ChoiceRequest, ChosenFile, Clip, ClipItem, Context, Departure, Dialog, Download, Failure,
     FileRequest, Finding, Key, Landing, MediaCommand, Modifiers, MouseCursor, Needs, NodeId, NoticeOrder,
@@ -207,6 +207,8 @@ pub enum Order {
     Zooms(Whose, BTreeMap<String, f32>),
     /// What sites may do, by origin and name.
     Permits(Whose, Said),
+    /// A camera or microphone came or went.
+    DevicesChanged,
     /// What became of something that the page has shown.
     Noticed(TabId, u64, Noticed),
     /// The user pressed a key for what plays there.
@@ -497,6 +499,8 @@ pub struct State {
     pub left: u64,
     pub pointer_lock: bool,
     pub gamepads: bool,
+    /// Whether the page uses a camera, and a microphone.
+    pub records: [bool; 2],
 }
 
 impl State {
@@ -774,6 +778,8 @@ struct Tab {
     told: Option<State>,
     /// What the browser knows to play here.
     plays: Option<NowPlaying>,
+    /// The cameras and microphones that it may open once somebody sees it.
+    openings: Vec<Opening>,
     /// The number of the last order to go somewhere.
     followed: u64,
     /// The number of the last order to leave fullscreen.
@@ -874,6 +880,7 @@ impl Tab {
             zoom: 1.0,
             told: None,
             plays: None,
+            openings: Vec::new(),
             followed: 0,
             left: 0,
             is_touched,
@@ -1175,6 +1182,7 @@ impl Host {
                     tab.page.permits_changed();
                 }
             }
+            Order::DevicesChanged => self.tabs.values_mut().for_each(|tab| tab.page.devices_changed()),
             Order::Grant(tell) => tell(Permit::Granted),
             Order::Media(tab, command) => _ = self.with(tab, |tab| tab.page.media_command(command)),
             Order::Noticed(tab, id, what) => _ = self.with(tab, |tab| tab.page.noticed(id, what)),
@@ -1599,7 +1607,24 @@ impl Host {
             self.tabs.iter().filter(|(_, tab)| tab.is_touched).map(|(id, _)| *id).collect();
         for opener in touched {
             let links = self.links();
+            let is_shown = self.panes.values().any(|pane| pane.tab == Some(opener));
+            let is_apart = self.is_apart;
             let found = self.with(opener, |tab| {
+                for tell in tab.page.device_lists() {
+                    // Only the browser's process gets to devices.
+                    if is_apart { tell(Vec::new()) } else { platform::devices::list(tell) }
+                }
+                tab.openings.extend(tab.page.openings());
+                // Those that do not wait anymore have nobody to fill them.
+                tab.openings.retain(|opening| Arc::strong_count(&opening.source) > 1);
+                // Nobody would know who films them in a tab that is not seen.
+                if is_apart {
+                    for opening in std::mem::take(&mut tab.openings) {
+                        (opening.answer)(Err("There are no devices".to_owned()));
+                    }
+                } else if is_shown {
+                    std::mem::take(&mut tab.openings).into_iter().for_each(platform::devices::open);
+                }
                 let (wanted, blocked): (Vec<_>, Vec<_>) =
                     tab.page.new_tabs().into_iter().partition(|new| new.is_wanted);
                 let open = |new| {
@@ -1718,6 +1743,7 @@ impl Host {
                 tab.page.set_focused(false);
             }
             tab.page.set_hidden(!is_shown);
+            tab.is_touched |= is_shown && !tab.openings.is_empty();
             if is_used {
                 tab.page.set_focused(true);
             }
@@ -2041,6 +2067,7 @@ fn state(page: &mut Page, (followed, left): (u64, u64), told: Option<&State>) ->
     let fullscreen = page.fullscreen_element().is_some();
     let pointer_lock = page.wants_pointer_lock();
     let gamepads = page.wants_gamepads();
+    let records = page.recording();
     let page = &*page;
     let target = page.loading().map(|(url, _)| url);
     // The history only changes along with one of these.
@@ -2057,6 +2084,7 @@ fn state(page: &mut Page, (followed, left): (u64, u64), told: Option<&State>) ->
         && told.fullscreen == fullscreen
         && told.pointer_lock == pointer_lock
         && told.gamepads == gamepads
+        && told.records == records
         && (told.can_go(-1), told.can_go(1)) == (page.can_go_back(), page.can_go_forward())
     {
         return None;
@@ -2078,6 +2106,7 @@ fn state(page: &mut Page, (followed, left): (u64, u64), told: Option<&State>) ->
         left,
         pointer_lock,
         gamepads,
+        records,
     })
 }
 

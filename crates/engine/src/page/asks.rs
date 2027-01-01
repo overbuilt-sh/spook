@@ -5,10 +5,12 @@ use crate::downloads::Download;
 use crate::network::{Network, Signal, lock};
 use spook_bindings::{
     ChoiceRequest, ChosenFile, Clip, ClipItem, Dialog, FileRequest, MediaCommand, Notice, Noticed,
-    NowPlaying, Permission, Permit, PickerRequest, Problem, Seeker, Tell, TellItem, TellPermit, give_files,
-    give_value, may_object, media_command, noticed, objects, permits_changed, pick_choice,
+    NowPlaying, Permission, Permit, PickerRequest, Problem, Seeker, Tell, TellItem, TellPermit,
+    devices_changed, give_files, give_value, may_object, media_command, noticed, objects, permits_changed,
+    pick_choice,
 };
 use spook_dom::NodeId;
+use spook_media::{Device, Opening};
 use spook_net::{Files, Request, Response, Url};
 use std::cell::{Cell, RefCell};
 use std::io::Read;
@@ -27,6 +29,8 @@ pub type Permits = Rc<dyn Fn(Permission, &Url) -> Permit>;
 /// The files that a page wants to have saved, or why there are none. Threads that
 /// load them add to it.
 pub type Arrivals = Arc<Mutex<Vec<Result<Download, String>>>>;
+/// Takes the cameras and microphones that there are.
+pub type TellDevices = Box<dyn FnOnce(Vec<Device>) + Send>;
 
 /// What a page wants to have shown by the system, or not any more.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -57,6 +61,9 @@ pub struct Asks {
     /// Who wants to know where the user is.
     pub seekers: RefCell<Vec<Seeker>>,
     pub notices: RefCell<Vec<NoticeOrder>>,
+    /// Who wants to know which cameras and microphones there are.
+    pub device_lists: RefCell<Vec<TellDevices>>,
+    pub openings: RefCell<Vec<Opening>>,
     /// Text for the clipboard.
     pub copied: RefCell<Option<Clip>>,
     /// Something with a picture instead of it.
@@ -274,6 +281,31 @@ impl Page {
     /// What scripts want the system to show, and may, since the last call.
     pub fn notices(&mut self) -> Vec<NoticeOrder> {
         self.tabs.asks.notices.take()
+    }
+
+    /// Scripts that want to know which cameras and microphones there are, since
+    /// the last call. They get to know less than they are told.
+    pub fn device_lists(&mut self) -> Vec<TellDevices> {
+        self.tabs.asks.device_lists.take()
+    }
+
+    /// The cameras and microphones that scripts want to use, and may, since the
+    /// last call.
+    pub fn openings(&mut self) -> Vec<Opening> {
+        self.tabs.asks.openings.take()
+    }
+
+    /// Whether the page uses a camera, and a microphone.
+    pub fn recording(&self) -> [bool; 2] {
+        self.shown.scripts.as_ref().map_or([false; 2], |scripts| scripts.world.tracks.recording())
+    }
+
+    /// Says that a camera or microphone was plugged in or taken out.
+    pub fn devices_changed(&mut self) {
+        if let Some(scripts) = &mut self.shown.scripts {
+            devices_changed(&mut scripts.vm, &scripts.world);
+            self.after_scripts();
+        }
     }
 
     /// Tells the page what became of something that it showed.

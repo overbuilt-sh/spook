@@ -2,8 +2,11 @@
 //! <https://drafts.csswg.org/css-overflow-4/#line-clamp>
 
 use super::property::{Longhand, Value, keyword};
-use crate::syntax::{Cursor, Token};
+use crate::syntax::{Cursor, Token, tokenize};
 use std::rc::Rc;
+
+/// What `line-clamp` and `-webkit-line-clamp` stand for.
+pub const PARTS: [&str; 3] = ["max-lines", "block-ellipsis", "continue"];
 
 /// The `continue` property.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -18,6 +21,17 @@ pub enum Continue {
     Legacy,
 }
 
+impl Continue {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Normal => "normal",
+            Self::Collapse => "collapse",
+            Self::Discard => "discard",
+            Self::Legacy => "-webkit-legacy",
+        }
+    }
+}
+
 /// How to cut off the content of a box.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct LineClamp {
@@ -30,6 +44,36 @@ pub struct LineClamp {
 }
 
 impl LineClamp {
+    /// What `line-clamp` or, if it is `legacy`, `-webkit-line-clamp` is set to.
+    pub fn read(text: &str, legacy: bool) -> Option<Self> {
+        let mut clamp = Self::default();
+        line_clamp(Cursor::new(&tokenize(text)), legacy)?.into_iter().for_each(|(_, value)| clamp.set(value));
+        Some(clamp)
+    }
+
+    /// From the values of [`PARTS`].
+    pub fn join(parts: &[String]) -> Option<Self> {
+        let mut clamp = Self::default();
+        for (parse, text) in [max_lines, block_ellipsis, continues].into_iter().zip(parts) {
+            clamp.set(parse(&mut Cursor::new(&tokenize(text)))?);
+        }
+        Some(clamp)
+    }
+
+    fn set(&mut self, value: Value) {
+        match value {
+            Value::MaxLines(lines, fits) => (self.lines, self.fits) = (lines, fits),
+            Value::BlockEllipsis(ellipsis) => self.ellipsis = ellipsis,
+            Value::Continue(mode) => self.mode = mode,
+            _ => {}
+        }
+    }
+
+    /// The values of [`PARTS`].
+    pub fn parts(&self) -> [String; 3] {
+        [self.lines_text(), self.ellipsis_text(), self.mode.name().to_owned()]
+    }
+
     /// What `max-lines` is.
     pub fn lines_text(&self) -> String {
         match self.lines {

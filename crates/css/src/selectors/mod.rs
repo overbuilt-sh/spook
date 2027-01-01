@@ -219,6 +219,11 @@ pub enum PseudoElement {
     PickerIcon,
     /// Next to an `<option>` that may be chosen.
     Checkmark,
+    /// The button of an `<input type=file>`.
+    FileButton,
+    /// What the thumb of an `<input type=range>` moves on, and the thumb.
+    SliderTrack,
+    SliderThumb,
     /// This is not among the parts of a style, but made for what is selected.
     Selection,
     /// The same for the text that an address names:
@@ -236,6 +241,9 @@ pub enum PseudoElement {
     ViewPair(u16),
     ViewOld(u16),
     ViewNew(u16),
+    /// What WebKit has for the arrows in fields for numbers. It only says whether
+    /// there are any, as a part of the style of the element.
+    SpinButton,
     /// Valid, but not supported yet, including more complex cue selectors.
     Other,
 }

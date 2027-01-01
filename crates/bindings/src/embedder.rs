@@ -725,6 +725,22 @@ pub trait Embedder {
         seeker.tell(Err(NoPlace::Unavailable));
     }
 
+    /// Tells which cameras and microphones there are.
+    fn list_devices(&self, tell: Box<dyn FnOnce(Vec<spook_media::Device>) + Send>) {
+        tell(Vec::new());
+    }
+
+    /// What names for devices are made with, so that nobody can guess them.
+    fn device_secret(&self) -> [u8; 32] {
+        [0; 32]
+    }
+
+    /// Opens a camera or microphone for as long as somebody has its source. The
+    /// page may do that.
+    fn open_device(&self, opening: spook_media::Opening) {
+        (opening.answer)(Err("There are no devices".to_owned()));
+    }
+
     /// Has the system show something. The page may do that.
     fn notify(&self, _: Notice) {}
 

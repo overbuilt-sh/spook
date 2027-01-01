@@ -1,6 +1,8 @@
 //! Plays what it is given. One thread reads files and decodes sound, and
 //! another one decodes pictures. Whoever has the player only gives orders.
 
+mod live;
+
 use crate::buffer::{Buffer, Range};
 use crate::clock::{Clock, RATE};
 use crate::codec::{Pictures, Sounds, pictures, sounds};
@@ -583,6 +585,8 @@ fn guard<T>(run: impl FnOnce() -> Result<T, Broken>) -> Result<T, Broken> {
 pub struct Player {
     shared: Arc<Shared>,
     limits: Limits,
+    /// Only for what is live.
+    stage: Option<live::Stage>,
 }
 
 impl Drop for Player {
@@ -630,7 +634,7 @@ impl Player {
             from: 0,
         };
         Builder::new().name("media".to_owned()).spawn(move || main.run())?;
-        Ok(Self { shared, limits: Limits::default() })
+        Ok(Self { shared, limits: Limits::default(), stage: None })
     }
 
     /// Adds bytes for a source. A file only has source 0.
@@ -788,11 +792,13 @@ impl Player {
 
     pub fn play(&self) {
         self.shared.change(|state| state.is_playing = true);
+        self.run_live();
     }
 
     pub fn pause(&self) {
         self.shared.clock.run(false, Instant::now());
         self.shared.change(|state| state.is_playing = false);
+        self.run_live();
     }
 
     /// Goes to another time. [`News::Seeked`] tells when that is there.
@@ -840,6 +846,7 @@ impl Player {
     /// From 0 to 1.
     pub fn set_volume(&self, volume: f32) {
         self.shared.clock.set_volume(volume);
+        self.set_live_volume(volume);
     }
 
     /// Whether anyone takes its sound. Otherwise none is decoded.
@@ -939,8 +946,9 @@ impl Player {
         Screen(self.shared.clone())
     }
 
+    /// What is to be heard, or the first voice of something live.
     pub fn sound(&self) -> Sound {
-        Sound::new(self.shared.clock.clone())
+        self.voice().unwrap_or_else(|| Sound::new(self.shared.clock.clone()))
     }
 }
 

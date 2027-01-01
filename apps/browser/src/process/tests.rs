@@ -548,6 +548,15 @@ fn only_the_user_gives_permissions() {
     let all = Power::ALL.map(|power| (power.name().to_owned(), true));
     let agreed = [(site.origin().ascii_serialization(), all.into())].into();
     lock(&ear.known).agreed.note(Whose::Space(FIRST), agreed);
+    // Cameras and microphones are not for processes of pages, whatever the user said.
+    for (id, power) in [(6, Power::Camera), (7, Power::Microphone)] {
+        ear.hear(FromPages::Wants { tab: 1, power, url: site.clone(), id, is_item: false }).unwrap();
+        assert!(matches!(said.try_recv(), Ok((ToPages::Permit(no, Permit::Denied), _)) if no == id));
+    }
+    let state = State { records: [true; 2], ..State::default() };
+    ear.hear(FromPages::News(News::State(1, state.into()))).unwrap();
+    let Ok(Event::News(_, News::State(1, state))) = inbox.try_recv() else { panic!() };
+    assert_eq!(state.records, [false; 2]);
     // That is only so while the user sees that site.
     lock(&ear.known).shown.insert(1, url("https://example.com/"));
     ear.hear(seeks(3)).unwrap();

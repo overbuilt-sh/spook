@@ -179,6 +179,8 @@ channel.
 
 - Frames without the two copies, and a comparison of the speed both ways.
 - Folders that the user gives to a page.
+- Cameras and microphones. Only the browser can open them, and what they give does not cross the border yet. Until
+  then, pages in processes of their own hear that there are none, and the browser refuses those that ask anyway.
 - The application signed for the hardened runtime, see above. `bundle.sh` signs it as before for now.
 - Everything that pages ask the system for has to go through the browser, as with sound.
 

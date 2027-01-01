@@ -88,6 +88,7 @@ fn target(order: &Order) -> For {
         Order::Zooms(..)
         | Order::Permits(..)
         | Order::Grant(..)
+        | Order::DevicesChanged
         | Order::PrefersDark(_)
         | Order::Needs(_)
         | Order::Caret(_)

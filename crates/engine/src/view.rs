@@ -32,8 +32,8 @@ use crate::loader;
 use crate::lookahead::{Bases, Lookahead, Spent};
 use crate::motion::Motion;
 use crate::network::{Network, Session, Signal};
-use crate::page::NoticeOrder;
 use crate::page::Tabs;
+use crate::page::{NoticeOrder, TellDevices};
 use crate::paint::{self, Painting};
 use crate::playing::{Playing, holds_movers};
 use crate::prefetch::Prefetched;
@@ -65,7 +65,7 @@ use spook_css::registered::Registration;
 use spook_css::scroll::Overscroll;
 use spook_css::svg::SvgProperty;
 use spook_css::{
-    BarLook, Changes, Color, ComputedStyle, CounterStyles, Display, Edges, FontFamily, FontRequest,
+    Around, BarLook, Changes, Color, ComputedStyle, CounterStyles, Display, Edges, FontFamily, FontRequest,
     LengthPercentage, MouseCursor, PointerEvents, Position, PseudoElement, Size, StyleInput, StyleMap,
     Styles, Viewport, is_in_corners, join_values, media_matches, side_names,
 };
@@ -76,7 +76,7 @@ use spook_layout::{
     Boxes, FlowPicture, FragmentContent, Input as LayoutInput, Known, LayoutTree, Natural, Pending, Picture,
     Remembered, Scrolls, Sources, layout, layout_again,
 };
-use spook_media::Sound;
+use spook_media::{Opening, Sound};
 use spook_net::policies::{Cause, Destination, Policies, ReferrerPolicy};
 use spook_net::{
     Control, Credentials, Event, EventStream, Load, Loading, Place, ScriptCookies, Socket, StreamNews,
@@ -310,6 +310,8 @@ pub struct View {
     pub styles: RefCell<Styles>,
     /// What the styles were computed from.
     basis: Cell<Option<Basis>>,
+    /// What was found to have the style that it had, though that was not sure.
+    confirmed: RefCell<Confirmed>,
     /// The fonts that styles were measured in, for units like `ex`.
     unit_fonts: RefCell<Vec<FontRequest>>,
     /// Counts how often those became other ones.
@@ -436,6 +438,19 @@ struct Basis {
     /// How often containers had another size.
     containers: u64,
 }
+
+/// Elements whose styles an update would leave as they are.
+#[derive(Default)]
+struct Confirmed {
+    /// The version of the document that this is about.
+    version: Option<(u64, Interaction)>,
+    nodes: Vec<NodeId>,
+    /// How many elements were looked at.
+    count: usize,
+}
+
+/// With more elements than this to look at, an update of all costs no more.
+const MAX_CONFIRMED: usize = 48;
 
 /// The list of a document, and how far that is scrolled.
 type Source = (Arc<DisplayList>, [f32; 2]);
@@ -575,6 +590,7 @@ impl View {
             captured: Cell::default(),
             styles: RefCell::default(),
             basis: Cell::new(None),
+            confirmed: RefCell::default(),
             unit_fonts: RefCell::default(),
             unit_changes: Cell::new(0),
             container_changes: Cell::new(0),
@@ -1110,6 +1126,15 @@ impl View {
         }
     }
 
+    /// When this asks to be woken as it brings styles up to date.
+    #[cfg(test)]
+    pub(crate) fn due_after_styles(&self) -> Option<Instant> {
+        self.due.set(None);
+        self.container_changes.set(self.container_changes.get() + 1);
+        self.update_styles();
+        self.due.get()
+    }
+
     fn update_styles_once(&self) {
         self.update_sheets();
         let document = self.document.borrow();
@@ -1195,7 +1220,7 @@ impl View {
         {
             panic!("a style is out of date: {difference}");
         }
-        if let Some(next) = self.next_step() {
+        if let Some(next) = self.next_step_by(&|name| engine.is_registered(name)) {
             self.wake_at(next);
         }
         self.instances.clear();
@@ -1369,7 +1394,7 @@ impl View {
             let now = Basis {
                 document: before.document,
                 animated: document.animation_version(),
-                interaction: document.interaction(),
+                interaction: before.interaction,
                 sheets: self.sheets.borrow().generation,
                 fonts: self.web_fonts.borrow().generation,
                 viewport: self.current_viewport(),
@@ -1379,7 +1404,8 @@ impl View {
             let styles = self.styles.borrow();
             let is_kept = now == before
                 && !styles.map().has_marker_groups()
-                && styles.keeps(&document, self.root, node);
+                && (document.interaction() == before.interaction && styles.keeps(&document, self.root, node)
+                    || self.confirms(&styles, &document, node));
             styles.map().get(&node).filter(|_| is_kept).cloned()?
         };
         if is_checking() {
@@ -1388,6 +1414,35 @@ impl View {
             assert!(styles.map().get(&node) == Some(&style), "a style that was kept is out of date");
         }
         Some(style)
+    }
+
+    /// Whether an element and all around it turn out to have the styles that
+    /// they had. Most changes that could matter to them do not.
+    fn confirms(&self, styles: &Styles, document: &Document, node: NodeId) -> bool {
+        let confirmed = &mut *self.confirmed.borrow_mut();
+        let version = Some((document.version(), document.interaction()));
+        if confirmed.version != version {
+            *confirmed = Confirmed { version, ..Confirmed::default() };
+        }
+        if confirmed.nodes.contains(&node) {
+            return true;
+        }
+        let mut chain: Vec<NodeId> =
+            document.flat_ancestors(node).take_while(|id| *id != self.root).take(MAX_CONFIRMED).collect();
+        confirmed.count += chain.len();
+        if confirmed.count > MAX_CONFIRMED {
+            return false;
+        }
+        chain.reverse();
+        let around = Around { root: self.root, container: self.container() };
+        let units = |font: &FontRequest, unit| self.fonts.unit(font, unit);
+        let is_same = styles.confirms(document, &chain, around, &units);
+        if is_same {
+            confirmed.nodes.extend(chain);
+        } else {
+            confirmed.count = MAX_CONFIRMED;
+        }
+        is_same
     }
 
     /// The style of an element, and as little else as possible.
@@ -4394,6 +4449,20 @@ impl Embedder for View {
         self.signal.wake();
     }
 
+    fn list_devices(&self, tell: TellDevices) {
+        self.tabs.asks.device_lists.borrow_mut().push(tell);
+        self.signal.wake();
+    }
+
+    fn device_secret(&self) -> [u8; 32] {
+        self.session.device_secret
+    }
+
+    fn open_device(&self, opening: Opening) {
+        self.tabs.asks.openings.borrow_mut().push(opening);
+        self.signal.wake();
+    }
+
     fn notify(&self, notice: Notice) {
         self.tabs.asks.notices.borrow_mut().push(NoticeOrder::Show(notice));
         self.signal.wake();
@@ -5257,6 +5326,12 @@ impl Embedder for View {
                 "picker(select)" => parts.and_then(|p| p.picker.clone()),
                 "picker-icon" => parts.and_then(|p| p.picker_icon.clone()),
                 "checkmark" => parts.and_then(|p| p.checkmark.clone()),
+                "placeholder" | "-webkit-input-placeholder" => parts.and_then(|p| p.placeholder.clone()),
+                "-webkit-slider-runnable-track" => parts.and_then(|p| p.slider_track.clone()),
+                "-webkit-slider-thumb" => parts.and_then(|p| p.slider_thumb.clone()),
+                "file-selector-button" | "-webkit-file-upload-button" => {
+                    parts.and_then(|p| p.file_button.clone())
+                }
                 name if name.starts_with("view-transition") => {
                     let part = self.transition_style(node, name);
                     if property == "transform"
@@ -5965,6 +6040,66 @@ mod tests {
         // All of it is there once something asks.
         assert_eq!(page.evaluate("getComputedStyle(list.lastChild).color").unwrap(), "rgb(255, 0, 0)");
         assert!(view.restyled.get() > before.0);
+    }
+
+    #[test]
+    fn asking_about_an_element_looks_at_no_more_than_what_is_around_it() {
+        let mut page = Page::new(300.0, 200.0);
+        let html = "<!doctype html><style>section:focus-within { color: red } .on + p { color: blue }
+            .off { display: none } .hid { visibility: hidden }</style>
+            <section id=part><input id=field><input id=other><b id=next>b</b><p id=last>a</p></section>";
+        page.load_html(html, None);
+        page.wait();
+        page.scene(1.0);
+        page.evaluate("other.focus(); field.focus(); part.offsetHeight").unwrap();
+        let view = page.view().clone();
+        let before = view.restyled.get();
+        // These are right next to it, so they could matter.
+        let script = "let shown = 0;
+            for (let count = 1; count <= 20; count++) {
+                next.style.width = count + 'px';
+                part.dataset.count = count;
+                shown += getComputedStyle(field).display !== 'none';
+                shown += getComputedStyle(part).color === 'rgb(255, 0, 0)';
+                shown += field.checkVisibility();
+                field.focus();
+                shown += document.activeElement === field;
+            }
+            shown";
+        assert_eq!(page.evaluate(script).unwrap(), "80");
+        if !is_checking() {
+            assert_eq!(view.restyled.get(), before);
+        }
+        // Where it does matter, all of it is as it should be.
+        let script = "const all = [], color = (e) => getComputedStyle(e).color;
+            next.className = 'on'; all.push(color(last) === 'rgb(0, 0, 255)');
+            next.className = ''; all.push(color(last) === 'rgb(255, 0, 0)');
+            part.className = 'off'; other.focus(); all.push(document.activeElement === field);
+            part.className = 'hid'; other.focus(); all.push(document.activeElement === field);
+            part.className = ''; part.inert = true; other.focus(); all.push(document.activeElement === field);
+            part.inert = false; other.focus(); all.push(document.activeElement === other);
+            all.push(other.matches(':focus-visible'), part.matches(':focus-within'));
+            other.blur(); all.push(color(part) === 'rgb(0, 0, 0)');
+            all.join()";
+        assert_eq!(page.evaluate(script).unwrap(), ["true"; 9].join(","));
+        // What an update that waits changes still moves from where it was.
+        let script = "last.style.transition = 'opacity 9s'; color(last); next.style.width = '1px';
+            color(field); last.style.opacity = 0; +getComputedStyle(last).opacity > 0.5";
+        assert_eq!(page.evaluate(script).unwrap(), "true");
+    }
+
+    #[test]
+    fn a_hidden_field_loses_the_focus_though_it_was_asked_to_keep_it() {
+        let mut page = Page::new(300.0, 200.0);
+        page.load_html("<!doctype html><input id=field><script>let told = []</script>", None);
+        page.wait();
+        let script = "field.onfocus = field.onblur = (e) => told.push(e.type);
+            field.focus(); field.focus(); field.style.display = 'none'; field.focus();
+            told.push(document.activeElement === field); told.join()";
+        assert_eq!(page.evaluate(script).unwrap(), "focus,true");
+        page.scene(1.0);
+        page.wait();
+        assert_eq!(page.evaluate("document.activeElement === document.body").unwrap(), "true");
     }
 
     #[test]

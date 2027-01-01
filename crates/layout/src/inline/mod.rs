@@ -5,6 +5,7 @@
 
 mod decoration;
 pub use decoration::highlight_lines;
+mod letter;
 mod order;
 mod text;
 pub mod transform;
@@ -537,7 +538,7 @@ impl Layout<'_> {
                 Event::OutOfFlow(node) => {
                     chunk.pieces.push(Piece::OutOfFlow { node: node.clone(), after: false })
                 }
-                Event::Float(node) => chunk.floats.push(node.clone()),
+                Event::Float(node) => chunk.floats.push(self.sized_letter(node, block, basis)),
                 Event::Clear(clear) => chunk.clear = clear,
             }
         }
@@ -1166,6 +1167,10 @@ impl Layout<'_> {
             }
             self.tabs(chunk, line, 0.0, None);
             for float in &chunk.floats {
+                if float.is_letter {
+                    // The indent is before the letter.
+                    line -= first;
+                }
                 let width = self.outer_intrinsic(float, intrinsic);
                 match intrinsic {
                     Intrinsic::Min => widest = widest.max(width),
@@ -1268,6 +1273,7 @@ impl Layout<'_> {
             Some((on_line, style)) => (on_line, Some((chunks, block)), style),
             None => (chunks, None, block),
         };
+        let plain = later.as_ref().map_or(block, |(_, plain)| *plain);
         let strut = self.extent(block);
         let [indent, forced_indent, soft_indent] = block.text_indent.starts(width);
         let contents = Contents::default();
@@ -1275,6 +1281,7 @@ impl Layout<'_> {
         let mut lines = Lines {
             layout: self,
             block,
+            plain,
             strut,
             width,
             height,
@@ -1319,6 +1326,22 @@ impl Layout<'_> {
                 let room = lines.edges.1 - lines.edges.0 - (used - trailing);
                 if !waiting.is_empty() || (solid && self.float_width(&float, width, height) > room + 0.01) {
                     waiting.push(float);
+                    continue;
+                }
+                if float.is_letter {
+                    // It is not beside earlier ones, and what is above the first
+                    // line because of it moves that down.
+                    let top = flow.below_letters(lines.contents.height, None);
+                    let raised = float.style.initial_letter.map_or(0.0, |letter| letter.raised());
+                    // `text-box-trim` does not count what sticks out.
+                    let letter_top = if lines.trims { top - raised * line_height } else { top };
+                    lines.contents.height = letter_top + raised * line_height;
+                    // The line goes on where the letter ends, which is the one
+                    // that is indented.
+                    used -= std::mem::take(&mut lines.indent);
+                    let fragment = self.float(&float, letter_top, (width, height), lines.block, flow);
+                    lines.contents.fragments.push(fragment);
+                    lines.edges = flow.free(lines.contents.height, tall, width);
                     continue;
                 }
                 let top = lines.contents.height;
@@ -1583,6 +1606,8 @@ struct EndMark {
 struct Lines<'a> {
     layout: &'a Layout<'a>,
     block: &'a Style,
+    /// The same without `::first-line`, which is not around what ends a line.
+    plain: &'a Style,
     /// What the block's own font asks of every line.
     strut: Extent,
     width: f32,
@@ -2234,7 +2259,7 @@ impl<'a> Lines<'a> {
     fn end_mark(&self, text: &str, base: u8) -> EndMark {
         let rtl = base % 2 == 1;
         if crate::bidi::is_mixed(text) || (rtl && text.chars().any(char::is_alphabetic)) {
-            let mut style = ComputedStyle::clone(self.block);
+            let mut style = ComputedStyle::clone(self.plain);
             (style.ellipsis, style.rtl) = (false, rtl);
             (style.text_indent, style.text_align) = (Default::default(), TextAlign::Start);
             style.unicode_bidi = Default::default();
@@ -2253,10 +2278,10 @@ impl<'a> Lines<'a> {
                 return EndMark { fragments, width: right - left };
             }
         }
-        let shaped = self.layout.shape(self.block, text, base);
-        let metrics = self.strut.metrics;
-        let lines = self.block.decorations.as_ref().map(|list| {
-            let block = (&**self.block, 0.0);
+        let shaped = self.layout.shape(self.plain, text, base);
+        let metrics = self.layout.shaper.metrics(&self.plain.font());
+        let lines = self.plain.decorations.as_ref().map(|list| {
+            let block = (&**self.plain, 0.0);
             Rc::new(decoration::lines(list, &[], block, (0.0, &metrics), self.layout.shaper))
         });
         let width = shaped.width;
@@ -2270,7 +2295,7 @@ impl<'a> Lines<'a> {
             origin: None,
         };
         let rect = Rect { x: 0.0, y: -metrics.ascent, width, height };
-        let fragment = Fragment { content, ..Fragment::plain(self.block.clone(), rect) };
+        let fragment = Fragment { content, ..Fragment::plain(self.plain.clone(), rect) };
         EndMark { fragments: vec![fragment], width }
     }
 

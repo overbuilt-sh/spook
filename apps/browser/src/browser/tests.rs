@@ -2489,6 +2489,39 @@ fn what_private_windows_allow_ends_with_them() {
 }
 
 #[test]
+fn tabs_show_who_films_until_the_user_has_enough() {
+    let mut browser = browser();
+    let script = "onmousedown = () => navigator.mediaDevices.getUserMedia({video: true, audio: true}).then(
+        s => { document.title = 'films'; s.getVideoTracks()[0].onended = () => document.title = 'over' },
+        e => document.title = e.name)";
+    let html = format!("<title>calls</title><script>{script}</script>");
+    let url = server(move |_| answer("200 OK", &html));
+    go_to(&mut browser, url.clone(), "calls");
+    click_page(&mut browser);
+    if crate::process::is_wanted() {
+        // Devices do not get to processes of pages yet, so nobody is asked.
+        until(&mut browser, |b| b.tabs.active().title().ends_with("Error"));
+        assert!(browser.tabs.active().wants.is_empty());
+        assert_eq!(browser.tabs.active().state.records, [false; 2]);
+        return;
+    }
+    for power in [Power::Microphone, Power::Camera] {
+        until(&mut browser, |b| b.tabs.active().wants.front().is_some_and(|want| want.power == power));
+        assert_eq!(browser.tabs.active().state.records, [false; 2]);
+        std::thread::sleep(Duration::from_millis(600));
+        choose(&mut browser, &Command::Answer(true));
+    }
+    until(&mut browser, |b| b.tabs.active().title() == "films" && b.tabs.active().state.records == [true; 2]);
+    // It still shows while the user looks at something else.
+    let filming = browser.tabs.active().id;
+    browser.new_tab();
+    assert_eq!(browser.tabs.get(filming).unwrap().state.records, [true; 2]);
+    browser.run(Command::ForgetPermissions(url.origin().ascii_serialization()));
+    until(&mut browser, |b| b.tabs.get(filming).is_some_and(|tab| tab.state.records == [false; 2]));
+    until(&mut browser, |b| b.tabs.get(filming).is_some_and(|tab| tab.title() == "over"));
+}
+
+#[test]
 fn private_windows_do_not_tell_what_a_space_allows() {
     let browser = browser();
     let url = curious_server();

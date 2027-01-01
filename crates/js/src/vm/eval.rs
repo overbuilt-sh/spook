@@ -200,7 +200,7 @@ impl Vm {
         let Value::String(text) = source else { return Ok(source) };
         let (text, has_surrogates) = encode_source(&self.heap.string(text));
         let Some(frame) = self.frames.last() else { return Ok(Value::Undefined) };
-        let (environment, this) = (frame.environment, self.stack[frame.base - 1].get());
+        let (environment, this) = (frame.environment, self.stack[frame.registers + 1].get());
         let outer = &frame.code.source;
         let place = Place { base: Some(outer.base().to_owned()), ..Place::default() };
         let source = Source::new(outer.name.as_str(), text.as_str(), outer.module).at(place);

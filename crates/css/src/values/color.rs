@@ -506,6 +506,9 @@ const SYSTEM: &[(&str, u32)] = &[
     ("threeddarkshadow", 0x767676), ("threedface", 0xefefef), ("threedhighlight", 0x767676),
     ("threedlightshadow", 0x767676), ("threedshadow", 0x767676), ("window", 0xffffff),
     ("windowframe", 0x767676), ("windowtext", 0x000000),
+    // These are only for WebKit.
+    ("-webkit-link", 0x0000ee), ("-webkit-activelink", 0xff0000),
+    ("-webkit-text", 0x000000),
 ];
 
 #[rustfmt::skip]

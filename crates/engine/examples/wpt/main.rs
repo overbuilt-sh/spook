@@ -9,6 +9,7 @@
 //! a process of their own.
 //! Workers are separate processes, so that a crash or a hang costs one test.
 
+mod devices;
 mod http2;
 mod list;
 mod page;

@@ -5,11 +5,12 @@ mod parts;
 mod playing;
 pub mod session;
 pub mod source;
+mod streaming;
 pub mod tracks;
 
 use super::custom_elements;
 use super::elements::CROSS_ORIGIN;
-use super::factories;
+use super::{factories, reflect};
 use crate::webidl::Member::{Async, Attr, Const, Get, Handler, Method, Reflect};
 use crate::webidl::Reflect::{Bool, Enum, ULong, Url};
 use crate::webidl::{Cx, Interface, State, interface};
@@ -22,6 +23,7 @@ pub use playing::{
 use spook_js::{JsResult, Value};
 use spook_media::Answer;
 use std::rc::Rc;
+pub use streaming::streams_changed;
 
 /// Something about the player of an element, if it ever had one.
 fn known<T>(cx: &mut Cx, without: T, get: impl FnOnce(&Media) -> T) -> JsResult<T> {
@@ -42,6 +44,13 @@ fn media(cx: &mut Cx) -> JsResult<Rc<Media>> {
     playing::media(cx, node)
 }
 
+/// How much is loaded before it plays: <https://html.spec.whatwg.org/multipage/media.html#attr-media-preload>
+const PRELOAD: crate::webidl::Reflect = Enum(&["none", "metadata", "auto"], "metadata", "metadata");
+
+fn is_streaming(cx: &mut Cx) -> JsResult<bool> {
+    known(cx, false, Media::is_streaming)
+}
+
 fn ranges(cx: &mut Cx, get: impl FnOnce(&Media) -> Vec<[f64; 2]>) -> JsResult {
     let ranges = known(cx, Vec::new(), get)?;
     cx.create("TimeRanges", Ranges(ranges))
@@ -59,21 +68,7 @@ pub const AUDIO_VIDEO: Interface = interface("HTMLMediaElement").extends("HTMLEl
     Const("HAVE_ENOUGH_DATA", 4.0),
     Get("error", |cx| cx.cached("error", |_| Ok(Value::Null))),
     Reflect("src", "src", Url),
-    Attr(
-        "srcObject",
-        |cx| known(cx, Value::Null, |media| media.given.get().unwrap_or(Value::Null)),
-        |cx| {
-            let given = cx.arg(0);
-            if !given.is_nullish() && !cx.is(given, "MediaSource") {
-                return cx.type_error("That is not something to play");
-            }
-            let media = media(cx)?;
-            cx.set_cached("srcObject", given);
-            media.given.set(Some(given).filter(|given| !given.is_nullish()));
-            playing::load(cx, &media);
-            Ok(Value::Undefined)
-        },
-    ),
+    Attr("srcObject", streaming::get, streaming::set),
     CROSS_ORIGIN,
     Get("currentSrc", |cx| {
         let address = known(cx, String::new(), |media| media.address.borrow().clone())?;
@@ -81,14 +76,30 @@ pub const AUDIO_VIDEO: Interface = interface("HTMLMediaElement").extends("HTMLEl
     }),
     Get("networkState", |cx| number(cx, 0.0, |media| f64::from(media.network.get()))),
     Get("readyState", |cx| number(cx, 0.0, |media| f64::from(media.ready.get() as u8))),
-    Reflect("preload", "preload", Enum(&["none", "metadata", "auto"], "metadata", "metadata")),
+    Attr(
+        "preload",
+        |cx| match is_streaming(cx)? {
+            true => cx.new_string("none"),
+            false => reflect::get(cx, "preload", PRELOAD),
+        },
+        |cx| match is_streaming(cx)? {
+            true => Ok(Value::Undefined),
+            false => reflect::set(cx, "preload", PRELOAD),
+        },
+    ),
     Get("buffered", |cx| ranges(cx, Media::buffered)),
-    Get("played", |cx| ranges(cx, Media::played)),
+    Get("played", |cx| {
+        let task = cx.world.tasks_begun.get();
+        ranges(cx, |media| media.played(task))
+    }),
     Get("seekable", |cx| ranges(cx, Media::seekable)),
     Get("seeking", |cx| flag(cx, false, |media| media.is_seeking.get())),
     Attr(
         "currentTime",
-        |cx| number(cx, 0.0, Media::position),
+        |cx| {
+            let task = cx.world.tasks_begun.get();
+            number(cx, 0.0, |media| media.official_position(task))
+        },
         |cx| {
             let to = cx.finite(cx.arg(0))?;
             let media = media(cx)?;
@@ -161,13 +172,16 @@ pub const AUDIO_VIDEO: Interface = interface("HTMLMediaElement").extends("HTMLEl
     ),
     Attr(
         "playbackRate",
-        |cx| number(cx, 1.0, |media| media.rate.get()),
+        |cx| number(cx, 1.0, |media| if media.is_streaming() { 1.0 } else { media.rate.get() }),
         |cx| {
             let rate = cx.finite(cx.arg(0))?;
             if rate < 0.0 {
                 return cx.throw("NotSupportedError", "Films only play forwards");
             }
             let media = media(cx)?;
+            if media.is_streaming() {
+                return Ok(Value::Undefined);
+            }
             if media.rate.replace(rate) != rate {
                 playing::rate_changed(cx, &media);
             }
@@ -176,10 +190,13 @@ pub const AUDIO_VIDEO: Interface = interface("HTMLMediaElement").extends("HTMLEl
     ),
     Attr(
         "defaultPlaybackRate",
-        |cx| number(cx, 1.0, |media| media.usual_rate.get()),
+        |cx| number(cx, 1.0, |media| if media.is_streaming() { 1.0 } else { media.usual_rate.get() }),
         |cx| {
             let rate = cx.finite(cx.arg(0))?;
             let media = media(cx)?;
+            if media.is_streaming() {
+                return Ok(Value::Undefined);
+            }
             if media.usual_rate.replace(rate) != rate {
                 playing::fire_soon(cx, &media, "ratechange");
             }

@@ -10,13 +10,16 @@ pub enum Power {
     Clipboard,
     Location,
     Notifications,
+    Camera,
+    Microphone,
 }
 
 /// What the user said, by site and then by name.
 pub type Said = BTreeMap<String, BTreeMap<String, bool>>;
 
 impl Power {
-    pub const ALL: [Self; 3] = [Self::Clipboard, Self::Location, Self::Notifications];
+    pub const ALL: [Self; 5] =
+        [Self::Clipboard, Self::Location, Self::Notifications, Self::Camera, Self::Microphone];
 
     /// What the settings call it.
     pub fn name(self) -> &'static str {
@@ -24,6 +27,8 @@ impl Power {
             Self::Clipboard => "clipboard-read",
             Self::Location => "geolocation",
             Self::Notifications => "notifications",
+            Self::Camera => "camera",
+            Self::Microphone => "microphone",
         }
     }
 
@@ -33,6 +38,8 @@ impl Power {
             Self::Clipboard => "read the clipboard",
             Self::Location => "see where you are",
             Self::Notifications => "show notifications",
+            Self::Camera => "use the camera",
+            Self::Microphone => "use the microphone",
         }
     }
 
@@ -42,6 +49,8 @@ impl Power {
             Self::Clipboard => "It gets what you copied last, now and whenever you click something there.",
             Self::Location => "It learns your place now, and whenever you visit it.",
             Self::Notifications => "They appear outside of the browser, while the page is open.",
+            Self::Camera => "It can film you now, and whenever you visit it. Its tab shows when it does.",
+            Self::Microphone => "It can hear you now, and whenever you visit it. Its tab shows when it does.",
         }
     }
 
@@ -56,6 +65,8 @@ impl From<Permission> for Power {
         match permission {
             Permission::Location => Self::Location,
             Permission::Notifications => Self::Notifications,
+            Permission::Camera => Self::Camera,
+            Permission::Microphone => Self::Microphone,
         }
     }
 }
@@ -86,7 +97,7 @@ impl Agreed {
     pub fn permit(&self, whose: Whose, permission: Permission, url: &Url) -> Permit {
         let power = Power::from(permission);
         // The answer is only kept for sites that can be told apart.
-        let is_known = url.origin().is_tuple() || permission != Permission::Notifications;
+        let is_known = url.origin().is_tuple() || permission == Permission::Location;
         // The system would write down what notifications of private windows say.
         let is_kept = whose == Whose::Private && permission == Permission::Notifications;
         if !self.can.contains(&permission) || !is_known || is_kept {

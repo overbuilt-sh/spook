@@ -688,7 +688,11 @@ impl Layout<'_> {
             None => proportion
                 .filter(|_| !space.ignore_height)
                 .map(|proportion| proportion.down(width))
-                .or_else(|| node.control.map(|[_, height]| height * style.scale)),
+                .or_else(|| {
+                    // A slider that the page describes is as high as what is in it.
+                    let is_filled = matches!(&node.content, BoxContent::Blocks(boxes) if !boxes.is_empty());
+                    node.control.filter(|_| !is_filled).map(|[_, height]| height * style.scale)
+                }),
         };
         // The height of the content may be a limit, which pictures know already.
         let is_picture = node.replaced.is_some();
@@ -920,7 +924,8 @@ impl Layout<'_> {
         }
         let width = contents.width.filter(|_| is_formula).unwrap_or(width - contents.removed);
         let before_alignment = contents.first_baseline;
-        if node.is_centered && contents.height < height {
+        // The thumb of a slider can be higher than the slider.
+        if node.is_centered && (contents.height < height || node.control.is_some()) {
             // https://html.spec.whatwg.org/multipage/rendering.html#button-layout
             let offset = (height - contents.height) / 2.0;
             move_down(contents, offset);
@@ -1841,8 +1846,13 @@ impl Layout<'_> {
             margin.top + fragment.rect.height + margin.bottom,
         ];
         let y = flow.end(node.style.clear, y).unwrap_or(y);
-        let outline = Outline::new(self.draw, parent.writing, &fragment, margin, width).map(Rc::new);
-        let [x, y] = flow.place(y, size, width, node.style.float == Float::Left, outline);
+        let on_left = node.style.float == Float::Left;
+        let [x, y] = if node.is_letter {
+            flow.place_letter(y, size, width, on_left)
+        } else {
+            let outline = Outline::new(self.draw, parent.writing, &fragment, margin, width).map(Rc::new);
+            flow.place(y, size, width, on_left, outline)
+        };
         (fragment.rect.x, fragment.rect.y) = (x + margin.left, y + margin.top);
         fragment.relate(relative_offset(&node.style, width, height, parent.rtl));
         fragment
