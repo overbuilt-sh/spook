@@ -13,9 +13,12 @@ tools/update-spook --undo
 ```
 
 It has a checkout and build files of its own in `~/Library/Caches/spook-update`, and compiles only the crates that
-changed and those that use them. It works in the background: efficiency cores, 4 jobs, not on a battery below half, and
-it does not start from nothing without `--from-nothing`. `--now` uses the fast cores too. What it installs is marked
+changed and those that use them. It leaves room for others: a low priority, 4 jobs, not on a battery below half, and
+it does not start from nothing without `--from-nothing`. Only `--prepare` keeps to the efficiency cores, unless there is
+`--now` too. What it installs is marked
 `SpookTrial` in `Info.plist`, and the scheduled updater replaces it by the first release that contains it.
+
+These times were measured with the `quick` profile, before `release` was what it builds:
 
 | On an M4 Pro, command to installed app | |
 |---|---:|
@@ -70,6 +73,18 @@ around the pages are in `theme.rs` too, and a test compares them.
 
 What `quick` saves in building it costs in speed: Speedometer takes about 1.3 times as long as with `release` (4 pairs on
 Linux, 1.14 to 1.54 by test). So it is for trying changes, and says nothing about how fast Spook is.
+
+Optimizing the whole program at once dominates a release after a small change. These other settings were tried, on Linux
+with 4 cores and 4 jobs. Speedometer has 4 pairs each, and more is slower:
+
+| | from nothing | interface | engine | `spook-css` | Speedometer |
+|---|---:|---:|---:|---:|---:|
+| thin LTO, 1 unit: `release` | 564 s | 209 s | 214 s | 317 s | 1 |
+| thin LTO, 16 units | 504 s | 184 s | 210 s | 266 s | 1.06 |
+| the same, incremental | 544 s | 199 s | 202 s | 243 s | |
+| no LTO, 1 unit | 517 s | 68 s | 128 s | 286 s | 1.03 |
+
+None of them loses nothing, so `release` stays as it is.
 
 ## A Mac app from GitHub
 
