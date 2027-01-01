@@ -8,7 +8,7 @@
 
 use crate::codec::MAX_PIXELS;
 use crate::mpeg::{Aac, Kind, Parameters};
-use crate::{Broken, Picture, Plane, lock};
+use crate::{Broken, Moment, Picture, Plane, RATE, lock};
 use objc2_audio_toolbox::{
     AudioConverterDispose, AudioConverterFillComplexBuffer, AudioConverterNew, AudioConverterRef,
     AudioConverterSetProperty, kAudioConverterDecompressionMagicCookie,
@@ -20,8 +20,8 @@ use objc2_core_audio_types::{
 };
 use objc2_core_foundation::{CFDictionary, CFNumber, CFRetained};
 use objc2_core_media::{
-    CMBlockBuffer, CMFormatDescription, CMSampleBuffer, CMTime,
-    CMVideoFormatDescriptionCreateFromH264ParameterSets, kCMBlockBufferAssureMemoryNowFlag,
+    CMAudioFormatDescriptionGetStreamBasicDescription, CMBlockBuffer, CMFormatDescription, CMSampleBuffer,
+    CMTime, CMVideoFormatDescriptionCreateFromH264ParameterSets, kCMBlockBufferAssureMemoryNowFlag,
 };
 use objc2_core_video::{
     CVImageBuffer, CVPixelBuffer, CVPixelBufferGetBaseAddressOfPlane, CVPixelBufferGetBytesPerRowOfPlane,
@@ -213,6 +213,44 @@ unsafe extern "C-unwind" fn keep(
         _ => Err(status),
     }));
     *lock(slot) = Some(picture.unwrap_or(Err(0)));
+}
+
+/// The picture that a camera gave, if it is in the format that [`copy`] knows.
+pub fn picture_in(sample: &CMSampleBuffer) -> Option<Picture> {
+    // SAFETY: this only reads what the sample consists of.
+    copy(&*unsafe { sample.image_buffer() }?)
+}
+
+/// The sound that a microphone gave, if that is what [`RATE`] and [`Moment`] say,
+/// with any number of channels one after the other.
+pub fn sound_in(sample: &CMSampleBuffer) -> Option<Vec<Moment>> {
+    // SAFETY: this only reads what the sample consists of.
+    let (format, data) = unsafe { (sample.format_description()?, sample.data_buffer()?) };
+    // SAFETY: this is part of the format, which stays until this returns.
+    let form = unsafe { CMAudioFormatDescriptionGetStreamBasicDescription(&format).as_ref() }?;
+    let channels = form.mChannelsPerFrame as usize;
+    if form.mFormatID != kAudioFormatLinearPCM
+        || form.mFormatFlags & kAudioFormatFlagIsFloat == 0
+        || form.mBitsPerChannel != 32
+        || form.mSampleRate != f64::from(RATE)
+        || channels == 0
+        || form.mBytesPerFrame as usize != channels * 4
+    {
+        return None;
+    }
+    // SAFETY: this only reads a number.
+    let mut bytes = vec![0_u8; unsafe { data.data_length() }];
+    let start = NonNull::new(bytes.as_mut_ptr().cast())?;
+    // SAFETY: there is room for as much as it has.
+    if unsafe { data.copy_data_bytes(0, bytes.len(), start) } != 0 {
+        return None;
+    }
+    let value = |bytes: &[u8]| bytes.try_into().map_or(0.0, f32::from_ne_bytes);
+    let moment = |bytes: &[u8]| {
+        let left = value(&bytes[..4]);
+        [left, if channels > 1 { value(&bytes[4..8]) } else { left }]
+    };
+    Some(bytes.chunks_exact(channels * 4).map(moment).collect())
 }
 
 fn copy(image: &CVPixelBuffer) -> Option<Picture> {

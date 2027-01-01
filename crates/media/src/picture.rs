@@ -137,6 +137,15 @@ impl Factors {
 }
 
 impl Picture {
+    /// All of it black.
+    pub fn black(width: usize, height: usize) -> Self {
+        let plane =
+            |value, width: usize, height: usize| Plane { data: vec![value; width * height], stride: width };
+        let (across, down) = (width.div_ceil(2), height.div_ceil(2));
+        let planes = [plane(16, width, height), plane(128, across, down), plane(128, across, down)];
+        Self { width, height, planes, halved: [true; 2], ..Self::default() }
+    }
+
     /// How much memory it takes.
     pub fn bytes(&self) -> usize {
         self.planes.iter().map(|plane| plane.data.len()).sum()

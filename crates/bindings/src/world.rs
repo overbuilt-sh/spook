@@ -238,6 +238,9 @@ pub struct World {
     pub sources: crate::html::event_source::Sources,
     pub players: crate::html::media::Players,
     pub audio: crate::webaudio::Contexts,
+    pub tracks: crate::capture::Tracks,
+    /// How many tasks there were, to tell whether this still is the same one.
+    pub tasks_begun: Cell<u64>,
     pub jobs: crate::jobs::Jobs,
     pub locks: crate::html::locks::Locks,
     /// Objects that have to stay although no script can reach them.
@@ -455,6 +458,8 @@ impl World {
             sources: crate::html::event_source::Sources::default(),
             players: crate::html::media::Players::default(),
             audio: crate::webaudio::Contexts::default(),
+            tracks: crate::capture::Tracks::default(),
+            tasks_begun: Cell::default(),
             jobs: crate::jobs::Jobs::default(),
             locks: crate::html::locks::Locks::default(),
             kept: RefCell::default(),
@@ -494,6 +499,7 @@ impl World {
         self.sources.close(|_| true);
         self.players.close(|_| true);
         self.audio.close(None);
+        self.tracks.close(|_| true);
         self.jobs.close(None);
         self.locks.close(None);
         self.ports.take();
@@ -690,6 +696,7 @@ impl World {
         self.sources.close(|realm| realm == window.realm);
         self.players.close(|realm| realm == window.realm);
         self.players.discard_callbacks(|callback| vm.realm_of(callback) == Some(window.realm));
+        self.tracks.close(|realm| realm == window.realm);
         vm.release_realm(window.realm);
     }
 
@@ -1029,6 +1036,7 @@ impl World {
         self.sockets.collected(is_live);
         self.sources.collected(is_live);
         self.players.collected(is_live);
+        self.tracks.collected(is_live);
         for window in self.windows.borrow().iter().flatten() {
             window.animations.collected(is_live);
         }
@@ -1103,6 +1111,7 @@ impl World {
         self.sent.set(None);
         let outermost = self.deadline.get().is_none();
         if outermost {
+            self.tasks_begun.set(self.tasks_begun.get() + 1);
             let budget = match self.window_of(vm.current_realm()).stops.get() {
                 // Nobody waits for these.
                 _ if self.is_worker() => WORKER_BUDGET,

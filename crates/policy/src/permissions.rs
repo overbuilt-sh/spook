@@ -8,7 +8,7 @@ use url::{Origin, Url};
 
 /// What policies decide about, out of what Spook can do, and whether documents
 /// of other origins may do it unless something says otherwise.
-const FEATURES: [(&str, bool); 9] = [
+const FEATURES: [(&str, bool); 11] = [
     ("cross-origin-isolated", false),
     ("sync-xhr", true),
     ("clipboard-read", false),
@@ -18,6 +18,8 @@ const FEATURES: [(&str, bool); 9] = [
     ("gamepad", false),
     ("media-playback-while-not-visible", true),
     ("fullscreen", false),
+    ("camera", false),
+    ("microphone", false),
 ];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -35,6 +37,8 @@ impl Feature {
     pub const HIDDEN_MEDIA: Self = Self(7);
     /// <https://fullscreen.spec.whatwg.org/#permissions-policy-integration>
     pub const FULLSCREEN: Self = Self(8);
+    pub const CAMERA: Self = Self(9);
+    pub const MICROPHONE: Self = Self(10);
 
     pub fn all() -> impl Iterator<Item = Self> {
         (0..FEATURES.len()).map(Self)
