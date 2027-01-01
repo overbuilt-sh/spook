@@ -51,10 +51,10 @@ pub struct Candidate {
 }
 
 impl Candidate {
-    /// Reads `candidate:…`, with or without `a=` before it.
+    /// Reads `candidate:…`.
     pub fn read(text: &str) -> Option<Self> {
-        let text = text.strip_prefix("a=").unwrap_or(text);
-        let mut words = text.strip_prefix("candidate:")?.split_ascii_whitespace();
+        let text = text.strip_prefix("candidate:").filter(|it| !it.starts_with([' ', '\t']))?;
+        let mut words = text.split_ascii_whitespace();
         let foundation = words.next().filter(|it| it.len() <= 32 && it.bytes().all(is_ice_char))?;
         let component = words.next()?.parse().ok().filter(|it| (1..=256).contains(it))?;
         let protocol = words.next()?.to_ascii_lowercase();
@@ -68,16 +68,23 @@ impl Candidate {
 
         let (mut related_address, mut related_port) = (None, None);
         let (mut tcp_kind, mut fragment) = (None, None);
+        let mut is_first = true;
         // Everything else is pairs of a name and a value, and unknown ones are fine.
         while let Some(name) = words.next() {
             let value = words.next()?;
             match name {
                 "raddr" => related_address = Some(value).filter(|it| is_address(it)),
                 "rport" => related_port = Some(value.parse().ok()?),
-                "tcptype" => tcp_kind = Some(value.to_ascii_lowercase()),
+                "tcptype" if is_first => tcp_kind = Some(value.to_ascii_lowercase()),
                 "ufrag" => fragment = Some(value.to_owned()),
                 _ => {}
             }
+            is_first &= matches!(name, "raddr" | "rport");
+        }
+        // Without this, nobody knows who has to begin.
+        let is_known = tcp_kind.as_deref().is_some_and(|it| matches!(it, "active" | "passive" | "so"));
+        if protocol == "tcp" && kind != Kind::Relay && !is_known {
+            return None;
         }
         if related_address.is_some() != related_port.is_some()
             || (kind != Kind::Host && related_port.is_none())
@@ -146,9 +153,8 @@ mod tests {
 
     #[test]
     fn unknown_extras_do_no_harm() {
-        let read =
-            Candidate::read("a=candidate:0 1 UDP 1 192.0.2.1 9 typ HOST generation 0 network-cost 999")
-                .unwrap();
+        let read = Candidate::read("candidate:0 1 UDP 1 192.0.2.1 9 typ HOST generation 0 network-cost 999")
+            .unwrap();
         assert_eq!((read.protocol.as_str(), read.kind, read.port), ("udp", Kind::Host, 9));
     }
 
@@ -164,6 +170,11 @@ mod tests {
             "candidate:1 0 udp 1 192.0.2.1 9 typ host",
             "candidate:1 1 udp 1 192.0.2.1 9 typ host raddr",
             "candidate:1 1 udp 1 <b> 9 typ host",
+            "a=candidate:1 1 udp 1 192.0.2.1 9 typ host",
+            "candidate: 1 1 udp 1 192.0.2.1 9 typ host",
+            "candidate:1 1 tcp 1 192.0.2.1 9 typ host",
+            "candidate:1 1 tcp 1 192.0.2.1 9 typ host tcptype other",
+            "candidate:1 1 tcp 1 192.0.2.1 9 typ host generation 0 tcptype active",
         ] {
             assert_eq!(Candidate::read(text), None, "{text}");
         }

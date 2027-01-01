@@ -578,12 +578,19 @@ impl<T: Fn(News)> Work<T> {
         }
         let is_server =
             |it: &Relayed| matches!(it.way, Way::Packets { port: own, to } if own == port && to == from);
+        let mut is_from_server = false;
         for number in 0..self.relays.len() {
-            if is_server(&self.relays[number])
-                && let Some(said) = self.relays[number].relay.came(Instant::now(), bytes)
-            {
+            if !is_server(&self.relays[number]) {
+                continue;
+            }
+            is_from_server = true;
+            if let Some(said) = self.relays[number].relay.came(Instant::now(), bytes) {
                 return self.hear(number, said);
             }
+        }
+        // Everything else it says is not for the page.
+        if is_from_server {
+            return;
         }
         self.arrived(from, address, shown, bytes);
     }

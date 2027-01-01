@@ -311,6 +311,10 @@ impl Open {
         for format in formats {
             let payload: u8 =
                 format.parse().ok().filter(|it| *it < 128).ok_or_else(|| fail("A format is no number"))?;
+            // These look like RTCP: <https://www.rfc-editor.org/rfc/rfc5761#section-4>
+            if (64..96).contains(&payload) {
+                return Err(fail(TAKEN_FORMAT));
+            }
             if section.codecs.iter().any(|it| it.payload == payload) {
                 continue;
             }
@@ -365,14 +369,25 @@ fn direction(name: &str) -> Option<Direction> {
     Direction::ALL.into_iter().find(|it| it.name() == name)
 }
 
+const WRONG_NAME: &str = "The name for ICE is wrong";
+const WRONG_PASSWORD: &str = "The password for ICE is wrong";
+const TAKEN_FORMAT: &str = "The number of a format is one of RTCP";
+
+impl Error {
+    /// Whether this can be read, but must not be used.
+    pub fn is_about_use(&self) -> bool {
+        [WRONG_NAME, WRONG_PASSWORD, TAKEN_FORMAT].contains(&self.message)
+    }
+}
+
 fn fragment(value: &str) -> Read<String> {
     let fits = (4..=256).contains(&value.len()) && value.bytes().all(is_ice_char);
-    fits.then(|| value.to_owned()).ok_or("The name for ICE is wrong")
+    fits.then(|| value.to_owned()).ok_or(WRONG_NAME)
 }
 
 fn password(value: &str) -> Read<String> {
     let fits = (22..=256).contains(&value.len()) && value.bytes().all(is_ice_char);
-    fits.then(|| value.to_owned()).ok_or("The password for ICE is wrong")
+    fits.then(|| value.to_owned()).ok_or(WRONG_PASSWORD)
 }
 
 fn trickles(value: &str) -> bool {

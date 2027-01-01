@@ -69,6 +69,8 @@ pub struct Peer {
     pub sctp: Cell<&'static str>,
     state: Cell<&'static str>,
     pub decides: Cell<Option<bool>>,
+    /// Whether this side begins with DTLS, once that is agreed.
+    begins: Cell<Option<bool>>,
     pub max_sent: Cell<usize>,
     /// The state that scripts see, while it is one that is only passed through.
     seen: Cell<Option<Signaling>>,
@@ -160,6 +162,17 @@ impl Peer {
     pub fn add_channel(&self, cx: &Cx, number: u64, object: Value) {
         cx.world.hold_new(object);
         self.channels.borrow_mut().push((number, object));
+    }
+
+    /// Gives channels the numbers that the connection will give them as well, which
+    /// scripts want to know at once: <https://www.rfc-editor.org/rfc/rfc8832#section-6>
+    pub fn number_channels(&self, cx: &Cx) {
+        let Some(begins) = self.begins.get().filter(|_| self.sctp.get() != "new") else { return };
+        let all = self.all_channels(cx);
+        for (_, channel) in all.iter().filter(|(_, it)| it.stream.get().is_none()) {
+            let is_free = |number: &u16| all.iter().all(|(_, it)| it.stream.get() != Some(*number));
+            channel.stream.set((u16::from(!begins)..u16::MAX).step_by(2).find(is_free));
+        }
     }
 
     pub fn drop_channel(&self, number: u64) {
@@ -549,6 +562,7 @@ impl Peer {
                     // Who answers begins, unless it says otherwise.
                     let begins = answers == (last.setup != Some(Setup::Passive));
                     self.decides.set(Some(!answers));
+                    self.begins.set(Some(begins));
                     Some(Order::Connect(Box::new(Connect {
                         certificate: self.certificate.clone(),
                         own,
@@ -564,6 +578,7 @@ impl Peer {
             };
             (order, data.is_some())
         };
+        self.number_channels(cx);
         let begins_data = has_data && !self.sends_data.replace(true);
         if *self.is_blocked.get_or_init(|| !policy::allows_webrtc(cx)) {
             let (window, own) = (cx.window(), self.clone());
@@ -887,6 +902,7 @@ fn construct(cx: &mut Cx) -> JsResult {
         sctp: Cell::new("new"),
         state: Cell::new("new"),
         decides: Cell::new(None),
+        begins: Cell::new(None),
         max_sent: Cell::new(MAX_SENT),
         seen: Cell::new(None),
         gathered_for: RefCell::default(),

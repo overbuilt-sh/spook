@@ -21,6 +21,8 @@ const MAX_OTHERS: usize = 100;
 const MAX_UNREAD: usize = 1 << 24;
 /// How long to look for a way, and to wait for one to come back.
 const PATIENCE: Duration = Duration::from_secs(20);
+/// How long both sides may take to prove who they are, once there is a way.
+const HANDSHAKE: Duration = Duration::from_secs(15);
 /// How long one that ended only counts as disconnected.
 const GOODBYE: Duration = Duration::from_secs(5);
 /// Channels of the other side have numbers from here on.
@@ -160,6 +162,8 @@ impl Line {
             is_gathered: false,
             link: None,
             begins: false,
+            is_secured: false,
+            has_way: false,
             waits_for_data: false,
             others: Vec::new(),
             last_other: 0,
@@ -238,6 +242,8 @@ struct Work {
     is_gathered: bool,
     link: Option<Link>,
     begins: bool,
+    is_secured: bool,
+    has_way: bool,
     waits_for_data: bool,
     others: Vec<Other>,
     last_other: u64,
@@ -433,18 +439,30 @@ impl Work {
         self.send(turn.packets);
         if self.deadline.is_some_and(|deadline| deadline <= Instant::now()) {
             self.deadline = None;
-            (self.tell)(Said::Lost);
+            (self.tell)(if self.has_way && !self.is_secured {
+                Said::Failed("The other side does not prove who it is".to_owned())
+            } else {
+                Said::Lost
+            });
         }
         for news in turn.news {
             let said = match news {
                 News::Ways(ways) => {
+                    self.has_way = matches!(ways, Ways::Connected | Ways::Completed);
                     self.deadline = match ways {
-                        Ways::Connected | Ways::Completed => None,
+                        Ways::Connected | Ways::Completed if self.is_secured => None,
+                        Ways::Connected | Ways::Completed => Some(Instant::now() + HANDSHAKE),
                         _ => self.deadline.or_else(|| Some(Instant::now() + PATIENCE)),
                     };
                     Said::Ways(ways)
                 }
-                News::Secured => Said::Secured,
+                News::Secured => {
+                    self.is_secured = true;
+                    if self.has_way {
+                        self.deadline = None;
+                    }
+                    Said::Secured
+                }
                 News::Stream { channel, stream } => Said::Stream { channel: self.outer(channel), stream },
                 News::Opened { channel, stream, kind } => {
                     Said::Opened { channel: self.outer(channel), stream, kind }

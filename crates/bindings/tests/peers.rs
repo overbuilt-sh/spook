@@ -153,7 +153,7 @@ fn a_policy_turns_calls_off() {
 #[test]
 fn an_offer_gives_way_to_that_of_the_other_side() {
     let log = run("
-        for (const it of [a, b]) it.createDataChannel('x');
+        for (const it of [a, b]) { it.createDataChannel('x'); it.onicecandidate = null }
         await a.setLocalDescription();
         await b.setLocalDescription();
         console.log(a.sctp.state, b.sctp.maxChannels);

@@ -26,6 +26,15 @@ const HASH: &str = "sha-256";
 /// longer would end the whole connection, as `str0m` cannot be told of other limits.
 pub const MAX_SENT: usize = 1 << 16;
 
+/// Says that the certificate is not the one that was announced, before there is any
+/// encryption: <https://www.rfc-editor.org/rfc/rfc5246#section-7.2>
+const REFUSAL: [u8; 15] = [21, 254, 253, 0, 0, 0, 0, 0, 0, 255, 255, 0, 2, 2, 42];
+
+/// Whether the other side ends the handshake.
+fn is_refusal(bytes: &[u8]) -> bool {
+    matches!(bytes, [21, 254, 253 | 255, 0, 0, _, _, _, _, _, _, 0, 2, 2, _, ..])
+}
+
 /// What proves who somebody is. The other side knows its fingerprint.
 #[derive(Clone, Debug)]
 pub struct Certificate {
@@ -157,6 +166,11 @@ pub struct Link {
     has_failed: bool,
     /// Whether the end was told.
     was_told: bool,
+    /// Whether both sides have proven who they are.
+    is_secured: bool,
+    /// From where to where the last encrypted packet went.
+    way: Option<(SocketAddr, SocketAddr)>,
+    was_refused: bool,
 }
 
 impl Link {
@@ -179,7 +193,16 @@ impl Link {
         api.set_remote_ice_credentials(credentials(start.other));
         api.set_ice_controlling(start.decides);
         api.start_dtls(start.begins).ok()?;
-        Some(Self { rtc, channels: Vec::new(), last: 0, has_failed: false, was_told: false })
+        Some(Self {
+            rtc,
+            channels: Vec::new(),
+            last: 0,
+            has_failed: false,
+            was_told: false,
+            is_secured: false,
+            way: None,
+            was_refused: false,
+        })
     }
 
     /// Both sides want to send data. `begins` is that of the start.
@@ -232,6 +255,11 @@ impl Link {
     pub fn receive(&mut self, now: Instant, from: SocketAddr, to: SocketAddr, bytes: &[u8]) {
         // Anybody can send anything, so what cannot be read is no reason to stop.
         let Ok(contents) = bytes.try_into() else { return };
+        // Later, this would be encrypted, and others could say it.
+        if !self.is_secured && self.way == Some((to, from)) && is_refusal(bytes) {
+            self.was_refused = true;
+            return;
+        }
         let input =
             Input::Receive(now, Receive { proto: Protocol::Udp, source: from, destination: to, contents });
         self.guard(|link| {
@@ -310,6 +338,9 @@ impl Link {
             return turn;
         }
         let went_well = self.guard(|link| {
+            if link.was_refused {
+                return Err("The other side does not trust the certificate".to_owned());
+            }
             link.rtc.handle_input(Input::Timeout(now)).map_err(|error| error.to_string())?;
             loop {
                 let next = link.poll(&mut turn)?;
@@ -330,6 +361,10 @@ impl Link {
             Some(Err(problem)) => problem,
             None => "The connection is broken".to_owned(),
         };
+        // Otherwise, the other side would wait for a long time.
+        if let (false, false, Some((from, to))) = (self.is_secured, self.was_refused, self.way) {
+            turn.packets.push(Packet { from, to, bytes: REFUSAL.to_vec() });
+        }
         (self.has_failed, self.was_told) = (true, true);
         turn.news.push(News::Failed(problem));
         turn.next = None;
@@ -340,11 +375,13 @@ impl Link {
         loop {
             match self.rtc.poll_output().map_err(|error| error.to_string())? {
                 Output::Timeout(next) => return Ok(next),
-                Output::Transmit(packet) => turn.packets.push(Packet {
-                    from: packet.source,
-                    to: packet.destination,
-                    bytes: packet.contents.to_vec(),
-                }),
+                Output::Transmit(packet) => {
+                    let (from, to, bytes) = (packet.source, packet.destination, packet.contents.to_vec());
+                    if bytes.first().is_some_and(|first| (20..64).contains(first)) {
+                        self.way = Some((from, to));
+                    }
+                    turn.packets.push(Packet { from, to, bytes });
+                }
                 Output::Event(event) => self.hear(event, &mut turn.news),
             }
         }
@@ -352,7 +389,10 @@ impl Link {
 
     fn hear(&mut self, event: Event, news: &mut Vec<News>) {
         match event {
-            Event::Connected => news.push(News::Secured),
+            Event::Connected => {
+                self.is_secured = true;
+                news.push(News::Secured);
+            }
             Event::IceConnectionStateChange(state) => news.push(News::Ways(match state {
                 IceConnectionState::New => Ways::New,
                 IceConnectionState::Checking => Ways::Checking,
@@ -435,12 +475,12 @@ impl Link {
                 channel.queue.pop_front();
                 has_written = true;
             }
-            let left = channel.queued + inner.buffered_amount();
-            if left != channel.left {
-                channel.left = left;
-                turn.news.push(News::Left { channel: channel.number, bytes: left });
+            // What the connection took is on its way, for scripts.
+            if channel.queued != channel.left {
+                channel.left = channel.queued;
+                turn.news.push(News::Left { channel: channel.number, bytes: channel.left });
             }
-            if channel.is_closing && left == 0 && channel.queue.is_empty() {
+            if channel.is_closing && inner.buffered_amount() == 0 && channel.queue.is_empty() {
                 channel.is_open = false;
                 closes.push(channel.id);
             }

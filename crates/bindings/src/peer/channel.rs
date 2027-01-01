@@ -157,6 +157,7 @@ pub fn create(cx: &mut Cx) -> JsResult {
     let (object, _) = make(cx, &peer, owner, number, kind.clone())?;
     peer.follow(Order::Open { channel: number, kind });
     peer.session.borrow_mut().want_data();
+    peer.number_channels(cx);
     if !peer.had_channel.replace(true) {
         peer.check_negotiation(cx, owner);
     }

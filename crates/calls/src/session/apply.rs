@@ -98,7 +98,9 @@ impl Session {
         if !fits {
             return Err(Fault::State("This description does not fit now"));
         }
-        let mut description = Description::read(text).map_err(Fault::Syntax)?;
+        let mut description = Description::read(text).map_err(|error| {
+            if error.is_about_use() { Fault::Access(error.message) } else { Fault::Syntax(error) }
+        })?;
         self.name_sections(&mut description);
         // Our own offer is taken back if theirs comes first, and then counts no more.
         let takes_back = kind == Kind::Offer && self.state == Signaling::LocalOffer;
