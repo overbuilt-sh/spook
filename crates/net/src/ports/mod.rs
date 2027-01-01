@@ -343,7 +343,7 @@ impl<T: Fn(News)> Work<T> {
             let address = SocketAddr::new(ip, port);
             // One that stands for another is only for packets.
             let is_real = matches!(self.hidden.find(address), Some((_, false)));
-            return Some(address).filter(|_| is_real && self.guard.is_reachable(address));
+            return (is_real && self.guard.is_reachable(address)).then_some(address);
         }
         let found = Name::find(host, port)?;
         if !self.named.contains(&found) {
