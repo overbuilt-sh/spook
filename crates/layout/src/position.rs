@@ -656,8 +656,16 @@ impl Layout<'_> {
         let is_free = [[left, right], [top, bottom]].map(|insets| insets == [&Size::Auto; 2]);
         let (area, rect) = (containing.area, laid.rect);
         let axes = [
-            ([area.x, area.width], [place.x, place.width], [rect.x - margin.left, margin.right + rect.x + rect.width]),
-            ([area.y, area.height], [place.y, place.height], [rect.y - margin.top, margin.bottom + rect.y + rect.height]),
+            (
+                [area.x, area.width],
+                [place.x, place.width],
+                [rect.x - margin.left, margin.right + rect.x + rect.width],
+            ),
+            (
+                [area.y, area.height],
+                [place.y, place.height],
+                [rect.y - margin.top, margin.bottom + rect.y + rect.height],
+            ),
         ];
         laid.shift([0, 1].map(|axis| {
             let (around, place, [from, to]) = axes[axis];

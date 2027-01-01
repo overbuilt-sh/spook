@@ -6210,7 +6210,10 @@ fn items_fill_a_row_with_a_height_whatever_is_in_them() {
         [y, height]
     };
     for css in ["", "#high{height:400px}", "main{justify-content:end}", "main{flex-direction:row-reverse}"] {
-        assert_eq!([place(css, "a"), place(css, "in"), place(css, "b")], [[0.0, 100.0], [0.0, 50.0], [0.0, 100.0]]);
+        assert_eq!(
+            [place(css, "a"), place(css, "in"), place(css, "b")],
+            [[0.0, 100.0], [0.0, 50.0], [0.0, 100.0]]
+        );
     }
     // Margins, borders and limits count as always.
     assert_eq!(place("#a{margin:10px 0 20px}", "a"), [10.0, 70.0]);

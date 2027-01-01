@@ -935,7 +935,10 @@ impl<'a> Painter<'a, '_> {
                 let first = out.len();
                 self.layers(child, out, corners);
                 if child.fragment.style.resizes() != [false; 2] {
-                    corners.push((child, out[first..].iter().map(|one| std::ptr::from_ref(one.fragment)).collect()));
+                    corners.push((
+                        child,
+                        out[first..].iter().map(|one| std::ptr::from_ref(one.fragment)).collect(),
+                    ));
                 }
             }
         }
@@ -1134,7 +1137,8 @@ impl<'a> Painter<'a, '_> {
         let layers = &layers[below..];
         let corners: Vec<_> = (corners.into_iter().filter(|_| !is_away))
             .map(|(corner, inside)| {
-                let last = layers.iter().rposition(|layer| inside.contains(&std::ptr::from_ref(layer.fragment)));
+                let last =
+                    layers.iter().rposition(|layer| inside.contains(&std::ptr::from_ref(layer.fragment)));
                 (last.map_or(0, |last| last + 1), corner)
             })
             .collect();
