@@ -6044,8 +6044,11 @@ fn first_letters_can_be_several_lines_high() {
     // The text starts below what sticks out.
     assert_eq!(texts(&css("4 raise"), "<p>abc"), [letter, [50.0, 60.0, 20.0, 20.0]]);
     assert_eq!(texts(&css("4 2"), "<p>abc"), [letter, [50.0, 40.0, 20.0, 20.0]]);
-    // It goes down to its line if it is not as high as that.
-    assert_eq!(texts(&css("4 5"), "<p>abc"), [[0.0, 20.0, 50.0, 100.0], [50.0, 0.0, 20.0, 20.0]]);
+    // It stays at the top if it is not as high as what it sinks into.
+    assert_eq!(texts(&css("4 5"), "<p>abc"), [letter, [50.0, 0.0, 20.0, 20.0]]);
+    // What sticks out is not trimmed, but does not count either.
+    let trimmed = format!("{} p {{ text-box-trim: trim-start }}", css("4 2"));
+    assert_eq!(texts(&trimmed, "<p>abc"), [[0.0, -40.0, 50.0, 100.0], [50.0, 0.0, 20.0, 20.0]]);
     let indented = format!("{} p {{ text-indent: 10px }}", css("4"));
     assert_eq!(texts(&indented, "<p>abc"), [[10.0, 0.0, 50.0, 100.0], [60.0, 0.0, 20.0, 20.0]]);
     let own = format!("{indented} p {{ float: left }}");
@@ -6131,4 +6134,30 @@ fn large_first_letters_are_next_to_floats() {
     assert_eq!(all[0], alone);
     assert!(all[1..4].iter().all(|text| text[0] == alone[2]), "{all:?}");
     assert_eq!(all[4][0], 0.0);
+}
+
+#[test]
+fn text_of_missing_pictures_scrolls_in_all_of_the_box() {
+    let css = "#t{display:block;width:60px;height:40px;padding:10px;border:5px solid;overflow:scroll}";
+    let (_, tree) = run(css, "<img id=t alt=abc>");
+    let mut found = Vec::new();
+    clips(tree.root.as_ref().unwrap(), &mut found);
+    assert_eq!(found, [[5.0, 5.0, 80.0, 60.0]]);
+}
+
+#[test]
+fn large_first_letters_are_painted_as_large_in_vertical_text() {
+    fn sizes(fragment: &Fragment, found: &mut Vec<f32>) {
+        if matches!(fragment.content, FragmentContent::Text { .. }) {
+            found.push(fragment.style.font_size);
+        }
+        fragment.children.iter().for_each(|child| sizes(child, found));
+    }
+    for writing in ["horizontal-tb", "vertical-rl", "vertical-lr", "sideways-lr"] {
+        let css = format!("p {{ writing-mode: {writing} }} p::first-letter {{ initial-letter: 4 }}");
+        let (_, tree) = run(&css, "<p>abc");
+        let mut found = Vec::new();
+        sizes(tree.root.as_ref().unwrap(), &mut found);
+        assert_eq!(found, [100.0, 20.0], "{writing}");
+    }
 }

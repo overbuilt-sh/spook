@@ -378,7 +378,7 @@ impl Flow {
         on_left: bool,
         outline: Option<Rc<Outline>>,
     ) -> [f32; 2] {
-        let [dx, dy] = self.origin;
+        let dy = self.origin[1];
         // Nothing is beside a letter on the same side but text.
         let y = self.below_letters(y, Some(on_left)).max((self.last_top - dy) as f32);
         self.place_at(y, (size, 0.0), width, on_left, outline)

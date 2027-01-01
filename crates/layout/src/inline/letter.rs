@@ -37,7 +37,7 @@ impl Layout<'_> {
         // Where lines follow each other the other way, all of this is upside down.
         let is_flipped = block.writing.is_flipped();
         let turned = |[above, below]: [f32; 2]| if is_flipped { [below, above] } else { [above, below] };
-        let [before, after] = turned([ink.above - metrics.sunk, ink.below + metrics.sunk]);
+        let [before, after] = turned([ink.above, ink.below]);
         let half = before - turned([metrics.ascent, metrics.descent])[0];
         style.line_height = LineHeight::Px((metrics.ascent + metrics.descent + 2.0 * half).max(0.0));
         // Where its baseline really is, as that is at whole pixels.
@@ -64,6 +64,11 @@ impl Layout<'_> {
             let below = letter.sink() * line_height - baseline - after - inset(&style, basis).bottom;
             let margin = style.margin.bottom.resolve(basis).unwrap_or(0.0);
             style.margin.bottom = fixed(margin + below.max(0.0));
+        }
+        // What is turned is painted in the style it was turned from.
+        let size = style.font_size;
+        if let Some(upright) = &mut style.upright {
+            Rc::make_mut(upright).font_size = size;
         }
         let style = Rc::new(style);
         let items = items.iter().cloned().map(|item| match item {

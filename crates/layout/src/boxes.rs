@@ -19,7 +19,7 @@ use spook_css::ruby::Role;
 use spook_css::text::{TextIndent, TextTransform};
 use spook_css::writing::Combine;
 use spook_css::{
-    Color, ComputedStyle, CounterStyles, Display, Edges, FlexStyle, Float, Gauge, LengthPercentage,
+    ClipMargin, Color, ComputedStyle, CounterStyles, Display, Edges, FlexStyle, Float, Gauge, LengthPercentage,
     ListStyle, Overflow, Parts, Position, Size, StyleMap, TextAlign, UnicodeBidi, WhiteSpace, WritingMode,
 };
 use spook_dom::forms::range::Slider;
@@ -768,6 +768,9 @@ impl Builder<'_> {
         }
         let mut node = self.filled(source, style, items, flex, (replaced, picture.flatten()), marker);
         node.legend = legend;
+        if replaced.is_none() && style.clip_margin != ClipMargin::default() {
+            self.show_all_text(id, &mut node);
+        }
         let has_line = style.parts.as_ref().is_some_and(|parts| parts.first_line.is_some());
         if has_line && replaced.is_none() && style.first_lines().is_some() && !self.is_field(id) {
             self.start_line(&mut node, style, id);
@@ -776,6 +779,16 @@ impl Builder<'_> {
             self.strangers(id, &mut node);
         }
         node
+    }
+
+    /// Lets the text in place of a missing picture scroll in all of its box. By
+    /// default, pictures are cut off at their content, which is not about text.
+    #[inline(never)]
+    fn show_all_text(&self, id: NodeId, node: &mut BoxNode) {
+        let scrolls = node.style.overflow_x.scrolls() || node.style.overflow_y.scrolls();
+        if scrolls && self.document.element(id).is_some_and(|element| element.is_html("img")) {
+            node.style = change(&node.style, |style| style.clip_margin = ClipMargin::default());
+        }
     }
 
     /// Whether an element is a control with text of its own, which is in no line

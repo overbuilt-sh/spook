@@ -1333,11 +1333,13 @@ impl Layout<'_> {
                     // line because of it moves that down.
                     let top = flow.below_letters(lines.contents.height, None);
                     let raised = float.style.initial_letter.map_or(0.0, |letter| letter.raised());
-                    lines.contents.height = top + raised * line_height;
+                    // `text-box-trim` does not count what sticks out.
+                    let letter_top = if lines.trims { top - raised * line_height } else { top };
+                    lines.contents.height = letter_top + raised * line_height;
                     // The line goes on where the letter ends, which is the one
                     // that is indented.
                     used -= std::mem::take(&mut lines.indent);
-                    let fragment = self.float(&float, top, (width, height), lines.block, flow);
+                    let fragment = self.float(&float, letter_top, (width, height), lines.block, flow);
                     lines.contents.fragments.push(fragment);
                     lines.edges = flow.free(lines.contents.height, tall, width);
                     continue;
