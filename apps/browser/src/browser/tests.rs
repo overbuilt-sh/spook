@@ -906,14 +906,13 @@ fn the_page_before_stays_until_the_next_one_comes() {
     let colored = |name: &str, color: &str| {
         page(&format!("held-{name}.html"), &format!("<title>{name}</title><body style='background:{color}'>"))
     };
-    let shows = |browser: &Browser| browser.frame.as_ref().is_some_and(|f| f.tab == browser.tabs.active().id);
     go(&mut browser, &colored("red", "#f00"), "red");
     let first = browser.tabs.active().id;
     browser.new_tab();
     // Nothing of a page is left behind one of the browser's own.
     assert_ne!(color(&mut browser), [255, 0, 0]);
     go(&mut browser, &colored("blue", "#00f"), "blue");
-    until(&mut browser, |b| shows(b));
+    // Drawing gives back what earlier frames were on, without which no other can come.
     while color(&mut browser) != [0, 0, 255] {
         let end = Instant::now() + Duration::from_millis(20);
         until(&mut browser, |_| Instant::now() > end);
