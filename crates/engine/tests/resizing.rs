@@ -250,3 +250,56 @@ fn the_corner_can_be_seen() {
     assert!(!changed.is_empty());
     assert!(changed.iter().all(|at| (85..100).contains(&(at % 400)) && (45..60).contains(&(at / 400))));
 }
+
+/// <https://wpt.live/css/css-ui/resize-child-will-change-transform.html>
+#[test]
+fn what_is_in_the_box_does_not_cover_the_corner() {
+    let corner = |inside: &str, after: &str| {
+        let mut page = page(&format!(
+            "<div id=a style='width: 100px; height: 60px; overflow: hidden; resize: both'>
+             <div style='height: 100%; background: yellow; {inside}'></div></div>{after}"
+        ));
+        let mut pixels = vec![0; 400 * 300 * 4];
+        assert!(page.render(&mut pixels, 400, 300, 1.0));
+        drag(&mut page, [95.0, 55.0], [20.0, 10.0]);
+        let corner: Vec<u8> = (45..60).flat_map(|y| pixels[(y * 400 + 85) * 4..][..60].to_vec()).collect();
+        (corner, size(&mut page, "a"))
+    };
+    let usual = corner("", "");
+    assert_eq!(usual.1, "120px,70px,120,70");
+    for inside in [
+        "will-change: transform",
+        "position: relative",
+        "position: relative; z-index: 2",
+        "position: relative; z-index: -1",
+        "opacity: 0.999",
+    ] {
+        let found = corner(inside, "");
+        assert_eq!(found.1, usual.1, "{inside}");
+        assert!(inside.starts_with("opacity") || inside.ends_with("-1") || found.0 == usual.0, "{inside}");
+    }
+    // Something else can still be in front of it.
+    let cover = "<div style='position: fixed; inset: 0; z-index: 3; background: blue'></div>";
+    let (covered, size) = corner("position: relative; z-index: 2", cover);
+    assert_eq!(size, "100px,60px,100,60");
+    assert!(covered.chunks(4).all(|pixel| pixel == &covered[..4]));
+}
+
+/// <https://wpt.live/css/css-ui/resizer-no-size-change.tentative.html>
+#[test]
+fn sizes_that_cannot_change_stay_as_they_were_written() {
+    let mut page = page(
+        "<div style='width: 400px'>
+         <div id=a style='width: 5%; height: 50px; min-width: 20px; overflow: hidden; resize: both'></div></div>",
+    );
+    drag(&mut page, [18.0, 48.0], [-10.0, 0.0]);
+    assert_eq!(size(&mut page, "a"), "5%,50px,20,50");
+    drag(&mut page, [18.0, 48.0], [10.0, 0.0]);
+    assert_eq!(size(&mut page, "a"), "30px,50px,30,50");
+    // On the way back to where it began, that is written.
+    hold(&mut page, [28.0, 48.0]);
+    page.mouse_moved(38.0, 48.0, NONE);
+    page.mouse_moved(28.0, 48.0, NONE);
+    page.mouse_released(28.0, 48.0, 0, NONE);
+    assert_eq!(size(&mut page, "a"), "30px,50px,30,50");
+}
