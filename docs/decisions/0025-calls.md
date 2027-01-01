@@ -1,0 +1,168 @@
+# 25. Calls between pages
+
+[WebRTC](https://w3c.github.io/webrtc-pc/) lets two pages send each other data, sound and pictures without a server in
+between. Cameras, microphones and streams are there already. This says what we take from others for the connections,
+what we write, and what has to hold so that a page learns and reaches no more than before.
+
+## What we take
+
+**[`str0m`](https://github.com/algesten/str0m) 0.26** does ICE, DTLS, SCTP, SRTP, RTP and the estimate of how much a
+connection can carry. It opens no sockets, starts no threads and has no clock: it is given packets and the time, and
+says what to send and when to ask again. That is why it fits: each packet goes through our own rules, and tests need
+no network.
+
+| | Licence | Lines | `unsafe` | Upkeep |
+|---|---|---|---|---|
+| `str0m`, with `is` (ICE) and `str0m-proto` | MIT or Apache-2.0 | 95 000 | forbidden in `str0m`, none in the others | since 2020, 40 releases since 2023, several authors |
+| `dimpl` 0.9 (DTLS) | MIT or Apache-2.0 | 38 000 | forbidden | same main author, since 2025 |
+| `sctp-proto` 0.10 | MIT or Apache-2.0 | 27 000 | forbidden | since 2023 |
+| `str0m-aws-lc-rs` | MIT or Apache-2.0 | 600 | none | with `str0m` |
+
+Lines are those of `src`, with the tests in there. Those of `dimpl` are from 0.10. About 15 crates are new to us with
+it, all small ones for numbers, checksums and certificates. The cryptography is `aws-lc-rs`, which we have.
+
+`str0m` can make offers and answers itself, but only its own kind. Its direct interface leaves these out, and we use
+that one, with RTP packets that we number ourselves. Two things follow:
+
+- **It says that wrong use of this interface can panic.** What comes from scripts and from the other side is checked
+  before it gets there. A panic is caught all the same, and ends that one connection and not the page.
+- **Header extensions are fixed when it is made.** So it is made with the first answer, not with the
+  `RTCPeerConnection`. Names and passwords for ICE are ours and exist before.
+
+**Opus:** we only have a decoder. `rusty-opus` and `opus-pure` both encode, are BSD-3-Clause, and have no dependencies
+and no C. Both are a few months old and have `unsafe` code for vector instructions (197 and 132 places). Which of them
+we take is decided by speed, before sound.
+
+**VP8:** `fabric_vp8` decodes already. [`vp8-encoder`](https://github.com/AlakazamLabs/vp8) 0.1.3 encodes: 2300 lines
+without `unsafe`, MIT or Apache-2.0 and BSD-3-Clause. Its authors say that they wrote it from the RFC, without reading
+`libvpx`. It has one author and is two months old, so it stays behind an interface of ours. Its speed is not measured
+yet.
+
+**H.264:** only on macOS, through VideoToolbox, as for films. Elsewhere offers do not name it. The standard ([RFC
+7742](https://www.rfc-editor.org/rfc/rfc7742)) wants both, but VP8 is enough to talk to any other browser.
+
+### Not taken
+
+- **`libwebrtc`**, and crates that bind it, are the code that Chromium uses, in C++, and as large as all of ours.
+- **`webrtc`** (webrtc-rs) opens its own sockets and needs Tokio in the middle of everything.
+- **`rtc`**, its successor, is built like `str0m`, and has all of the API with offers and answers. It is an alpha
+  version, and we would still have to write what pages see ourselves. It is what to look at if `str0m` is given up.
+- **`libdatachannel`** is C++.
+- **`aec3` and `sonora`** remove echo. They are ports of a part of `libwebrtc`, with `unsafe` code. That is too close
+  to an existing browser engine, for the same reason as [AccessKit](0001-dependencies.md).
+
+## What is ours
+
+- **`spook-calls`**, a new crate without sockets, threads or scripts: the text of offers and answers (SDP), the state
+  machine of [JSEP](https://www.rfc-editor.org/rfc/rfc9429) with transceivers and rollback, and one `str0m` for each
+  connection.
+- **`peer` in `spook-bindings`**: `RTCPeerConnection` and everything that hangs on it.
+- **Ports in `spook-net`**: UDP sockets, gathering of candidates, and a client for STUN and TURN, also over TCP and
+  TLS.
+- **Names for local addresses** (mDNS).
+
+All sound, pictures and data of a connection share one transport (`BUNDLE`, `rtcp-mux`). Who cannot do that cannot
+talk to us. All browsers can.
+
+## Threads
+
+- One thread for all connections of a process. It sleeps until a packet comes, a timer ends, or a page wants
+  something. It talks to pages with `Post`, like other threads do.
+- Sockets are on the threads of `spook-net`.
+- Opus is encoded in the thread of the connections, as it takes next to nothing. Each picture that is sent has a
+  thread of its own, which leaves out pictures when it is late. Decoding is that of live streams in `spook-media`.
+
+## Dangers
+
+### Who this is
+
+Pages must not find out addresses of the local network, which tell people apart and help to attack what is there. We
+follow [RFC 8828](https://www.rfc-editor.org/rfc/rfc8828):
+
+- **Without permission for a camera or microphone**, a local candidate has a random name such as `5f0c….local` instead
+  of its address, new for each connection. The same goes for everything else that could say it: `a=rport`, `raddr`,
+  statistics, errors, and the line `c=`.
+- **With that permission**, pages see the address, as this is somebody who wants to talk, and many networks between
+  offices need it.
+- Only the address that leads to the internet is ever used, not each network that there is. So a page does not learn
+  of a second one next to a VPN.
+- The public address is no secret from servers, but is told to scripts here. That is so in every browser. It goes
+  through the same route as all else, so it is never another one than web servers see.
+- Without `iceServers`, nothing is sent to anybody before the other side is known.
+
+### What it reaches
+
+A page could use this to send packets to whatever is in the network. The rules are where the sockets are, not where
+the page is:
+
+- **Nobody gets more than a question until they answer.** To an address that has not answered yet, only STUN binding
+  requests go out, at most 50 a second for each connection. Only after a right answer to one of them may anything else
+  follow. Without an answer for 30 seconds, this ends again ([RFC 7675](https://www.rfc-editor.org/rfc/rfc7675)).
+- **Local addresses follow the rules for loading**: a public page may not reach one that is written as a number, or
+  this computer itself. Names ending in `.local` are only looked up if they are random ones as above. Nobody can guess
+  these, so whoever has one wants to be found. Others, like `printer.local`, are ignored.
+- **No error says which of these it was.** A candidate that we do not try looks like one that does not answer.
+- **Ports that `fetch` refuses** are refused for STUN and TURN servers too. Their names are looked up like all others,
+  and `turns:` checks certificates like HTTPS.
+- **`webrtc 'block'`** in a Content Security Policy turns all of it off.
+- Should Spook get proxies, UDP must not go around them. Then only TURN over TCP through the proxy is left.
+
+### How much
+
+| | At most |
+|---|---|
+| Connections | 256 for a page, 1024 in all |
+| Sockets | 2 for a connection (IPv4, IPv6), and one for each TURN server over TCP |
+| STUN and TURN servers | 16 for a connection |
+| Candidates of the other side | 100 for a connection |
+| Offer or answer | 1 MB, 512 sections |
+| Data channels | 1024 for a connection |
+| One message | 256 KB, which is also what we tell others |
+| Data that waits to be sent | 16 MB for a channel. Then `send()` throws |
+| Packets that wait to be read | 1 MB for a socket. More are lost, as UDP may |
+
+Everything closes with the document. Pages with a connection are not kept for going back.
+
+What comes from others is read by safe Rust only: SDP by ours, packets by `str0m`, sound and pictures by decoders that
+already read files of strangers. SDP and STUN get tests with random input.
+
+## Across the border of processes
+
+With `--separate-pages`, a page has no sockets ([decision 15](0015-process-isolation.md)). This is cut where that one
+cuts the network:
+
+- **`str0m`, offers, answers and codecs are in the process of the page.** They read what strangers send, and belong
+  where little can go wrong. Keys of a connection are there too, and are worth nothing elsewhere.
+- **Sockets, the rules above, STUN, TURN and names are in the browser**, later in the network process. `spook-net` has
+  a trait for it like `Loads`, and `spook-remote` can bring it to the other side: open a port with these servers,
+  send, close; and back: a candidate, a packet, closed.
+- **The page does not get addresses that it may not know, not even its process.** It gets a made-up address from
+  `240.0.0.0/4`, which nobody has, for each local one and each name. The browser puts in the real one. `str0m` only
+  needs them to tell candidates apart.
+- **The browser does not believe the page.** It checks itself whether the camera is allowed, which space the page is
+  in, and whether a packet may go out. A process that breaks the limits is ended.
+- Each packet crosses twice. At 2 Mbit/s that is about 200 small messages a second, in groups. If that is too slow,
+  shared memory as for frames is the way out.
+
+Until `sandbox-land` is on `main`, there is only the trait, and the same process answers.
+
+## Echo
+
+What the loudspeakers play must not go back to the others. On macOS the system can take it out
+(`kAudioUnitSubType_VoiceProcessingIO`). It may only know about sound that is played through it, so the output has to
+go the same way while a microphone with `echoCancellation` is open. This has to be tried on a real Mac. Elsewhere
+there is nothing yet, and `echoCancellation` goes on to say `false`.
+
+## Known gaps
+
+- Names of local addresses are only known inside this browser at first. Two computers in one network then meet through
+  their public address or TURN. Asking the network also makes macOS 15 and later ask the user, so it should wait for a
+  page that needs it.
+- No identity providers, no connections without `BUNDLE`, no AV1, VP9 or H.265 to send.
+- Simulcast and DTMF come after plain calls.
+
+## Steps
+
+Offer and answer, then ICE with STUN and TURN, DTLS and data channels, then sound, then pictures, then echo. About
+7000 lines of ours with tests. Each step is useful by itself, and the web platform tests in `webrtc/` measure it: 27
+of 2355 before the first.
