@@ -1,0 +1,6 @@
+//! Calls between pages, without sockets, threads or scripts.
+//!
+//! See `docs/decisions/0025-calls.md`.
+
+pub mod candidate;
+pub mod sdp;

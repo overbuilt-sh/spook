@@ -4234,6 +4234,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "spook-calls"
+version = "0.1.0"
+
+[[package]]
 name = "spook-compositor"
 version = "0.1.0"
 dependencies = [
