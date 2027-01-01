@@ -243,6 +243,7 @@ const MAIN: &[&Interface] = &[
     &html::geolocation::POSITION,
     &html::geolocation::COORDINATES,
     &html::geolocation::POSITION_ERROR,
+    &html::media::session::CHAPTER,
     &html::media::session::METADATA,
     &html::media::session::SESSION,
     &html::notifications::NOTIFICATION,

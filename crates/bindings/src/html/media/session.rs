@@ -148,9 +148,21 @@ struct Metadata {
     /// Title, artist and album.
     words: RefCell<[String; 3]>,
     artwork: RefCell<Vec<[String; 3]>>,
+    chapters: Vec<Rc<Chapter>>,
 }
 
 impl State for Metadata {}
+
+/// A part of what plays. Only the page reads these so far.
+struct Chapter {
+    title: String,
+    start: f64,
+    artwork: Vec<[String; 3]>,
+}
+
+struct ChapterHandle(Rc<Chapter>);
+
+impl State for ChapterHandle {}
 
 /// What the keys are for, if there is anything like that.
 fn chosen(world: &World) -> Option<Rc<Media>> {
@@ -291,7 +303,7 @@ fn read_artwork(cx: &mut Cx, given: Value) -> JsResult<Vec<[String; 3]>> {
             return cx.type_error("A picture needs an address");
         };
         let kind = cx.member_string(image, "type")?.unwrap_or_default();
-        let Some(src) = cx.world.resolve(document, &src) else {
+        let Some(src) = cx.world.resolve_utf8(document, &src) else {
             return cx.type_error("The address of a picture is not valid");
         };
         artwork.push([src.into(), sizes, kind]);
@@ -304,9 +316,13 @@ fn artwork(cx: &mut Cx) -> JsResult {
 }
 
 fn show_artwork(cx: &mut Cx) -> JsResult {
-    let own = cx.state::<Metadata>()?;
+    let artwork = cx.state::<Metadata>()?.artwork.borrow().clone();
+    frozen_images(cx, &artwork)
+}
+
+fn frozen_images(cx: &mut Cx, artwork: &[[String; 3]]) -> JsResult {
     let mut images = Vec::new();
-    for image in own.artwork.borrow().iter() {
+    for image in artwork {
         let object: ObjectId = cx.vm.new_object();
         cx.hold(&[object.into()]);
         for (name, text) in ["src", "sizes", "type"].into_iter().zip(image) {
@@ -320,6 +336,52 @@ fn show_artwork(cx: &mut Cx) -> JsResult {
     cx.freeze(list)?;
     Ok(list.into())
 }
+
+fn read_chapters(cx: &mut Cx, given: Value) -> JsResult<Vec<Rc<Chapter>>> {
+    let mut chapters = Vec::new();
+    for chapter in cx.vm.values_of(given)? {
+        let chapter = cx.to_dict(chapter)?;
+        let artwork = match cx.member(chapter, "artwork")? {
+            Some(given) => read_artwork(cx, given)?,
+            None => Vec::new(),
+        };
+        let start = match cx.member(chapter, "startTime")? {
+            Some(start) => cx.finite(start)?,
+            None => 0.0,
+        };
+        let title = cx.member_string(chapter, "title")?.unwrap_or_default();
+        chapters.push(Rc::new(Chapter { title, start, artwork }));
+    }
+    Ok(chapters)
+}
+
+fn chapters(cx: &mut Cx) -> JsResult {
+    let own = cx.state::<Metadata>()?;
+    cx.cached("chapterInfo", |cx| {
+        let mut chapters = Vec::new();
+        for chapter in &own.chapters {
+            let object = cx.create("ChapterInformation", ChapterHandle(chapter.clone()))?;
+            cx.hold(&[object]);
+            chapters.push(object);
+        }
+        let list = cx.vm.new_array(chapters);
+        cx.freeze(list)?;
+        Ok(list.into())
+    })
+}
+
+/// <https://w3c.github.io/mediasession/#the-chapterinformation-interface>
+pub const CHAPTER: Interface = interface("ChapterInformation").members(&[
+    Get("title", |cx| {
+        let chapter = cx.state::<ChapterHandle>()?;
+        cx.new_string(&chapter.0.title)
+    }),
+    Get("startTime", |cx| Ok(Value::Number(cx.state::<ChapterHandle>()?.0.start))),
+    Get("artwork", |cx| {
+        let chapter = cx.state::<ChapterHandle>()?;
+        cx.cached("artwork", |cx| frozen_images(cx, &chapter.0.artwork))
+    }),
+]);
 
 fn word(cx: &mut Cx, index: usize) -> JsResult {
     let own = cx.state::<Metadata>()?;
@@ -343,8 +405,12 @@ pub const METADATA: Interface = interface("MediaMetadata")
             Some(given) => read_artwork(cx, given)?,
             None => Vec::new(),
         };
+        let chapters = match cx.member(init, "chapterInfo")? {
+            Some(given) => read_chapters(cx, given)?,
+            None => Vec::new(),
+        };
         let title = cx.member_string(init, "title")?.unwrap_or_default();
-        cx.construct(Metadata { words: [title, artist, album].into(), artwork: artwork.into() })
+        cx.construct(Metadata { words: [title, artist, album].into(), artwork: artwork.into(), chapters })
     })
     .members(&[
         Attr("title", |cx| word(cx, 0), |cx| set_word(cx, 0)),
@@ -359,6 +425,7 @@ pub const METADATA: Interface = interface("MediaMetadata")
             changed(cx);
             Ok(Value::Undefined)
         }),
+        Get("chapterInfo", chapters),
     ]);
 
 /// The object that scripts have. What it says is kept by the page.
