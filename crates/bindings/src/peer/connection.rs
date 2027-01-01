@@ -174,17 +174,23 @@ impl Peer {
 
     // States.
 
+    /// Changes both states before scripts hear of either:
+    /// <https://w3c.github.io/webrtc-pc/#rtcicetransport>
     pub fn set_ice(&self, cx: &mut Cx, object: Value, state: &'static str) {
-        if self.ice.replace(state) == state {
+        if self.is_closed() || self.ice.replace(state) == state {
             return;
         }
+        let whole = self.whole_state();
+        let has_changed = self.state.replace(whole) != whole;
         if let Some(parts) = self.parts.get() {
             events::fire(cx, parts.ice, "statechange", false, false);
         }
         if !self.is_closed() {
             events::fire(cx, object, "iceconnectionstatechange", false, false);
         }
-        self.update_state(cx, object);
+        if has_changed && !self.is_closed() {
+            events::fire(cx, object, "connectionstatechange", false, false);
+        }
     }
 
     pub fn set_dtls(&self, cx: &mut Cx, state: &'static str) {
@@ -206,18 +212,19 @@ impl Peer {
     }
 
     /// <https://w3c.github.io/webrtc-pc/#dom-rtcpeerconnectionstate>
-    pub fn update_state(&self, cx: &mut Cx, object: Value) {
-        if self.is_closed() {
-            return;
-        }
-        let state = match (self.ice.get(), self.dtls.get()) {
+    fn whole_state(&self) -> &'static str {
+        match (self.ice.get(), self.dtls.get()) {
             ("failed", _) | (_, "failed") => "failed",
             ("disconnected", _) => "disconnected",
             ("new", "new" | "closed") => "new",
             ("connected" | "completed", "connected" | "closed") => "connected",
             _ => "connecting",
-        };
-        if self.state.replace(state) != state {
+        }
+    }
+
+    pub fn update_state(&self, cx: &mut Cx, object: Value) {
+        let state = self.whole_state();
+        if !self.is_closed() && self.state.replace(state) != state {
             events::fire(cx, object, "connectionstatechange", false, false);
         }
     }
