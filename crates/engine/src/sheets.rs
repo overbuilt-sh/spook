@@ -243,13 +243,9 @@ fn plain(css: String, is_lax: bool) -> String {
 fn find(document: &Document, root: NodeId, base: Option<&Url>, encoding: Encoding) -> Vec<(NodeId, Source)> {
     let mut found = Vec::new();
     let is_lax = document.kind(root).mode == spook_dom::Mode::Quirks;
-    let nodes: Vec<NodeId> = match document.has_shadow_trees() {
-        true => document.shadow_including_descendants(root),
-        false => document.descendants(root).collect(),
-    };
     let instruction = |node| Some((node, instruction(document, node, base, encoding)?));
     found.extend(document.children(root).filter_map(instruction));
-    for node in nodes {
+    for node in document.sheet_elements(root) {
         let Some(element) = document.element(node) else { continue };
         let is_style = matches!(element.namespace, Namespace::Html | Namespace::Svg) && is_css(element);
         let content = match element.name.as_str() {

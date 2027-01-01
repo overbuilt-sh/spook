@@ -256,6 +256,32 @@ impl Document {
         all.min_by(|a, b| self.compare(*a, *b))
     }
 
+    /// All `<style>` and `<link>` elements in a document, shadow trees included
+    /// and each right after its host. This only looks where there are any.
+    pub fn sheet_elements(&self, document: NodeId) -> Vec<NodeId> {
+        let mut ways = HashSet::new();
+        for id in &self.sheets {
+            let mut next = Some(*id);
+            while let Some(id) = next.filter(|id| ways.insert(*id)) {
+                next = self.parent(id).or_else(|| self.host(id));
+            }
+        }
+        let (mut found, mut work) = (Vec::new(), Vec::from([document]));
+        work.retain(|id| ways.contains(id));
+        while let Some(id) = work.pop() {
+            #[cfg(test)]
+            tests::LOOKED.set(tests::LOOKED.get() + 1);
+            if self.element(id).is_some_and(|element| matches!(element.name.as_str(), "style" | "link")) {
+                found.push(id);
+            }
+            let mark = work.len();
+            work.extend(self.children(id).filter(|id| ways.contains(id)));
+            work[mark..].reverse();
+            work.extend(self.shadow_root(id).filter(|id| ways.contains(id)));
+        }
+        found
+    }
+
     /// The first element below a node with this id.
     pub fn element_by_id(&self, scope: NodeId, id: &str) -> Option<NodeId> {
         // An empty one is none, and neither are those of other namespaces.
@@ -273,6 +299,12 @@ impl Document {
 mod tests {
     use super::*;
     use crate::Attribute;
+    use std::cell::Cell;
+
+    thread_local! {
+        /// How many nodes `sheet_elements` went through.
+        pub static LOOKED: Cell<usize> = const { Cell::new(0) };
+    }
 
     #[test]
     fn parser_links_are_checked_across_the_cut_in_both_directions() {
@@ -436,6 +468,65 @@ mod tests {
         document.remove(second);
         assert_eq!(document.base(root), Some("first"));
         assert_eq!(document.bases, [empty, first]);
+    }
+
+    #[test]
+    fn sheets_come_in_the_order_of_the_page() {
+        let mut document = Document::new();
+        let root = document.root();
+        let mut steps = 7_u32;
+        let mut nodes = vec![root];
+        // Any changes: what is in no document, in shadow trees and gone.
+        for round in 0..600 {
+            steps = steps.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+            let [at, kind] = [steps >> 8, steps >> 20].map(|n| n as usize);
+            let around = nodes[at % nodes.len()];
+            match kind % 8 {
+                0 if around != root => document.detach(around),
+                1 if around != root && round % 5 == 0 => document.remove(around),
+                2 if document.element(around).is_some() && document.shadow_root(around).is_none() => {
+                    let options = crate::ShadowOptions::default();
+                    let shadow = document.create(crate::NodeData::ShadowRoot { host: around, options });
+                    document.element_mut(around).unwrap().extra_mut().shadow_root = Some(shadow);
+                    nodes.push(shadow);
+                }
+                kind => {
+                    let name = ["style", "link", "p", "div", "p", "div", "b", "i"][kind];
+                    let node = document.create_element(name, vec![]);
+                    document.append(around, node);
+                    nodes.push(node);
+                }
+            }
+            nodes.retain(|node| document.contains(*node));
+            let is_sheet = |node: &NodeId| {
+                document.element(*node).is_some_and(|e| matches!(e.name.as_str(), "style" | "link"))
+            };
+            let all: Vec<_> =
+                document.shadow_including_descendants(root).into_iter().filter(is_sheet).collect();
+            assert_eq!(document.sheet_elements(root), all, "round {round}");
+            assert_eq!(document.copy().sheet_elements(root), all, "round {round}");
+        }
+    }
+
+    #[test]
+    fn sheets_are_found_without_the_rest_of_the_page() {
+        let mut document = Document::new();
+        let root = document.root();
+        let mut add = |around, name: &str| {
+            let node = document.create_element(name, vec![]);
+            document.append(around, node);
+            node
+        };
+        let html = add(root, "html");
+        let (head, body) = (add(html, "head"), add(html, "body"));
+        let style = add(head, "style");
+        for _ in 0..100 {
+            let outer = add(body, "div");
+            add(outer, "p");
+        }
+        LOOKED.set(0);
+        assert_eq!(document.sheet_elements(root), [style]);
+        assert_eq!(LOOKED.get(), 4);
     }
 
     #[test]

@@ -101,6 +101,8 @@ pub struct Document {
     pub(crate) bases: Vec<NodeId>,
     /// The `<title>` elements, wherever they are.
     pub(crate) titles: Vec<NodeId>,
+    /// The elements that can have a style sheet, wherever they are.
+    pub(crate) sheets: Vec<NodeId>,
     interaction: Interaction,
     /// What the addresses of documents point at. It stays that while it is not
     /// in the document, or in another one.
@@ -166,6 +168,7 @@ impl Document {
             animations: Vec::new(),
             bases: Vec::new(),
             titles: Vec::new(),
+            sheets: Vec::new(),
             interaction: Interaction::default(),
             targets: HashMap::new(),
             top_layer: Vec::new(),
@@ -226,6 +229,7 @@ impl Document {
             journals: Journals::default(),
             bases: self.bases.clone(),
             titles: self.titles.clone(),
+            sheets: self.sheets.clone(),
             names: Mutex::new(self.names.lock().unwrap_or_else(PoisonError::into_inner).clone()),
             single_selections: self.single_selections.clone(),
             changed_selects: Vec::new(),
@@ -475,6 +479,7 @@ impl Document {
         self.has_options |= matches!(&data, NodeData::Element(e) if e.is_html("option"));
         self.has_selects |= matches!(&data, NodeData::Element(e) if e.is_html("select"));
         self.has_selectedcontent |= matches!(&data, NodeData::Element(e) if e.is_html("selectedcontent"));
+        let has_sheet = matches!(&data, NodeData::Element(e) if matches!(e.name.as_str(), "style" | "link"));
         let is_shadow_root = matches!(data, NodeData::ShadowRoot { .. });
         let id = self.add(owner, data);
         if is_animation {
@@ -485,6 +490,9 @@ impl Document {
         }
         if is_title {
             self.titles.push(id);
+        }
+        if has_sheet {
+            self.sheets.push(id);
         }
         if is_shadow_root {
             self.shadow_roots.push(id);
@@ -1238,6 +1246,9 @@ impl Document {
         let mut titles = std::mem::take(&mut self.titles);
         titles.retain(|title| self.contains(*title));
         self.titles = titles;
+        let mut sheets = std::mem::take(&mut self.sheets);
+        sheets.retain(|sheet| self.contains(*sheet));
+        self.sheets = sheets;
         // Each address in a document is relative to one of these, if there are any.
         let mut bases = std::mem::take(&mut self.bases);
         bases.retain(|base| self.contains(*base));
