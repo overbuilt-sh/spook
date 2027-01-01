@@ -5685,6 +5685,29 @@ fn safe_alignment_keeps_large_absolute_boxes_at_the_start_of_containers() {
 }
 
 #[test]
+fn safe_alignment_has_all_the_room_of_the_containing_block() {
+    // <https://wpt.live/css/css-flexbox/abspos/flex-abspos-align-self-safe-outer-cb-003.tentative.html>
+    let place = |css: &str| {
+        let css = format!(
+            "section{{position:relative;width:200px;height:100px;padding:20px 0 0 120px;box-sizing:border-box}} \
+             div{{display:flex;flex-direction:column;width:50px;height:50px}} \
+             #t{{position:absolute;width:60px;height:60px;align-self:safe center}}{css}"
+        );
+        let [x, y, ..] = boxes(&css, "<section><div><p id=t></p></div></section>", "t")[0];
+        [x, y]
+    };
+    // The middle is 145, with 55 up to the closer side.
+    assert_eq!(place(""), [115.0, 20.0]);
+    assert_eq!(place("#t{width:110px}"), [90.0, 20.0]);
+    assert_eq!(place("#t{width:120px}"), [90.0, 20.0]);
+    assert_eq!(place("#t{align-self:center;width:120px}"), [85.0, 20.0]);
+    assert_eq!(place("div{flex-direction:row}"), [120.0, 15.0]);
+    // From the start there is room up to the end, and the other way around.
+    assert_eq!(place("#t{align-self:safe end}"), [110.0, 20.0]);
+    assert_eq!(place("#t{align-self:safe end;width:180px}"), [0.0, 20.0]);
+}
+
+#[test]
 fn limits_of_absolute_boxes_stretch_between_their_insets() {
     // <https://wpt.live/css/css-sizing/stretch/stretch-max-block-size-001.html>
     let height = |css: &str| {

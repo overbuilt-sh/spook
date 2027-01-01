@@ -638,7 +638,8 @@ impl Layout<'_> {
     }
 
     /// The same as [`Self::absolute`] for a box without an anchor. Where it has no
-    /// insets and does not fit into its place, `safe` counts instead of `align`.
+    /// insets and does not fit into the room around its place, `safe` counts instead
+    /// of `align`: <https://drafts.csswg.org/css-position-3/#resolving-insets>
     fn absolute_safely(
         &self,
         node: &BoxNode,
@@ -653,13 +654,21 @@ impl Layout<'_> {
         let Edges { top, right, bottom, left } = &node.style.inset;
         let margin = node.style.margin.map(|m| m.resolve(containing.area.width).unwrap_or(0.0));
         let is_free = [[left, right], [top, bottom]].map(|insets| insets == [&Size::Auto; 2]);
-        let spare = [
-            place.width - laid.rect.width - margin.left - margin.right,
-            place.height - laid.rect.height - margin.top - margin.bottom,
+        let (area, rect) = (containing.area, laid.rect);
+        let axes = [
+            ([area.x, area.width], [place.x, place.width], [rect.x - margin.left, margin.right + rect.x + rect.width]),
+            ([area.y, area.height], [place.y, place.height], [rect.y - margin.top, margin.bottom + rect.y + rect.height]),
         ];
-        laid.shift([0, 1].map(|axis| match safe[axis] {
-            Some(start) if is_free[axis] && spare[axis] < 0.0 => spare[axis] * (start - align[axis]),
-            _ => 0.0,
+        laid.shift([0, 1].map(|axis| {
+            let (around, place, [from, to]) = axes[axis];
+            let room = room(around, place, align[axis]);
+            match safe[axis] {
+                Some(start) if is_free[axis] && to - from > room[1] - room[0] + 1.0 / 64.0 => {
+                    let by = [0, 1].map(|end| room[end] - [from, to][end]);
+                    by[0] + (by[1] - by[0]) * start
+                }
+                _ => 0.0,
+            }
         }));
         laid
     }
@@ -837,6 +846,21 @@ impl Layout<'_> {
         (fragment.rect.x, fragment.rect.y) = (x.position(), y.position());
         fragment
     }
+}
+
+/// From where to where a box without insets can be in its containing block if it
+/// lines up with a part of its place. All are a start and a length, but the result.
+fn room([start, length]: [f32; 2], [at, size]: [f32; 2], align: f32) -> [f32; 2] {
+    let (end, last) = (start + length, at + size);
+    if align <= 0.0 {
+        return [at, end.max(at)];
+    }
+    if align >= 1.0 {
+        return [start.min(last), last];
+    }
+    let middle = at + size * align;
+    let half = (middle - start).min(end - middle).max(0.0);
+    [middle - half, middle + half]
 }
 
 /// What an anchor says about where a box goes, from left to right and from top
