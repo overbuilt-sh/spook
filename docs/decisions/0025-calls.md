@@ -30,13 +30,16 @@ that one, with RTP packets that we number ourselves. Two things follow:
   `RTCPeerConnection`. Names and passwords for ICE are ours and exist before.
 
 **Opus:** we only have a decoder. `rusty-opus` and `opus-pure` both encode, are BSD-3-Clause, and have no dependencies
-and no C. Both are a few months old and have `unsafe` code for vector instructions (197 and 132 places). Which of them
-we take is decided by speed, before sound.
+and no C. Both are a few months old and have `unsafe` code for vector instructions (197 and 132 places). Encoding
+speech takes less than 1% of a core of the build machine with either, and our decoder reads both. We take `opus-pure`,
+which has less `unsafe` code and more users.
 
 **VP8:** `fabric_vp8` decodes already. [`vp8-encoder`](https://github.com/AlakazamLabs/vp8) 0.1.3 encodes: 2300 lines
 without `unsafe`, MIT or Apache-2.0 and BSD-3-Clause. Its authors say that they wrote it from the RFC, without reading
-`libvpx`. It has one author and is two months old, so it stays behind an interface of ours. Its speed is not measured
-yet.
+`libvpx`. It has one author and is two months old, so it stays behind an interface of ours. On the build machine, a
+picture of 640 × 360 takes 11 ms (at worst 22) and one of 1280 × 720 takes 30 ms (at worst 62), and `fabric_vp8` reads
+them. So 360p at 30 pictures a second is easy, and 720p needs a whole core: we start at 360p and only send more when
+there is time for it.
 
 **H.264:** only on macOS, through VideoToolbox, as for films. Elsewhere offers do not name it. The standard ([RFC
 7742](https://www.rfc-editor.org/rfc/rfc7742)) wants both, but VP8 is enough to talk to any other browser.
