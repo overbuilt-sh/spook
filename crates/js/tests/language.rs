@@ -14,6 +14,14 @@ fn computed_reads_follow_property_changes() {
         ("let o = {n:0,get x(){return ++this.n}}, k = 'x'; [o[k],o[k]]", "1,2"),
         ("let o = {x:4,f(){return this.x}}, k = 'f'; [o[k](),o[k]()]", "4,4"),
         ("let n=0, k={toString(){n++; return 'x'}}, o={x:2}; [o[k],o[k],n]", "2,2,2"),
+        (
+            "let n = 'length', a = [1,2], f = function (x) {}, k = 'x'; let r = [a[n], f[n], a[k], f[k]]; a.push(3); f.x = 1; Array.prototype.x = 2; r.push(a[n], a[k], f[k]); delete Array.prototype.x; r.concat([a[k], 'ab'[n], new Date(5)[k]]).join()",
+            "2,1,,,3,2,1,,2,",
+        ),
+        (
+            "function f() { return [f[a], f[c], arguments.length] } var a = 'arguments', c = 'caller'; const [x, y] = f(7); [x[0], y, f[a], f[c]].join()",
+            "7,,,",
+        ),
         ("let n=0, p=new Proxy({}, {get(){return ++n}}), o=Object.create(p), k='x'; [o[k],o[k]]", "1,2"),
     ]);
 }

@@ -462,4 +462,16 @@ mod tests {
         // Room for the symbol too, and none that came from growing.
         assert_eq!(state.keys.capacity(), 5);
     }
+
+    #[test]
+    fn computed_names_are_looked_up_once() {
+        let mut vm = Vm::new(Box::new(NoHooks), Limits::default());
+        for source in ["({ a: 1 })", "[1]", "(() => 1)", "new Date(0)"] {
+            let Ok(Value::Object(object)) = vm.run_script(source, "test.js") else { panic!("no object") };
+            let key = vm.new_js_string("missing".into());
+            assert_eq!(vm.get_index(object.into(), key).ok(), Some(Value::Undefined));
+            let Ok(PropertyKey::Atom(name)) = vm.to_property_key(key) else { panic!("no name") };
+            assert!(vm.loads.find(vm.heap[object].shape, name).is_some(), "{source}");
+        }
+    }
 }
