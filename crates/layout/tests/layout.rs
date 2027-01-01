@@ -27,9 +27,10 @@ fn with<T>(doc: &Document, css: &str, lay_out: &dyn Fn(&Input) -> T) -> T {
     let sheets = [parse_stylesheet(RESET).into(), parse_stylesheet(css).into()];
     let styles = StyleEngine::new(sheets)
         .style(doc, (doc.root(), None), viewport, &|font, unit| FixedFont.unit(font, unit));
-    // Every image is 40 by 20.
+    // Every image is 40 by 20, but those with text in place of them are missing.
+    let is_there = |n| doc.element(n).is_some_and(|e| e.name == "img" && e.attr("alt").is_none());
     let picture = |picture: Picture| match picture {
-        Picture::Element(n) => doc.element(n).filter(|e| e.name == "img").map(|_| Natural::exact(40.0, 20.0)),
+        Picture::Element(n) => is_there(n).then(|| Natural::exact(40.0, 20.0)),
         _ => Some(Natural::exact(40.0, 20.0)),
     };
     // What is in an `<svg>` has half its size, and is ten pixels into it.
@@ -6109,9 +6110,8 @@ fn first_letters_have_the_punctuation_around_them() {
 
 #[test]
 fn markers_without_content_are_not_there() {
-    let css = |content: &str| {
-        format!("li {{ list-style: inside decimal }} ::marker {{ content: {content} }}")
-    };
+    let css =
+        |content: &str| format!("li {{ list-style: inside decimal }} ::marker {{ content: {content} }}");
     assert_eq!(lengths(&css("none"), "<li>abc"), [3]);
     assert_eq!(lengths(&css("'ab'"), "<li>abc"), [2, 3]);
 }

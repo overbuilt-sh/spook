@@ -210,7 +210,10 @@ pub fn content(mut cursor: Cursor) -> Option<Option<Rc<Content>>> {
                 let is_text = |item: &ContentItem| {
                     !matches!(item, ContentItem::Image(_) | ContentItem::Set(_) | ContentItem::Quote { .. })
                 };
-                if spoken.items.is_empty() || spoken.alternative.is_some() || !spoken.items.iter().all(is_text) {
+                if spoken.items.is_empty()
+                    || spoken.alternative.is_some()
+                    || !spoken.items.iter().all(is_text)
+                {
                     return None;
                 }
                 alternative = Some(spoken.items.clone());

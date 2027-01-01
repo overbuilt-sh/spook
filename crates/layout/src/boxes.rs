@@ -19,8 +19,9 @@ use spook_css::ruby::Role;
 use spook_css::text::{TextIndent, TextTransform};
 use spook_css::writing::Combine;
 use spook_css::{
-    ClipMargin, Color, ComputedStyle, CounterStyles, Display, Edges, FlexStyle, Float, Gauge, LengthPercentage,
-    ListStyle, Overflow, Parts, Position, Size, StyleMap, TextAlign, UnicodeBidi, WhiteSpace, WritingMode,
+    ClipMargin, Color, ComputedStyle, CounterStyles, Display, Edges, FlexStyle, Float, Gauge,
+    LengthPercentage, ListStyle, Overflow, Parts, Position, Size, StyleMap, TextAlign, UnicodeBidi,
+    WhiteSpace, WritingMode,
 };
 use spook_dom::forms::range::Slider;
 use spook_dom::{Document, Element, Namespace, NodeId};

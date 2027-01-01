@@ -431,7 +431,8 @@ impl Flow {
     /// <https://drafts.csswg.org/css-inline-3/#short-para-initial-letter>
     pub fn below_letters(&self, y: f32, on_left: Option<bool>) -> f32 {
         let dy = self.origin[1];
-        let is_there = |float: &&FloatBox| float.is_letter && on_left.is_none_or(|left| left == float.on_left);
+        let is_there =
+            |float: &&FloatBox| float.is_letter && on_left.is_none_or(|left| left == float.on_left);
         self.near(y).filter(is_there).map(|float| (float.bottom - dy) as f32).fold(y, f32::max)
     }
 
