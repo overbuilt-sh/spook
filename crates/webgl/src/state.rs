@@ -238,11 +238,12 @@ impl Context {
         }
         let z = depth_bytes(s.clear_depth);
         let mask = s.stencil[0].write_mask as u8;
-        for (i, pixel) in self.color.bytes.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+        let pixels = self.color.bytes.as_chunks_mut::<4>().0;
+        for i in 0..self.width * self.height {
             if s.scissor_test && !s.scissor.contains(i % self.width, i / self.width) {
                 continue;
             }
-            if color {
+            if color && let Some(pixel) = pixels.get_mut(i) {
                 for (k, v) in pixel.iter_mut().enumerate() {
                     if s.color_mask[k] {
                         *v = rgba[k];
@@ -300,7 +301,9 @@ impl Context {
         {
             buf.bytes[2 * i..2 * i + 2].copy_from_slice(&z);
         }
-        let pixel = &mut self.color.bytes.as_chunks_mut::<4>().0[i];
+        let Some(pixel) = self.color.bytes.as_chunks_mut::<4>().0.get_mut(i) else {
+            return;
+        };
         let d = pixel.map(|v| v as f32 / 255.);
         let src = src.map(|v| v.clamp(0., 1.));
         for (k, v) in pixel.iter_mut().enumerate() {

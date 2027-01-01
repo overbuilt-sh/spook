@@ -563,6 +563,7 @@ pub const DOCUMENT: Interface = interface("Document")
             }
             cx.cached("selection", |cx| range::new_selection(cx, node))
         }),
+        parsing::PARSE_HTML,
         parsing::PARSE_UNSAFE,
         Method("open", 0, parsing::document_open),
         Method("close", 0, parsing::document_close),

@@ -46,6 +46,7 @@ fn target(order: &Order) -> For {
         | Order::FindNext(tab, _)
         | Order::Files(tab, _)
         | Order::Pick(tab, _)
+        | Order::Give(tab, ..)
         | Order::Arrive(tab, _)
         | Order::Download(tab, _)
         | Order::Print(tab, ..)

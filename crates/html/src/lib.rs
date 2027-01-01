@@ -7,6 +7,7 @@ mod character_references;
 mod encoding;
 mod foreign;
 mod mutations;
+pub mod sanitizer;
 mod serialize;
 mod tokenizer;
 mod tree_builder;

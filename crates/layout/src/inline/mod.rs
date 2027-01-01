@@ -28,7 +28,7 @@ use spook_css::{
     UnicodeBidi, VerticalAlign,
 };
 use spook_dom::NodeId;
-use spook_text::{Contact, FontMetrics, ShapedText};
+use spook_text::{Contact, FontMetrics, FontRequest, ShapedText};
 use std::cell::{Cell, RefCell};
 use std::ops::Range;
 use std::rc::{Rc, Weak};
@@ -443,6 +443,9 @@ impl Layout<'_> {
                             before.overlap(basis, by);
                         }
                     }
+                    // It is the same for all words of a text.
+                    let font = style.font();
+                    let own = (&style, &font);
                     let from = |at: usize| origin.map(|node| Origin { node, at: steps.source(at) });
                     let mut start = range.start;
                     // A space only depends on the element that it is in.
@@ -456,7 +459,7 @@ impl Layout<'_> {
                         let end = next.map_or(range.end, |(at, _)| at);
                         let forced = next.is_some_and(|(_, forced)| forced);
                         while let Some((at, space)) = spaces.next_if(|(at, _)| *at <= end) {
-                            self.runs(&mut chunk, order.as_deref(), &text, start..at, (node, &from), &style);
+                            self.runs(&mut chunk, order.as_deref(), &text, start..at, (node, &from), own);
                             // Where the direction changes, what is after this in
                             // the text is not beside it.
                             if order.as_ref().is_none_or(|order| order.level(at - 1) == order.level(at)) {
@@ -465,7 +468,7 @@ impl Layout<'_> {
                             start = at;
                         }
                         if start < end {
-                            self.runs(&mut chunk, order.as_deref(), &text, start..end, (node, &from), &style);
+                            self.runs(&mut chunk, order.as_deref(), &text, start..end, (node, &from), own);
                         }
                         chunk.solid = true;
                         chunk.forced |= forced;
@@ -688,7 +691,7 @@ impl Layout<'_> {
         text: &str,
         range: Range<usize>,
         source: Sourced,
-        style: &Style,
+        style: (&Style, &FontRequest),
     ) {
         let Some(order) = order else { return self.words(chunk, text, range, source, style, 0) };
         let Range { start: mut from, end } = range;
@@ -708,12 +711,11 @@ impl Layout<'_> {
         text: &str,
         range: Range<usize>,
         (node, origin): Sourced,
-        style: &Style,
+        (style, request): (&Style, &FontRequest),
         level: u8,
     ) {
         let (first, text) = (range.start, &text[range]);
-        let request = style.font();
-        let shape = |text: &str| self.shaper.shape_in(&request, text, Some(level % 2 == 1));
+        let shape = |text: &str| self.shaper.shape_in(request, text, Some(level % 2 == 1));
         let hangs = style.white_space.hangs();
         chunk.hyphen = None;
         let mut text = text.trim_end_matches('\n');

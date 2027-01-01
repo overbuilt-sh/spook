@@ -4,9 +4,11 @@ use crate::dom::range::{LiveRange, Point};
 use crate::html::choices::ChoiceRequest;
 use crate::html::clipboard::{Tell, TellItem};
 use crate::html::files::FileRequest;
+use crate::html::forms::Problem;
 use crate::html::geolocation::{NoPlace, Seeker};
 use crate::html::notifications::Notice;
 use crate::html::permission_status::{Permission, Permit, TellPermit};
+use crate::html::pickers::PickerRequest;
 use crate::html::storage::{SessionAreas, StorageArea};
 use crate::html::tabs::{Tab, TabFrame};
 use crate::post::Post;
@@ -731,6 +733,12 @@ pub trait Embedder {
     /// Shows the options of a `<select>`.
     fn show_choices(&self, _: ChoiceRequest) {}
 
+    /// Has the user choose a value for a control.
+    fn show_picker(&self, _: PickerRequest) {}
+
+    /// Tells the user what is wrong with a control.
+    fn show_problem(&self, _: Problem) {}
+
     /// Has the user choose files for a control.
     fn choose_files(&self, _: FileRequest) {}
 
@@ -1124,6 +1132,11 @@ pub trait Embedder {
     fn show_drop_caret(&self, _at: Option<Point>) {}
 
     /// True for the upper half of a native number stepper, false for the lower.
+    /// Whether a point is on the sign that opens the picker of a date or time.
+    fn is_picker_sign_at(&self, _node: NodeId, _x: f64, _y: f64) -> bool {
+        false
+    }
+
     fn number_step_at(&self, _node: NodeId, _x: f64, _y: f64) -> Option<bool> {
         None
     }

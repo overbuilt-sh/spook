@@ -639,8 +639,44 @@ const ALSO_WITH_PREFIX: [&str; 9] = [
     "user-select",
 ];
 
+/// What the sides and sizes that go by the direction of the text were called in
+/// WebKit before there was a standard, which Chrome and Safari both still know.
+#[rustfmt::skip]
+const OLD_NAMES: [(&str, &str); 31] = [
+    ("-webkit-margin-start", "margin-inline-start"), ("-webkit-margin-end", "margin-inline-end"),
+    ("-webkit-margin-before", "margin-block-start"), ("-webkit-margin-after", "margin-block-end"),
+    ("-webkit-padding-start", "padding-inline-start"), ("-webkit-padding-end", "padding-inline-end"),
+    ("-webkit-padding-before", "padding-block-start"), ("-webkit-padding-after", "padding-block-end"),
+    ("-webkit-border-start", "border-inline-start"), ("-webkit-border-end", "border-inline-end"),
+    ("-webkit-border-before", "border-block-start"), ("-webkit-border-after", "border-block-end"),
+    ("-webkit-border-start-width", "border-inline-start-width"),
+    ("-webkit-border-start-style", "border-inline-start-style"),
+    ("-webkit-border-start-color", "border-inline-start-color"),
+    ("-webkit-border-end-width", "border-inline-end-width"),
+    ("-webkit-border-end-style", "border-inline-end-style"),
+    ("-webkit-border-end-color", "border-inline-end-color"),
+    ("-webkit-border-before-width", "border-block-start-width"),
+    ("-webkit-border-before-style", "border-block-start-style"),
+    ("-webkit-border-before-color", "border-block-start-color"),
+    ("-webkit-border-after-width", "border-block-end-width"),
+    ("-webkit-border-after-style", "border-block-end-style"),
+    ("-webkit-border-after-color", "border-block-end-color"),
+    ("-webkit-logical-width", "inline-size"), ("-webkit-logical-height", "block-size"),
+    ("-webkit-min-logical-width", "min-inline-size"), ("-webkit-min-logical-height", "min-block-size"),
+    ("-webkit-max-logical-width", "max-inline-size"), ("-webkit-max-logical-height", "max-block-size"),
+    ("-webkit-text-decoration", "text-decoration"),
+];
+
+fn old_name(name: &str) -> Option<&'static str> {
+    let is_same = |(old, _): &&(&str, &str)| old.eq_ignore_ascii_case(name);
+    name.starts_with('-').then(|| OLD_NAMES.iter().find(is_same)).flatten().map(|(_, now)| *now)
+}
+
 /// The name of a property without `-webkit-`, if both are the same property.
 pub(crate) fn without_prefix(name: &str) -> Option<&str> {
+    if let Some(now) = old_name(name) {
+        return Some(now);
+    }
     // These take other values, or set more.
     if matches!(name, "-webkit-mask-composite" | "-webkit-border-image") {
         return None;
@@ -660,6 +696,7 @@ const SIDES: [&str; 4] = ["top", "right", "bottom", "left"];
 /// property or invalid value adds nothing.
 pub fn parse_property(name: &str, mut cursor: Cursor, important: bool, out: &mut Vec<Declaration>) {
     cursor.trim();
+    let name = old_name(name).unwrap_or(name);
     let logical = is_logical(name, cursor.tokens());
     let mut push = |property, value| out.push(Declaration { property, value, important, logical });
     if name.starts_with("--") {
@@ -1804,6 +1841,9 @@ pub(super) fn single(mut cursor: Cursor, property: Longhand) -> Option<Value> {
                 ("bidi-override", Value::UnicodeBidi(UnicodeBidi::Override)),
                 ("isolate-override", Value::UnicodeBidi(UnicodeBidi::IsolateOverride)),
                 ("plaintext", Value::UnicodeBidi(UnicodeBidi::Plaintext)),
+                ("-webkit-isolate", Value::UnicodeBidi(UnicodeBidi::Isolate)),
+                ("-webkit-isolate-override", Value::UnicodeBidi(UnicodeBidi::IsolateOverride)),
+                ("-webkit-plaintext", Value::UnicodeBidi(UnicodeBidi::Plaintext)),
             ],
         )?,
         Longhand::TextAlignLast => keyword(
@@ -1985,6 +2025,8 @@ fn size_keyword(cursor: &mut Cursor, none: &str) -> Option<Value> {
             ("max-content", Value::MaxContent),
             ("fit-content", Value::FitContent),
             ("stretch", Value::Stretch),
+            ("-webkit-min-content", Value::MinContent),
+            ("-webkit-max-content", Value::MaxContent),
             ("-webkit-fill-available", Value::Stretch),
             ("-moz-available", Value::Stretch),
             ("-webkit-fit-content", Value::FitContent),

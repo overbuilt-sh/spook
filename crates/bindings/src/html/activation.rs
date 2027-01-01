@@ -5,7 +5,7 @@ use super::media::controls;
 use super::navigable::Trip;
 use super::navigation::Cause;
 use super::overlays::{command, popover};
-use super::{files, focus, forms, html_name, navigable, navigation};
+use super::{files, focus, forms, html_name, navigable, navigation, pickers};
 use crate::dom::{events, mutation};
 use crate::embedder::{Credentials, ReferrerPolicy, Request};
 use crate::webidl::Cx;
@@ -273,6 +273,7 @@ fn activate(cx: &mut Cx, node: NodeId, clicked: Option<NodeId>, event: Value, is
                 popover::activate(cx, node, clicked);
             }
             "file" => files::choose(cx, node),
+            "color" => _ = pickers::open(cx, node),
             "checkbox" | "radio" => {
                 let is_connected = cx.world.document.borrow().is_connected(node);
                 if is_connected {

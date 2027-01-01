@@ -694,7 +694,7 @@ pub enum MouseCursor {
 }
 
 impl MouseCursor {
-    pub(crate) const NAMES: [(&str, Self); 36] = [
+    pub(crate) const NAMES: [(&str, Self); 40] = [
         ("auto", Self::Auto),
         ("default", Self::Default),
         ("none", Self::None),
@@ -731,6 +731,11 @@ impl MouseCursor {
         ("all-scroll", Self::AllScroll),
         ("zoom-in", Self::ZoomIn),
         ("zoom-out", Self::ZoomOut),
+        // The names from before, which are not what they are called.
+        ("-webkit-grab", Self::Grab),
+        ("-webkit-grabbing", Self::Grabbing),
+        ("-webkit-zoom-in", Self::ZoomIn),
+        ("-webkit-zoom-out", Self::ZoomOut),
     ];
 
     pub fn name(self) -> &'static str {

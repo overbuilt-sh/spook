@@ -188,6 +188,8 @@ impl Browser {
             | News::CopiesItem(id, _)
             | News::Wants(id, ..)
             | News::WantsChoice(id, _)
+            | News::WantsValue(id, _)
+            | News::Problem(id, _)
             | News::Download(id, _)
             | News::Found(id, _)
             | News::Focuses(id)

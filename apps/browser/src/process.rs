@@ -1533,6 +1533,8 @@ pub fn tab_of(news: &News) -> Option<TabId> {
         | News::Seeks(tab, _)
         | News::Notices(tab, ..)
         | News::WantsChoice(tab, _)
+        | News::WantsValue(tab, _)
+        | News::Problem(tab, _)
         | News::Download(tab, _)
         | News::Prints(tab)
         | News::Printed(tab, ..)
