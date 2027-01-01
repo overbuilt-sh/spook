@@ -12,6 +12,7 @@ mod damage;
 mod density;
 mod display_list;
 pub mod effects;
+mod filler;
 mod filter;
 mod frames;
 pub mod gamut;
