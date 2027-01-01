@@ -47,12 +47,15 @@ pub struct Channel {
     peer: Rc<Peer>,
     /// The object of the connection, which stays as long as this.
     owner: Value,
-    kind: ChannelKind,
+    pub kind: ChannelKind,
     pub stream: Cell<Option<u16>>,
     pub ready: Cell<Ready>,
     /// How many bytes were ever sent, and how many of them arrived.
-    sent: Cell<u64>,
+    pub sent: Cell<u64>,
     arrived: Cell<u64>,
+    /// How many messages were sent, and came with how many bytes.
+    pub said: Cell<u64>,
+    pub heard: Cell<[u64; 2]>,
     low: Cell<u32>,
     makes_blobs: Cell<bool>,
     /// What waits for a file to be read, which comes first.
@@ -62,6 +65,17 @@ pub struct Channel {
 impl State for Channel {
     fn trace(&self, tracer: &mut Tracer) {
         tracer.value(self.owner);
+    }
+}
+
+impl Ready {
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Connecting => "connecting",
+            Self::Open => "open",
+            Self::Closing => "closing",
+            Self::Closed => "closed",
+        }
     }
 }
 
@@ -103,6 +117,8 @@ pub fn make(
         ready: Cell::new(Ready::Connecting),
         sent: Cell::new(0),
         arrived: Cell::new(0),
+        said: Cell::new(0),
+        heard: Cell::default(),
         low: Cell::new(0),
         makes_blobs: Cell::new(false),
         next: RefCell::default(),
@@ -167,6 +183,7 @@ pub fn create(cx: &mut Cx) -> JsResult {
 pub fn opened(cx: &mut Cx, object: Value, channel: &Channel) {
     if channel.ready.get() == Ready::Connecting {
         channel.ready.set(Ready::Open);
+        channel.peer.count_channel(true);
         events::fire(cx, object, "open", false, false);
     }
 }
@@ -174,6 +191,7 @@ pub fn opened(cx: &mut Cx, object: Value, channel: &Channel) {
 /// The other side made a channel.
 pub fn appeared(cx: &mut Cx, owner: Value, object: Value, channel: &Channel) {
     channel.ready.set(Ready::Open);
+    channel.peer.count_channel(true);
     let event = events::create(cx, "RTCDataChannelEvent", "datachannel", [false; 3], &[("channel", object)]);
     events::dispatch(cx, owner, event);
     if channel.ready.get() == Ready::Open {
@@ -185,6 +203,8 @@ pub fn heard(cx: &mut Cx, object: Value, channel: &Channel, is_binary: bool, byt
     if channel.ready.get() != Ready::Open {
         return;
     }
+    let [count, size] = channel.heard.get();
+    channel.heard.set([count + 1, size + bytes.len() as u64]);
     let data = if !is_binary {
         Ok(cx.vm.new_string(&String::from_utf8_lossy(&bytes)))
     } else if channel.makes_blobs.get() {
@@ -214,6 +234,9 @@ pub fn ended(cx: &mut Cx, object: Value, channel: &Channel, problem: Option<(Cal
         events::fire(cx, object, "closing", false, false);
     }
     channel.ready.set(Ready::Closed);
+    if channel.stream.get().is_some() {
+        channel.peer.count_channel(false);
+    }
     if let Some((problem, message)) = problem {
         error::fire(cx, object, problem, message);
     }
@@ -243,6 +266,7 @@ fn send(cx: &mut Cx) -> JsResult {
         return cx.throw("OperationError", "Too much waits to be sent already");
     }
     channel.sent.set(channel.sent.get() + size as u64);
+    channel.said.set(channel.said.get() + 1);
     let Some(file) = file else {
         channel.pass(Next::Send { is_binary, bytes });
         return Ok(Value::Undefined);

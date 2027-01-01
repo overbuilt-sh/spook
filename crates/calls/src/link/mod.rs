@@ -55,6 +55,11 @@ impl Certificate {
         Some(Self { inner, fingerprint: Fingerprint { algorithm: HASH.to_owned(), bytes } })
     }
 
+    /// As DER.
+    pub fn bytes(&self) -> &[u8] {
+        &self.inner.certificate
+    }
+
     pub const fn fingerprint(&self) -> &Fingerprint {
         &self.fingerprint
     }

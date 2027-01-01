@@ -7,6 +7,7 @@ use super::description::{self, Given, Shown};
 use super::error::CallProblem;
 use super::line::{Connect, Line, Order};
 use super::live;
+use super::stats;
 use super::transceiver::{self, Pair};
 use super::transports::Parts;
 use crate::dom::events;
@@ -53,7 +54,7 @@ pub struct Peer {
     pub id: u64,
     pub session: RefCell<Session>,
     config: RefCell<Config>,
-    certificate: Certificate,
+    pub certificate: Certificate,
     pub line: RefCell<Option<Line>>,
     /// What to tell the line once there is one.
     early: RefCell<Vec<Order>>,
@@ -62,6 +63,8 @@ pub struct Peer {
     checks_later: Cell<bool>,
     needs_negotiation: Cell<bool>,
     pub had_channel: Cell<bool>,
+    /// How many channels were ever open, and closed again.
+    pub channel_counts: Cell<[u32; 2]>,
     /// Whether the line knows that there is data.
     sends_data: Cell<bool>,
     is_blocked: OnceCell<bool>,
@@ -73,7 +76,7 @@ pub struct Peer {
     state: Cell<&'static str>,
     pub decides: Cell<Option<bool>>,
     /// Whether this side begins with DTLS, once that is agreed.
-    begins: Cell<Option<bool>>,
+    pub begins: Cell<Option<bool>>,
     pub max_sent: Cell<usize>,
     /// The state that scripts see, while it is one that is only passed through.
     seen: Cell<Option<Signaling>>,
@@ -185,6 +188,11 @@ impl Peer {
             let is_free = |number: &u16| all.iter().all(|(_, it)| it.stream.get() != Some(*number));
             channel.stream.set((u16::from(!begins)..u16::MAX).step_by(2).find(is_free));
         }
+    }
+
+    pub fn count_channel(&self, is_open: bool) {
+        let [opened, closed] = self.channel_counts.get();
+        self.channel_counts.set([opened + u32::from(is_open), closed + u32::from(!is_open)]);
     }
 
     pub fn drop_channel(&self, number: u64) {
@@ -928,6 +936,7 @@ fn construct(cx: &mut Cx) -> JsResult {
         checks_later: Cell::new(false),
         needs_negotiation: Cell::new(false),
         had_channel: Cell::new(false),
+        channel_counts: Cell::default(),
         sends_data: Cell::new(false),
         is_blocked: OnceCell::new(),
         gathering: Cell::new("new"),
@@ -1043,6 +1052,7 @@ pub const CONNECTION: Interface =
             Ok(Value::Undefined)
         }),
         Method("createDataChannel", 1, channel::create),
+        Async("getStats", 0, stats::of_connection),
         Method("addTrack", 1, transceiver::add_track),
         Method("removeTrack", 1, transceiver::remove_track),
         Method("addTransceiver", 1, transceiver::add_transceiver),

@@ -16,9 +16,49 @@ pub struct Tally {
     pub bytes_sent: u64,
     pub received: u64,
     pub bytes_received: u64,
+    /// How many never came, as far as their numbers show.
     pub lost: u64,
+    span: Option<Span>,
+    /// How much later or sooner packets come than the ones before, in moments:
+    /// <https://www.rfc-editor.org/rfc/rfc3550#section-6.4.1>
+    pub jitter: f64,
+    /// How much sound was passed on, and its energy, as scripts count that.
+    pub heard: Volume,
+    /// The same for what was sent.
+    pub spoken: Volume,
+    /// How long all moments waited together, in seconds.
+    pub waited: f64,
+    pub invented: u64,
+    pub gaps: u64,
     /// The last packet that came: its source, time and loudness, and when that was.
     pub last: Option<(u32, u32, Option<i8>, Instant)>,
+}
+
+/// The packets of one source: their lowest and highest number, and how many came.
+#[derive(Clone, Copy, Debug)]
+struct Span {
+    source: u32,
+    first: u64,
+    last: u64,
+    count: u64,
+}
+
+/// <https://w3c.github.io/webrtc-stats/#dom-rtcaudiosourcestats-totalaudioenergy>
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Volume {
+    pub moments: u64,
+    pub energy: f64,
+    /// That of the last part, from 0 to 1.
+    pub level: f64,
+}
+
+impl Volume {
+    fn add(&mut self, moments: &[Moment]) {
+        let loudest = moments.iter().flatten().fold(0.0, |most: f32, it| most.max(it.abs()));
+        self.level = f64::from(loudest.min(1.0));
+        self.moments += moments.len() as u64;
+        self.energy += self.level * self.level * moments.len() as f64 / 48_000.0;
+    }
 }
 
 /// What a page wants of a transceiver.
@@ -43,8 +83,8 @@ pub struct Voice {
     listener: Option<(u32, Listener)>,
 }
 
-pub fn lock(tally: &Mutex<Tally>) -> MutexGuard<'_, Tally> {
-    tally.lock().unwrap_or_else(PoisonError::into_inner)
+pub fn lock<T>(shared: &Mutex<T>) -> MutexGuard<'_, T> {
+    shared.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 impl Voice {
@@ -87,6 +127,7 @@ impl Voice {
             }
         }
         let Some(speaker) = &mut self.speaker else { return };
+        lock(tally).spoken.add(moments);
         let pause = self.spoke.replace(now).map(|spoke| now.saturating_duration_since(spoke));
         if let Some(pause) = pause.filter(|pause| *pause > BREAK) {
             // Times in packets start again after a day anyway.
@@ -115,6 +156,23 @@ impl Voice {
             let mut tally = lock(&self.wanted.tally);
             tally.received += 1;
             tally.bytes_received += bytes.len() as u64;
+            let new = Span { source, first: number, last: number, count: 0 };
+            let span = tally.span.get_or_insert(new);
+            if span.source != source {
+                *span = new;
+            }
+            (span.first, span.last) = (span.first.min(number), span.last.max(number));
+            span.count += 1;
+            tally.lost = (span.last - span.first + 1).saturating_sub(span.count);
+            if let Some((_, before, _, then)) = tally.last.filter(|it| it.0 == source) {
+                let passed = now.saturating_duration_since(then).as_secs_f64() * 48_000.0;
+                let step = (time as u32).wrapping_sub(before).cast_signed();
+                let change = (passed - f64::from(step)).abs();
+                // After silence, the time in packets may not have gone on.
+                if change < 48_000.0 {
+                    tally.jitter += (change - tally.jitter) / 16.0;
+                }
+            }
             tally.last = Some((source, time as u32, level, now));
         }
         let is_first = self.listener.is_none();
@@ -133,7 +191,12 @@ impl Voice {
     pub fn play(&mut self, now: Instant) -> Option<Instant> {
         let (_, listener) = self.listener.as_mut()?;
         let sound = listener.listen(now);
-        lock(&self.wanted.tally).lost = listener.lost;
+        if !sound.is_empty() {
+            let mut tally = lock(&self.wanted.tally);
+            tally.heard.add(&sound);
+            tally.waited += listener.delay() * sound.len() as f64;
+            (tally.invented, tally.gaps) = (listener.invented, listener.gaps);
+        }
         if let Some(ear) = self.wanted.ear.as_ref().filter(|_| !sound.is_empty()) {
             ear.give(&Live::Sound(sound.into()));
         }

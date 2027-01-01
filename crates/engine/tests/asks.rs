@@ -1633,6 +1633,7 @@ fn others_hear_the_microphone_while_it_is_on() {
     let call = "said = ''; a = new RTCPeerConnection(); b = new RTCPeerConnection();
         a.onicecandidate = e => b.addIceCandidate(e.candidate);
         b.onicecandidate = e => a.addIceCandidate(e.candidate);
+        now = () => performance.timeOrigin + performance.now();
         level = () => b.getReceivers()[0].getSynchronizationSources()[0]?.audioLevel ?? -1;
         b.ontrack = e => { track = e.track; track.onunmute = () => say('on ' + (e.streams[0].id === stream.id)) };
         navigator.mediaDevices.getUserMedia({audio: true}).then(async s => {
@@ -1656,9 +1657,21 @@ fn others_hear_the_microphone_while_it_is_on() {
                 return;
             }
         }
-        panic!("never {source}: {}", page.evaluate("said + a.connectionState + level()").unwrap());
+        panic!(
+            "never {source}: {}",
+            page.evaluate("said + window.heard + a.connectionState + level()").unwrap()
+        );
     };
     until(&mut page, "said.includes('on true') && level() > 0.3");
+    let numbers = "a.getStats().then(r => { const all = [...r.values()], of = type => all.find(it => it.type === type);
+        const out = of('outbound-rtp'), way = r.get(of('transport').selectedCandidatePairId);
+        said = [out.packetsSent > 5, r.get(out.codecId).mimeType, r.get(out.mediaSourceId).audioLevel,
+            r.get(way.localCandidateId).address.endsWith('.local'), way.bytesReceived > 100].join() });
+        b.getReceivers()[0].getStats().then(r => { const all = [...r.values()], into = all.find(it => it.type === 'inbound-rtp');
+        heard = [into.packetsReceived > 5, into.packetsLost, into.totalSamplesDuration > 0,
+            r.get(into.codecId).type, all.some(it => it.type === 'outbound-rtp')].join() })";
+    page.evaluate(numbers).unwrap();
+    until(&mut page, "said === 'true,audio/opus,0.5,true,true' && heard === 'true,0,true,codec,false'");
     // One that is turned off is silent, and one that is taken away sends nothing.
     page.evaluate("stream.getTracks()[0].enabled = false").unwrap();
     until(&mut page, "level() === 0");
@@ -1666,9 +1679,9 @@ fn others_hear_the_microphone_while_it_is_on() {
     until(&mut page, "level() > 0.3");
     page.evaluate("sender.replaceTrack(null).then(() => at = b.getReceivers()[0].getSynchronizationSources()[0].timestamp)")
         .unwrap();
-    until(&mut page, "typeof at === 'number' && performance.now() - at > 500");
+    until(&mut page, "typeof at === 'number' && now() - at > 500");
     page.evaluate("last = b.getReceivers()[0].getSynchronizationSources()[0].timestamp").unwrap();
-    until(&mut page, "performance.now() - last > 500");
+    until(&mut page, "now() - last > 500");
     page.evaluate("stream.getTracks()[0].stop()").unwrap();
     assert!(!feeder.is_wanted());
 }

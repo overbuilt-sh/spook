@@ -269,6 +269,7 @@ const MAIN: &[&Interface] = &[
     &peer::DTLS_TRANSPORT,
     &peer::SCTP_TRANSPORT,
     &peer::TRANSCEIVER,
+    &peer::REPORT,
     &peer::SENDER,
     &peer::RECEIVER,
     &peer::TRACK_EVENT,

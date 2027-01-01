@@ -1,6 +1,7 @@
 //! Calls between pages: <https://w3c.github.io/webrtc-pc/>
 //!
-//! Known gaps: only data and sound go over connections so far, there are no statistics, channels stay in the window that made them, and certificates are
+//! Known gaps: only data and sound go over connections so far, statistics
+//! have nothing that only the other side knows, channels stay in the window that made them, and certificates are
 //! always ECDSA and cannot be stored.
 
 mod certificate;
@@ -11,6 +12,7 @@ mod description;
 mod error;
 mod line;
 mod live;
+mod stats;
 mod transceiver;
 mod transports;
 mod voice;
@@ -21,6 +23,7 @@ pub use connection::CONNECTION;
 pub use description::{ICE_CANDIDATE, ICE_ERROR_EVENT, ICE_EVENT, SESSION_DESCRIPTION};
 pub use error::{CallProblem, RTC_ERROR, RTC_ERROR_EVENT};
 pub use live::Peers;
+pub use stats::REPORT;
 pub use transceiver::{RECEIVER, SENDER, TRACK_EVENT, TRANSCEIVER};
 pub use transports::{DTLS_TRANSPORT, ICE_TRANSPORT, SCTP_TRANSPORT};
 

@@ -5,11 +5,13 @@
 
 use super::connection::{Peer, chain_on};
 use super::line::Order;
+use super::stats;
 use super::voice::{Tally, Wanted, lock};
 use super::{frozen, word};
 use crate::capture::{Stream, Track, stream, track};
 use crate::crypto::random_uuid;
 use crate::dom::events::{self, Event, event};
+use crate::performance::origin;
 use crate::webidl::Field::{Any, RequiredOf};
 use crate::webidl::Member::{Async, Attr, Field, Get, Method, Static};
 use crate::webidl::{Cx, Interface, State, interface};
@@ -52,24 +54,24 @@ type Facts = [Vec<Vec<Option<String>>>; 3];
 
 /// A sender and a receiver, and what holds them together.
 pub struct Pair {
-    connection: Value,
-    peer: Rc<Peer>,
+    pub connection: Value,
+    pub peer: Rc<Peer>,
     pub key: u32,
-    media: Media,
+    pub media: Media,
     /// The transceiver, its sender and its receiver.
     objects: Cell<[Value; 3]>,
     /// What is sent, or null.
-    track: Cell<Value>,
+    pub track: Cell<Value>,
     taker: RefCell<Option<Taker>>,
     encodings: RefCell<Vec<Encoding>>,
     last: RefCell<Option<Parameters>>,
     has_sent: Cell<bool>,
     /// What comes from the other side.
-    remote: Value,
+    pub remote: Value,
     /// The streams that the other side puts it into.
     streams: RefCell<Vec<Value>>,
     delay: Cell<Option<f64>>,
-    tally: Arc<Mutex<Tally>>,
+    pub tally: Arc<Mutex<Tally>>,
 }
 
 /// One of the three objects.
@@ -103,6 +105,10 @@ impl Pair {
 
     fn is_receiving(&self) -> bool {
         self.read(|it| it.current.is_some_and(Direction::receives)).unwrap_or(false)
+    }
+
+    pub fn is_active(&self) -> bool {
+        self.encodings.borrow().first().is_some_and(|it| it.is_active)
     }
 
     fn set_track(&self, cx: &Cx, track: Value) {
@@ -579,7 +585,7 @@ fn check_encodings(cx: &mut Cx, media: Media, mut all: Vec<Encoding>) -> JsResul
 }
 
 /// An object with these members. Those without a value are left out.
-fn object(cx: &mut Cx, members: &[(&str, Option<Value>)]) -> ObjectId {
+pub fn object(cx: &mut Cx, members: &[(&str, Option<Value>)]) -> ObjectId {
     let object = cx.vm.new_object();
     cx.hold(&[object.into()]);
     for (name, value) in members {
@@ -590,7 +596,7 @@ fn object(cx: &mut Cx, members: &[(&str, Option<Value>)]) -> ObjectId {
     object
 }
 
-fn string(cx: &mut Cx, text: &str) -> Value {
+pub fn string(cx: &mut Cx, text: &str) -> Value {
     let text = cx.vm.new_string(text);
     cx.hold(&[text]);
     text
@@ -868,7 +874,7 @@ fn set_preferences(cx: &mut Cx) -> JsResult {
 
 // The objects.
 
-fn face(cx: &mut Cx) -> JsResult<Rc<Pair>> {
+pub fn face(cx: &mut Cx) -> JsResult<Rc<Pair>> {
     Ok(cx.state::<Face>()?.0.clone())
 }
 
@@ -907,7 +913,7 @@ fn sources(cx: &mut Cx) -> JsResult {
     let pair = face(cx)?;
     let last = lock(&pair.tally).last.filter(|it| it.3.elapsed() < RECENT && pair.is_receiving());
     let Some((source, time, level, at)) = last else { return Ok(cx.vm.new_array(Vec::new()).into()) };
-    let when = cx.window().now() - at.elapsed().as_secs_f64() * 1000.0;
+    let when = origin(cx) + cx.window().now() - at.elapsed().as_secs_f64() * 1000.0;
     // From 0 to 1, where packets have decibels.
     let level = level.map(|it| if it <= -127 { 0.0 } else { 10_f64.powf(f64::from(it) / 20.0) });
     let members = [
@@ -964,6 +970,7 @@ pub const SENDER: Interface = interface("RTCRtpSender").members(&[
     Method("getParameters", 0, sender_parameters),
     Async("setParameters", 1, set_parameters),
     Async("replaceTrack", 1, replace_track),
+    Async("getStats", 0, |cx| stats::of_pair(cx, true)),
     Method("setStreams", 0, |cx| {
         let pair = face(cx)?;
         let given = cx.args();
@@ -992,6 +999,7 @@ pub const RECEIVER: Interface = interface("RTCRtpReceiver").members(&[
         Ok(cx.vm.new_array(Vec::new()).into())
     }),
     Method("getSynchronizationSources", 0, sources),
+    Async("getStats", 0, |cx| stats::of_pair(cx, false)),
     Attr(
         "jitterBufferTarget",
         |cx| Ok(face(cx)?.delay.get().map_or(Value::Null, Value::from)),

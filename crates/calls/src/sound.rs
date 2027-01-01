@@ -131,6 +131,9 @@ pub struct Listener {
     /// How many packets were lost, and how many were heard.
     pub lost: u64,
     pub heard: u64,
+    /// How many moments were made up, and how often that began.
+    pub invented: u64,
+    pub gaps: u64,
 }
 
 impl Listener {
@@ -147,6 +150,8 @@ impl Listener {
             made_up: 0,
             lost: 0,
             heard: 0,
+            invented: 0,
+            gaps: 0,
         })
     }
 
@@ -197,6 +202,12 @@ impl Listener {
         }
     }
 
+    /// How long packets wait now, in seconds.
+    pub fn delay(&self) -> f64 {
+        let soonest = self.late.iter().map(|it| it.1).min().unwrap_or(self.shift);
+        (self.shift - soonest).max(0) as f64 / RATE as f64
+    }
+
     fn is_due(&self, now: i64, time: u64) -> bool {
         i64::try_from(time).is_ok_and(|time| time.saturating_add(self.shift) <= now)
     }
@@ -242,6 +253,8 @@ impl Listener {
             };
             add(&mut sound, &found.unwrap_or_default());
             self.lost += 1;
+            self.gaps += u64::from(self.made_up == 0);
+            self.invented += self.length as u64;
             self.made_up += 1;
             self.next = Some((next + 1, time + self.length as u64));
         }

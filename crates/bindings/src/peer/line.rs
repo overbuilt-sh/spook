@@ -1,7 +1,7 @@
 //! What keeps connections going while scripts do something else. One thread does this
 //! for all connections of a process. It sleeps unless there is something to do.
 
-use super::voice::{Voice, Wanted};
+use super::voice::{Voice, Wanted, lock};
 use crate::embedder::Loader;
 use spook_calls::candidate::{Candidate, Kind};
 use spook_calls::link::{Certificate, ChannelKind, Flow, Link, News, Packet, Start, Ways};
@@ -13,7 +13,7 @@ use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
-use std::sync::{Arc, LazyLock};
+use std::sync::{Arc, LazyLock, Mutex};
 use std::time::{Duration, Instant};
 
 /// How many addresses of the other side are tried.
@@ -158,6 +158,17 @@ static THREAD: LazyLock<Sender<(u64, Event)>> = LazyLock::new(|| {
     sender
 });
 
+/// What a connection sent and received, and through which way.
+#[derive(Clone, Debug, Default)]
+pub struct Traffic {
+    pub sent: [u64; 2],
+    pub received: [u64; 2],
+    /// The place of the own candidate among all, and that of the other side.
+    pub way: Option<(usize, Candidate)>,
+    /// The addresses of this way.
+    ends: Option<(SocketAddr, SocketAddr)>,
+}
+
 /// Gives a connection what is to be sent, from any thread.
 pub struct Mouth {
     number: u64,
@@ -174,13 +185,14 @@ impl Mouth {
 pub struct Line {
     number: u64,
     events: Sender<(u64, Event)>,
+    traffic: Arc<Mutex<Traffic>>,
 }
 
 impl Line {
     /// Calls `tell` on another thread.
     pub fn new(loader: Arc<dyn Loader>, tell: impl Fn(Said) + Send + 'static) -> Self {
         let number = LAST.fetch_add(1, Ordering::Relaxed);
-        let line = Self { number, events: THREAD.clone() };
+        let line = Self { number, events: THREAD.clone(), traffic: Arc::default() };
         let work = Work {
             number,
             loader,
@@ -197,6 +209,7 @@ impl Line {
             last_other: 0,
             fragment: String::new(),
             unread: Arc::default(),
+            traffic: line.traffic.clone(),
             channels: Vec::new(),
             early: Vec::new(),
             voices: Vec::new(),
@@ -205,6 +218,10 @@ impl Line {
         };
         line.tell(Event::New(Box::new(work)));
         line
+    }
+
+    pub fn traffic(&self) -> Traffic {
+        lock(&self.traffic).clone()
     }
 
     pub fn mouth(&self) -> Mouth {
@@ -283,6 +300,7 @@ struct Work {
     /// The name of the other side for ICE. Candidates with another one are for later.
     fragment: String,
     unread: Arc<AtomicUsize>,
+    traffic: Arc<Mutex<Traffic>>,
     channels: Vec<Channel>,
     /// What the page wanted of channels before there was a link.
     early: Vec<Order>,
@@ -479,6 +497,11 @@ impl Work {
                 }
             }
             ports::News::Packet(packet) => {
+                {
+                    let mut traffic = lock(&self.traffic);
+                    traffic.received[0] += 1;
+                    traffic.received[1] += packet.bytes.len() as u64;
+                }
                 // What keeps the connection is read all the same.
                 let is_encrypted = packet.bytes.first().is_some_and(|first| (20..64).contains(first));
                 if is_encrypted && self.unread.load(Ordering::Relaxed) > MAX_UNREAD {
@@ -569,6 +592,18 @@ impl Work {
     fn send(&self, packets: Vec<Packet>) {
         let Some(ports) = &self.ports else { return };
         for Packet { from, to, bytes } in packets {
+            let mut traffic = lock(&self.traffic);
+            traffic.sent[0] += 1;
+            traffic.sent[1] += bytes.len() as u64;
+            // All but the questions of ICE takes the way that was chosen.
+            if bytes.first().is_some_and(|it| *it >= 20) && traffic.ends != Some((from, to)) {
+                let is_own = |it: &Own| it.address == from && (it.relay.is_some() || it.server.is_none());
+                let own = self.owns.iter().position(is_own);
+                let other = self.others.iter().find(|it| it.address == Some(to));
+                traffic.ends = Some((from, to));
+                traffic.way = own.zip(other.map(|it| it.candidate.clone()));
+            }
+            drop(traffic);
             ports.follow(ports::Order::Send { from, to, bytes });
         }
     }
