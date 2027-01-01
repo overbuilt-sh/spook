@@ -476,6 +476,26 @@ mod tests {
         }
     }
 
+    /// If new styles asked for a frame at once, that would make new styles again.
+    #[test]
+    fn new_styles_do_not_wake_what_waits_for_a_jump() {
+        let wait = |more: &str| {
+            let mut page = open(&format!(
+                "<style>{more} @keyframes turn {{ to {{ --angle: 90deg }} }}
+                    #t {{ width: 20px; animation: turn 100s linear infinite }}</style>
+                <script></script><div id=t></div>"
+            ));
+            page.played_scene(1.0);
+            let view = &page.shown.view;
+            let due = view.due_after_styles().expect("something moves");
+            due.duration_since(view.motion.last().0)
+        };
+        assert!(wait("") > Duration::from_millis(500));
+        // This one really moves all the time.
+        let rule = "@property --angle { syntax: '<angle>'; inherits: false; initial-value: 0deg }";
+        assert!(wait(rule) < Duration::from_millis(100));
+    }
+
     /// How often a page is woken in some time.
     fn wakes(page: &mut Page, millis: u64) -> usize {
         let is_woken = Arc::new(AtomicBool::new(true));
