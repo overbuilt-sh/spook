@@ -3217,7 +3217,8 @@ fn elements_from_markup_change_only_when_they_are_made_and_put_somewhere() {
     page.run("box.innerHTML = `<div>${'<p></p>'.repeat(1000)}</div>`");
     assert_eq!(page.eval("box.firstChild.childNodes.length"), "1000");
     let changes = version(&page) - before;
-    assert!(changes < 2500, "{changes} changes");
+    // One to make each of them and two to put it somewhere, none for looking at it after that.
+    assert!(changes < 3500, "{changes} changes");
     // Scripts from markup still never run.
     page.eval(
         "box.innerHTML = '<script>globalThis.ran = 1<\\/script>'; document.body.append(box.firstChild)",
