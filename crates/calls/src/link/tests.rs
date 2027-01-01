@@ -107,7 +107,6 @@ fn messages_go_both_ways() {
     let kind = ChannelKind {
         label: "talk".to_owned(),
         protocol: "words".to_owned(),
-        is_unordered: true,
         repeats: Some(3),
         ..ChannelKind::default()
     };
@@ -121,6 +120,8 @@ fn messages_go_both_ways() {
     assert_eq!(told, Some(kind));
 
     call.sides[0].send(own, false, vec![b'a'; MAX_SENT + 1]);
+    // These two do not get through, and must not hold up what follows.
+    call.sides[0].send(own, false, Vec::new());
     call.sides[0].send(own, false, b"hello".to_vec());
     call.sides[1].send(other, true, vec![1, 2, 3]);
     call.until("both hear", |news| news.iter().all(|it| !messages(it).is_empty()));
@@ -133,8 +134,8 @@ fn much_arrives_in_order_even_if_packets_are_lost() {
     let mut call = Call::new(|_| {});
     let [own, _] = call.open(&ChannelKind::default());
     call.loses = 20;
-    // Together more than the connection takes at once, and empty ones count too.
-    let sent: Vec<_> = (0..12_u8).map(|it| (true, vec![it; usize::from(it) * 5900])).collect();
+    // Together more than the connection takes at once.
+    let sent: Vec<_> = (1..12_u8).map(|it| (true, vec![it; usize::from(it) * 5900])).collect();
     for (is_binary, bytes) in sent.clone() {
         call.sides[0].send(own, is_binary, bytes);
     }
@@ -144,6 +145,15 @@ fn much_arrives_in_order_even_if_packets_are_lost() {
     });
     assert_eq!(messages(&call.news[1]), sent);
     assert!(call.news[0].contains(&News::Left { channel: own, bytes: 0 }));
+}
+
+#[test]
+fn the_other_side_hears_how_a_channel_is() {
+    let mut call = Call::new(|_| {});
+    let kind = ChannelKind { is_unordered: true, lifetime: Some(500), ..ChannelKind::default() };
+    call.open(&kind);
+    let opened = |it: &News| matches!(it, News::Opened { kind: Some(told), .. } if *told == kind);
+    assert!(call.news[1].iter().any(opened));
 }
 
 #[test]

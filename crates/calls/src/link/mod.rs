@@ -268,7 +268,9 @@ impl Link {
     /// Sends a message, after all that wait already. One that is too long is left out,
     /// and scripts have to hear of that before.
     pub fn send(&mut self, channel: u32, is_binary: bool, bytes: Vec<u8>) {
-        if bytes.len() > MAX_SENT {
+        // `sctp-proto` 0.10 and 0.11 count an empty message and do not send it, and the
+        // other side then waits for it forever. Losing only that one is better.
+        if bytes.is_empty() || bytes.len() > MAX_SENT {
             return;
         }
         if let Some(channel) = self.channels.iter_mut().find(|it| it.number == channel && !it.is_closing) {

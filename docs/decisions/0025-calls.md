@@ -164,6 +164,7 @@ there is nothing yet, and `echoCancellation` goes on to say `false`.
   page that needs it.
 - No identity providers, no connections without `BUNDLE`, no AV1, VP9 or H.265 to send.
 - Simulcast and DTMF come after plain calls.
+- Empty messages are not sent. `sctp-proto` counts them without sending them, and all that follow would be stuck.
 - Messages to others are 64 KB at most, even if they take more: the direct interface of `str0m` cannot be told so.
   Pages see this in `maxMessageSize`.
 
