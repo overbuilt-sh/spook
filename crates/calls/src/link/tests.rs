@@ -120,6 +120,7 @@ fn messages_go_both_ways() {
         .find_map(|it| if let News::Opened { kind, .. } = it { kind.clone() } else { None });
     assert_eq!(told, Some(kind));
 
+    call.sides[0].send(own, false, vec![b'a'; MAX_SENT + 1]);
     call.sides[0].send(own, false, b"hello".to_vec());
     call.sides[1].send(other, true, vec![1, 2, 3]);
     call.until("both hear", |news| news.iter().all(|it| !messages(it).is_empty()));
@@ -133,7 +134,7 @@ fn much_arrives_in_order_even_if_packets_are_lost() {
     let [own, _] = call.open(&ChannelKind::default());
     call.loses = 20;
     // Together more than the connection takes at once, and empty ones count too.
-    let sent: Vec<_> = (0..12_u8).map(|it| (true, vec![it; usize::from(it) * 8000])).collect();
+    let sent: Vec<_> = (0..12_u8).map(|it| (true, vec![it; usize::from(it) * 5900])).collect();
     for (is_binary, bytes) in sent.clone() {
         call.sides[0].send(own, is_binary, bytes);
     }

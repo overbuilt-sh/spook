@@ -121,7 +121,7 @@ the page is:
 | Candidates of the other side | 100 for a connection |
 | Offer or answer | 1 MB, 512 sections |
 | Data channels | 1024 for a connection |
-| One message | 256 KB, which is also what we tell others |
+| One message | 256 KB to us, which is what we tell others, and 64 KB from us |
 | Data that waits to be sent | 16 MB for a channel. Then `send()` throws |
 | Packets that wait to be read | 1 MB for a socket. More are lost, as UDP may |
 
@@ -164,6 +164,8 @@ there is nothing yet, and `echoCancellation` goes on to say `false`.
   page that needs it.
 - No identity providers, no connections without `BUNDLE`, no AV1, VP9 or H.265 to send.
 - Simulcast and DTMF come after plain calls.
+- Messages to others are 64 KB at most, even if they take more: the direct interface of `str0m` cannot be told so.
+  Pages see this in `maxMessageSize`.
 
 ## Steps
 

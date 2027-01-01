@@ -22,6 +22,10 @@ use str0m::{Candidate, Event, IceConnectionState, IceCreds, Input, Output, Rtc, 
 /// The only way to make a fingerprint that is trusted. SHA-1 is too weak.
 const HASH: &str = "sha-256";
 
+/// The longest message that can be sent, whatever the other side takes. One that is
+/// longer would end the whole connection, as `str0m` cannot be told of other limits.
+pub const MAX_SENT: usize = 1 << 16;
+
 /// What proves who somebody is. The other side knows its fingerprint.
 #[derive(Clone, Debug)]
 pub struct Certificate {
@@ -261,8 +265,12 @@ impl Link {
         self.last
     }
 
-    /// Sends a message, after all that wait already.
+    /// Sends a message, after all that wait already. One that is too long is left out,
+    /// and scripts have to hear of that before.
     pub fn send(&mut self, channel: u32, is_binary: bool, bytes: Vec<u8>) {
+        if bytes.len() > MAX_SENT {
+            return;
+        }
         if let Some(channel) = self.channels.iter_mut().find(|it| it.number == channel && !it.is_closing) {
             channel.queued += bytes.len();
             channel.left += bytes.len();
