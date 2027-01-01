@@ -27,6 +27,89 @@ impl FastSet {
     }
 }
 
+/// What the first characters of a match have to be, to find where one can start
+/// with a look at each character of a text. This is the shift-and algorithm.
+#[derive(Clone, Debug)]
+pub struct Starts {
+    /// At which places each character below 256 can be, as bits.
+    places: Box<[u8; 256]>,
+    /// The bit of the last place.
+    last: u8,
+}
+
+impl Starts {
+    const MOST: usize = 4;
+
+    fn new(node: &Node) -> Option<Self> {
+        let mut sets = Vec::new();
+        prefix(node, &mut sets);
+        sets.truncate(Self::MOST);
+        let last = 1 << sets.len().checked_sub(1)?;
+        let mut places = Box::new([0; 256]);
+        for (at, set) in sets.iter().enumerate() {
+            for (start, end) in set.ranges().iter().filter(|(start, _)| *start < 256) {
+                places[*start as usize..=(*end).min(255) as usize].iter_mut().for_each(|own| *own |= 1 << at);
+            }
+        }
+        Some(Self { places, last })
+    }
+
+    /// The first place from `start` on where a match is possible.
+    pub fn find(&self, text: &[u8], start: usize) -> Option<usize> {
+        let mut state = 0;
+        let found = text.get(start..)?.iter().position(|c| {
+            state = (state << 1 | 1) & self.places[usize::from(*c)];
+            state & self.last != 0
+        })?;
+        Some(start + found - self.last.trailing_zeros() as usize)
+    }
+}
+
+/// Adds the sets that the first characters of a match are in, one by one.
+/// Returns whether all matches are just as long as that.
+fn prefix(node: &Node, sets: &mut Vec<CharSet>) -> bool {
+    match node {
+        Node::Set(set) => sets.push(set.clone()),
+        // Assertions only restrict the characters around them further.
+        Node::Empty
+        | Node::LineStart { .. }
+        | Node::LineEnd { .. }
+        | Node::WordBoundary { .. }
+        | Node::Look { .. } => {}
+        Node::Sequence(nodes) => {
+            return nodes.iter().all(|node| prefix(node, sets) && sets.len() < Starts::MOST);
+        }
+        Node::Choice(nodes) => {
+            let mut all: Option<Vec<CharSet>> = None;
+            let mut is_whole = true;
+            for node in nodes {
+                let mut own = Vec::new();
+                is_whole &= prefix(node, &mut own);
+                let Some(all) = &mut all else {
+                    all = Some(own);
+                    continue;
+                };
+                is_whole &= all.len() == own.len();
+                all.truncate(own.len());
+                all.iter_mut().zip(&own).for_each(|(all, own)| all.union(own));
+            }
+            sets.extend(all.unwrap_or_default());
+            return is_whole;
+        }
+        Node::Capture(node, _) => return prefix(node, sets),
+        Node::Repeat { node, min, max, .. } => {
+            for _ in 0..*min {
+                if !prefix(node, sets) || sets.len() >= Starts::MOST {
+                    return false;
+                }
+            }
+            return min == max;
+        }
+        Node::BackReference { .. } | Node::NamedReference { .. } => return false,
+    }
+    true
+}
+
 /// Instructions of the backtracking matcher. Targets are instruction indices.
 #[derive(Clone, Debug)]
 pub enum Inst {
@@ -112,6 +195,8 @@ pub struct Program {
     pub(crate) names: Vec<(Box<[u16]>, Vec<u32>)>,
     /// What a match has to start with, if that is known.
     pub(crate) first: Option<FastSet>,
+    /// More about that, for texts of small characters.
+    pub(crate) starts: Option<Starts>,
 }
 
 const MAX_INSTRUCTIONS: usize = 1 << 22;
@@ -139,6 +224,7 @@ pub fn compile(pattern: &Pattern, flags: Flags) -> Result<Program, String> {
         register_count: if group_count == 1 { 0 } else { group_count * 2 },
         names: names.collect(),
         first: first_set(&pattern.node).map(FastSet::new),
+        starts: Starts::new(&pattern.node),
     };
     let mut compiler = Compiler { program, set_index: Vec::new() };
     compiler.node(&pattern.node, false)?;

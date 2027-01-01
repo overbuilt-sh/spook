@@ -1,6 +1,6 @@
 //! Runs compiled regular expressions by backtracking.
 
-use super::compiler::{Inst, Program};
+use super::compiler::{Inst, Program, Starts};
 use super::set::equal_ignoring_case;
 use crate::string::JsString;
 
@@ -22,14 +22,28 @@ const MAX_BACKTRACK: usize = 1 << 22;
 /// Steps between questions whether to go on.
 const CHECK_EVERY: u32 = 1 << 14;
 
+#[cfg(test)]
+thread_local! {
+    /// How many places were tried.
+    pub static RUNS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 trait Input {
     fn len(&self) -> usize;
     fn unit(&self, index: usize) -> u32;
+    /// The first place from `at` on where a match can start, or `None` if this
+    /// cannot tell.
+    fn next(&self, _starts: &Starts, _at: usize) -> Option<Option<usize>> {
+        None
+    }
 }
 
 impl Input for &[u8] {
     fn len(&self) -> usize {
         <[u8]>::len(self)
+    }
+    fn next(&self, starts: &Starts, at: usize) -> Option<Option<usize>> {
+        Some(starts.find(self, at))
     }
     #[inline(always)]
     fn unit(&self, index: usize) -> u32 {
@@ -98,6 +112,12 @@ impl Program {
         interrupt: &mut dyn FnMut() -> bool,
     ) -> Result<Option<Captures>, MatchError> {
         match input {
+            // Most texts have no match, which needs nothing else to see.
+            JsString::Latin1(s)
+                if !sticky && self.starts.as_ref().is_some_and(|starts| starts.find(s, start).is_none()) =>
+            {
+                Ok(None)
+            }
             JsString::Latin1(s) => Matcher::new(self, &**s, interrupt).find(start, sticky),
             JsString::Utf16(s) => Matcher::new(self, &**s, interrupt).find(start, sticky),
         }
@@ -137,7 +157,12 @@ impl<'a, I: Input> Matcher<'a, I> {
             at -= self.char_before(start + 1).map_or(0, |(_, size)| size - 1);
         }
         while at <= self.input.len() {
-            if let Some(first) = &program.first
+            let next = program.starts.as_ref().filter(|_| !sticky);
+            if let Some(next) = next.and_then(|starts| self.input.next(starts, at)) {
+                let Some(next) = next else { return Ok(None) };
+                at = next;
+                self.count(1)?;
+            } else if let Some(first) = &program.first
                 && !sticky
             {
                 // A pair starts with its high surrogate, so look at whole characters.
@@ -239,6 +264,8 @@ impl<'a, I: Input> Matcher<'a, I> {
 
     /// Matches at exactly `start`. Returns the end.
     fn run(&mut self, start: usize) -> Result<Option<usize>, MatchError> {
+        #[cfg(test)]
+        RUNS.set(RUNS.get() + 1);
         let program = self.program;
         self.registers.fill(NONE);
         self.stack.clear();
