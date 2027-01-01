@@ -18,8 +18,9 @@ no network.
 | `sctp-proto` 0.10 | MIT or Apache-2.0 | 27 000 | forbidden | since 2023 |
 | `str0m-aws-lc-rs` | MIT or Apache-2.0 | 600 | none | with `str0m` |
 
-Lines are those of `src`, with the tests in there. Those of `dimpl` are from 0.10. About 15 crates are new to us with
-it, all small ones for numbers, checksums and certificates. The cryptography is `aws-lc-rs`, which we have.
+Lines are those of `src`, with the tests in there. Those of `dimpl` are from 0.10. The lock file gets 19 new crates
+with it, and second versions of six more. Apart from those above, they are small ones for random numbers, checksums
+and certificates. The cryptography is `aws-lc-rs`, which we have.
 
 `str0m` can make offers and answers itself, but only its own kind. Its direct interface leaves these out, and we use
 that one, with RTP packets that we number ourselves. Two things follow:

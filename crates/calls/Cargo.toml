@@ -8,3 +8,6 @@ description = "Calls between pages: what offers and answers say, and the connect
 
 [lints]
 workspace = true
+
+[dependencies]
+str0m.workspace = true

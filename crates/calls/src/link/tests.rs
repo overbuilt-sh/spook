@@ -1,0 +1,204 @@
+use super::*;
+use std::time::Duration;
+
+const ONE: &str = "192.0.2.1:1000";
+const OTHER: &str = "192.0.2.2:2000";
+
+/// Two sides and the network between them, with a clock that only tests move.
+struct Call {
+    sides: [Link; 2],
+    news: [Vec<News>; 2],
+    now: Instant,
+    /// Each packet with this number is lost. 0 loses none.
+    loses: usize,
+    sent: usize,
+}
+
+fn credentials(name: &str) -> Credentials {
+    Credentials { fragment: name.to_owned(), password: name.repeat(6) }
+}
+
+impl Call {
+    fn new(change: impl FnOnce(&mut Fingerprint)) -> Self {
+        let now = Instant::now();
+        let certificates = [Certificate::generate().unwrap(), Certificate::generate().unwrap()];
+        let names = [credentials("here"), credentials("there")];
+        let mut trusted = [certificates[1].fingerprint().clone(), certificates[0].fingerprint().clone()];
+        change(&mut trusted[0]);
+        let sides = [0, 1].map(|side| {
+            let start = Start {
+                certificate: &certificates[side],
+                own: &names[side],
+                other: &names[1 - side],
+                fingerprints: &trusted[side..=side],
+                decides: side == 0,
+                begins: side == 1,
+                max_message: 262_144,
+            };
+            let mut link = Link::new(&start, now).unwrap();
+            let addresses: [SocketAddr; 2] = [ONE, OTHER].map(|it| it.parse().unwrap());
+            link.add_own(candidate::Kind::Host, addresses[side], addresses[side]);
+            let other = addresses[1 - side];
+            let text = format!("candidate:1 1 udp 2113937151 name.local {} typ host", other.port());
+            link.add_other(&candidate::Candidate::read(&text).unwrap(), other);
+            link.start_data(side == 1);
+            link
+        });
+        Self { sides, news: [Vec::new(), Vec::new()], now, loses: 0, sent: 0 }
+    }
+
+    /// Lets time pass until `is_done`, or fails after a minute.
+    fn until(&mut self, what: &str, is_done: impl Fn(&[Vec<News>; 2]) -> bool) {
+        let end = self.now + Duration::from_mins(1);
+        while !is_done(&self.news) {
+            assert!(
+                self.now < end,
+                "never: {what}; {:?}",
+                self.news.each_ref().map(|it| it.iter().rev().take(4).collect::<Vec<_>>())
+            );
+            self.step();
+        }
+    }
+
+    fn step(&mut self) {
+        let mut next = self.now + Duration::from_millis(100);
+        let mut is_quiet = true;
+        for side in [0, 1] {
+            let turn = self.sides[side].turn(self.now);
+            self.news[side].extend(turn.news);
+            next = turn.next.map_or(next, |it| it.min(next));
+            for packet in turn.packets {
+                self.sent += 1;
+                is_quiet = false;
+                if self.loses == 0 || !self.sent.is_multiple_of(self.loses) {
+                    self.sides[1 - side].receive(self.now, packet.from, packet.to, &packet.bytes);
+                }
+            }
+        }
+        self.now = if is_quiet {
+            next.max(self.now + Duration::from_millis(1))
+        } else {
+            self.now + Duration::from_millis(1)
+        };
+    }
+
+    fn open(&mut self, kind: &ChannelKind) -> [u32; 2] {
+        let own = self.sides[0].open(kind).unwrap();
+        self.until("a channel opens", |news| news.iter().all(|it| opened(it).is_some()));
+        [own, opened(&self.news[1]).unwrap()]
+    }
+}
+
+fn opened(news: &[News]) -> Option<u32> {
+    news.iter().find_map(|it| if let News::Opened { channel, .. } = it { Some(*channel) } else { None })
+}
+
+fn messages(news: &[News]) -> Vec<(bool, Vec<u8>)> {
+    let message = |it: &News| match it {
+        News::Message { is_binary, bytes, .. } => Some((*is_binary, bytes.clone())),
+        _ => None,
+    };
+    news.iter().filter_map(message).collect()
+}
+
+#[test]
+fn messages_go_both_ways() {
+    let mut call = Call::new(|_| {});
+    let kind = ChannelKind {
+        label: "talk".to_owned(),
+        protocol: "words".to_owned(),
+        is_unordered: true,
+        repeats: Some(3),
+        ..ChannelKind::default()
+    };
+    let [own, other] = call.open(&kind);
+    assert!(
+        call.news.iter().all(|it| it.contains(&News::Secured) && it.contains(&News::Ways(Ways::Checking)))
+    );
+    let told = call.news[1]
+        .iter()
+        .find_map(|it| if let News::Opened { kind, .. } = it { kind.clone() } else { None });
+    assert_eq!(told, Some(kind));
+
+    call.sides[0].send(own, false, b"hello".to_vec());
+    call.sides[1].send(other, true, vec![1, 2, 3]);
+    call.until("both hear", |news| news.iter().all(|it| !messages(it).is_empty()));
+    assert_eq!(messages(&call.news[1]), [(false, b"hello".to_vec())]);
+    assert_eq!(messages(&call.news[0]), [(true, vec![1, 2, 3])]);
+}
+
+#[test]
+fn much_arrives_in_order_even_if_packets_are_lost() {
+    let mut call = Call::new(|_| {});
+    let [own, _] = call.open(&ChannelKind::default());
+    call.loses = 20;
+    // Together more than the connection takes at once, and empty ones count too.
+    let sent: Vec<_> = (0..12_u8).map(|it| (true, vec![it; usize::from(it) * 8000])).collect();
+    for (is_binary, bytes) in sent.clone() {
+        call.sides[0].send(own, is_binary, bytes);
+    }
+    call.sides[0].close(own);
+    call.until("the channel closes", |news| {
+        news.iter().all(|it| matches!(it.last(), Some(News::Closed { .. })))
+    });
+    assert_eq!(messages(&call.news[1]), sent);
+    assert!(call.news[0].contains(&News::Left { channel: own, bytes: 0 }));
+}
+
+#[test]
+fn a_channel_that_both_made_needs_no_word() {
+    let mut call = Call::new(|_| {});
+    let kind = ChannelKind { agreed: Some(7), ..ChannelKind::default() };
+    let numbers = [0, 1].map(|side| call.sides[side].open(&kind).unwrap());
+    call.until("both are open", |news| news.iter().all(|it| opened(it).is_some()));
+    for side in [0, 1] {
+        let news = News::Opened { channel: numbers[side], stream: Some(7), kind: None };
+        assert!(call.news[side].contains(&news));
+    }
+}
+
+#[test]
+fn nobody_can_pretend_to_be_someone_else() {
+    let mut call = Call::new(|fingerprint| fingerprint.bytes[0] ^= 1);
+    call.sides[0].open(&ChannelKind::default()).unwrap();
+    call.until("it fails", |news| news[0].iter().any(|it| matches!(it, News::Failed(_))));
+    assert_eq!(opened(&call.news[0]), None);
+    assert!(!call.news[0].contains(&News::Secured));
+    assert!(call.sides[0].turn(call.now).next.is_none());
+}
+
+#[test]
+fn weak_fingerprints_are_not_enough() {
+    let certificate = Certificate::generate().unwrap();
+    let weak = Fingerprint { algorithm: "sha-1".to_owned(), bytes: vec![0; 20] };
+    let (own, other) = (credentials("here"), credentials("there"));
+    let start = Start {
+        certificate: &certificate,
+        own: &own,
+        other: &other,
+        fingerprints: &[weak],
+        decides: true,
+        begins: true,
+        max_message: 1000,
+    };
+    assert!(Link::new(&start, Instant::now()).is_none());
+}
+
+#[test]
+fn packets_of_strangers_do_no_harm() {
+    let mut call = Call::new(|_| {});
+    let [own, _] = call.open(&ChannelKind::default());
+    let stranger = "203.0.113.5:9".parse().unwrap();
+    for length in 0..200_u8 {
+        for first in [0, 1, 20, 22, 23, 128, 200, 255] {
+            let mut bytes = vec![length; length.into()];
+            if let Some(byte) = bytes.first_mut() {
+                *byte = first;
+            }
+            call.sides[1].receive(call.now, stranger, OTHER.parse().unwrap(), &bytes);
+            call.sides[1].receive(call.now, ONE.parse().unwrap(), OTHER.parse().unwrap(), &bytes);
+        }
+    }
+    call.sides[0].send(own, false, b"still here".to_vec());
+    call.until("it still works", |news| !messages(&news[1]).is_empty());
+}
