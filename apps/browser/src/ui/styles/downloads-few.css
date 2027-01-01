@@ -1,0 +1,4 @@
+body{background:var(--pane)} .few{padding:6px}
+.foot{height:34px;border-radius:9px;padding:0 10px;color:var(--soft)}
+.foot:hover,.foot.down{background:var(--hover);color:var(--text)}
+.rule{height:1px;margin:5px 10px;background:var(--line)}

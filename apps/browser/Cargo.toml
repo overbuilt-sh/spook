@@ -12,6 +12,9 @@ workspace = true
 [features]
 # For benchmarks/: trust only the certificate authority in SPOOK_TRUST_ONLY.
 replay = []
+# For developing: the style sheets of the interface are read again from the source when they change. Never in what
+# somebody gets, which bundle.sh checks.
+live-styles = []
 
 [dependencies]
 arboard = { version = "3", default-features = false }

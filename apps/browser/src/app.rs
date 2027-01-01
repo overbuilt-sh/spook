@@ -61,6 +61,9 @@ pub enum Wake {
     Dropped(TabId, Dropped, Result<Vec<ChosenFile>, String>),
     /// A screen reader wants something.
     Ask(Ask),
+    /// A style sheet of the interface was changed.
+    #[cfg(feature = "live-styles")]
+    Restyled,
 }
 
 /// What a file is for.
@@ -944,6 +947,8 @@ impl ApplicationHandler<Wake> for App {
     fn user_event(&mut self, event_loop: &ActiveEventLoop, wake: Wake) {
         match wake {
             Wake::News => {}
+            #[cfg(feature = "live-styles")]
+            Wake::Restyled => self.windows.iter().for_each(|window| window.window.request_redraw()),
             Wake::Chosen(purpose, path) => self.chosen(purpose, &path),
             Wake::Request(Request::Open(addresses)) if !addresses.is_empty() => {
                 self.take_addresses(addresses, event_loop);
