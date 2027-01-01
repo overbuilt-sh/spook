@@ -76,6 +76,12 @@ pub fn allows_wasm(cx: &Cx) -> bool {
     !policies.has_csp() || policies.allows_wasm(&cause(cx, None))
 }
 
+/// Whether a script may have calls with other pages.
+pub fn allows_webrtc(cx: &Cx) -> bool {
+    let policies = cx.policies();
+    !policies.has_csp() || policies.allows_webrtc(&cause(cx, None))
+}
+
 /// Fills a request with what an element says about it.
 pub fn describe(cx: &Cx, node: NodeId, request: &mut Request) {
     request.cause = cause(cx, None);

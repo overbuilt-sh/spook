@@ -2,6 +2,7 @@
 
 use spook_engine::{Areas, Browser, Page, Services};
 use spook_net::policies::Space;
+use spook_net::ports;
 use spook_net::{
     Changed, Cookie, Done, Ended, Error, Event, EventStream, Limits, Loading, Loads, Place, Request,
     Response, ScriptCookie, ScriptCookies, Socket, StreamNews, Tell, TellSocket, TellStream, Url,
@@ -61,6 +62,10 @@ impl Loads for StandIn {
 
     fn open_socket(&self, _: Request, _: String, _: Vec<String>, _: Limits, _: TellSocket) -> Socket {
         Socket::new(|_| ())
+    }
+
+    fn open_ports(&self, _: ports::Settings, _: ports::Tell) -> ports::Ports {
+        ports::Ports::new(|_| ())
     }
 
     fn listen(&self, _: Request, _: Ended, mut tell: TellStream) -> EventStream {

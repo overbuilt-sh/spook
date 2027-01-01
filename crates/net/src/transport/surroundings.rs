@@ -42,16 +42,23 @@ impl Surroundings {
     }
 }
 
-/// The address that packets to the internet come from. This sends none, and
-/// nobody has the addresses in here.
+/// The address that packets to the internet come from.
 fn own_address() -> Option<IpAddr> {
+    own_addresses().into_iter().flatten().next()
+}
+
+/// The addresses that packets to the internet come from, for both versions of the
+/// protocol. This sends none, and nobody has the addresses in here.
+pub fn own_addresses() -> [Option<IpAddr>; 2] {
     let from = |own: IpAddr, other: IpAddr| {
         let socket = UdpSocket::bind(SocketAddr::new(own, 0)).ok()?;
         socket.connect(SocketAddr::new(other, 443)).ok()?;
         Some(socket.local_addr().ok()?.ip())
     };
-    from(Ipv4Addr::UNSPECIFIED.into(), Ipv4Addr::new(192, 0, 2, 1).into())
-        .or_else(|| from(Ipv6Addr::UNSPECIFIED.into(), Ipv6Addr::new(0x2001, 0xdb8, 0, 0, 0, 0, 0, 1).into()))
+    [
+        from(Ipv4Addr::UNSPECIFIED.into(), Ipv4Addr::new(192, 0, 2, 1).into()),
+        from(Ipv6Addr::UNSPECIFIED.into(), Ipv6Addr::new(0x2001, 0xdb8, 0, 0, 0, 0, 0, 1).into()),
+    ]
 }
 
 #[cfg(test)]

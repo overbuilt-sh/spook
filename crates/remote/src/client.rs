@@ -10,7 +10,7 @@ use spook_net::policies::{Policies, Space};
 use spook_net::{
     Changed, Control, Controller, Cookie, Done, Ended, Error, Event, EventStream, Limits, Loading, Loads,
     Message, News, Place, Received, Request, Response, Rest, ScriptCookie, ScriptCookies, Socket,
-    SocketOrder, StreamMessage, StreamNews, Tell as TellLoad, TellSocket, TellStream, Url, relay,
+    SocketOrder, StreamMessage, StreamNews, Tell as TellLoad, TellSocket, TellStream, Url, ports, relay,
 };
 use spook_storage::Archive;
 use std::collections::{BTreeMap, HashMap};
@@ -523,6 +523,12 @@ impl Loads for Network {
                 SocketOrder::Taken(bytes) => link.say(&Ask::TookFromSocket(*id, bytes)),
             }
         })
+    }
+
+    /// Calls find no addresses from here yet, as only the browser may open ports.
+    fn open_ports(&self, _: ports::Settings, tell: ports::Tell) -> ports::Ports {
+        tell(ports::News::Gathered);
+        ports::Ports::new(|_| ())
     }
 
     fn listen(&self, mut request: Request, ended: Ended, tell: TellStream) -> EventStream {
