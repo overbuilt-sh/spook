@@ -1647,11 +1647,11 @@ fn others_hear_the_microphone_while_it_is_on() {
     let feeder = opening.source.feeder();
     (opening.answer)(Ok(()));
     drop(opening.source);
-    let mut until = |page: &mut Page, source: &str| {
+    let until = |page: &mut Page, source: &str| {
         for _ in 0..1000 {
             feeder.give(&Live::Sound(vec![[0.5, 0.5]; 480].into()));
             std::thread::sleep(std::time::Duration::from_millis(10));
-            page.update();
+            page.poll();
             if page.evaluate(source).unwrap() == "true" {
                 return;
             }
