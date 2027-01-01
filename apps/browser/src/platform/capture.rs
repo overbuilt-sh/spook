@@ -403,8 +403,10 @@ fn sound_settings() -> Settings {
         NSNumber::new_bool(cfg!(target_endian = "big")),
         NSNumber::new_bool(false),
     ];
-    let pairs = keys.iter().zip(&values).filter_map(|(key, value)| Some(((*key)?, value)));
-    let (keys, values): (Vec<&NSString>, Vec<&AnyObject>) =
-        pairs.map(|(key, value)| (key, value.as_ref())).unzip();
+    let pairs = keys.iter().zip(&values).filter_map(|(key, value)| {
+        let value: &AnyObject = value.as_ref();
+        Some(((*key)?, value))
+    });
+    let (keys, values): (Vec<&NSString>, Vec<&AnyObject>) = pairs.unzip();
     NSDictionary::from_slices(&keys, &values)
 }
