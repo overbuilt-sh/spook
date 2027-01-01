@@ -1847,7 +1847,7 @@ impl StyleEngine {
             Cascaded { declarations: &declarations, keys: &matched, containers: Some(&sizes), facts };
         let root = Some(root.unwrap_or(style));
         let own = ComputedStyle::compute(cascaded, style, root, viewport, substitutions, units, None);
-        let is_nothing = |size: &Size| matches!(size, Size::Fixed(length) if length.resolve_size(1.0) == 0.0);
+        let is_nothing = |size: &crate::Size| matches!(size, crate::Size::Fixed(length) if length.resolve_size(1.0) == 0.0);
         // One that goes across is as thick as it is high.
         [&own.height, &own.width].map(|size| own.display == Display::None || is_nothing(size))
     }
