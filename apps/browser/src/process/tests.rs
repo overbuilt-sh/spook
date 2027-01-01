@@ -705,7 +705,7 @@ fn pages_only_hear_of_what_the_user_pastes() {
     let pastes = |id| FromPages::Pastes { tab: 1, id };
     ear.hear(pastes(1)).unwrap();
     assert!(matches!(said.try_recv(), Ok((ToPages::PasteItem(1, None), _))));
-    lock(&ear.known).pastes.insert(1);
+    lock(&ear.known).pastes.note(1);
     ear.hear(pastes(2)).unwrap();
     let Ok(Event::News(_, News::PasteRequested(request))) = inbox.try_recv() else { panic!() };
     request.reply.send("text".to_owned().into());
@@ -713,6 +713,22 @@ fn pages_only_hear_of_what_the_user_pastes() {
     // Once for each time.
     ear.hear(pastes(3)).unwrap();
     assert!(inbox.try_recv().is_err());
+}
+
+/// Each press counts, but only where it was, and not forever.
+#[test]
+fn every_press_is_good_for_one_answer() {
+    let mut presses = Presses::default();
+    presses.note(1);
+    presses.note(1);
+    presses.note(2);
+    assert!(!presses.take(&3));
+    assert!(presses.take(&1) && presses.take(&1) && !presses.take(&1));
+    assert!(presses.take(&2));
+    if let Some(old) = Instant::now().checked_sub(Presses::<u64>::LIMIT) {
+        presses.0.push_back((1, old));
+        assert!(!presses.take(&1));
+    }
 }
 
 /// The names of files that the user drags over a page are none of its business, and

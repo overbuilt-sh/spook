@@ -658,10 +658,10 @@ struct Known {
     /// Which have the whole screen, and which the mouse.
     holds: HashMap<TabId, [bool; 2]>,
     slots: HashMap<PaneId, Slots>,
-    /// Whether the user wants to copy something.
-    copies: bool,
+    /// Where the user wanted to copy something, and nothing came since.
+    copies: Presses<PaneId>,
     /// Where the user pressed the key to paste, and nothing was asked for since.
-    pastes: HashSet<TabId>,
+    pastes: Presses<TabId>,
     /// The files that the user dropped on each, and whether it can still say that it
     /// wants them. It does not know their names before.
     dropped: HashMap<TabId, (Vec<PathBuf>, bool)>,
@@ -839,10 +839,11 @@ impl Process {
             }
             Order::ClipboardKey(pane, key, action) => {
                 match action {
-                    ClipboardKey::Copy | ClipboardKey::Cut => known.copies = true,
+                    ClipboardKey::Copy | ClipboardKey::Cut => known.copies.note(pane),
                     ClipboardKey::Paste => {
-                        let tab = known.panes.get(&pane).copied();
-                        known.pastes.extend(tab);
+                        if let Some(tab) = known.panes.get(&pane).copied() {
+                            known.pastes.note(tab);
+                        }
                     }
                 }
                 Order::ClipboardKey(pane, key, action)
@@ -856,7 +857,7 @@ impl Process {
             }
             Order::Drop(tab, dropped, files) => Order::Drop(tab, unnamed(dropped), files),
             Order::Copy { pane, cut } => {
-                known.copies = true;
+                known.copies.note(pane);
                 Order::Copy { pane, cut }
             }
             Order::Permits(whose, said) => {
@@ -943,6 +944,32 @@ impl Drop for Process {
     }
 }
 
+/// What the user asked for, each good for one answer. Keys can be faster than pages.
+struct Presses<T>(VecDeque<(T, Instant)>);
+
+impl<T> Default for Presses<T> {
+    fn default() -> Self {
+        Self(VecDeque::new())
+    }
+}
+
+impl<T: PartialEq> Presses<T> {
+    /// A page can be busy, but may not keep this for when nobody expects it.
+    const LIMIT: Duration = Duration::from_secs(30);
+
+    fn note(&mut self, of: T) {
+        self.0.retain(|(_, since)| since.elapsed() < Self::LIMIT);
+        self.0.push_back((of, Instant::now()));
+    }
+
+    /// Whether there was one, which is used up then.
+    fn take(&mut self, of: &T) -> bool {
+        self.0.retain(|(_, since)| since.elapsed() < Self::LIMIT);
+        let first = self.0.iter().position(|(own, _)| own == of);
+        first.and_then(|first| self.0.remove(first)).is_some()
+    }
+}
+
 impl Known {
     fn forget(&mut self, tab: TabId) {
         self.tabs.remove(&tab);
@@ -951,7 +978,7 @@ impl Known {
         self.saved.remove(&tab);
         self.acted.remove(&tab);
         self.holds.remove(&tab);
-        self.pastes.remove(&tab);
+        self.pastes.0.retain(|(of, _)| *of != tab);
         self.dropped.remove(&tab);
         self.located.retain(|(of, _)| *of != tab);
         self.stop_seeking(|_, of| of == tab);
@@ -1226,7 +1253,7 @@ impl Ear {
             FromPages::Pastes { tab, id } => {
                 let due = Due(self.voice.clone(), Some(ToPages::PasteItem(id, None)));
                 // Only the user can want that.
-                if !lock(&self.known).pastes.remove(&tab) {
+                if !lock(&self.known).pastes.take(&tab) {
                     return Ok(());
                 }
                 let reply = Answering::new(move |item| due.say(ToPages::PasteItem(id, Some(item))));
@@ -1430,7 +1457,7 @@ impl Ear {
                 *paths = real;
             }
             News::Copied(pane, _) => {
-                if !std::mem::take(&mut known.copies) || !known.panes.contains_key(pane) {
+                if !known.copies.take(pane) || !known.panes.contains_key(pane) {
                     return Ok(None);
                 }
             }
