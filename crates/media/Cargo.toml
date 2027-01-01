@@ -26,6 +26,7 @@ objc2-core-audio-types = { version = "0.3.2", default-features = false, features
 objc2-core-foundation = { version = "0.3.2", default-features = false, features = ["std", "CFBase", "CFDictionary", "CFNumber", "CFString"] }
 objc2-core-media = { version = "0.3.2", default-features = false, features = [
   "std", "bitflags", "CMBlockBuffer", "CMFormatDescription", "CMSampleBuffer", "CMTime",
+  "objc2-core-audio-types", "objc2-core-video",
 ] }
 objc2-core-video = { version = "0.3.2", default-features = false, features = [
   "std", "bitflags", "CVBase", "CVBuffer", "CVImageBuffer", "CVPixelBuffer", "CVReturn",

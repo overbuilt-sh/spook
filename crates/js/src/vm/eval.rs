@@ -1,6 +1,7 @@
 //! Running source text: scripts, `eval` and `new Function`.
 
 use super::*;
+use crate::ahead::ParsedScript;
 use crate::compiler::{EvalContext, Place, Source, compile};
 use crate::heap::Atom;
 use crate::host::CodeFrom;
@@ -55,6 +56,12 @@ impl Vm {
         self.run_parsed(text, name, place, parse)
     }
 
+    /// The same for one that was parsed before.
+    pub fn run_parsed_script(&mut self, script: ParsedScript, name: &str, place: Place) -> JsResult {
+        let (text, ast) = script.take();
+        self.run_parsed(&text, name, place, |_, _| Ok(ast))
+    }
+
     /// The same for a function around a named one, like the makers of event
     /// handlers. Inside of that, its name means what it does elsewhere.
     pub fn run_maker_at(&mut self, text: &str, name: &str, place: Place) -> JsResult {
@@ -66,7 +73,7 @@ impl Vm {
         text: &str,
         name: &str,
         place: Place,
-        parse: fn(&str, ParseOptions) -> Result<Ast, SyntaxError>,
+        parse: impl FnOnce(&str, ParseOptions) -> Result<Ast, SyntaxError>,
     ) -> JsResult {
         self.enter(|vm| {
             let source = Rc::new(Source::new(name, text, None).at(place));

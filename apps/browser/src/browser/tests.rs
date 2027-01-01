@@ -2407,6 +2407,46 @@ fn sites_ask_one_thing_after_the_other() {
     assert_eq!(said, [("geolocation".into(), true), ("notifications".into(), true)]);
 }
 
+/// A page that plays ten seconds of silence once it is clicked.
+fn song_server() -> Url {
+    let script = "const short = n => new Uint8Array([n, n >> 8]);
+        const word = n => new Uint8Array([n, n >> 8, n >> 16, n >> 24]), pcm = new Uint8Array(160000);
+        const audio = new Audio(URL.createObjectURL(new Blob(['RIFF', word(36 + pcm.length), 'WAVEfmt ', word(16),
+            short(1), short(1), word(8000), word(16000), short(2), short(16), 'data', word(pcm.length), pcm],
+            {type: 'audio/wav'})));
+        audio.loop = true;
+        onmousedown = () => audio.play();
+        navigator.mediaSession.setActionHandler('nexttrack', () => document.title = 'Next');";
+    server(move |_| answer("200 OK", &format!("<title>Song</title><script>{script}</script>")))
+}
+
+#[test]
+fn media_keys_reach_the_tab_that_plays() {
+    let playing = |browser: &Browser| {
+        let last = browser.effects.iter().rev().find_map(|effect| match effect {
+            Effect::Plays(tab, now) => {
+                Some((*tab, now.as_deref().map(|now| (now.title.clone(), now.is_playing))))
+            }
+            _ => None,
+        });
+        last.unwrap_or_default()
+    };
+    let mut browser = browser();
+    go_to(&mut browser, song_server(), "Song");
+    let tab = browser.tabs.active().id;
+    click_page(&mut browser);
+    until(&mut browser, |b| playing(b) == (tab, Some(("Song".to_owned(), true))));
+    assert_eq!(browser.players().collect::<Vec<_>>(), [tab]);
+    browser.new_tab();
+    assert!(browser.media(tab, MediaCommand::Next) && !browser.media(tab + 1000, MediaCommand::Next));
+    until(&mut browser, |b| b.tabs.get(tab).unwrap().title() == "Next");
+    browser.media(tab, MediaCommand::Pause);
+    until(&mut browser, |b| playing(b).1.is_some_and(|(_, is_playing)| !is_playing));
+    browser.select(tab);
+    browser.run(Command::CloseTab(None));
+    until(&mut browser, |b| playing(b) == (tab, None));
+}
+
 #[test]
 fn what_nobody_decided_is_not_asked_again_on_the_page() {
     let mut browser = browser();
@@ -2444,6 +2484,32 @@ fn what_private_windows_allow_ends_with_them() {
         private.close();
         browser.shared.forget_private();
     }
+}
+
+#[test]
+fn tabs_show_who_films_until_the_user_has_enough() {
+    let mut browser = browser();
+    let script = "onmousedown = () => navigator.mediaDevices.getUserMedia({video: true, audio: true}).then(
+        s => { document.title = 'films'; s.getVideoTracks()[0].onended = () => document.title = 'over' },
+        e => document.title = e.name)";
+    let html = format!("<title>calls</title><script>{script}</script>");
+    let url = server(move |_| answer("200 OK", &html));
+    go_to(&mut browser, url.clone(), "calls");
+    click_page(&mut browser);
+    for power in [Power::Microphone, Power::Camera] {
+        until(&mut browser, |b| b.tabs.active().wants.front().is_some_and(|want| want.power == power));
+        assert_eq!(browser.tabs.active().state.records, [false; 2]);
+        std::thread::sleep(Duration::from_millis(600));
+        choose(&mut browser, &Command::Answer(true));
+    }
+    until(&mut browser, |b| b.tabs.active().title() == "films" && b.tabs.active().state.records == [true; 2]);
+    // It still shows while the user looks at something else.
+    let filming = browser.tabs.active().id;
+    browser.new_tab();
+    assert_eq!(browser.tabs.get(filming).unwrap().state.records, [true; 2]);
+    browser.run(Command::ForgetPermissions(url.origin().ascii_serialization()));
+    until(&mut browser, |b| b.tabs.get(filming).is_some_and(|tab| tab.state.records == [false; 2]));
+    until(&mut browser, |b| b.tabs.get(filming).is_some_and(|tab| tab.title() == "over"));
 }
 
 #[test]

@@ -219,11 +219,21 @@ pub enum PseudoElement {
     PickerIcon,
     /// Next to an `<option>` that may be chosen.
     Checkmark,
+    /// The button of an `<input type=file>`.
+    FileButton,
+    /// What the thumb of an `<input type=range>` moves on, and the thumb.
+    SliderTrack,
+    SliderThumb,
     /// This is not among the parts of a style, but made for what is selected.
     Selection,
     /// The same for the text that an address names:
     /// <https://drafts.csswg.org/css-pseudo-4/#selectordef-target-text>
     TargetText,
+    /// `::-webkit-scrollbar` and what is in it. Nothing but the bar asks for
+    /// these, once it shows.
+    Bar(BarPart),
+    /// `::-webkit-progress-value` and the like.
+    Gauge(GaugePart),
     /// Named by `Selector::highlight`, styled only when painting text.
     Highlight,
     ViewTransition,
@@ -231,8 +241,34 @@ pub enum PseudoElement {
     ViewPair(u16),
     ViewOld(u16),
     ViewNew(u16),
+    /// What WebKit has for the arrows in fields for numbers. It only says whether
+    /// there are any, as a part of the style of the element.
+    SpinButton,
     /// Valid, but not supported yet, including more complex cue selectors.
     Other,
+}
+
+/// A part of a scroll bar that pages can name.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum BarPart {
+    Whole,
+    Thumb,
+    /// While the mouse is there.
+    HoveredThumb,
+    Track,
+    /// Valid, but nothing shows it.
+    Rest,
+}
+
+/// A part of a `<progress>` or `<meter>` that pages can name.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum GaugePart {
+    Rail,
+    Value,
+    /// The value of a `<meter>`, by how good it is.
+    Best,
+    Middling,
+    Worst,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

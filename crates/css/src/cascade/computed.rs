@@ -26,6 +26,7 @@ use crate::values::filter::{BlendMode, Filter};
 use crate::values::font::{self, Basis, FontOptions};
 use crate::values::grid::{GridLine, GridStyle};
 use crate::values::image::{Image, ObjectFit};
+use crate::values::inline::InitialLetter;
 use crate::values::inline::Shift;
 use crate::values::link::{self, LinkParameter};
 use crate::values::math::{self, MathStyle};
@@ -194,10 +195,14 @@ pub struct ComputedStyle {
     pub zoom: f32,
     /// Whether a control looks like the system's.
     pub appearance: bool,
+    /// Whether `::-webkit-inner-spin-button` hides the arrows of a number.
+    pub hides_steps: bool,
     /// Whether round corners are only part of that look, and no style that
     /// scripts hear of.
     pub has_native_corners: bool,
     pub gauge: Gauge,
+    /// What the page says about its parts, unless it looks like the system's.
+    pub gauge_look: Option<Rc<GaugeLook>>,
     /// The word for that, which scripts can read.
     pub appearance_name: &'static str,
     pub field_sizing_content: bool,
@@ -236,6 +241,8 @@ pub struct ComputedStyle {
     /// Whether the first line loses what is above its text, and the last one
     /// what is below.
     pub text_box_trim: [bool; 2],
+    /// Only for `::first-letter`. `None` is `normal`.
+    pub initial_letter: Option<InitialLetter>,
     /// Whether the margins that touch the top of the content go away, and those
     /// that touch the bottom.
     pub margin_trim: [bool; 2],
@@ -510,6 +517,11 @@ pub struct Parts {
     pub picker_icon: Option<Rc<ComputedStyle>>,
     /// Only of an `<option>`.
     pub checkmark: Option<Rc<ComputedStyle>>,
+    /// Only of an `<input type=file>`.
+    pub file_button: Option<Rc<ComputedStyle>>,
+    /// Only of an `<input type=range>`.
+    pub slider_track: Option<Rc<ComputedStyle>>,
+    pub slider_thumb: Option<Rc<ComputedStyle>>,
     pub scroll_marker: Option<Rc<ComputedStyle>>,
     pub scroll_marker_group: Option<Rc<ComputedStyle>>,
     pub column_marker: Option<Rc<ComputedStyle>>,
@@ -523,6 +535,27 @@ pub struct Parts {
     pub cue_family: bool,
     pub cue_line_height: bool,
     pub cue_classes: CueClasses,
+}
+
+/// How the parts of a `<progress>` or `<meter>` look, as far as a page says so.
+#[derive(Clone, Debug, PartialEq)]
+pub struct GaugeLook {
+    /// All of it.
+    pub rail: Option<ComputedStyle>,
+    /// What is reached, by how good that is. A `<progress>` only has the first.
+    pub values: [Option<ComputedStyle>; 3],
+}
+
+/// How scroll bars look, as far as a page says so with `::-webkit-scrollbar`.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct BarLook {
+    /// Across and down, like the next one.
+    pub is_hidden: [bool; 2],
+    pub thickness: [Option<f32>; 2],
+    pub thumb: Option<Rc<ComputedStyle>>,
+    /// The color of the thumb while the mouse is there.
+    pub hovered: Option<Color>,
+    pub track: Option<Color>,
 }
 
 /// A line around a box that takes up no space.
@@ -634,8 +667,10 @@ impl Default for ComputedStyle {
             cursor: MouseCursor::Auto,
             cursor_pictures: None,
             appearance: false,
+            hides_steps: false,
             has_native_corners: false,
             gauge: Gauge::None,
+            gauge_look: None,
             appearance_name: "none",
             field_sizing_content: false,
             interpolate_size: false,
@@ -671,6 +706,7 @@ impl Default for ComputedStyle {
             unicode_bidi: UnicodeBidi::Normal,
             vertical_align: VerticalAlign::default(),
             text_box_trim: [false; 2],
+            initial_letter: None,
             margin_trim: [false; 2],
             background_color: Color::TRANSPARENT,
             background_follows: false,
@@ -984,6 +1020,24 @@ impl ComputedStyle {
         }
     }
 
+    /// The track and the thumb of a slider, as far as they look like the page says.
+    /// A thumb has to have `appearance: none` for that, as in other browsers.
+    pub fn slider_parts(&self) -> [Option<&Rc<Self>>; 2] {
+        let Some(parts) = self.parts.as_deref() else { return [None; 2] };
+        [parts.slider_track.as_ref(), parts.slider_thumb.as_ref().filter(|thumb| !thumb.appearance)]
+    }
+
+    /// The colors of the track and the thumb of a slider that looks like usual.
+    pub fn slider_colors(&self, disabled: bool) -> [Color; 2] {
+        let accent = |usual| self.accent().unwrap_or(usual);
+        match (self.dark, disabled) {
+            (false, false) => [Color::rgb(195, 199, 205), accent(Color::rgb(0, 117, 255))],
+            (true, false) => [Color::rgb(100, 105, 113), accent(Color::rgb(100, 174, 255))],
+            (false, true) => [Color::rgb(222, 224, 228), Color::rgb(157, 162, 169)],
+            (true, true) => [Color::rgb(72, 76, 82), Color::rgb(133, 139, 146)],
+        }
+    }
+
     /// The color for controls, or `None` for the usual one. Nothing shines
     /// through, as it goes by what is behind a page:
     /// <https://drafts.csswg.org/css-ui-4/#widget-accent>
@@ -1160,6 +1214,7 @@ impl ComputedStyle {
         like.cursor_pictures.clone_from(&other.cursor_pictures);
         if like.gauge != Gauge::None && other.gauge != Gauge::None {
             like.gauge = other.gauge;
+            like.gauge_look.clone_from(&other.gauge_look);
         }
         like.pointer_events = other.pointer_events;
         like.touch_action = other.touch_action;
@@ -2018,13 +2073,12 @@ impl ComputedStyle {
     }
 
     /// How far inside of the border box content is cut off, if it is.
-    /// `replaced` boxes never scroll, whatever their `overflow` is. In others
-    /// that is for scrolling, there is no margin.
+    /// `replaced` boxes never scroll, whatever their `overflow` is. Others that
+    /// do show nothing past their padding, but the margin can cut off more.
     pub fn clip_insets(&self, border: Edges<f32>, width: f32, replaced: bool) -> Edges<f32> {
         let ClipMargin { area, by } = self.clip_margin;
-        if self.clip_margin == ClipMargin::default()
-            || !replaced && (self.overflow_x.scrolls() || self.overflow_y.scrolls())
-        {
+        let scrolls = !replaced && (self.overflow_x.scrolls() || self.overflow_y.scrolls());
+        if self.clip_margin == ClipMargin::default() || scrolls && area == BoxArea::Border {
             return border;
         }
         let Edges { top, right, bottom, left } = match area {
@@ -2040,7 +2094,13 @@ impl ComputedStyle {
             }
             _ => border,
         };
-        Edges { top: top - by, right: right - by, bottom: bottom - by, left: left - by }
+        let least = |side: f32| if scrolls { side } else { f32::NEG_INFINITY };
+        Edges {
+            top: (top - by).max(least(border.top)),
+            right: (right - by).max(least(border.right)),
+            bottom: (bottom - by).max(least(border.bottom)),
+            left: (left - by).max(least(border.left)),
+        }
     }
 
     pub fn is_inert(&self) -> bool {
@@ -2481,7 +2541,8 @@ impl ComputedStyle {
             }
             (Longhand::Quotes, Value::Quotes(quotes)) => self.quotes = quotes.clone(),
             (Longhand::Content, Value::Content(content)) => {
-                let mut content = content.clone();
+                let is_without = content.as_ref().is_some_and(|content| content.items.is_empty());
+                let mut content = content.clone().filter(|_| !is_without);
                 let is_set = |item: &ContentItem| matches!(item, ContentItem::Set(_));
                 if let Some(content) = content.as_mut().filter(|content| content.items.iter().any(is_set)) {
                     for item in &mut Rc::make_mut(content).items {
@@ -2495,7 +2556,8 @@ impl ComputedStyle {
                         }
                     }
                 }
-                self.generated_mut().content = content;
+                let generated = self.generated_mut();
+                (generated.content, generated.is_without) = (content, is_without);
             }
             (Longhand::ViewTransitionName, Value::ViewNames(names)) => {
                 if names.first().is_some_and(|name| &**name == "root")
@@ -2602,6 +2664,7 @@ impl ComputedStyle {
                     Shift::Bottom => Shift::Bottom,
                 }
             }
+            (Longhand::InitialLetter, Value::InitialLetter(letter)) => self.initial_letter = *letter,
             (Longhand::TextBoxTrim, Value::TextBoxTrim(trims)) => self.text_box_trim = *trims,
             (Longhand::MarginTrim, Value::MarginTrim(trims)) => self.margin_trim = *trims,
             (Longhand::TextBoxEdge, Value::TextBoxEdge(edges)) => self.text.box_edges = *edges,
@@ -3002,6 +3065,7 @@ impl ComputedStyle {
                 };
                 self.scrollbar_color = colors.as_ref().map(|colors| colors.each_ref().map(used).into());
             }
+            (Longhand::Scroll(ScrollPart::NoSteps), Value::Flag(hides)) => self.hides_steps = *hides,
             (Longhand::Scroll(part), value) => {
                 Rc::make_mut(&mut self.scroll).set(part, value, &|l| context.length(l, font_size));
             }
@@ -3430,6 +3494,7 @@ impl ComputedStyle {
             Longhand::BaselineSource => self.vertical_align.source = from.vertical_align.source,
             Longhand::AlignmentBaseline => self.vertical_align.line = from.vertical_align.line,
             Longhand::BaselineShift => self.vertical_align.shift = from.vertical_align.shift.clone(),
+            Longhand::InitialLetter => self.initial_letter = from.initial_letter,
             Longhand::TextBoxTrim => self.text_box_trim = from.text_box_trim,
             Longhand::MarginTrim => self.margin_trim = from.margin_trim,
             Longhand::TextBoxEdge => self.text.box_edges = from.text.box_edges,
@@ -3461,7 +3526,11 @@ impl ComputedStyle {
             Longhand::TableLayout => self.fixed_table = from.fixed_table,
             Longhand::ListImage => self.list_image = from.list_image.clone(),
             Longhand::Quotes => self.quotes = from.quotes.clone(),
-            Longhand::Content => self.generated_mut().content = from.generated.content.clone(),
+            Longhand::Content => {
+                let generated = self.generated_mut();
+                generated.content = from.generated.content.clone();
+                generated.is_without = from.generated.is_without;
+            }
             Longhand::CounterReset => self.generated_mut().reset = from.generated.reset.clone(),
             Longhand::ViewTransitionName => self.generated_mut().view_name = from.generated.view_name.clone(),
             Longhand::ViewTransitionClass => {
@@ -3482,6 +3551,7 @@ impl ComputedStyle {
             Longhand::Scroll(ScrollPart::BarColor) => {
                 self.scrollbar_color.clone_from(&from.scrollbar_color);
             }
+            Longhand::Scroll(ScrollPart::NoSteps) => self.hides_steps = from.hides_steps,
             Longhand::Scroll(part) => Rc::make_mut(&mut self.scroll).copy(part, &from.scroll),
             Longhand::Padding(side) => *self.padding.side(side) = from.padding.get(side).clone(),
             Longhand::BorderWidth(side) => {

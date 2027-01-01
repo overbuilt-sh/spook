@@ -92,7 +92,7 @@ const SYSTEM: &[(&str, u32, u32)] = &[
     ("highlighttext", 0x000000, 0xffffff), ("highlight", 0xb5d5ff, 0x3f638b),
     ("selecteditem", 0xb5d5ff, 0x3f638b), ("selecteditemtext", 0x000000, 0xffffff),
     ("graytext", 0x808080, 0x9a9a9a), ("accentcolor", 0x0075ff, 0x99c8ff),
-    ("accentcolortext", 0xffffff, 0x000000),
+    ("accentcolortext", 0xffffff, 0x000000), ("-webkit-focus-ring-color", 0x0075ff, 0x99c8ff),
     // Old names, which stand for others.
     ("activeborder", 0x767676, 0x858585), ("activecaption", 0xffffff, 0x121212),
     ("appworkspace", 0xffffff, 0x121212), ("background", 0xffffff, 0x121212),
@@ -105,6 +105,8 @@ const SYSTEM: &[(&str, u32, u32)] = &[
     ("threedhighlight", 0x767676, 0x858585), ("threedlightshadow", 0x767676, 0x858585),
     ("threedshadow", 0x767676, 0x858585), ("window", 0xffffff, 0x121212),
     ("windowframe", 0x767676, 0x858585), ("windowtext", 0x000000, 0xffffff),
+    ("-webkit-link", 0x0000ee, 0x9e9eff), ("-webkit-activelink", 0xff0000, 0xff9e9e),
+    ("-webkit-text", 0x000000, 0xffffff),
 ];
 
 /// What the colors of the system go by in an element.

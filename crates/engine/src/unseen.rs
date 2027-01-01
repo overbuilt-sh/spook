@@ -42,14 +42,20 @@ pub struct Unseen {
 impl View {
     /// When the animations of this document go on.
     pub fn next_step(&self) -> Option<Instant> {
-        self.motion.next_frame(&|animation| self.watch(animation))
+        self.next_step_by(&|name| self.is_registered(name))
+    }
+
+    /// The same for whoever has the sheets in use, and so has to tell which custom
+    /// properties are `registered`.
+    pub fn next_step_by(&self, registered: &dyn Fn(&str) -> bool) -> Option<Instant> {
+        self.motion.next_frame(&|animation| self.watch(animation, registered))
     }
 
     /// The same if nobody sees the page, here and in the documents inside.
     pub fn next_unseen_step(&self) -> Option<Instant> {
         let watch = |animation: &Animation| {
             // This notes what waits for a jump.
-            self.watch(animation);
+            self.watch(animation, &|name| self.is_registered(name));
             Watch::Until(f64::INFINITY)
         };
         let inside: Vec<Instant> =
@@ -57,7 +63,7 @@ impl View {
         inside.into_iter().chain(self.motion.next_frame(&watch)).min()
     }
 
-    fn watch(&self, animation: &Animation) -> Watch {
+    fn watch(&self, animation: &Animation, registered: &dyn Fn(&str) -> bool) -> Watch {
         let is_played = self.motion.is_played.get().is_some();
         if is_played
             && !self.turning.try_borrow().is_ok_and(|turning| turning.leads_others)
@@ -72,7 +78,7 @@ impl View {
             Some(true) => Watch::Rarely,
             _ if is_played => {
                 let now = self.motion.animations.borrow().now();
-                let jump = animation.next_jump(now, &|name| self.is_registered(name));
+                let jump = animation.next_jump(now, registered);
                 self.motion.waits.set(self.motion.waits.get() || jump.is_some());
                 jump.map_or(Watch::Closely, Watch::Until)
             }

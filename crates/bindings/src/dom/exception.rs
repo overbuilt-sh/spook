@@ -10,6 +10,8 @@ pub struct DomException {
     pub message: String,
     pub limits: Limits,
     pub closing: Closing,
+    /// What an `OverconstrainedError` is about.
+    pub constraint: String,
 }
 
 /// What a `WebSocketError` says about the end of a connection.
@@ -39,12 +41,13 @@ impl DomException {
             message: message.to_owned(),
             limits: Limits::default(),
             closing: Closing::default(),
+            constraint: String::new(),
         }
     }
 
     /// The object for this, with the interface that errors of this name have.
     pub fn make(self, cx: &mut Cx) -> JsResult {
-        const OWN: [&str; 2] = ["QuotaExceededError", "WebSocketError"];
+        const OWN: [&str; 3] = ["OverconstrainedError", "QuotaExceededError", "WebSocketError"];
         let own = OWN.into_iter().find(|name| *name == self.name);
         cx.create(own.unwrap_or("DOMException"), self)
     }

@@ -32,8 +32,8 @@ use crate::loader;
 use crate::lookahead::{Bases, Lookahead, Spent};
 use crate::motion::Motion;
 use crate::network::{Network, Session, Signal};
-use crate::page::NoticeOrder;
 use crate::page::Tabs;
+use crate::page::{NoticeOrder, TellDevices};
 use crate::paint::{self, Painting};
 use crate::playing::{Playing, holds_movers};
 use crate::prefetch::Prefetched;
@@ -65,7 +65,7 @@ use spook_css::registered::Registration;
 use spook_css::scroll::Overscroll;
 use spook_css::svg::SvgProperty;
 use spook_css::{
-    Around, Changes, Color, ComputedStyle, CounterStyles, Display, Edges, FontFamily, FontRequest,
+    Around, BarLook, Changes, Color, ComputedStyle, CounterStyles, Display, Edges, FontFamily, FontRequest,
     LengthPercentage, MouseCursor, PointerEvents, Position, PseudoElement, Size, StyleInput, StyleMap,
     Styles, Viewport, is_in_corners, join_values, media_matches, side_names,
 };
@@ -76,7 +76,7 @@ use spook_layout::{
     Boxes, FlowPicture, FragmentContent, Input as LayoutInput, Known, LayoutTree, Natural, Pending, Picture,
     Remembered, Scrolls, Sources, layout, layout_again,
 };
-use spook_media::Sound;
+use spook_media::{Opening, Sound};
 use spook_net::policies::{Cause, Destination, Policies, ReferrerPolicy};
 use spook_net::{
     Control, Credentials, Event, EventStream, Load, Loading, Place, ScriptCookies, Socket, StreamNews,
@@ -1126,6 +1126,15 @@ impl View {
         }
     }
 
+    /// When this asks to be woken as it brings styles up to date.
+    #[cfg(test)]
+    pub(crate) fn due_after_styles(&self) -> Option<Instant> {
+        self.due.set(None);
+        self.container_changes.set(self.container_changes.get() + 1);
+        self.update_styles();
+        self.due.get()
+    }
+
     fn update_styles_once(&self) {
         self.update_sheets();
         let document = self.document.borrow();
@@ -1211,7 +1220,7 @@ impl View {
         {
             panic!("a style is out of date: {difference}");
         }
-        if let Some(next) = self.next_step() {
+        if let Some(next) = self.next_step_by(&|name| engine.is_registered(name)) {
             self.wake_at(next);
         }
         self.instances.clear();
@@ -3015,6 +3024,30 @@ impl View {
         Some((own, seen, scroller.range, self.offset(Some(node)), self.style_of(node)?))
     }
 
+    /// What the page says about the scroll bars of an element with
+    /// `::-webkit-scrollbar`. Those of the window are as `<html>` or `<body>` say.
+    pub fn bar_look(&self, node: Option<NodeId>) -> BarLook {
+        let (styles, document) = (self.styles.borrow(), self.document.borrow());
+        let units = |font: &_, unit| self.fonts.unit(font, unit);
+        let look = |node| styles.bar_look(&document, node, &units).unwrap_or_default();
+        if let Some(node) = node {
+            return look(node);
+        }
+        let named = |around: NodeId, name: &str| {
+            let is_it = |node: &NodeId| document.element(*node).is_some_and(|element| element.is_html(name));
+            document.children(around).find(is_it)
+        };
+        let Some(root) = named(document.root(), "html") else { return BarLook::default() };
+        let (own, body) = (look(root), named(root, "body").map(look).unwrap_or_default());
+        BarLook {
+            is_hidden: [0, 1].map(|axis| own.is_hidden[axis] || body.is_hidden[axis]),
+            thickness: [0, 1].map(|axis| own.thickness[axis].or(body.thickness[axis])),
+            thumb: own.thumb.or(body.thumb),
+            hovered: own.hovered.or(body.hovered),
+            track: own.track.or(body.track),
+        }
+    }
+
     /// Changes when something scrolls or stops.
     fn scroll_state(&self) -> (u64, bool) {
         (self.scrolls.get(), self.is_at_rest())
@@ -4416,6 +4449,20 @@ impl Embedder for View {
         self.signal.wake();
     }
 
+    fn list_devices(&self, tell: TellDevices) {
+        self.tabs.asks.device_lists.borrow_mut().push(tell);
+        self.signal.wake();
+    }
+
+    fn device_secret(&self) -> [u8; 32] {
+        self.session.device_secret
+    }
+
+    fn open_device(&self, opening: Opening) {
+        self.tabs.asks.openings.borrow_mut().push(opening);
+        self.signal.wake();
+    }
+
     fn notify(&self, notice: Notice) {
         self.tabs.asks.notices.borrow_mut().push(NoticeOrder::Show(notice));
         self.signal.wake();
@@ -5279,6 +5326,12 @@ impl Embedder for View {
                 "picker(select)" => parts.and_then(|p| p.picker.clone()),
                 "picker-icon" => parts.and_then(|p| p.picker_icon.clone()),
                 "checkmark" => parts.and_then(|p| p.checkmark.clone()),
+                "placeholder" | "-webkit-input-placeholder" => parts.and_then(|p| p.placeholder.clone()),
+                "-webkit-slider-runnable-track" => parts.and_then(|p| p.slider_track.clone()),
+                "-webkit-slider-thumb" => parts.and_then(|p| p.slider_thumb.clone()),
+                "file-selector-button" | "-webkit-file-upload-button" => {
+                    parts.and_then(|p| p.file_button.clone())
+                }
                 name if name.starts_with("view-transition") => {
                     let part = self.transition_style(node, name);
                     if property == "transform"

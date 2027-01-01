@@ -356,6 +356,7 @@ impl<'a> Reader<'a> {
             },
             10 => Object::Exception(DomException {
                 closing: Default::default(),
+                constraint: String::new(),
                 name: self.string()?,
                 message: self.string()?,
                 limits: Limits {

@@ -18,6 +18,7 @@ use crate::html::geolocation::Requests;
 use crate::html::idle::Idle;
 use crate::html::input::Input;
 use crate::html::location::is_same_document;
+use crate::html::media::session::Sessions;
 use crate::html::messaging::Known;
 use crate::html::navigable::Navigable;
 use crate::html::notifications::Notices;
@@ -178,6 +179,7 @@ pub struct World {
     pub idle: Idle,
     pub requests: Requests,
     pub notices: Notices,
+    pub sessions: Sessions,
     pub statuses: Statuses,
     /// How often scripts or users copied something here.
     pub clips: Cell<u64>,
@@ -236,6 +238,9 @@ pub struct World {
     pub sources: crate::html::event_source::Sources,
     pub players: crate::html::media::Players,
     pub audio: crate::webaudio::Contexts,
+    pub tracks: crate::capture::Tracks,
+    /// How many tasks there were, to tell whether this still is the same one.
+    pub tasks_begun: Cell<u64>,
     pub jobs: crate::jobs::Jobs,
     pub locks: crate::html::locks::Locks,
     /// Objects that have to stay although no script can reach them.
@@ -407,6 +412,7 @@ impl World {
             idle: Idle::default(),
             requests: Requests::default(),
             notices: Notices::default(),
+            sessions: Sessions::default(),
             statuses: Statuses::default(),
             clips: Cell::new(0),
             next_timer: Cell::new(1),
@@ -452,6 +458,8 @@ impl World {
             sources: crate::html::event_source::Sources::default(),
             players: crate::html::media::Players::default(),
             audio: crate::webaudio::Contexts::default(),
+            tracks: crate::capture::Tracks::default(),
+            tasks_begun: Cell::default(),
             jobs: crate::jobs::Jobs::default(),
             locks: crate::html::locks::Locks::default(),
             kept: RefCell::default(),
@@ -491,6 +499,7 @@ impl World {
         self.sources.close(|_| true);
         self.players.close(|_| true);
         self.audio.close(None);
+        self.tracks.close(|_| true);
         self.jobs.close(None);
         self.locks.close(None);
         self.ports.take();
@@ -672,6 +681,7 @@ impl World {
         self.idle.close(window.realm);
         self.requests.close(Some(window.realm));
         self.notices.close(Some(window.realm));
+        self.sessions.close(window.realm);
         self.statuses.close(Some(window.realm));
         self.frames.borrow_mut().retain(|(_, callback)| vm.realm_of(*callback) != Some(window.realm));
         // What these leave behind may send something.
@@ -686,6 +696,7 @@ impl World {
         self.sources.close(|realm| realm == window.realm);
         self.players.close(|realm| realm == window.realm);
         self.players.discard_callbacks(|callback| vm.realm_of(callback) == Some(window.realm));
+        self.tracks.close(|realm| realm == window.realm);
         vm.release_realm(window.realm);
     }
 
@@ -941,6 +952,7 @@ impl World {
         self.idle.values().iter().for_each(|v| tracer.value(*v));
         self.requests.trace(tracer);
         self.notices.trace(tracer);
+        self.sessions.trace(tracer);
         self.statuses.trace(tracer);
         self.frames.borrow().iter().for_each(|(_, v)| tracer.value(*v));
         self.running_frames.borrow().iter().for_each(|(_, v)| tracer.value(*v));
@@ -1024,6 +1036,7 @@ impl World {
         self.sockets.collected(is_live);
         self.sources.collected(is_live);
         self.players.collected(is_live);
+        self.tracks.collected(is_live);
         for window in self.windows.borrow().iter().flatten() {
             window.animations.collected(is_live);
         }
@@ -1098,6 +1111,7 @@ impl World {
         self.sent.set(None);
         let outermost = self.deadline.get().is_none();
         if outermost {
+            self.tasks_begun.set(self.tasks_begun.get() + 1);
             let budget = match self.window_of(vm.current_realm()).stops.get() {
                 // Nobody waits for these.
                 _ if self.is_worker() => WORKER_BUDGET,

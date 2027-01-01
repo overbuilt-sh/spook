@@ -1,6 +1,6 @@
 use super::{
-    AttributeMatch, AttributeSelector, Combinator, Compound, CueSelector, Namespaces, PseudoClass,
-    PseudoElement, Reach, Selector, SelectorList, State,
+    AttributeMatch, AttributeSelector, BarPart, Combinator, Compound, CueSelector, GaugePart, Namespaces,
+    PseudoClass, PseudoElement, Reach, Selector, SelectorList, State,
 };
 use crate::cssom::write_tokens;
 use crate::syntax::{Cursor, Token, tokenize};
@@ -244,7 +244,7 @@ fn parse_compound(cursor: &mut Cursor, place: Place, highlight: &mut Option<Rc<s
         match cursor.peek() {
             // Only the state of something elsewhere is known.
             Some(Token::Hash(..) | Token::Delim('.' | '&') | Token::OpenSquare)
-                if compound.reach.is_some() =>
+                if compound.reach.is_some() || compound.pseudo_element.is_some() =>
             {
                 return None;
             }
@@ -279,11 +279,27 @@ fn parse_compound(cursor: &mut Cursor, place: Place, highlight: &mut Option<Rc<s
                     compound.current_marker = true;
                     continue;
                 }
+                if let Some(PseudoElement::Bar(part)) = &mut compound.pseudo_element
+                    && let Some(Token::Ident(name)) = cursor.peek()
+                    && let Some(now) = bar_in_state(*part, name)
+                {
+                    cursor.next();
+                    *part = now;
+                    continue;
+                }
                 if let Some(reach) = parse_reach(cursor, place)? {
                     if compound.pseudo_element.is_some() || compound.reach.replace(reach.into()).is_some() {
                         return None;
                     }
-                } else if let Some(element) =
+                    any = true;
+                    continue;
+                }
+                // Nothing can come after these, not even a state.
+                let ends = matches!(cursor.tokens(), [Token::Colon, Token::Ident(name), ..]
+                    if ["selection", "target-text", "spelling-error", "grammar-error"]
+                        .iter()
+                        .any(|end| name.eq_ignore_ascii_case(end)));
+                if let Some(element) =
                     parse_pseudo_element(cursor, place, highlight, &mut compound.cue_selector)?
                 {
                     if matches!(compound.reach.as_deref(), Some(Reach::ViewTransition { .. })) {
@@ -301,11 +317,23 @@ fn parse_compound(cursor: &mut Cursor, place: Place, highlight: &mut Option<Rc<s
                                 | PseudoElement::FirstLetter
                                 | PseudoElement::FirstLine
                                 | PseudoElement::TargetText
+                                | PseudoElement::Bar(_)
+                                | PseudoElement::Gauge(_)
+                                | PseudoElement::SpinButton
+                                | PseudoElement::FileButton
+                                | PseudoElement::SliderTrack
+                                | PseudoElement::SliderThumb
                                 | PseudoElement::Other
                         );
                         // This does not show there yet.
                         let nested = match element {
-                            PseudoElement::TargetText => PseudoElement::Other,
+                            PseudoElement::TargetText
+                            | PseudoElement::Bar(_)
+                            | PseudoElement::Gauge(_)
+                            | PseudoElement::SpinButton
+                            | PseudoElement::FileButton
+                            | PseudoElement::SliderTrack
+                            | PseudoElement::SliderThumb => PseudoElement::Other,
                             element => element,
                         };
                         if !nests || compound.nested.replace(nested).is_some() {
@@ -313,14 +341,30 @@ fn parse_compound(cursor: &mut Cursor, place: Place, highlight: &mut Option<Rc<s
                         }
                         continue;
                     }
-                    if compound.pseudo_element.replace(element).is_some() {
+                    // Known gap: this has no style of its own.
+                    if element == PseudoElement::Marker
+                        && matches!(
+                            compound.pseudo_element,
+                            Some(PseudoElement::Before | PseudoElement::After)
+                        )
+                    {
+                        if compound.nested.replace(PseudoElement::Other).is_some() {
+                            return None;
+                        }
+                        continue;
+                    }
+                    if compound.nested.is_some() || compound.pseudo_element.replace(element).is_some() {
                         return None;
                     }
-                    if element == PseudoElement::Highlight || compound.cue_selector.is_some() {
+                    if ends || element == PseudoElement::Highlight || compound.cue_selector.is_some() {
                         return Some(compound);
                     }
                 } else {
                     let pseudo = parse_pseudo(cursor, place)?;
+                    if compound.pseudo_element == Some(PseudoElement::FileButton) && !is_about_itself(&pseudo)
+                    {
+                        return None;
+                    }
                     // The select element says whether its picker is open.
                     if compound.pseudo_element == Some(PseudoElement::Picker)
                         && matches!(pseudo, PseudoClass::State(State::PopoverOpen))
@@ -350,6 +394,21 @@ fn parse_compound(cursor: &mut Cursor, place: Place, highlight: &mut Option<Rc<s
             }
         }
         any = true;
+    }
+}
+
+/// What a part of a scroll bar becomes with a pseudo-class after it, which says
+/// something about the bar: <https://webkit.org/blog/363/styling-scrollbars/>
+fn bar_in_state(part: BarPart, name: &str) -> Option<BarPart> {
+    match name.to_ascii_lowercase().as_str() {
+        "hover" | "active" if matches!(part, BarPart::Thumb | BarPart::HoveredThumb) => {
+            Some(BarPart::HoveredThumb)
+        }
+        "hover" | "active" | "horizontal" | "vertical" | "decrement" | "increment" | "start" | "end"
+        | "double-button" | "single-button" | "no-button" | "corner-present" | "window-inactive" => {
+            Some(BarPart::Rest)
+        }
+        _ => None,
     }
 }
 
@@ -586,13 +645,34 @@ fn parse_pseudo_element(
             "checkmark" if double => PseudoElement::Checkmark,
             "placeholder" | "-webkit-input-placeholder" if double => PseudoElement::Placeholder,
             "selection" if double => PseudoElement::Selection,
+            name if double && !place.is_strict && name.starts_with("-webkit-scrollbar") => {
+                PseudoElement::Bar(match name {
+                    "-webkit-scrollbar" => BarPart::Whole,
+                    "-webkit-scrollbar-thumb" => BarPart::Thumb,
+                    "-webkit-scrollbar-track" => BarPart::Track,
+                    _ => BarPart::Rest,
+                })
+            }
+            "-webkit-progress-bar" | "-webkit-meter-bar" if double && !place.is_strict => {
+                PseudoElement::Gauge(GaugePart::Rail)
+            }
+            "-webkit-progress-value" if double && !place.is_strict => PseudoElement::Gauge(GaugePart::Value),
+            "-webkit-meter-optimum-value" if double && !place.is_strict => {
+                PseudoElement::Gauge(GaugePart::Best)
+            }
+            "-webkit-meter-suboptimum-value" if double && !place.is_strict => {
+                PseudoElement::Gauge(GaugePart::Middling)
+            }
+            "-webkit-meter-even-less-good-value" if double && !place.is_strict => {
+                PseudoElement::Gauge(GaugePart::Worst)
+            }
             "target-text" if double => PseudoElement::TargetText,
             "cue" if double => PseudoElement::Cue,
-            "backdrop" | "file-selector-button" | "search-text" | "spelling-error" | "grammar-error"
-                if double =>
-            {
-                PseudoElement::Other
-            }
+            "file-selector-button" | "-webkit-file-upload-button" if double => PseudoElement::FileButton,
+            "-webkit-slider-runnable-track" if double => PseudoElement::SliderTrack,
+            "-webkit-slider-thumb" if double => PseudoElement::SliderThumb,
+            "search-text" | "spelling-error" | "grammar-error" if double => PseudoElement::Other,
+            "-webkit-inner-spin-button" if double => PseudoElement::SpinButton,
             // Nothing shows these, but they do not make selectors wrong.
             name if double && name.starts_with("-webkit-") && !place.is_strict => PseudoElement::Other,
             _ => return if double { None } else { Some(None) },
@@ -796,7 +876,7 @@ fn parse_pseudo(cursor: &mut Cursor, place: Place) -> Option<PseudoClass> {
             Some(match name.as_str() {
                 "root" => PseudoClass::Root,
                 "empty" => PseudoClass::Empty,
-                "link" | "any-link" => PseudoClass::Link,
+                "link" | "any-link" | "-webkit-any-link" => PseudoClass::Link,
                 "first-child" => nth(0, 1, false, false),
                 "last-child" => nth(0, 1, true, false),
                 "first-of-type" => nth(0, 1, false, true),
@@ -832,7 +912,7 @@ fn parse_pseudo(cursor: &mut Cursor, place: Place) -> Option<PseudoClass> {
                 "popover-open" => PseudoClass::State(State::PopoverOpen),
                 "active-view-transition" => PseudoClass::ViewTypes(None),
                 "modal" => PseudoClass::State(State::Modal),
-                "fullscreen" => PseudoClass::State(State::Fullscreen),
+                "fullscreen" | "-webkit-full-screen" => PseudoClass::State(State::Fullscreen),
                 "open" => PseudoClass::State(State::Open),
                 "playing" => PseudoClass::State(State::Playing),
                 "paused" => PseudoClass::State(State::Paused),
@@ -840,6 +920,8 @@ fn parse_pseudo(cursor: &mut Cursor, place: Place) -> Option<PseudoClass> {
                 "muted" => PseudoClass::State(State::Muted),
                 "buffering" => PseudoClass::State(State::Buffering),
                 "stalled" => PseudoClass::State(State::Stalled),
+                // Nothing fills in forms for users, or shows videos on their own.
+                "autofill" | "-webkit-autofill" | "picture-in-picture" => PseudoClass::Never,
                 // Pages can always change it here.
                 "volume-locked" => PseudoClass::Never,
                 "defined" => PseudoClass::State(State::Defined),
@@ -909,6 +991,8 @@ fn parse_pseudo(cursor: &mut Cursor, place: Place) -> Option<PseudoClass> {
                 }
                 "not" => PseudoClass::Not(parse_nested(body, alternative)?),
                 "is" => PseudoClass::Is(parse_forgiving(body, alternative)?),
+                // What there was before it, which forgives nothing.
+                "-webkit-any" => PseudoClass::Is(parse_nested(body, alternative)?),
                 "where" => PseudoClass::Where(parse_forgiving(body, alternative)?),
                 "has" if !place.in_has => {
                     let inside = Place { in_has: true, ..inside };

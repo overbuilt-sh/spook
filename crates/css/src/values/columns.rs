@@ -220,6 +220,12 @@ pub(super) fn page_break(cursor: &mut Cursor, inside: bool) -> Option<Value> {
     keyword(cursor, if inside { &words[..2] } else { &words }).map(Value::Break)
 }
 
+/// `-webkit-column-break-before` and so on, which only Safari still has.
+pub(super) fn column_break(cursor: &mut Cursor, inside: bool) -> Option<Value> {
+    let words = [("auto", Break::Auto), ("avoid", Break::Avoid), ("always", Break::Column)];
+    keyword(cursor, if inside { &words[..2] } else { &words }).map(Value::Break)
+}
+
 /// The width, count and height that `columns` gives.
 pub(super) fn columns(mut cursor: Cursor) -> Option<[Value; 3]> {
     let (mut width, mut count, mut height) = (None, None, Value::Auto);

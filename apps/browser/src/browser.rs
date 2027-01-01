@@ -24,8 +24,8 @@ use crate::ui::{
 };
 use spook_compositor::{Canvas, Corners, Picture};
 use spook_engine::{
-    Clip, ClipItem, Download, FileRequest, Key, Modifiers, MouseCursor, Needs, NoticeOrder, Noticed, Page,
-    Seeker, Url, Visit, source_of,
+    Clip, ClipItem, Download, FileRequest, Key, MediaCommand, Modifiers, MouseCursor, Needs, NoticeOrder,
+    Noticed, NowPlaying, Page, Seeker, Url, Visit, source_of,
 };
 use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::{BTreeMap, VecDeque};
@@ -330,6 +330,8 @@ pub enum Effect {
     Locate,
     /// Has the system show something of a page, below the name of its site.
     Notice(TabId, String, NoticeOrder),
+    /// What a tab plays now, if anything.
+    Plays(TabId, Option<Box<NowPlaying>>),
     /// Prints or saves a PDF file with this name.
     Paper(Purpose, Vec<u8>, String),
 }
@@ -755,6 +757,7 @@ impl Browser {
             News::Broken(id) => {
                 let Some(tab) = self.tabs.get_mut(id) else { return Some(News::Broken(id)) };
                 tab.broke();
+                self.take_playing(id, None);
                 if self.tabs.active().id == id {
                     self.close_find();
                 }
@@ -814,6 +817,8 @@ impl Browser {
             News::Notices(id, site, order) if self.tabs.get(id).is_some() => {
                 self.take_notice(id, &site, order);
             }
+            // Music goes on while another space is shown.
+            News::Plays(id, now) if self.any_tab(id).is_some() => self.take_playing(id, now),
             News::WantsValue(id, request) if self.tabs.get(id).is_some() => self.open_picker(id, &request),
             News::Problem(id, problem) if self.tabs.get(id).is_some() => self.show_problem(id, &problem),
             News::WantsChoice(id, request) if self.tabs.get(id).is_some() => self.open_choices(id, request),
@@ -855,6 +860,44 @@ impl Browser {
             NoticeOrder::Close(notice) => tab.notices.retain(|known| known != notice),
         }
         self.effects.push(Effect::Notice(id, name_of(site).to_owned(), order));
+    }
+
+    pub(super) fn take_playing(&mut self, id: TabId, mut now: Option<Box<NowPlaying>>) {
+        let is_private = self.is_private;
+        let Some(tab) = self.any_tab_mut(id) else { return };
+        if !std::mem::replace(&mut tab.plays, now.is_some()) && now.is_none() {
+            return;
+        }
+        if let Some(now) = &mut now {
+            if is_private {
+                // The system shows this even while the screen is locked.
+                (now.title, now.artist, now.album) = ("Private".to_owned(), String::new(), String::new());
+                now.artwork.clear();
+            } else if now.title.is_empty() {
+                now.title.clone_from(&tab.state.title);
+            }
+        }
+        self.effects.push(Effect::Plays(id, now));
+    }
+
+    /// The tabs of this window that have something to play.
+    pub fn players(&self) -> impl Iterator<Item = TabId> {
+        self.all_tabs().filter(|tab| tab.plays).map(|tab| tab.id)
+    }
+
+    /// Tells the pages of all windows that a camera or microphone came or went.
+    pub fn devices_changed(&self) {
+        self.send(Order::DevicesChanged);
+    }
+
+    /// Passes on what the user wants with what plays in a tab. Returns whether
+    /// that is here.
+    pub fn media(&self, id: TabId, command: MediaCommand) -> bool {
+        let is_here = self.all_tabs().any(|tab| tab.id == id);
+        if is_here {
+            self.send(Order::Media(id, command));
+        }
+        is_here
     }
 
     /// What the pages of this window still show outside of the browser.

@@ -116,6 +116,8 @@ pub const STYLE: &str = "\
     .tab.waiting .tile{opacity:.55}\
     .title{flex:1;margin-left:8px}\
     .spin{color:var(--accent)}\
+    .records{width:16px;height:16px;flex:none;color:var(--bad)}\
+    .records svg{width:16px;height:16px}\
     .close{width:20px;height:20px;flex:none;margin:0 -5px 0 4px;border-radius:10px;display:flex;\
            align-items:center;justify-content:center;color:var(--dim);visibility:hidden}\
     .close svg{width:13px;height:13px}\
@@ -213,9 +215,18 @@ pub fn write_tab(html: &mut String, look: &Look, tab: &Tab, [x, y, width]: [f32;
         html,
         "<div class='{class}' id=tab-{id} role=tab aria-label='{}' aria-selected={is_active} \
          style='left:{x}px;top:{y}px;width:{width}px'>",
-        escape(tab.title())
+        escape(&match tab.state.records {
+            [false, false] => tab.title().to_owned(),
+            [true, false] => format!("{}, uses the camera", tab.title()),
+            [false, true] => format!("{}, uses the microphone", tab.title()),
+            [true, true] => format!("{}, uses the camera and the microphone", tab.title()),
+        })
     );
-    if tab.is_loading() {
+    // This takes the place of the picture, so that even the smallest tab has it.
+    if tab.state.records != [false; 2] {
+        let drawing = if tab.state.records[0] { icons::CAMERA } else { icons::MICROPHONE };
+        let _ = write!(html, "<div class=records aria-hidden=true>{}</div>", icon(drawing));
+    } else if tab.is_loading() {
         let turned = format!("<svg style='transform:rotate({}deg)' ", look.turn);
         let _ =
             write!(html, "<div class='tile spin'>{}</div>", icon(icons::ARC).replacen("<svg ", &turned, 1));

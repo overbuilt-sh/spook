@@ -78,7 +78,7 @@ pub use counts::Counts;
 pub use downloads::Download;
 pub use page::{
     Arrivals, Asker, BlockKey, Context, Failure, FailureKind, Finding, NoticeOrder, Page, Permits, Picture,
-    SignIn, Visit, Waker, Wish,
+    SignIn, TellDevices, Visit, Waker, Wish,
 };
 pub use profile::FILES as PROFILE_FILES;
 pub use services::{Areas, Browser, Services};
@@ -89,9 +89,9 @@ pub use spook_bindings::Assist;
 pub use spook_bindings::gamepad::Sample as Gamepad;
 pub use spook_bindings::input::{Key, Landing, Modifiers};
 pub use spook_bindings::{
-    Choice, ChoiceRequest, ChosenFile, Clip, ClipItem, Dialog, FileRequest, NewTab, NoPlace, Notice, Noticed,
-    Offer, Permission, Permit, Picker, PickerKind, PickerRequest, Place, Problem, Region, Seeker, Tell,
-    TellItem, TellPermit,
+    Can, Choice, ChoiceRequest, ChosenFile, Clip, ClipItem, Dialog, FileRequest, MediaCommand, NewTab,
+    NoPlace, Notice, Noticed, NowPlaying, Offer, Permission, Permit, Picker, PickerKind, PickerRequest,
+    Place, Problem, Region, Seeker, Tell, TellItem, TellPermit,
 };
 pub use spook_css::{MouseCursor, Needs};
 pub use spook_dom::NodeId;
@@ -100,7 +100,11 @@ pub use spook_graphics::{Rasterizer, Scene};
 pub use thread::spawn_for_pages;
 /// Where the sound of pages goes.
 pub mod media {
-    pub use spook_media::{Mixer, Output, RATE};
+    pub use spook_media::{
+        Device, DeviceKind, Facing, Feeder, Live, LiveSource, Mixer, Mode, Opening, Output, Picture, RATE,
+    };
+    #[cfg(target_os = "macos")]
+    pub use spook_media::{picture_in, sound_in};
 }
 pub use spook_net::{
     Contents, Cookie, Distrust, FILE_KINDS, SameSite, StartsAgain, Url, is_local, kind_of_file, trace,

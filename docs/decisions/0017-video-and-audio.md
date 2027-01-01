@@ -190,7 +190,8 @@ page.
 5. AV1 in WebM and MP4. Done for files. Media Source Extensions say no to it: YouTube then takes it in place of VP9, and
    with 1080p and 60 pictures a second we lost 9% of them, and 0.6% with VP9 (4 processors, no graphics card).
 6. Loading long files in parts, and MP3. Done, see below. Then WAV, and Ogg with Vorbis or Opus. Done. FLAC is next.
-7. Sound and muting for tabs, media keys, full screen.
+7. Sound and muting for tabs, full screen. Media keys are done on macOS, with `navigator.mediaSession`: the app shows what
+   plays in the control center, without pictures so far. Linux needs MPRIS for it, and Windows its own.
 
 [Web Audio](0023-web-audio.md) is built next to this and uses the same way to the sound card.
 

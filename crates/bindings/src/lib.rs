@@ -6,6 +6,7 @@
 
 mod animations;
 mod caches;
+mod capture;
 mod cpu;
 mod crypto;
 mod cssom;
@@ -33,6 +34,7 @@ mod workers;
 mod world;
 mod wrappers;
 
+pub use capture::devices_changed;
 pub use cssom::highlights::HighlightRegistry;
 pub use cssom::sheets::{ImportedSheet, ScriptSheet, SheetRule};
 pub use cssom::view::union;
@@ -64,6 +66,7 @@ pub use html::loads::allows_auto_sizes;
 pub use html::location::{FragmentTarget, fragment_target};
 pub use html::markup::{Decoding, Markup, encoding_so_far, escape, read as read_markup};
 pub use html::media::controls as media_controls;
+pub use html::media::session::{Can, MediaCommand, NowPlaying, command as media_command};
 pub use html::notifications::{Notice, Noticed, noticed};
 pub use html::permission_status::{Permission, Permit, TellPermit, permits_changed};
 pub use html::pickers::{Offer, Picker, PickerKind, PickerRequest, give as give_value};
@@ -242,7 +245,17 @@ const MAIN: &[&Interface] = &[
     &html::geolocation::POSITION,
     &html::geolocation::COORDINATES,
     &html::geolocation::POSITION_ERROR,
+    &html::media::session::CHAPTER,
+    &html::media::session::METADATA,
+    &html::media::session::SESSION,
     &html::notifications::NOTIFICATION,
+    &capture::MEDIA_DEVICES,
+    &capture::DEVICE_INFO,
+    &capture::INPUT_INFO,
+    &capture::STREAM,
+    &capture::TRACK,
+    &capture::TRACK_EVENT,
+    &capture::OVERCONSTRAINED,
     &html::permission_status::PERMISSIONS,
     &html::permission_status::PERMISSION_STATUS,
     &html::permissions::PERMISSIONS_POLICY,
@@ -350,6 +363,7 @@ const MAIN: &[&Interface] = &[
     &html::plugins::PLUGIN_ARRAY,
     &html::plugins::MIME_TYPE_ARRAY,
     &html::navigator::SCREEN,
+    &html::navigator::SCREEN_ORIENTATION,
     &window::BAR,
     &window::EXTERNAL,
     &cssom::visual_viewport::VISUAL_VIEWPORT,

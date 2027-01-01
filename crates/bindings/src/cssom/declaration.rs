@@ -202,6 +202,7 @@ const COMPUTED: &[&str] = &[
     "grid-template-rows",
     "height",
     "hyphens",
+    "initial-letter",
     "isolation",
     "justify-content",
     "justify-items",

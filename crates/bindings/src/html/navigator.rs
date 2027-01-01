@@ -3,7 +3,7 @@
 //! <https://drafts.csswg.org/cssom-view/#the-screen-interface> and
 //! <https://w3c.github.io/hr-time/>
 
-use crate::webidl::Member::{self, Get, Method};
+use crate::webidl::Member::{self, Async, Get, Handler, Method};
 use crate::webidl::{Cx, Interface, interface};
 use spook_js::{JsResult, Value};
 
@@ -48,6 +48,8 @@ pub const NAVIGATOR: Interface = interface("Navigator")
         Get("pdfViewerEnabled", |_| Ok(Value::FALSE)),
         super::clipboard::OF_NAVIGATOR,
         super::geolocation::OF_NAVIGATOR,
+        super::media::session::OF_NAVIGATOR,
+        crate::capture::OF_NAVIGATOR,
         Get("userActivation", super::user_activation::user_activation),
         Method("javaEnabled", 0, |_| Ok(Value::FALSE)),
         Member::Secure(&Method("getGamepads", 0, super::gamepad::get)),
@@ -70,4 +72,21 @@ pub const SCREEN: Interface = interface("Screen").members(&[
     Get("height", |cx| screen_size(cx, 1)),
     Get("colorDepth", |_| Ok(24.0.into())),
     Get("pixelDepth", |_| Ok(24.0.into())),
+    Get("orientation", |cx| cx.cached("orientation", |cx| cx.create("ScreenOrientation", ()))),
+]);
+
+/// How the screen is turned: <https://w3c.github.io/screen-orientation/>. Those of
+/// computers stay as they are.
+pub const SCREEN_ORIENTATION: Interface = interface("ScreenOrientation").extends("EventTarget").members(&[
+    Get("type", |cx| {
+        let is_wide = cx.window().navigable.is_gone() || {
+            let [width, height] = cx.view().screen_size();
+            width >= height
+        };
+        cx.new_string(if is_wide { "landscape-primary" } else { "portrait-primary" })
+    }),
+    Get("angle", |_| Ok(0.0.into())),
+    Member::Secure(&Async("lock", 1, |cx| cx.throw("NotSupportedError", "This screen cannot be turned"))),
+    Member::Secure(&Method("unlock", 0, |_| Ok(Value::Undefined))),
+    Handler("onchange"),
 ]);

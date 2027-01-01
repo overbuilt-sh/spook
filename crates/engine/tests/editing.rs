@@ -8316,3 +8316,41 @@ fn pages_can_choose_how_editors_write_styles_before_there_is_one() {
         document.execCommand('bold'); a.innerHTML";
     is(&mut page, bold, "<span style=\"font-weight: bold;\">text</span>");
 }
+
+#[test]
+fn range_sliders_can_have_the_look_of_the_page() {
+    let mut page = load(
+        "<style>input { appearance: none; display: block; margin: 20px 0; width: 120px; height: 4px; background: #0000ff }
+         ::-webkit-slider-thumb { -webkit-appearance: none; width: 20px; height: 20px; background: #ff0000 }
+         #r::-webkit-slider-runnable-track { height: 8px; background: #00ff00 }
+         #r::-webkit-slider-thumb { height: 16px; margin-top: -4px }
+         #n::-webkit-slider-thumb { -webkit-appearance: auto }</style>
+         <input type=range id=q value=0><input type=range id=r value=100><input type=range id=n value=0>",
+    );
+    let pixel = |image: &[u8], x: u32, y: u32| -> [u8; 3] {
+        image[((y * WIDTH + x) * 4) as usize..][..3].try_into().unwrap()
+    };
+    let (red, green, blue) = ([255, 0, 0], [0, 255, 0], [0, 0, 255]);
+    let top = |page: &mut Page, id: &str| page.element_rect(id).unwrap()[1] as u32;
+    let (q, r, n) = (top(&mut page, "q"), top(&mut page, "r"), top(&mut page, "n"));
+    let image = drawn(&mut page);
+    // The thumb is higher than the slider, and its middle is that of the slider.
+    for y in [q - 7, q + 2, q + 11] {
+        assert_eq!([1, 18].map(|x| pixel(&image, x, y)), [red; 2]);
+    }
+    assert_eq!([pixel(&image, 22, q + 2), pixel(&image, 22, q + 6)], [blue, [255; 3]]);
+    // Its margin moves it on the track, which is in the middle too.
+    assert_eq!([r - 5, r + 2, r + 8].map(|y| pixel(&image, 110, y)), [red; 3]);
+    assert_eq!([r - 1, r + 4].map(|y| pixel(&image, 50, y)), [green; 2]);
+    assert_eq!(pixel(&image, 50, r + 8), [255; 3]);
+    // This one still looks as usual.
+    assert_ne!(pixel(&image, 8, n + 2), red);
+    // The middle of the thumb goes from 10 to 110.
+    page.click(60.0, q as f32 + 2.0);
+    assert_eq!(run(&mut page, "q.value"), "50");
+    let moved = drawn(&mut page);
+    assert_eq!([52, 68].map(|x| pixel(&moved, x, q - 5)), [red; 2]);
+    assert_eq!(pixel(&moved, 5, q - 5), [255; 3]);
+    run(&mut page, "q.value = 100");
+    assert_eq!(pixel(&drawn(&mut page), 118, q - 5), red);
+}

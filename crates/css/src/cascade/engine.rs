@@ -10,7 +10,7 @@ use super::hints::hints;
 use super::{ComputedStyle, FontUnits, StyleInput, StyleMap, Styles};
 
 use super::CounterStyles;
-use super::computed::{CueClasses, CueStyle, FirstLines, LineRules, Parts};
+use super::computed::{BarLook, CueClasses, CueStyle, FirstLines, GaugeLook, LineRules, Parts};
 use super::containers::{Containers, Lookup};
 use super::effects::{Effect, Effects, Keyframe, Overlay};
 use super::functions::Facts as OwnFacts;
@@ -23,8 +23,8 @@ use crate::selectors::dependencies::{Dependencies, Feature, Target};
 use crate::selectors::names::{Filter, Name, Names};
 use crate::selectors::scope::ScopeRule;
 use crate::selectors::{
-    Compound, CueSelector, Facts, PseudoElement, Reach, Selector, Specificity, Tree, matches, matches_around,
-    matches_states, work,
+    BarPart, Compound, CueSelector, Facts, GaugePart, PseudoElement, Reach, Selector, Specificity, Tree,
+    matches, matches_around, matches_states, work,
 };
 use crate::syntax::{
     ContainerQueries, CounterStyleRule, FontFaceRule, FontFeatureValuesRule, FontPaletteRule, FunctionRule,
@@ -36,6 +36,7 @@ use crate::values::background::LayerPart;
 use crate::values::font::{FontFace, FontFeatureValues, FontPalette};
 use crate::values::position_try::Try;
 use crate::values::registered::Registration;
+use crate::values::scroll::BarWidth;
 use crate::values::{
     Color, Declaration, Display, Float, Gauge, Language, LengthPercentage, LineHeight, Longhand, UserSelect,
     Value,
@@ -855,6 +856,8 @@ impl StyleEngine {
                     !element.is_html("select") || element.is_list_box()
                 }
                 Some(PseudoElement::Checkmark) => !element.is_html("option"),
+                Some(PseudoElement::FileButton) => !is_field(element, "file"),
+                Some(PseudoElement::SliderTrack | PseudoElement::SliderThumb) => !is_field(element, "range"),
                 _ => false,
             };
             if is_other {
@@ -1415,8 +1418,26 @@ impl StyleEngine {
             settle(style, None);
             settle_corners(style, &usual);
         }
+        if style.gauge == Gauge::Plain {
+            let lookup = Lookup { context, styles, node: id, own: Some(&style) };
+            let part = |part| self.part(matches, lookup, &style, root, PseudoElement::Gauge(part));
+            let rail = part(GaugePart::Rail);
+            let values = if element.is_html("progress") {
+                [part(GaugePart::Value), None, None]
+            } else {
+                [part(GaugePart::Best), part(GaugePart::Middling), part(GaugePart::Worst)]
+            };
+            if rail.is_some() || values.iter().any(Option::is_some) {
+                let look = Rc::new(GaugeLook { rail, values });
+                for style in std::iter::once(&mut style).chain(&mut base) {
+                    style.gauge_look = Some(look.clone());
+                }
+            }
+        }
 
         let cue_defaults = std::cell::OnceCell::new();
+        let marker_defaults = std::cell::OnceCell::new();
+        let slider_defaults = std::cell::OnceCell::new();
         let mut rules: Vec<super::cue::Rule> = Vec::new();
         type CueRules<'a> = (&'a CueSelector, Vec<(Key, &'a Declaration)>);
         let mut classes: Vec<CueRules<'_>> = Vec::new();
@@ -1545,16 +1566,29 @@ impl StyleEngine {
                         matched.extend(defaults.iter().map(|d| (ua, d)));
                     }
                 }
-                if *part == PseudoElement::FirstLine {
-                    matched.retain(|(_, d)| is_for_first_line(d.property));
+                if is_limited(*part) {
+                    // What the browser says itself is always right.
+                    matched.retain(|(key, d)| matches!(key.0, 0 | 3) || applies(*part, d.property));
                 }
                 if matched.is_empty() {
                     return None;
                 }
+                if matches!(part, PseudoElement::SliderTrack | PseudoElement::SliderThumb) {
+                    let ua = key(Origin::UserAgent, false, 0, false, 0, Specificity::default(), 0);
+                    let defaults = slider_defaults.get_or_init(|| SLIDER_DEFAULTS);
+                    let count = if *part == PseudoElement::SliderThumb { 3 } else { 2 };
+                    matched.extend(defaults.iter().take(count).map(|d| (ua, d)));
+                }
+                // Those of list items are among the rules, as most markers are.
+                if *part == PseudoElement::Marker && !element.is_html("li") {
+                    let ua = key(Origin::UserAgent, false, 0, false, 0, Specificity::default(), 0);
+                    let defaults = marker_defaults.get_or_init(default_marker);
+                    matched.extend(defaults.iter().map(|d| (ua, d)));
+                }
                 let effects = effects.map_or(&[][..], |effects| effects.of(*part));
                 let on_line;
-                let effects = if *part == PseudoElement::FirstLine && !effects.is_empty() {
-                    on_line = effects_on_first_line(effects);
+                let effects = if is_limited(*part) && !effects.is_empty() {
+                    on_line = effects_that_apply(effects, *part);
                     &on_line[..]
                 } else {
                     effects
@@ -1589,6 +1623,12 @@ impl StyleEngine {
                 }
                 for result in std::iter::once(&mut computed).chain(&mut own) {
                     settle(result, Some(*part));
+                    if *part == PseudoElement::Marker
+                        && style.display == Display::ListItem
+                        && !style.list_inside
+                    {
+                        result.display = Display::Block;
+                    }
                     // The video's own text shadow is outside the cue tree.
                     if *part == PseudoElement::Cue && !rules.iter().any(|r| r.2 == Longhand::TextShadow) {
                         result.text_shadows = None;
@@ -1666,7 +1706,7 @@ impl StyleEngine {
                         let mut matched: Vec<_> = rules[index].iter().map(|(key, d)| (*key, d)).collect();
                         let effects = effects.filter(|_| index == 0 && own.is_some());
                         let effects = effects.map_or(&[][..], |effects| effects.of(PseudoElement::FirstLine));
-                        let effects = effects_on_first_line(effects);
+                        let effects = effects_that_apply(effects, PseudoElement::FirstLine);
                         let (mut next, _) =
                             compute(&mut matched, Some(&normal), &line, root, &effects, other);
                         settle(&mut next, Some(PseudoElement::FirstLine));
@@ -1814,6 +1854,72 @@ impl StyleEngine {
             shared.add(source, (parent.clone(), style.clone()));
         }
         (style, base.map(Rc::new))
+    }
+
+    /// What the page says about the scroll bars of an element with
+    /// `::-webkit-scrollbar`. What the standard has for that comes first:
+    /// <https://drafts.csswg.org/css-scrollbars-1/>
+    pub(super) fn bar_look(
+        &self,
+        matches: &Matches,
+        lookup: Lookup,
+        style: &ComputedStyle,
+        root: Option<&ComputedStyle>,
+    ) -> BarLook {
+        if style.scroll.bar_width != BarWidth::Auto || style.scrollbar_color.is_some() {
+            return BarLook::default();
+        }
+        let part = |part| self.part(matches, lookup, style, root, PseudoElement::Bar(part));
+        let Some(whole) = part(BarPart::Whole) else { return BarLook::default() };
+        let size = |size: &crate::Size| match size {
+            crate::Size::Fixed(length) => Some(length.resolve_size(1.0)),
+            _ => None,
+        };
+        // One that goes across is as thick as it is high.
+        let thickness = [size(&whole.height), size(&whole.width)];
+        BarLook {
+            is_hidden: thickness.map(|size| whole.display == Display::None || size == Some(0.0)),
+            thickness,
+            thumb: part(BarPart::Thumb).map(Rc::new),
+            hovered: part(BarPart::HoveredThumb).map(|own| own.background_color),
+            track: part(BarPart::Track)
+                .map(|own| own.background_color)
+                .filter(|color| color.a > 0)
+                .or(Some(whole.background_color).filter(|color| color.a > 0)),
+        }
+    }
+
+    /// The style of something in an element that only the engine knows, if the
+    /// page has any rules for it.
+    fn part(
+        &self,
+        matches: &Matches,
+        lookup: Lookup,
+        style: &ComputedStyle,
+        root: Option<&ComputedStyle>,
+        part: PseudoElement,
+    ) -> Option<ComputedStyle> {
+        let mut matched = Vec::new();
+        for rule in &matches.parts {
+            let IndexedRule { selector, containers, .. } = &self.rules[rule.0 as usize];
+            if selector.subject.pseudo_element == Some(part)
+                && (containers.is_empty() || lookup.matches(containers))
+            {
+                self.declarations(*rule, &mut matched);
+            }
+        }
+        if matched.is_empty() {
+            return None;
+        }
+        let declarations = cascade(&mut matched);
+        let Context { viewport, substitutions, units, .. } = *lookup.context;
+        let calls = OwnCalls { engine: self, lookup, matched: &matched, asks: &Cell::new(false) };
+        let facts = OwnFacts { calls: Some(&calls), ..OwnFacts::default() };
+        let sizes = || lookup.units();
+        let cascaded =
+            Cascaded { declarations: &declarations, keys: &matched, containers: Some(&sizes), facts };
+        let root = Some(root.unwrap_or(style));
+        Some(ComputedStyle::compute(cascaded, style, root, viewport, substitutions, units, None))
     }
 
     /// The background, ink and lines of a layer of highlights, keeping absent
@@ -2010,7 +2116,7 @@ fn exported<'a>(host: Option<&'a Element>, names: &[&str]) -> Vec<&'a str> {
     mappings.filter_map(name).collect()
 }
 
-pub const PARTS: [PseudoElement; 16] = [
+pub const PARTS: [PseudoElement; 19] = [
     PseudoElement::Before,
     PseudoElement::After,
     PseudoElement::Marker,
@@ -2027,6 +2133,9 @@ pub const PARTS: [PseudoElement; 16] = [
     PseudoElement::ColumnMarker,
     PseudoElement::CurrentColumnMarker,
     PseudoElement::Cue,
+    PseudoElement::FileButton,
+    PseudoElement::SliderTrack,
+    PseudoElement::SliderThumb,
 ];
 
 /// Where that is in [`PARTS`].
@@ -2088,19 +2197,96 @@ fn is_for_first_line(property: Longhand) -> bool {
     }
 }
 
+/// Whether it is an `<input>` of this type.
+fn is_field(element: &Element, kind: &str) -> bool {
+    element.is_html("input") && element.input_type() == kind
+}
+
+/// Whether only some properties apply to a pseudo-element.
+fn is_limited(part: PseudoElement) -> bool {
+    use PseudoElement::{FirstLetter, FirstLine, Marker, Placeholder};
+    matches!(part, FirstLine | FirstLetter | Marker | Placeholder)
+}
+
+/// Whether a property applies to one of these:
+/// <https://drafts.csswg.org/css-pseudo-4/#first-letter-styling>,
+/// <https://drafts.csswg.org/css-lists-3/#marker-properties>
+fn applies(part: PseudoElement, property: Longhand) -> bool {
+    match part {
+        PseudoElement::FirstLine => is_for_first_line(property),
+        PseudoElement::FirstLetter => {
+            is_for_first_line(property)
+                || matches!(
+                    property,
+                    Longhand::FontSizeAdjust
+                        | Longhand::Margin(_)
+                        | Longhand::Padding(_)
+                        | Longhand::BorderWidth(_)
+                        | Longhand::BorderStyle(_)
+                        | Longhand::BorderColor(_)
+                        | Longhand::BorderRadius(_)
+                        | Longhand::CornerShape(_)
+                        | Longhand::BorderImage(_)
+                        | Longhand::BoxShadow
+                        | Longhand::DecorationBreak
+                        | Longhand::Float
+                        | Longhand::InitialLetter
+                        | Longhand::TextBoxTrim
+                        | Longhand::TextBoxEdge
+                        | Longhand::Svg(_)
+                        | Longhand::Named(_)
+                        | Longhand::All
+                )
+        }
+        // <https://drafts.csswg.org/css-pseudo-4/#placeholder-pseudo>
+        PseudoElement::Placeholder => {
+            !matches!(property, Longhand::WritingMode | Longhand::Direction | Longhand::TextOrientation)
+        }
+        PseudoElement::Marker => match property {
+            Longhand::ListStyle
+            | Longhand::ListInside
+            | Longhand::ListImage
+            | Longhand::TextIndent
+            | Longhand::TextAlign
+            | Longhand::TextAlignLast => false,
+            Longhand::Content
+            | Longhand::UnicodeBidi
+            | Longhand::Motion(_)
+            | Longhand::Custom
+            | Longhand::Named(_)
+            | Longhand::All => true,
+            property => property.is_inherited(),
+        },
+        _ => true,
+    }
+}
+
+/// What the markers of elements other than `<li>` look like:
+/// <https://drafts.csswg.org/css-lists-3/#ua-stylesheet>
+fn default_marker() -> Vec<Declaration> {
+    const DEFAULTS: [(&str, &str); 5] = [
+        ("unicode-bidi", "isolate"),
+        ("font-variant-numeric", "tabular-nums"),
+        ("white-space", "pre"),
+        ("text-transform", "none"),
+        ("text-indent", "0"),
+    ];
+    DEFAULTS.iter().flat_map(|(name, value)| crate::cssom::declarations_for(name, value)).collect()
+}
+
 /// The same for what animations change.
-fn effects_on_first_line(effects: &[Effect]) -> Vec<Effect> {
+fn effects_that_apply(effects: &[Effect], part: PseudoElement) -> Vec<Effect> {
     let mut effects = effects.to_vec();
     effects.retain_mut(|effect| match effect {
         Effect::Keyframes { frames, .. } => {
             let own = frames.iter().map(|frame| {
-                let kept = frame.declarations.iter().filter(|d| is_for_first_line(d.property));
+                let kept = frame.declarations.iter().filter(|d| applies(part, d.property));
                 Keyframe { declarations: kept.cloned().collect(), ..frame.clone() }
             });
             *frames = own.collect();
             true
         }
-        Effect::Transition { property, .. } => is_for_first_line(*property),
+        Effect::Transition { property, .. } => applies(part, *property),
     });
     effects
 }
@@ -2119,6 +2305,29 @@ fn inherit_past_line(line: &mut ComputedStyle, matched: &[(Key, &Declaration)], 
         }
     }
 }
+
+/// What the parts of a slider look like if the page has rules for them. The last
+/// one is only for the thumb.
+const SLIDER_DEFAULTS: [Declaration; 3] = [
+    Declaration {
+        property: Longhand::Display,
+        value: Value::Display(Display::Block),
+        important: false,
+        logical: false,
+    },
+    Declaration {
+        property: Longhand::BoxSizing,
+        value: Value::BorderBox(true),
+        important: false,
+        logical: false,
+    },
+    Declaration {
+        property: Longhand::Appearance,
+        value: Value::Appearance("auto"),
+        important: false,
+        logical: false,
+    },
+];
 
 const CUE_DEFAULTS: [Declaration; 6] = [
     Declaration {
@@ -2187,6 +2396,9 @@ impl Parts {
             column_marker,
             current_column_marker,
             cue,
+            file_button,
+            slider_track,
+            slider_thumb,
         ] = styles;
         let parts = Self {
             before,
@@ -2201,6 +2413,9 @@ impl Parts {
             picker,
             picker_icon,
             checkmark,
+            file_button,
+            slider_track,
+            slider_thumb,
             scroll_marker,
             scroll_marker_group,
             column_marker,
@@ -2229,6 +2444,9 @@ impl Parts {
             PseudoElement::Picker => self.picker.as_ref(),
             PseudoElement::PickerIcon => self.picker_icon.as_ref(),
             PseudoElement::Checkmark => self.checkmark.as_ref(),
+            PseudoElement::FileButton => self.file_button.as_ref(),
+            PseudoElement::SliderTrack => self.slider_track.as_ref(),
+            PseudoElement::SliderThumb => self.slider_thumb.as_ref(),
             PseudoElement::ScrollMarker => self.scroll_marker.as_ref(),
             PseudoElement::ScrollMarkerGroup => self.scroll_marker_group.as_ref(),
             PseudoElement::ColumnMarker => self.column_marker.as_ref(),

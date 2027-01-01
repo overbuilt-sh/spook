@@ -1,6 +1,9 @@
 //! Running the scripts of a document while it is parsed:
 //! <https://html.spec.whatwg.org/multipage/scripting.html#script-processing-model>
 
+mod ahead;
+
+use self::ahead::Ahead;
 use super::custom_elements;
 use super::feed::Feed;
 use super::filled::{Filled, fill_in};
@@ -27,6 +30,7 @@ use spook_net::policies::Inline;
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::rc::Rc;
+use std::sync::Arc;
 use url::Url;
 
 /// <https://html.spec.whatwg.org/multipage/dom.html#current-document-readiness>
@@ -58,7 +62,7 @@ enum Source {
     Loading,
     Failed,
     /// Text, and the address it came from.
-    Ready(String, String),
+    Ready(Arc<str>, String),
 }
 
 struct Script {
@@ -68,6 +72,8 @@ struct Script {
     is_module: bool,
     is_external: bool,
     source: RefCell<Source>,
+    /// The same, parsed in another thread.
+    ahead: RefCell<Option<Ahead>>,
     /// A module with all that it imports.
     graph: RefCell<Option<ModuleGraph>>,
     options: Options,
@@ -139,6 +145,8 @@ pub struct Scripts {
     noted: Cell<usize>,
     /// Elements that the parser added, whose loads were looked at.
     watched: RefCell<HashSet<NodeId>>,
+    /// How much text other threads parse, or have parsed for scripts that wait.
+    ahead: Rc<Cell<usize>>,
     /// Scripts whose `async` attribute was set to false.
     pub in_order: RefCell<HashSet<NodeId>>,
 }
@@ -473,8 +481,9 @@ fn prepare_here(cx: &mut Cx, node: NodeId) {
         is_external: source.is_some(),
         source: RefCell::new(match source {
             Some(_) => Source::Loading,
-            None => Source::Ready(text, base.to_string()),
+            None => Source::Ready(text.into(), base.to_string()),
         }),
+        ahead: RefCell::default(),
         graph: RefCell::default(),
         options: options.clone(),
         place: RefCell::new(Place { start, ..Place::default() }),
@@ -489,7 +498,7 @@ fn prepare_here(cx: &mut Cx, node: NodeId) {
             return;
         };
         if is_module {
-            *script.source.borrow_mut() = Source::Ready(String::new(), url.to_string());
+            *script.source.borrow_mut() = Source::Ready("".into(), url.to_string());
             scripts.options.borrow_mut().insert(url.to_string(), options.clone());
             preload_module(cx, &url, options);
             load_graph(cx, &script, |vm| vm.load_graph(url.as_str()));
@@ -499,8 +508,7 @@ fn prepare_here(cx: &mut Cx, node: NodeId) {
     } else if is_module {
         scripts.options.borrow_mut().insert(base.to_string(), options);
         let place = script.place.borrow().clone();
-        if let Source::Ready(text, _) = script.source.replace(Source::Ready(String::new(), base.to_string()))
-        {
+        if let Source::Ready(text, _) = script.source.replace(Source::Ready("".into(), base.to_string())) {
             load_graph(cx, &script, |vm| vm.load_graph_of(&text, base.as_str(), place));
         }
     }
@@ -559,7 +567,12 @@ fn load(cx: &Cx, script: Rc<Script>, url: Url) {
         *script.source.borrow_mut() = match result {
             Ok(response) if response.is_ok() => {
                 script.place.borrow_mut().is_muted = response.kind == spook_net::ResponseKind::Opaque;
-                Source::Ready(decode(&response, encoding), response.url.to_string())
+                let text = decode(&response, encoding).into();
+                if let Some(window) = cx.world.window_for(script.node) {
+                    let ahead = Ahead::start(&cx.world.jobs, &text, &window.scripts.ahead);
+                    *script.ahead.borrow_mut() = ahead;
+                }
+                Source::Ready(text, response.url.to_string())
             }
             _ => Source::Failed,
         };
@@ -600,8 +613,12 @@ fn run(cx: &mut Cx, script: &Script) {
     scripts.options.borrow_mut().insert(address.clone(), script.options.clone());
     let outer = scripts.current.replace((!in_shadow).then_some(script.node));
     let could_write = scripts.no_writing.replace(script.is_async);
-    let result =
-        cx.vm.in_realm(window.realm, |vm| vm.run_script_at(&text, &address, script.place.borrow().clone()));
+    let parsed = script.ahead.take().and_then(Ahead::take);
+    let place = script.place.borrow().clone();
+    let result = cx.vm.in_realm(window.realm, |vm| match parsed {
+        Some(parsed) => vm.run_parsed_script(parsed, &address, place),
+        None => vm.run_script_at(&text, &address, place),
+    });
     // What promises do right after the script still belongs to it, but every
     // listener hears of an error before that.
     cx.as_script(|cx| cx.check(result));

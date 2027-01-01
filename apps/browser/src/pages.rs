@@ -15,12 +15,12 @@ use crate::printing::{self, Purpose};
 use crate::spaces::FIRST;
 use crate::trace::{Asked, Round};
 use spook_engine::accessibility::{Id, Spot, Update};
-use spook_engine::media::Mixer;
+use spook_engine::media::{Mixer, Opening};
 use spook_engine::{
     Arrivals, ChoiceRequest, ChosenFile, Clip, ClipItem, Context, Dialog, Download, Failure, FileRequest,
-    Finding, Key, Landing, Modifiers, MouseCursor, Needs, NodeId, NoticeOrder, Noticed, Page, Permission,
-    Permit, Permits, PickerRequest, Picture, Problem, Region, Seeker, SignIn, SiteData, TellPermit, Url,
-    Visit, Wish,
+    Finding, Key, Landing, MediaCommand, Modifiers, MouseCursor, Needs, NodeId, NoticeOrder, Noticed,
+    NowPlaying, Page, Permission, Permit, Permits, PickerRequest, Picture, Problem, Region, Seeker, SignIn,
+    SiteData, TellPermit, Url, Visit, Wish,
 };
 use spook_engine::{Assist, BlockKey};
 use std::cell::{Cell, Ref, RefCell};
@@ -148,8 +148,12 @@ pub enum Order {
     Permits(Whose, Said),
     /// The user agreed to something, which the last order said as well.
     Grant(TellPermit),
+    /// A camera or microphone came or went.
+    DevicesChanged,
     /// What became of something that the page has shown.
     Noticed(TabId, u64, Noticed),
+    /// The user pressed a key for what plays there.
+    Media(TabId, MediaCommand),
     /// Whether the user prefers dark pages.
     PrefersDark(bool),
     Needs(Needs),
@@ -348,6 +352,8 @@ pub enum News {
     Seeks(TabId, Seeker),
     /// The page wants to have something shown, and may.
     Notices(TabId, Url, NoticeOrder),
+    /// What plays there now, if anything.
+    Plays(TabId, Option<Box<NowPlaying>>),
     /// A control of the page wants to show its options.
     WantsChoice(TabId, ChoiceRequest),
     WantsValue(TabId, PickerRequest),
@@ -402,6 +408,8 @@ pub struct State {
     pub left: u64,
     pub pointer_lock: bool,
     pub gamepads: bool,
+    /// Whether the page uses a camera, and a microphone.
+    pub records: [bool; 2],
 }
 
 impl State {
@@ -629,6 +637,10 @@ struct Tab {
     whose: Whose,
     zoom: f32,
     told: Option<State>,
+    /// What the browser knows to play here.
+    plays: Option<NowPlaying>,
+    /// The cameras and microphones that it may open once somebody sees it.
+    openings: Vec<Opening>,
     /// The number of the last order to go somewhere.
     followed: u64,
     /// The number of the last order to leave fullscreen.
@@ -727,6 +739,8 @@ impl Tab {
             whose,
             zoom: 1.0,
             told: None,
+            plays: None,
+            openings: Vec::new(),
             followed: 0,
             left: 0,
             is_touched,
@@ -991,7 +1005,9 @@ impl Host {
                     tab.page.permits_changed();
                 }
             }
+            Order::DevicesChanged => self.tabs.values_mut().for_each(|tab| tab.page.devices_changed()),
             Order::Grant(tell) => tell(Permit::Granted),
+            Order::Media(tab, command) => _ = self.with(tab, |tab| tab.page.media_command(command)),
             Order::Noticed(tab, id, what) => _ = self.with(tab, |tab| tab.page.noticed(id, what)),
             Order::Zooms(whose, zooms) => {
                 self.zooms.insert(whose, zooms);
@@ -1376,7 +1392,7 @@ impl Host {
         Rc::new(move |permission, url| {
             let power = Power::from(permission);
             // The answer is only kept for sites that can be told apart.
-            let is_known = url.origin().is_tuple() || permission != Permission::Notifications;
+            let is_known = url.origin().is_tuple() || permission == Permission::Location;
             // The system would write down what notifications of private windows say.
             let is_kept = whose == Whose::Private && permission == Permission::Notifications;
             if !platform::can(permission) || !is_known || is_kept {
@@ -1416,7 +1432,16 @@ impl Host {
             self.tabs.iter().filter(|(_, tab)| tab.is_touched).map(|(id, _)| *id).collect();
         for opener in touched {
             let links = self.links();
+            let is_shown = self.panes.values().any(|pane| pane.tab == Some(opener));
             let found = self.with(opener, |tab| {
+                tab.page.device_lists().into_iter().for_each(platform::devices::list);
+                tab.openings.extend(tab.page.openings());
+                // Those that do not wait anymore have nobody to fill them.
+                tab.openings.retain(|opening| Arc::strong_count(&opening.source) > 1);
+                // Nobody would know who films them in a tab that is not seen.
+                if is_shown {
+                    std::mem::take(&mut tab.openings).into_iter().for_each(platform::devices::open);
+                }
                 let (wanted, blocked): (Vec<_>, Vec<_>) =
                     tab.page.new_tabs().into_iter().partition(|new| new.is_wanted);
                 let open = |new| {
@@ -1460,6 +1485,11 @@ impl Host {
                     wants.extend(tab.page.seekers().into_iter().map(|seeker| News::Seeks(opener, seeker)));
                     let notices = tab.page.notices().into_iter();
                     wants.extend(notices.map(|order| News::Notices(opener, site.clone(), order)));
+                }
+                let plays = tab.page.now_playing();
+                if plays != tab.plays {
+                    tab.plays.clone_from(&plays);
+                    wants.push(News::Plays(opener, plays.map(Box::new)));
                 }
                 let copied = tab.page.copied().map(|text| News::Copies(opener, text));
                 let copied = copied.or_else(|| Some(News::CopiesItem(opener, tab.page.copied_item()?)));
@@ -1519,6 +1549,7 @@ impl Host {
                 tab.page.set_focused(false);
             }
             tab.page.set_hidden(!is_shown);
+            tab.is_touched |= is_shown && !tab.openings.is_empty();
             if is_used {
                 tab.page.set_focused(true);
             }
@@ -1842,6 +1873,7 @@ fn state(page: &mut Page, (followed, left): (u64, u64), told: Option<&State>) ->
     let fullscreen = page.fullscreen_element().is_some();
     let pointer_lock = page.wants_pointer_lock();
     let gamepads = page.wants_gamepads();
+    let records = page.recording();
     let page = &*page;
     let target = page.loading().map(|(url, _)| url);
     // The history only changes along with one of these.
@@ -1858,6 +1890,7 @@ fn state(page: &mut Page, (followed, left): (u64, u64), told: Option<&State>) ->
         && told.fullscreen == fullscreen
         && told.pointer_lock == pointer_lock
         && told.gamepads == gamepads
+        && told.records == records
         && (told.can_go(-1), told.can_go(1)) == (page.can_go_back(), page.can_go_forward())
     {
         return None;
@@ -1879,6 +1912,7 @@ fn state(page: &mut Page, (followed, left): (u64, u64), told: Option<&State>) ->
         left,
         pointer_lock,
         gamepads,
+        records,
     })
 }
 

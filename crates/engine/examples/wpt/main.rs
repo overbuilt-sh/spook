@@ -7,6 +7,7 @@
 //! `wpt_flags=https` in their query go over HTTPS.
 //! Workers are separate processes, so that a crash or a hang costs one test.
 
+mod devices;
 mod http2;
 mod list;
 mod page;

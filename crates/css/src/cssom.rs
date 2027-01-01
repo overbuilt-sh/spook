@@ -38,7 +38,7 @@ use crate::corners;
 use crate::syntax::{Cursor, MediaQueryList, Token, is_image_set, parse_declarations, seen_query, tokenize};
 use crate::values::anchor;
 use crate::values::background::{BackgroundStyle, BoxArea, Shadow};
-use crate::values::clamp::{Continue, LineClamp};
+use crate::values::clamp::LineClamp;
 use crate::values::columns::{BREAKS, Break, ColumnFill, ColumnStyle, ColumnWrap};
 use crate::values::contain;
 use crate::values::container::ContainerType;
@@ -463,6 +463,8 @@ fn shorthand_text(name: &str, declarations: &[Declaration]) -> Option<String> {
         },
         "display" => match declarations.first()?.value {
             Value::Role(role, is_block) => Some(role_name(role, is_block)?.to_owned()),
+            // These have other names, but are the same.
+            Value::Display(value @ (Display::Flex | Display::InlineFlex)) => Some(display(value).to_owned()),
             _ => None,
         },
         "ruby-position" | "ruby-align" | "ruby-merge" | "ruby-overhang" => {
@@ -816,6 +818,12 @@ fn checked(name: &str, mut value: Cursor) -> Option<String> {
     match declarations.iter().map(|declaration| &declaration.value).collect::<Vec<_>>()[..] {
         [Value::TextBoxTrim(trims), Value::TextBoxEdge(edges)] => {
             return Some(inline::text_box(*trims, *edges));
+        }
+        [Value::InitialLetter(Some(_))] => {
+            // The number comes first.
+            if let [word @ ("drop" | "raise"), size] = parts::words(&text)[..] {
+                return Some(format!("{size} {word}"));
+            }
         }
         [Value::TextBoxEdge(edges)] => return Some(inline::edges(*edges)),
         [Value::MarginTrim(trims)] => return Some(inline::margin_trim(*trims).to_owned()),
@@ -1543,6 +1551,53 @@ impl ComputedStyle {
         }
     }
 
+    /// The value of `font`, or nothing if that cannot say all of it:
+    /// <https://drafts.csswg.org/css-fonts-4/#font-prop>
+    fn font_shorthand(&self) -> String {
+        const WIDTHS: [(f32, &str); 9] = [
+            (50.0, "ultra-condensed"),
+            (62.5, "extra-condensed"),
+            (75.0, "condensed"),
+            (87.5, "semi-condensed"),
+            (100.0, "normal"),
+            (112.5, "semi-expanded"),
+            (125.0, "expanded"),
+            (150.0, "extra-expanded"),
+            (200.0, "ultra-expanded"),
+        ];
+        const RESET: [(&str, &str); 10] = [
+            ("font-variant-ligatures", "normal"),
+            ("font-variant-alternates", "normal"),
+            ("font-variant-numeric", "normal"),
+            ("font-variant-east-asian", "normal"),
+            ("font-variant-position", "normal"),
+            ("font-size-adjust", "none"),
+            ("font-kerning", "auto"),
+            ("font-optical-sizing", "auto"),
+            ("font-feature-settings", "normal"),
+            ("font-variation-settings", "normal"),
+        ];
+        let text = |name: &str| self.value_text(name).unwrap_or_default();
+        let width = WIDTHS.iter().find(|(width, _)| *width == self.font_stretch).map(|(_, name)| *name);
+        let caps = text("font-variant-caps");
+        let (Some(width), "normal" | "small-caps") = (width, &*caps) else { return String::new() };
+        if RESET.iter().any(|(name, value)| text(name) != *value) {
+            return String::new();
+        }
+        let weight = if self.font_weight == 400.0 { "normal".to_owned() } else { number(self.font_weight) };
+        let mut all = String::new();
+        for part in [&*text("font-style"), &caps, &weight, width] {
+            if part != "normal" {
+                all = all + part + " ";
+            }
+        }
+        all += &px(self.font_size);
+        if self.line_height != LineHeight::Normal {
+            all = all + " / " + &text("line-height");
+        }
+        all + " " + &text("font-family")
+    }
+
     fn declared_clamp(&self) -> LineClamp {
         self.declared_clamp.as_deref().cloned().unwrap_or_default()
     }
@@ -1563,6 +1618,9 @@ impl ComputedStyle {
         let on = |is_on: bool, yes: &str, no: &str| (if is_on { yes } else { no }).to_owned();
         let (text, flex, grid, table) = (&self.text, self.declared_flex(), &self.grid, &self.table);
         Some(match name {
+            "display" if self.is_old_box() => {
+                on(self.display == Display::InlineFlex, "-webkit-inline-box", "-webkit-box")
+            }
             "display" => {
                 let role = role_name(self.role, self.display == Display::Block);
                 word(
@@ -1758,6 +1816,7 @@ impl ComputedStyle {
             "baseline-source" => word(inline::source(self.vertical_align.source)),
             "alignment-baseline" => word(inline::baseline(self.vertical_align.line)),
             "baseline-shift" => inline::shift(&self.vertical_align.shift, length),
+            "initial-letter" => inline::initial_letter(self.initial_letter),
             "text-box" => inline::text_box(self.text_box_trim, self.text.box_edges),
             "text-box-trim" => word(inline::trim(self.text_box_trim)),
             "text-box-edge" => inline::edges(self.text.box_edges),
@@ -1859,6 +1918,9 @@ impl ComputedStyle {
                 Some(marker) => quoted(marker),
                 None => on(self.wants_ellipsis, "ellipsis", "clip"),
             },
+            "list-style" => ["position", "image", "type"]
+                .map(|part| self.value_text(&format!("list-style-{part}")).unwrap_or_default())
+                .join(" "),
             "list-style-type" => generated::list_style(&self.list_style),
             "list-style-position" => on(self.list_inside, "inside", "outside"),
             "list-style-image" => self.list_image.as_deref().map_or_else(|| word("none"), image),
@@ -1907,12 +1969,7 @@ impl ComputedStyle {
             }
             "max-lines" => self.declared_clamp().lines_text(),
             "block-ellipsis" => self.declared_clamp().ellipsis_text(),
-            "continue" => word(match self.declared_clamp().mode {
-                Continue::Normal => "normal",
-                Continue::Collapse => "collapse",
-                Continue::Discard => "discard",
-                Continue::Legacy => "-webkit-legacy",
-            }),
+            "continue" => word(self.declared_clamp().mode.name()),
             "line-clamp" | "-webkit-line-clamp" => self.declared_clamp().text(name != "line-clamp"),
             "overflow-x" => word(overflow(self.overflow_x)),
             "overflow-y" => word(overflow(self.overflow_y)),
@@ -2055,6 +2112,7 @@ impl ComputedStyle {
                 }
             }
             "font-stretch" | "font-width" => format!("{}%", number(self.font_stretch)),
+            "font" => self.font_shorthand(),
             "font-variant" => variant_text(FeatureGroup::VARIANTS.map(|group| self.features_text(group))),
             "font-kerning" => self.features_text(FeatureGroup::Kerning),
             "font-feature-settings" => {
@@ -2182,6 +2240,7 @@ impl ComputedStyle {
             "reading-flow" => {
                 crate::ReadingFlow::NAMES.iter().find(|(_, flow)| *flow == flex.reading_flow)?.0.to_owned()
             }
+            "content" if self.generated.is_without => word("none"),
             "content" => generated::content(self.generated.content.as_deref()),
             "quotes" => generated::quotes(&self.quotes),
             "counter-reset" => generated::resets(self.generated.reset.as_deref()),

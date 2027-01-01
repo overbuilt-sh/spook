@@ -27,9 +27,10 @@ fn with<T>(doc: &Document, css: &str, lay_out: &dyn Fn(&Input) -> T) -> T {
     let sheets = [parse_stylesheet(RESET).into(), parse_stylesheet(css).into()];
     let styles = StyleEngine::new(sheets)
         .style(doc, (doc.root(), None), viewport, &|font, unit| FixedFont.unit(font, unit));
-    // Every image is 40 by 20.
+    // Every image is 40 by 20, but those with text in place of them are missing.
+    let is_there = |n| doc.element(n).is_some_and(|e| e.name == "img" && e.attr("alt").is_none());
     let picture = |picture: Picture| match picture {
-        Picture::Element(n) => doc.element(n).filter(|e| e.name == "img").map(|_| Natural::exact(40.0, 20.0)),
+        Picture::Element(n) => is_there(n).then(|| Natural::exact(40.0, 20.0)),
         _ => Some(Natural::exact(40.0, 20.0)),
     };
     // What is in an `<svg>` has half its size, and is ten pixels into it.
@@ -364,6 +365,21 @@ fn overflow_strings_reserve_their_shaped_width() {
     let css = "p{width:25px;white-space:pre-wrap;overflow:hidden;text-overflow:'*'}";
     let words = texts(css, "<p>abcdef<span> </span><span> </span><span> </span>");
     assert_eq!(words[1][2], 10.0);
+}
+
+#[test]
+fn first_lines_are_not_around_what_ends_them() {
+    // Letters are 10px wide on the first line, and the ellipsis is 5px wide.
+    let css = "p{width:75px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+        p::first-line{font-size:20px}";
+    let size = |line: &[f32; 4]| [line[0], line[2]];
+    let base = "p{font-size:10px}";
+    let found: Vec<_> = texts(&format!("{base}{css}"), "<p>aaaaaaaa").iter().map(size).collect();
+    assert_eq!(found, [[0.0, 70.0], [70.0, 5.0]]);
+    // Nor are they around what ends a box after some lines.
+    let css = "p{width:75px;line-clamp:1}p::first-line{font-size:20px}";
+    let found: Vec<_> = texts(&format!("{base}{css}"), "<p>aa<br>bb").iter().map(size).collect();
+    assert_eq!(found, [[0.0, 20.0], [20.0, 5.0]]);
 }
 
 #[test]
@@ -789,6 +805,16 @@ fn overflow_clip_margins_move_where_content_is_cut_off() {
     for overflow in ["hidden", "auto", "scroll"] {
         let css = format!("overflow:{overflow};overflow-clip-margin:3px");
         assert_eq!(clip(&css), clip(&format!("overflow:{overflow}")), "{overflow}");
+        // A margin can cut off more than that, but show no more.
+        for (margin, rect) in [
+            ("content-box", [15.0, 15.0, 60.0, 40.0]),
+            ("content-box 20px", [5.0, 5.0, 80.0, 60.0]),
+            ("-2px", [7.0, 7.0, 76.0, 56.0]),
+            ("border-box -7px", [5.0, 5.0, 80.0, 60.0]),
+        ] {
+            let css = format!("overflow:{overflow};overflow-clip-margin:{margin}");
+            assert_eq!(clip(&css), [rect], "{css}");
+        }
     }
     assert!(clip("overflow-clip-margin:3px").is_empty());
 }
@@ -5237,6 +5263,18 @@ fn fields_as_wide_as_what_is_around_them_stay_usable_in_forms() {
 }
 
 #[test]
+fn fields_that_are_inline_are_still_boxes_of_their_own() {
+    let css = "body{margin:0} #a{display:inline;box-sizing:border-box;width:100%;height:40px;padding:12px;margin:0 0 20px}";
+    for field in ["<input id=a>", "<select id=a><option>a</select>", "<textarea id=a></textarea>"] {
+        let html = format!("<!doctype html><div style='width:400px'>{field}</div>");
+        assert_eq!(boxes(css, &html, "a")[0][2..], [400.0, 40.0], "{field}");
+    }
+    // Others are as large as what is in them.
+    let html = "<!doctype html><div style='width:400px'><b id=a></b></div>";
+    assert_eq!(boxes(css, html, "a")[0][2], 24.0);
+}
+
+#[test]
 fn columns_do_not_stretch_boxes_past_their_limit() {
     let css = "#c{columns:2;column-gap:0;column-fill:auto;width:100px;height:100px} #a{height:50px} #b{height:150px;contain:size}";
     let html = |style: &str| {
@@ -5647,6 +5685,29 @@ fn safe_alignment_keeps_large_absolute_boxes_at_the_start_of_containers() {
 }
 
 #[test]
+fn safe_alignment_has_all_the_room_of_the_containing_block() {
+    // <https://wpt.live/css/css-flexbox/abspos/flex-abspos-align-self-safe-outer-cb-003.tentative.html>
+    let place = |css: &str| {
+        let css = format!(
+            "section{{position:relative;width:200px;height:100px;padding:20px 0 0 120px;box-sizing:border-box}} \
+             div{{display:flex;flex-direction:column;width:50px;height:50px}} \
+             #t{{position:absolute;width:60px;height:60px;align-self:safe center}}{css}"
+        );
+        let [x, y, ..] = boxes(&css, "<section><div><p id=t></p></div></section>", "t")[0];
+        [x, y]
+    };
+    // The middle is 145, with 55 up to the closer side.
+    assert_eq!(place(""), [115.0, 20.0]);
+    assert_eq!(place("#t{width:110px}"), [90.0, 20.0]);
+    assert_eq!(place("#t{width:120px}"), [90.0, 20.0]);
+    assert_eq!(place("#t{align-self:center;width:120px}"), [85.0, 20.0]);
+    assert_eq!(place("div{flex-direction:row}"), [120.0, 15.0]);
+    // From the start there is room up to the end, and the other way around.
+    assert_eq!(place("#t{align-self:safe end}"), [110.0, 20.0]);
+    assert_eq!(place("#t{align-self:safe end;width:180px}"), [0.0, 20.0]);
+}
+
+#[test]
 fn limits_of_absolute_boxes_stretch_between_their_insets() {
     // <https://wpt.live/css/css-sizing/stretch/stretch-max-block-size-001.html>
     let height = |css: &str| {
@@ -5978,4 +6039,198 @@ fn far_away_lanes_and_gap_rules_have_a_limit() {
     assert_eq!(gap_lines(css, one).len(), 2 * 1009);
     let css = css.replace("9000", "50");
     assert_eq!(gap_lines(&css, one).len(), 2 * 49 * 50);
+}
+
+#[test]
+fn markers_can_have_other_cases() {
+    let first = |css: &str| {
+        let (_, tree) = run(css, "<ol><li>b</ol>");
+        let mut found = String::new();
+        first_text(tree.root.as_ref().unwrap(), &mut found);
+        found.trim_end().to_owned()
+    };
+    let css = "ol { list-style: inside lower-alpha }";
+    assert_eq!(first(css), "a.");
+    assert_eq!(first(&format!("{css} ol {{ text-transform: uppercase }}")), "a.");
+    assert_eq!(first(&format!("{css} li::marker {{ text-transform: uppercase }}")), "A.");
+}
+
+/// The first text in a fragment.
+fn first_text(fragment: &Fragment, found: &mut String) {
+    if let (FragmentContent::Text { text, .. }, true) = (&fragment.content, found.is_empty()) {
+        found.push_str(text);
+    }
+    fragment.children.iter().for_each(|child| first_text(child, found));
+}
+
+#[test]
+fn first_letters_can_be_several_lines_high() {
+    // Capitals are three quarters of a letter, so four lines of 20px have 60px
+    // and the 15px of the first one.
+    let css = |value: &str| format!("p::first-letter {{ initial-letter: {value}; font-size: 7px }}");
+    let html = "<p>abc<br>d<br>e<br>f<br>g<br>h";
+    let rest = |x: f32, y: f32| {
+        let lines = [(20.0, x), (10.0, x), (10.0, x), (10.0, x), (10.0, x), (10.0, 0.0)];
+        lines.iter().enumerate().map(|(i, (width, x))| [*x, y + 20.0 * i as f32, *width, 20.0]).collect()
+    };
+    let letter = [0.0, 0.0, 50.0, 100.0];
+    let all: Vec<_> = [vec![letter], rest(50.0, 0.0)].concat();
+    assert_eq!(texts(&css("4"), html), all);
+    assert_eq!(texts(&css("4").replace("initial", "-webkit-initial"), html), all);
+    // The text starts below what sticks out.
+    assert_eq!(texts(&css("4 raise"), "<p>abc"), [letter, [50.0, 60.0, 20.0, 20.0]]);
+    assert_eq!(texts(&css("4 2"), "<p>abc"), [letter, [50.0, 40.0, 20.0, 20.0]]);
+    // It stays at the top if it is not as high as what it sinks into.
+    assert_eq!(texts(&css("4 5"), "<p>abc"), [letter, [50.0, 0.0, 20.0, 20.0]]);
+    // What sticks out is not trimmed, but does not count either.
+    let trimmed = format!("{} p {{ text-box-trim: trim-start }}", css("4 2"));
+    assert_eq!(texts(&trimmed, "<p>abc"), [[0.0, -40.0, 50.0, 100.0], [50.0, 0.0, 20.0, 20.0]]);
+    let indented = format!("{} p {{ text-indent: 10px }}", css("4"));
+    assert_eq!(texts(&indented, "<p>abc"), [[10.0, 0.0, 50.0, 100.0], [60.0, 0.0, 20.0, 20.0]]);
+    let own = format!("{indented} p {{ float: left }}");
+    assert_eq!(boxes(&own, "<p id=t>abc", "t")[0][2], 80.0);
+    // Another one is not beside it, but other text is.
+    let html = "<p>ab<p>cd";
+    let second = [[0.0, 100.0, 50.0, 100.0], [50.0, 100.0, 10.0, 20.0]];
+    assert_eq!(texts(&css("4"), html), [vec![letter, [50.0, 0.0, 10.0, 20.0]], second.to_vec()].concat());
+    let last = [50.0, 20.0, 10.0, 20.0];
+    assert_eq!(texts(&css("4"), "<p>ab<div>c"), [letter, [50.0, 0.0, 10.0, 20.0], last]);
+    // Floats are not larger because of this.
+    let floating = format!("{} p::first-letter {{ float: left }}", css("4"));
+    assert_eq!(texts(&floating, "<p>ab")[0][3], 7.0);
+}
+
+#[test]
+fn fields_for_files_have_a_button() {
+    // "Choose File" has 11 letters, and "No file chosen" has 14. Every word is a text.
+    let css = "#t { all: unset; display: block; font-size: 20px; white-space: pre }";
+    let html = "<input type=file id=t>";
+    let button = "display: inline-block; border: 0; margin: 0; padding: 0 5px";
+    let places = |css: &str| texts(css, html).iter().map(|text| (text[0], text[2])).collect::<Vec<_>>();
+    let of = |own: &str| places(&format!("{css} #t::file-selector-button {{ {button}; {own} }}"));
+    assert_eq!(of(""), [(5.0, 70.0), (75.0, 40.0), (120.0, 30.0), (150.0, 50.0), (200.0, 60.0)]);
+    assert_eq!(of("display: none"), [(0.0, 30.0), (30.0, 50.0), (80.0, 60.0)]);
+    assert_eq!(of("float: right; width: 60px; overflow: hidden").last(), Some(&(80.0, 60.0)));
+    let old = format!("{css} #t::-webkit-file-upload-button {{ {button}; padding: 0 }}");
+    assert_eq!(places(&old), [(0.0, 70.0), (70.0, 40.0), (110.0, 30.0), (140.0, 50.0), (190.0, 60.0)]);
+}
+
+#[test]
+fn first_letters_have_the_punctuation_around_them() {
+    // It is twice as large as the rest, and every word is a text.
+    let first = |text: &str| {
+        let all = texts("p::first-letter{font-size:40px}", &format!("<p>{text}"));
+        all.iter().filter(|text| text[3] == 40.0).map(|text| text[2] / 20.0).sum::<f32>()
+    };
+    for (text, length) in [
+        ("«\u{a0}Test", 3.0),
+        ("\u{201c} Test", 3.0),
+        ("(T)est", 3.0),
+        ("T(est)", 1.0),
+        ("T–est", 1.0),
+        ("T\u{a0}»est", 1.0),
+        ("T\u{2003}.est", 3.0),
+        ("T.\u{2003}est", 2.0),
+        ("T\u{300}!\u{300}est", 4.0),
+        // Hindi writes several consonants as one.
+        ("\u{938}\u{94d}\u{925}\u{932}", 3.0),
+    ] {
+        assert_eq!(first(text), length, "{text}");
+    }
+    // Only one text is looked at.
+    assert_eq!(lengths("p::first-letter{color:red}", "<p><b>“</b>abc"), [1, 3]);
+    let sizes = texts("p::first-letter{font-size:40px}", "<p><b>“</b>abc");
+    assert_eq!(sizes.iter().map(|text| text[3]).collect::<Vec<_>>(), [40.0, 20.0]);
+}
+
+#[test]
+fn markers_without_content_are_not_there() {
+    let css =
+        |content: &str| format!("li {{ list-style: inside decimal }} ::marker {{ content: {content} }}");
+    assert_eq!(lengths(&css("none"), "<li>abc"), [3]);
+    assert_eq!(lengths(&css("'ab'"), "<li>abc"), [2, 3]);
+}
+
+#[test]
+fn large_first_letters_are_next_to_floats() {
+    let css = "p { margin: 0 } p::first-letter { initial-letter: 2 } i { float: left; clear: left; width: 30px; height: 20px }";
+    let letter = |html: &str| texts(css, html)[0];
+    let alone = letter("<p>ab");
+    // It stays on its line, next to all of those that it is beside.
+    let [x, y, ..] = letter("<p><i></i><i style='width: 40px'></i>ab");
+    assert_eq!([x, y], [40.0, alone[1]]);
+    // Floats on its side go below it, but lines do not.
+    let bottom = alone[1] + alone[3];
+    let place = boxes(css, "<p>ab<br><i id=t></i>cd", "t")[0];
+    assert!(place[0] == 0.0 && place[1] >= bottom.min(40.0), "{place:?} {alone:?}");
+    // It sinks into more lines than it is high.
+    let css = "p { margin: 0 } p::first-letter { initial-letter: 2 3 }";
+    let all = texts(css, "<p>ab<br>c<br>d<br>e");
+    assert_eq!(all[0], alone);
+    assert!(all[1..4].iter().all(|text| text[0] == alone[2]), "{all:?}");
+    assert_eq!(all[4][0], 0.0);
+}
+
+#[test]
+fn text_of_missing_pictures_scrolls_in_all_of_the_box() {
+    let css = "#t{display:block;width:60px;height:40px;padding:10px;border:5px solid;overflow:scroll}";
+    let (_, tree) = run(css, "<img id=t alt=abc>");
+    let mut found = Vec::new();
+    clips(tree.root.as_ref().unwrap(), &mut found);
+    assert_eq!(found, [[5.0, 5.0, 80.0, 60.0]]);
+}
+
+#[test]
+fn large_first_letters_are_painted_as_large_in_vertical_text() {
+    fn sizes(fragment: &Fragment, found: &mut Vec<f32>) {
+        if matches!(fragment.content, FragmentContent::Text { .. }) {
+            found.push(fragment.style.font_size);
+        }
+        fragment.children.iter().for_each(|child| sizes(child, found));
+    }
+    for writing in ["horizontal-tb", "vertical-rl", "vertical-lr", "sideways-lr"] {
+        let css = format!("p {{ writing-mode: {writing} }} p::first-letter {{ initial-letter: 4 }}");
+        let (_, tree) = run(&css, "<p>abc");
+        let mut found = Vec::new();
+        sizes(tree.root.as_ref().unwrap(), &mut found);
+        assert_eq!(found, [100.0, 20.0], "{writing}");
+    }
+}
+
+#[test]
+fn items_fill_a_row_with_a_height_whatever_is_in_them() {
+    let place = |css: &str, id: &str| {
+        let css = format!(
+            "main{{display:flex;width:200px;height:100px}} section{{width:50px}} \
+             #in{{width:10px;height:50%}} #high{{height:30px}}{css}"
+        );
+        let html = "<main><section id=a><div id=in></div><div id=high></div></section>\
+                    <section id=b><p>a</p></section></main>";
+        let [_, y, _, height] = boxes(&css, html, id)[0];
+        [y, height]
+    };
+    for css in ["", "#high{height:400px}", "main{justify-content:end}", "main{flex-direction:row-reverse}"] {
+        assert_eq!(
+            [place(css, "a"), place(css, "in"), place(css, "b")],
+            [[0.0, 100.0], [0.0, 50.0], [0.0, 100.0]]
+        );
+    }
+    // Margins, borders and limits count as always.
+    assert_eq!(place("#a{margin:10px 0 20px}", "a"), [10.0, 70.0]);
+    assert_eq!(place("#a{margin:10px 0 20px}", "in"), [10.0, 35.0]);
+    assert_eq!(place("#a{padding:5px 0;border-top:10px solid}", "in"), [15.0, 40.0]);
+    assert_eq!(place("#a{max-height:40px}", "a"), [0.0, 40.0]);
+    assert_eq!(place("#a{max-height:40px}", "in"), [0.0, 20.0]);
+    assert_eq!(place("#a{min-height:140px}", "in"), [0.0, 70.0]);
+    assert_eq!(place("main{flex-wrap:wrap-reverse}", "a"), [0.0, 100.0]);
+    // What is not stretched is as high as its content.
+    assert_eq!(place("#a{margin:auto 0}", "a"), [35.0, 30.0]);
+    assert_eq!(place("#a{align-self:end}", "a"), [70.0, 30.0]);
+    assert_eq!(place("main{height:auto}", "a"), [0.0, 30.0]);
+    // Boxes in such a box fill it in turn, and only the text decides where lines end.
+    let css = "main{display:flex;width:200px;height:100px} section{flex:1;display:flex;flex-direction:column} \
+               div{flex:1;overflow:auto}";
+    let html = "<main><section><p id=p>a b</p><div id=t><p id=l>a b c</p></div></section></main>";
+    let [p, t, l] = ["p", "t", "l"].map(|id| boxes(css, html, id)[0]);
+    assert_eq!((t[1], t[1] + t[3], l[1]), (p[3], 100.0, t[1]));
 }
