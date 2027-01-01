@@ -1000,6 +1000,11 @@ impl ApplicationHandler<Wake> for App {
                     self.windows.iter().any(|window| window.browser.media(*tab, command));
                 }
             }
+            Wake::Request(Request::Devices) => {
+                if let Some(window) = self.windows.first() {
+                    window.browser.devices_changed();
+                }
+            }
             Wake::Request(Request::Needs) => {
                 for window in &mut self.windows {
                     window.browser.set_needs(platform::needs());
@@ -1013,7 +1018,7 @@ impl ApplicationHandler<Wake> for App {
                     Request::Run(command) => browser.run(command),
                     Request::Key(key) => browser.key_pressed(&key, None),
                     // These were taken above.
-                    Request::Noticed(..) | Request::Media(_) | Request::Needs => {}
+                    Request::Noticed(..) | Request::Media(_) | Request::Devices | Request::Needs => {}
                     Request::Open(_) => {
                         window.focus_window();
                         browser.run(Command::NewWindow { is_private: false });

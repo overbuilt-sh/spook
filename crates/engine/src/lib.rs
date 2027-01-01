@@ -103,6 +103,8 @@ pub mod media {
     pub use spook_media::{
         Device, DeviceKind, Facing, Feeder, Live, LiveSource, Mixer, Mode, Opening, Output, Picture, RATE,
     };
+    #[cfg(target_os = "macos")]
+    pub use spook_media::{picture_in, sound_in};
 }
 pub use spook_net::{
     Contents, Cookie, Distrust, FILE_KINDS, SameSite, StartsAgain, Url, is_local, kind_of_file, trace,

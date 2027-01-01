@@ -148,6 +148,8 @@ pub enum Order {
     Permits(Whose, Said),
     /// The user agreed to something, which the last order said as well.
     Grant(TellPermit),
+    /// A camera or microphone came or went.
+    DevicesChanged,
     /// What became of something that the page has shown.
     Noticed(TabId, u64, Noticed),
     /// The user pressed a key for what plays there.
@@ -1003,6 +1005,7 @@ impl Host {
                     tab.page.permits_changed();
                 }
             }
+            Order::DevicesChanged => self.tabs.values_mut().for_each(|tab| tab.page.devices_changed()),
             Order::Grant(tell) => tell(Permit::Granted),
             Order::Media(tab, command) => _ = self.with(tab, |tab| tab.page.media_command(command)),
             Order::Noticed(tab, id, what) => _ = self.with(tab, |tab| tab.page.noticed(id, what)),

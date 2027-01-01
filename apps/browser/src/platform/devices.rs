@@ -1,25 +1,30 @@
-//! The cameras and microphones of the system.
+//! The cameras and microphones of the system. Nothing opens before the user
+//! agreed twice: in our own question for the site, and in that of the system.
 
-#[cfg(not(test))]
-pub use none::{CAN_OPEN, list, open};
+#[cfg(all(target_os = "macos", not(test)))]
+pub use super::capture::{can_open, list, open};
+#[cfg(not(any(target_os = "macos", test)))]
+pub use none::{can_open, list, open};
 #[cfg(test)]
-pub use tests::{CAN_OPEN, list, open};
+pub use tests::{can_open, list, open};
 
-/// Known gap: nothing can be opened yet.
-#[cfg(not(test))]
+/// Known gap: Linux has PipeWire for this, and Windows its own.
+#[cfg(not(any(target_os = "macos", test)))]
 mod none {
     use spook_engine::TellDevices;
     use spook_engine::media::Opening;
 
     /// Whether pages may ask for them.
-    pub const CAN_OPEN: bool = false;
+    pub fn can_open() -> bool {
+        false
+    }
 
     pub fn list(tell: TellDevices) {
         tell(Vec::new());
     }
 
     pub fn open(opening: Opening) {
-        (opening.answer)(Err("Cameras and microphones cannot be used yet".to_owned()));
+        (opening.answer)(Err("There are no devices".to_owned()));
     }
 }
 
@@ -30,7 +35,9 @@ mod tests {
     use spook_engine::media::{Device, DeviceKind, Live, Mode, Opening, Picture, RATE};
     use std::sync::Arc;
 
-    pub const CAN_OPEN: bool = true;
+    pub fn can_open() -> bool {
+        true
+    }
 
     pub fn list(tell: TellDevices) {
         let modes = vec![Mode { size: [64, 48], rate: 30.0 }];

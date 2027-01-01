@@ -33,6 +33,9 @@ pub use picture::{Colors, Picture, Plane};
 pub use player::{Append, Done, Failure, Limits, News, Player, Ready, Screen, Tell};
 pub use reader::Reader;
 pub use resample::{Moment, Resampler};
+/// What cameras and microphones of macOS give.
+#[cfg(target_os = "macos")]
+pub use system::{picture_in, sound_in};
 pub use webm::{Event, Start};
 pub use whole::decode_whole;
 

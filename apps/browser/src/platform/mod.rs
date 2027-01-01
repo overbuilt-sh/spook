@@ -1,5 +1,7 @@
 //! What differs between systems. Everything else goes through this.
 
+#[cfg(all(target_os = "macos", not(test)))]
+mod capture;
 #[cfg(target_os = "macos")]
 mod clipboard;
 pub mod devices;
@@ -57,6 +59,8 @@ pub enum Request {
     Key(Key),
     /// Open these addresses or files, or a window if there are none.
     Open(Vec<String>),
+    /// A camera or microphone was plugged in or taken out.
+    Devices,
     /// What became of something that the page in this tab has shown.
     Noticed(TabId, u64, Noticed),
     /// A media key, or what stands for one in the control center.
@@ -126,7 +130,7 @@ pub const HAS_CLIP_ITEMS: bool = cfg!(any(target_os = "macos", test));
 /// not, and the user is not asked for nothing.
 pub fn can(permission: Permission) -> bool {
     if matches!(permission, Permission::Camera | Permission::Microphone) {
-        return devices::CAN_OPEN;
+        return devices::can_open();
     }
     #[cfg(target_os = "macos")]
     if notices::is_application() {

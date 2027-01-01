@@ -40,7 +40,18 @@ zbus = { version = "6.12", default-features = false, features = ["default-rt"] }
 # On a Mac too it only compiles with one of the two ways it knows for Windows.
 gilrs = { version = "0.11.2", default-features = false, features = ["wgi"] }
 block2 = { version = "0.6", default-features = false, features = ["alloc"] }
+dispatch2 = { version = "0.3", default-features = false, features = ["std", "alloc", "objc2"] }
 objc2 = "0.6"
+objc2-av-foundation = { version = "0.3", default-features = false, features = [
+  "std", "AVCaptureAudioDataOutput", "AVCaptureDevice", "AVCaptureInput", "AVCaptureOutputBase", "AVCaptureSession",
+  "AVCaptureVideoDataOutput", "AVMediaFormat", "bitflags", "block2", "dispatch2", "objc2-core-media",
+] }
+objc2-avf-audio = { version = "0.3", default-features = false, features = ["std", "AVAudioSettings"] }
+objc2-core-audio-types = { version = "0.3", default-features = false, features = ["std", "bitflags", "CoreAudioBaseTypes"] }
+objc2-core-media = { version = "0.3", default-features = false, features = [
+  "std", "bitflags", "CMFormatDescription", "CMSampleBuffer", "CMTime", "objc2-core-audio-types",
+] }
+objc2-core-video = { version = "0.3", default-features = false, features = ["std", "bitflags", "CVPixelBuffer"] }
 objc2-app-kit = { version = "0.3", default-features = false, features = [
   "std", "objc2-core-foundation", "objc2-quartz-core", "NSAccessibility", "NSAccessibilityConstants", "NSApplication", "NSBitmapImageRep", "NSButton", "NSColorSpace", "NSControl", "NSEvent", "NSImageRep", "NSMenu",
   "NSMenuItem", "NSPasteboard", "NSPrintInfo", "NSPrintOperation", "NSResponder", "NSScreen", "NSToolbar", "NSView", "NSWindow", "NSWindowRestoration",
