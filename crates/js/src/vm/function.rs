@@ -131,7 +131,7 @@ impl Vm {
         if !closure.code.has_legacy_properties() || !self.realms.iter().any(is_thrower) {
             return None;
         }
-        let function_of = |frame: &Frame| self.stack[frame.base - 2].get();
+        let function_of = |frame: &Frame| self.stack[frame.registers].get();
         let Some(index) = self.frames.iter().rposition(|frame| function_of(frame) == function) else {
             return Some(Value::Null);
         };

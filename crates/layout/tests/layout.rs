@@ -5685,6 +5685,29 @@ fn safe_alignment_keeps_large_absolute_boxes_at_the_start_of_containers() {
 }
 
 #[test]
+fn safe_alignment_has_all_the_room_of_the_containing_block() {
+    // <https://wpt.live/css/css-flexbox/abspos/flex-abspos-align-self-safe-outer-cb-003.tentative.html>
+    let place = |css: &str| {
+        let css = format!(
+            "section{{position:relative;width:200px;height:100px;padding:20px 0 0 120px;box-sizing:border-box}} \
+             div{{display:flex;flex-direction:column;width:50px;height:50px}} \
+             #t{{position:absolute;width:60px;height:60px;align-self:safe center}}{css}"
+        );
+        let [x, y, ..] = boxes(&css, "<section><div><p id=t></p></div></section>", "t")[0];
+        [x, y]
+    };
+    // The middle is 145, with 55 up to the closer side.
+    assert_eq!(place(""), [115.0, 20.0]);
+    assert_eq!(place("#t{width:110px}"), [90.0, 20.0]);
+    assert_eq!(place("#t{width:120px}"), [90.0, 20.0]);
+    assert_eq!(place("#t{align-self:center;width:120px}"), [85.0, 20.0]);
+    assert_eq!(place("div{flex-direction:row}"), [120.0, 15.0]);
+    // From the start there is room up to the end, and the other way around.
+    assert_eq!(place("#t{align-self:safe end}"), [110.0, 20.0]);
+    assert_eq!(place("#t{align-self:safe end;width:180px}"), [0.0, 20.0]);
+}
+
+#[test]
 fn limits_of_absolute_boxes_stretch_between_their_insets() {
     // <https://wpt.live/css/css-sizing/stretch/stretch-max-block-size-001.html>
     let height = |css: &str| {
@@ -6172,4 +6195,42 @@ fn large_first_letters_are_painted_as_large_in_vertical_text() {
         sizes(tree.root.as_ref().unwrap(), &mut found);
         assert_eq!(found, [100.0, 20.0], "{writing}");
     }
+}
+
+#[test]
+fn items_fill_a_row_with_a_height_whatever_is_in_them() {
+    let place = |css: &str, id: &str| {
+        let css = format!(
+            "main{{display:flex;width:200px;height:100px}} section{{width:50px}} \
+             #in{{width:10px;height:50%}} #high{{height:30px}}{css}"
+        );
+        let html = "<main><section id=a><div id=in></div><div id=high></div></section>\
+                    <section id=b><p>a</p></section></main>";
+        let [_, y, _, height] = boxes(&css, html, id)[0];
+        [y, height]
+    };
+    for css in ["", "#high{height:400px}", "main{justify-content:end}", "main{flex-direction:row-reverse}"] {
+        assert_eq!(
+            [place(css, "a"), place(css, "in"), place(css, "b")],
+            [[0.0, 100.0], [0.0, 50.0], [0.0, 100.0]]
+        );
+    }
+    // Margins, borders and limits count as always.
+    assert_eq!(place("#a{margin:10px 0 20px}", "a"), [10.0, 70.0]);
+    assert_eq!(place("#a{margin:10px 0 20px}", "in"), [10.0, 35.0]);
+    assert_eq!(place("#a{padding:5px 0;border-top:10px solid}", "in"), [15.0, 40.0]);
+    assert_eq!(place("#a{max-height:40px}", "a"), [0.0, 40.0]);
+    assert_eq!(place("#a{max-height:40px}", "in"), [0.0, 20.0]);
+    assert_eq!(place("#a{min-height:140px}", "in"), [0.0, 70.0]);
+    assert_eq!(place("main{flex-wrap:wrap-reverse}", "a"), [0.0, 100.0]);
+    // What is not stretched is as high as its content.
+    assert_eq!(place("#a{margin:auto 0}", "a"), [35.0, 30.0]);
+    assert_eq!(place("#a{align-self:end}", "a"), [70.0, 30.0]);
+    assert_eq!(place("main{height:auto}", "a"), [0.0, 30.0]);
+    // Boxes in such a box fill it in turn, and only the text decides where lines end.
+    let css = "main{display:flex;width:200px;height:100px} section{flex:1;display:flex;flex-direction:column} \
+               div{flex:1;overflow:auto}";
+    let html = "<main><section><p id=p>a b</p><div id=t><p id=l>a b c</p></div></section></main>";
+    let [p, t, l] = ["p", "t", "l"].map(|id| boxes(css, html, id)[0]);
+    assert_eq!((t[1], t[1] + t[3], l[1]), (p[3], 100.0, t[1]));
 }

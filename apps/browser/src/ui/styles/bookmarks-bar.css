@@ -1,0 +1,7 @@
+body{background:var(--pane)}
+.bar{height:32px;padding:0 6px;gap:2px;overflow:hidden}
+.one{height:26px;padding:0 8px;border-radius:7px;gap:7px;max-width:170px;box-sizing:border-box;
+     color:var(--soft);font-size:12px;flex:none}
+.one:hover,.one.down{background:var(--hover);color:var(--text)}
+.folder{color:var(--dim);flex:none}
+.empty{color:var(--dim);font-size:12px;padding:0 8px}

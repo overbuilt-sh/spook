@@ -1,4 +1,5 @@
 mod asks;
+mod borders;
 mod find;
 #[cfg(test)]
 mod gone;
@@ -10,6 +11,8 @@ mod tabs;
 
 pub use accessible::ReadFrom;
 pub use asks::{Arrivals, Asker, NoticeOrder, Permits, SignIn, TellDevices, realm};
+use borders::Way;
+pub use borders::{Borders, Departure, is_file, is_web};
 pub use find::Finding;
 pub use host::{Context, Failure, FailureKind, Picture, Visit};
 use kept::{Remains, Shelf};
@@ -126,6 +129,9 @@ pub struct Page {
     kept: kept::Place,
     current: usize,
     loading: Option<Navigation>,
+    borders: Borders,
+    /// Where the page wants to go beyond these.
+    departure: Option<Departure>,
     /// Where the link under the mouse leads, and since when it is there.
     pointed: Option<(Url, Instant)>,
     printing: Option<Printing>,
@@ -359,6 +365,7 @@ impl Page {
     /// happens on its own, a second after a change at most.
     pub fn save(&self) {
         self.session.save(true);
+        self.session.stores.finish();
         self.session.services.browser.finish();
     }
 
@@ -428,6 +435,8 @@ impl Page {
             kept: shelf.place(),
             current: 0,
             loading: None,
+            borders: Borders::default(),
+            departure: None,
             pointed: None,
             printing: None,
             printed: None,
@@ -450,16 +459,17 @@ impl Page {
 
     /// Like [`Page::sibling`], but with cookies and stored data of its own.
     pub fn private_sibling(&self) -> Self {
-        self.apart(Services::default())
+        self.sibling_with(Services::default())
     }
 
     /// Like [`Page::sibling`], but with the cookies and stored data of another
     /// directory, see [`Page::with_profile`]. The directory must not be open yet.
     pub fn profile_sibling(&self, directory: &Path) -> std::io::Result<Self> {
-        Ok(self.apart(Services::with_profile(directory)?))
+        Ok(self.sibling_with(Services::with_profile(directory)?))
     }
 
-    fn apart(&self, services: Services) -> Self {
+    /// Like [`Page::sibling`], but with cookies and stored data from somewhere else.
+    pub fn sibling_with(&self, services: Services) -> Self {
         let Viewport { width, height, .. } = self.viewport;
         let session = Session::new(services);
         session.region.replace(self.session.region.borrow().clone());
@@ -477,6 +487,7 @@ impl Page {
         self.set_has_caret(other.has_caret);
         self.set_needs(other.viewport.needs);
         self.keys_glide = other.keys_glide;
+        self.borders = other.borders;
         self.is_awaited = other.is_awaited.clone();
         self.signal.set_host(other.signal.host());
         self.set_asker(other.tabs.asks.asker.borrow().clone());
@@ -775,8 +786,16 @@ impl Page {
     }
 
     fn start_with_text(&mut self, mut request: Request, kind: NavigationKind, text: TextRequest) -> bool {
-        if !self.may_leave() {
+        let way = self.borders.at(&request, &kind);
+        if way == Way::Closed || !self.may_leave() {
             return false;
+        }
+        if way == Way::Out {
+            // Nobody waits for where it went before.
+            self.loading = None;
+            self.departure = Some(Departure::new(request, kind));
+            self.signal.wake();
+            return true;
         }
         request.files = self.files_of_navigations();
         // Replacing `loading` drops the old receiver, which cancels delivery.
@@ -862,6 +881,14 @@ impl Page {
     #[cfg(test)]
     pub(crate) fn next_step(&self) -> Option<Instant> {
         self.shown.view.next_step()
+    }
+
+    /// How long after the last frame the page asks for another one as its styles
+    /// are brought up to date.
+    #[cfg(test)]
+    pub(crate) fn wait_after_styles(&self) -> Option<Duration> {
+        let view = &self.shown.view;
+        view.due_after_styles().map(|due| due.duration_since(view.motion.last().0))
     }
 
     /// Whether anything changed since the page was last drawn.

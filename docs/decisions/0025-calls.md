@@ -151,7 +151,8 @@ cuts the network:
 - Each packet crosses twice. At 2 Mbit/s that is about 200 small messages a second, in groups. If that is too slow,
   shared memory as for frames is the way out.
 
-Until `sandbox-land` is on `main`, there is only the trait, and the same process answers.
+Until this is built, there is only the trait, and the same process answers. Pages in a process of their own find no
+addresses, so their calls never connect.
 
 ## Echo
 

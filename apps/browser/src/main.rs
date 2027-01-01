@@ -1,6 +1,10 @@
-//! `spook-browser [address or file]...`
+//! `spook-browser [--separate-pages] [address or file]...`
+//!
+//! With `--separate-pages`, web pages are in processes of their own that have
+//! neither files nor connections, see `docs/decisions/0015-process-isolation.md`.
 
 mod accessible;
+mod apart;
 mod app;
 mod bookmarks;
 mod browser;
@@ -20,6 +24,7 @@ mod platform;
 mod playing;
 mod powers;
 mod printing;
+mod process;
 mod search;
 mod session;
 mod settings;
@@ -80,6 +85,9 @@ fn main() -> Result<(), Box<dyn Error>> {
     if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--cli")) {
         return browser::cli::run();
     }
+    if std::env::args().any(|argument| process::ARGUMENTS == [argument.as_str()]) {
+        return process::main();
+    }
     #[cfg(feature = "replay")]
     if let Some(path) = std::env::var_os("SPOOK_TRUST_ONLY") {
         spook_engine::trust_only(&std::fs::read(path)?, Vec::new());
@@ -115,6 +123,11 @@ fn main() -> Result<(), Box<dyn Error>> {
     let own = proxy.clone();
     // This only fails once the event loop is gone.
     platform::listen(move |request| _ = proxy.send_event(Wake::Request(request)));
+    #[cfg(feature = "live-styles")]
+    {
+        let proxy = event_loop.create_proxy();
+        ui::styles::live::watch(move || proxy.send_event(Wake::Restyled).is_ok());
+    }
     let mut app = App::new(display, own, Shared::new(pages, store), has_news, addresses)?;
     event_loop.run_app(&mut app)?;
     app.error.map_or(Ok(()), Err)

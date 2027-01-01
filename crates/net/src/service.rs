@@ -9,6 +9,7 @@ use crate::events::{EventStream, StreamNews};
 use crate::ports::{self, Ports};
 use crate::socket::{Limits, News, Socket};
 use crate::{Error, Load, Place, Request, Response, Url};
+use serde::{Deserialize, Serialize};
 use spook_policy::Space;
 
 pub type Done = Box<dyn FnOnce(Result<Response, Error>) + Send>;
@@ -107,14 +108,14 @@ impl Loads for Client {
 }
 
 /// A cookie as scripts know it.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ScriptCookie {
     pub name: String,
     pub value: String,
 }
 
 /// A cookie that is new or gone.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Changed {
     pub cookie: ScriptCookie,
     pub is_removal: bool,

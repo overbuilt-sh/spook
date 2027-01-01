@@ -1,0 +1,3 @@
+.item .icon.edit{visibility:hidden}
+.item:hover .icon.edit{visibility:visible}
+.folder{color:var(--dim);flex:none}

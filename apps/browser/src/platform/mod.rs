@@ -60,6 +60,10 @@ pub enum Request {
     /// Open these addresses or files, or a window if there are none.
     Open(Vec<String>),
     /// A camera or microphone was plugged in or taken out.
+    #[cfg_attr(
+        all(target_os = "macos", test),
+        expect(dead_code, reason = "tests never listen to real devices")
+    )]
     Devices,
     /// What became of something that the page in this tab has shown.
     Noticed(TabId, u64, Noticed),
@@ -138,6 +142,12 @@ pub fn can(permission: Permission) -> bool {
     }
     // Nothing gets that far in tests.
     cfg!(test)
+}
+
+/// All that it can do.
+pub fn permissions() -> Vec<Permission> {
+    let all = [Permission::Location, Permission::Notifications, Permission::Camera, Permission::Microphone];
+    all.into_iter().filter(|which| can(*which)).collect()
 }
 
 /// Other systems pass addresses as arguments, and have no menu bar.

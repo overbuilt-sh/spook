@@ -1,7 +1,7 @@
 //! The page for what the user can choose, and the views that it leads to: what
 //! sites have stored, and what they may do.
 
-use super::{Html, Screen, Theme, escape, icon, icons, library::LIST, tile};
+use super::{Html, Screen, Theme, escape, icon, icons, styles, tile};
 use crate::browser::Field;
 use crate::commands::Command;
 use crate::downloads::size;
@@ -25,68 +25,6 @@ pub struct Look<'a> {
     /// What sites have stored, once that is known.
     pub sites: Option<&'a [SiteData]>,
 }
-
-/// All controls are as high as a button, and end at the same line.
-const STYLE: &str = "\
-    .page{max-width:600px}\
-    h2{font-size:13px;line-height:18px;color:var(--text);margin:28px 0 2px}\
-    .set{height:46px;gap:16px}\
-    .name{flex:1 0 auto}\
-    .rule{height:1px;background:var(--line)}\
-    .value{color:var(--dim);min-width:0}\
-    .controls{gap:8px;flex:none}\
-    .choices{height:28px;box-sizing:border-box;background:var(--field);border-radius:8px;padding:2px;flex:none;\
-             box-shadow:inset 0 0 0 1px var(--edge,var(--field))}\
-    .choice{height:24px;line-height:24px;padding:0 14px;border-radius:6px;color:var(--soft);text-align:center}\
-    .choice:hover,.choice.down{color:var(--text)}\
-    .choice.on{background:var(--active);color:var(--text);box-shadow:0 0 0 1px var(--active-line)}\
-    .switch{width:38px;height:22px;border-radius:11px;background:var(--off);position:relative;flex:none}\
-    .switch.on{background:var(--accent)}\
-    .switch.down{opacity:.8}\
-    .knob{position:absolute;left:2px;top:2px;width:18px;height:18px;border-radius:9px;background:white}\
-    .on .knob{left:18px}\
-    .home{flex:0 1 240px;min-width:0}\
-    .menu{display:flex;align-items:center;gap:6px;padding-right:8px}\
-    .menu svg{width:14px;height:14px;color:var(--dim)}\
-    .goes{margin:0 -12px;padding:0 12px;border-radius:8px}\
-    .goes:hover{background:var(--hover)}\
-    .goes.down{background:var(--down)}\
-    .goes .value{margin-right:-8px}\
-    .goes svg{color:var(--dim);margin-right:-4px;flex:none}\
-    .foot{color:var(--dim);font-size:12px;line-height:17px;margin-top:28px;white-space:normal}\
-    @media (max-width:480px){\
-        .chosen{height:auto;flex-wrap:wrap;gap:2px 16px;padding:9px 0}\
-        .chosen .value{order:1;flex:1 1 100%}\
-    }\
-    @media (max-width:340px){\
-        .page{padding:24px 16px 40px}\
-        .set{height:auto;min-height:46px;box-sizing:border-box;flex-wrap:wrap;gap:6px 12px;padding:9px 0}\
-        .goes{padding:9px 12px}\
-        .choices{height:auto;flex-wrap:wrap}\
-        .home{flex:1 1 100%}\
-    }";
-
-const VIEW: &str = "\
-    .page{max-width:600px}\
-    .top > .icon{margin-left:-10px}\
-    .search{max-width:220px}\
-    .lead{color:var(--dim);white-space:normal;margin:-10px 0 14px 28px}\
-    .item{height:auto;align-items:flex-start;margin:0 -12px;padding:0 12px}\
-    .item .tile{margin-top:12px}\
-    .item .icon{visibility:visible;color:var(--dim);margin:8px -6px 0 0}\
-    .item .icon:hover{color:var(--text)}\
-    .whose{flex:1;min-width:0;padding:11px 0;white-space:normal;overflow-wrap:anywhere}\
-    .told{color:var(--dim);font-size:12px;line-height:17px}\
-    .much{color:var(--dim);font-size:12px;flex:none;margin-top:11px}\
-    @media (max-width:480px){\
-        .top{flex-wrap:wrap}\
-        .top h1{flex:1}\
-        .search{order:1;flex:1 1 100%;max-width:none}\
-        .lead{margin:-6px 0 10px}\
-    }\
-    @media (max-width:340px){\
-        .page{padding:24px 16px 40px}\
-    }";
 
 impl Html {
     /// Starts a row with a name, for its control.
@@ -173,7 +111,7 @@ fn name_of(directory: &str) -> &str {
 
 pub fn html(out: &mut Html, theme: Theme, look: &Look) {
     let Look { settings, permissions, directory, sites, .. } = look;
-    out.add(&theme.head(&format!("{}{STYLE}", super::PAGE)));
+    out.add(&theme.head(format_args!("{}{}", styles::PAGE, styles::SETTINGS)));
     out.add("<div class=page><h1>Settings</h1><h2>Appearance</h2>");
     let appearance =
         Appearance::ALL.map(|one| (one.label(), one == settings.appearance, Command::Appearance(one)));
@@ -212,7 +150,7 @@ pub fn html(out: &mut Html, theme: Theme, look: &Look) {
 /// Starts a view: the way back, its name and, if there is anything in it, a
 /// search and a button that clears it.
 fn start_view(out: &mut Html, theme: Theme, screen: Screen, clear: Option<Command>, query: &str) {
-    out.add(&theme.head(&format!("{}{LIST}{VIEW}", super::PAGE)))
+    out.add(&theme.head(format_args!("{}{}{}", styles::PAGE, styles::LIST, styles::SITES)))
         .add("<div class=page><div class='row top'>");
     out.icon(icons::BACK, "Back to the settings", Command::Screen(Screen::Settings));
     out.add("<h1>").add(screen.title()).add("</h1>");

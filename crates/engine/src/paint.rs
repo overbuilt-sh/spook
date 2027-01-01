@@ -168,9 +168,12 @@ impl Painting {
     /// an older one.
     pub fn is_like(&self, other: &Self) -> bool {
         let scene = |one: &Self| spook_graphics::Scene::new(one.list.clone(), Color::WHITE, [0.0; 2]);
+        let (own, mut others) = (scene(self), scene(other));
+        // A film can go on between the two.
+        others.moment.see_as(&own.moment);
         self.list.items.len() == other.list.items.len()
             && self.hits.is_like(&other.hits)
-            && Rasterizer::default().is_same(&scene(self), &scene(other), [4096, 1 << 15], 1.0)
+            && Rasterizer::default().is_same(&own, &others, [4096, 1 << 15], 1.0)
     }
 
     /// Which drawings show something of others that is not like that anymore, and
@@ -910,7 +913,14 @@ impl<'a> Painter<'a, '_> {
     }
 
     /// Everything positioned that belongs to the stacking context of `placed`.
-    fn layers(&mut self, placed: Placed<'a>, out: &mut Vec<Placed<'a>>) {
+    /// `corners` gets the boxes that have some of these inside and a corner to
+    /// resize them with, and which those are.
+    fn layers(
+        &mut self,
+        placed: Placed<'a>,
+        out: &mut Vec<Placed<'a>>,
+        corners: &mut Vec<(Placed<'a>, Vec<*const Fragment>)>,
+    ) {
         for mut child in self.children(placed) {
             let layer = child.fragment.painted() == Painted::Layer;
             if layer
@@ -925,7 +935,14 @@ impl<'a> Painter<'a, '_> {
             }
             let inside = &child.fragment.children;
             if inside.summary().has_layers && !(layer && child.fragment.is_stacking_context()) {
-                self.layers(child, out);
+                let first = out.len();
+                self.layers(child, out, corners);
+                if child.fragment.style.resizes() != [false; 2] {
+                    corners.push((
+                        child,
+                        out[first..].iter().map(|one| std::ptr::from_ref(one.fragment)).collect(),
+                    ));
+                }
             }
         }
     }
@@ -1091,8 +1108,8 @@ impl<'a> Painter<'a, '_> {
         let outlines = std::mem::take(&mut self.outlines);
         let kept = std::mem::replace(&mut self.kept, self.pushed.len());
 
-        let mut layers = Vec::new();
-        self.layers(placed, &mut layers);
+        let (mut layers, mut corners) = (Vec::new(), Vec::new());
+        self.layers(placed, &mut layers, &mut corners);
         let z = |placed: &Placed| placed.fragment.style.z_index.unwrap_or(0);
         // The sort is stable, so equals stay in tree order.
         layers.sort_by_key(z);
@@ -1105,21 +1122,31 @@ impl<'a> Painter<'a, '_> {
             let of = |layer: &Placed| layer.fragment.depth().map_or(own, steps);
             layers.sort_by_key(of);
             behind = layers.partition_point(|layer| of(layer) < own);
-            self.paint_layers(&layers[..behind]);
+            self.paint_layers(&layers[..behind], &[]);
         }
         let layers = &layers[behind..];
         let below = layers.iter().take_while(|layer| z(layer) < 0).count();
         if !is_away {
             self.decorate(placed);
         }
-        self.paint_layers(&layers[..below]);
+        self.paint_layers(&layers[..below], &[]);
         if !is_away {
             self.blocks(placed);
             self.floats(placed);
             self.inlines(placed);
             self.paint_outlines();
         }
-        self.paint_layers(&layers[below..]);
+        // Each corner comes right after the last of what may cover it.
+        let layers = &layers[below..];
+        let corners: Vec<_> = (corners.into_iter().filter(|_| !is_away))
+            .map(|(corner, inside)| {
+                let last =
+                    layers.iter().rposition(|layer| inside.contains(&std::ptr::from_ref(layer.fragment)));
+                (last.map_or(0, |last| last + 1), corner)
+            })
+            .collect();
+        self.corners_at(0, &corners);
+        self.paint_layers(layers, &corners);
         if !is_away {
             self.grip(placed);
         }
@@ -1190,8 +1217,15 @@ impl<'a> Painter<'a, '_> {
         Some(live)
     }
 
-    fn paint_layers(&mut self, layers: &[Placed<'a>]) {
-        for layer in layers {
+    /// Paints the corners that come after so many layers.
+    fn corners_at(&mut self, count: usize, corners: &[(usize, Placed<'a>)]) {
+        for (_, corner) in corners.iter().filter(|(after, _)| *after == count) {
+            self.grip(*corner);
+        }
+    }
+
+    fn paint_layers(&mut self, layers: &[Placed<'a>], corners: &[(usize, Placed<'a>)]) {
+        for (index, layer) in layers.iter().enumerate() {
             if layer.fragment.is_stacking_context() {
                 let is_split = layer.fragment.ends != [true; 2] && layer.fragment.cut.is_none();
                 let mut pieces = Vec::new();
@@ -1206,6 +1240,7 @@ impl<'a> Painter<'a, '_> {
                 self.unit(*layer);
                 self.paint_outlines();
             }
+            self.corners_at(index + 1, corners);
         }
     }
 
@@ -1223,7 +1258,15 @@ impl<'a> Painter<'a, '_> {
         self.blocks(placed);
         self.floats(placed);
         self.inlines(placed);
-        self.grip(placed);
+        self.low_grip(placed);
+    }
+
+    /// The same as [`Self::grip`] unless layers inside may cover that. Then it is
+    /// painted with those.
+    fn low_grip(&mut self, placed: Placed<'a>) {
+        if !placed.fragment.children.summary().has_layers {
+            self.grip(placed);
+        }
     }
 
     /// The corner that the user can resize a box with, above what is in it.
@@ -1285,7 +1328,7 @@ impl<'a> Painter<'a, '_> {
                 match child.fragment.painted() {
                     Painted::Block => {
                         painter.inlines(child);
-                        painter.grip(child);
+                        painter.low_grip(child);
                     }
                     Painted::Inline => {
                         painter.decorate(child);

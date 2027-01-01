@@ -18,7 +18,7 @@ use std::rc::Rc;
 use std::time::UNIX_EPOCH;
 
 /// A control wants files, which the host answers with [`give`].
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct FileRequest {
     pub node: NodeId,
     /// Extensions with a dot, and MIME types, in lower case.
@@ -27,7 +27,7 @@ pub struct FileRequest {
 }
 
 /// A file from the user's disk.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct ChosenFile {
     pub name: String,
     pub kind: String,

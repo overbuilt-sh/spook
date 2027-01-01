@@ -172,7 +172,7 @@ impl Vm {
     pub fn entry_realm(&self) -> u32 {
         // A job is of the function that it starts with.
         let first = || {
-            let function = self.stack.get(self.frames.first()?.base.checked_sub(2)?)?.as_object()?;
+            let function = self.stack.get(self.frames.first()?.registers)?.as_object()?;
             self.realm_of(function.into())
         };
         self.entry.or_else(first).unwrap_or(self.caller)

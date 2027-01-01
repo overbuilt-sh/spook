@@ -22,7 +22,7 @@ use std::fmt;
 
 /// Changes whenever messages do, as the two processes could be of different
 /// versions while the browser is updated.
-pub const VERSION: u32 = 1;
+pub const VERSION: u32 = 4;
 
 #[derive(Debug)]
 pub enum Error {

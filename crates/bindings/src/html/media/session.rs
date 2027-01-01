@@ -41,7 +41,7 @@ const SHORTEST: f64 = 5.0;
 const STEP: f64 = 10.0;
 
 /// What plays on a page, or is paused there.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct NowPlaying {
     /// These are empty if the page does not say.
     pub title: String,
@@ -54,6 +54,7 @@ pub struct NowPlaying {
     pub duration: Option<f64>,
     /// Where it was at `since`, in seconds.
     pub position: f64,
+    #[serde(with = "spook_net::wire::moment")]
     pub since: Instant,
     /// How fast it goes on from there, unless it is paused.
     pub rate: f64,
@@ -61,7 +62,7 @@ pub struct NowPlaying {
 }
 
 /// Which keys do something. Playing and pausing always work.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Can {
     pub go_back: bool,
     pub go_on: bool,
@@ -87,7 +88,7 @@ impl NowPlaying {
 }
 
 /// What the user wants from whatever plays.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum MediaCommand {
     Play,
     Pause,

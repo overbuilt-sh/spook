@@ -32,7 +32,7 @@ pub struct Channel {
 /// [`Receiver`].
 pub struct Sender(UnixStream);
 
-pub struct Receiver(UnixStream);
+pub struct Receiver(UnixStream, usize);
 
 impl Channel {
     /// This end, and the other one to give to a process.
@@ -47,7 +47,7 @@ impl Channel {
     }
 
     fn new(stream: UnixStream) -> Result<Self, Error> {
-        Ok(Self { sender: Sender(stream.try_clone()?), receiver: Receiver(stream) })
+        Ok(Self { sender: Sender(stream.try_clone()?), receiver: Receiver(stream, MAX_MESSAGE) })
     }
 }
 
@@ -60,7 +60,8 @@ impl Sender {
             return Err(Error::Broken("a message has too many handles"));
         }
         let mut header = [0; HEADER];
-        header[..4].copy_from_slice(&(bytes.len() as u32).to_le_bytes());
+        let length = u32::try_from(bytes.len()).map_err(|_| Error::Broken("a message is too long"))?;
+        header[..4].copy_from_slice(&length.to_le_bytes());
         header[4] = handles.len() as u8;
         let mut space = [MaybeUninit::uninit(); rustix::cmsg_space!(ScmRights(MAX_HANDLES))];
         let mut control = SendAncillaryBuffer::new(&mut space);
@@ -91,6 +92,11 @@ impl Drop for Sender {
 }
 
 impl Receiver {
+    /// How long messages can be at most, if that is not [`MAX_MESSAGE`].
+    pub fn allow(&mut self, bytes: usize) {
+        self.1 = bytes;
+    }
+
     /// Waits for the next message.
     pub fn receive<T: DeserializeOwned>(&mut self) -> Result<(T, Vec<Handle>), Error> {
         let mut header = [0; HEADER];
@@ -107,7 +113,7 @@ impl Receiver {
         }
         let [a, b, c, d, count] = header;
         let length = u32::from_le_bytes([a, b, c, d]) as usize;
-        if length > MAX_MESSAGE {
+        if length > self.1 {
             return Err(Error::Broken("a message is too long"));
         }
         if count as usize != handles.len() {

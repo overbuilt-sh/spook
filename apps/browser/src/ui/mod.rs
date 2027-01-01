@@ -24,6 +24,7 @@ pub mod sheet;
 pub mod spaces;
 pub mod start;
 pub mod strip;
+pub mod styles;
 pub mod suggestions;
 mod theme;
 
@@ -64,16 +65,6 @@ pub mod icons {
     /// A part of a circle, which is turned while something loads.
     pub const ARC: &str = "M8 2.6a5.4 5.4 0 1 1-5 3.4";
 }
-
-/// The style of the browser's own pages.
-const PAGE: &str = "\
-    body{background:var(--pane)}\
-    .page{max-width:760px;margin:0 auto;padding:34px 28px 60px}\
-    .top{gap:8px;margin-bottom:18px}\
-    h1{font-size:22px;line-height:28px;font-weight:650;margin:0}\
-    h2{font-size:12px;line-height:18px;font-weight:600;color:var(--dim);margin:22px 0 6px}\
-    .search{flex:1;max-width:280px;margin-left:auto}\
-    .more{display:flex;justify-content:center;margin-top:20px}";
 
 pub fn icon(lines: &str) -> String {
     let width = if lines == icons::DOTS { 2.2 } else { 1.4 };

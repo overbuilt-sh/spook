@@ -1,6 +1,7 @@
 //! A picture that is drawn on step by step, as by a `<canvas>`.
 
 use crate::effects::blend;
+use crate::filler;
 use crate::gamut;
 use crate::rasterizer::path;
 use crate::shadow::{blurred, soften};
@@ -540,8 +541,18 @@ impl Surface {
         if let Some(shadow) = pen.shadow.filter(Shadow::shows) {
             draw_shadow(pixels, path, even_odd, pen, shadow);
         }
-        let Some(path) = trimmed(path, self.width, self.height).map(fine) else { return };
+        let Some(path) = trimmed(path, self.width, self.height) else { return };
         let clip = pen.clip.map(|clip| &*clip.0);
+        if let Ink::Color(ink) = pen.ink
+            && pen.blend == Blend::OVER
+        {
+            let mut ink = color(*ink);
+            ink.apply_opacity(pen.alpha);
+            let ink = ink.premultiply().to_color_u8();
+            let ink = [ink.red(), ink.green(), ink.blue(), ink.alpha()];
+            return filler::fill(pixels, &path, even_odd, ink, clip);
+        }
+        let path = fine(path);
         let here = Transform::identity();
         let is_global = pen.blend.is_global();
         if is_global || blend::joint(pen.blend.0).is_some() {

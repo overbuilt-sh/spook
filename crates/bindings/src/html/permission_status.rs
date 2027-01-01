@@ -39,7 +39,7 @@ const NAMES: &[&str] = &[
 ];
 
 /// What sites may only do if the user agrees.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Permission {
     Location,
     Notifications,
@@ -48,7 +48,7 @@ pub enum Permission {
 }
 
 /// What the user said about it.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Permit {
     /// Nothing yet.
     #[default]

@@ -23,10 +23,12 @@ impl SharedSites {
         (shape.index() ^ key.index().wrapping_mul(37)) % ENTRIES
     }
 
-    #[inline(never)]
-    pub fn find(&self, shape: ShapeId, key: Atom) -> Option<Cache> {
+    /// A reference, as a copy that is written in parts and read as a whole right
+    /// after makes the processor wait.
+    #[inline(always)]
+    pub fn find(&self, shape: ShapeId, key: Atom) -> Option<&Cache> {
         let (known, cache) = &self.entries[Self::index(shape, key)];
-        (cache.shape == shape && *known == key).then_some(*cache)
+        (cache.shape == shape && *known == key).then_some(cache)
     }
 
     pub fn insert(&mut self, key: Atom, cache: Cache) {

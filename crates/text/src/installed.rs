@@ -31,6 +31,37 @@ fn folders() -> Vec<PathBuf> {
     folders
 }
 
+/// What a process has to read to find and use fonts: their folders, and where
+/// links in these lead to.
+pub fn font_paths() -> Vec<PathBuf> {
+    let home = std::env::home_dir().unwrap_or_default();
+    let (mut paths, mut left) = (HashSet::new(), Vec::new());
+    left.extend(folders().into_iter().map(|folder| (folder, MAX_DEPTH)));
+    while let Some((path, depth)) = left.pop() {
+        // Whoever links to all of their files does not mean to show them to pages.
+        let Ok(path) = path.canonicalize() else { continue };
+        if home.starts_with(&path) || !paths.insert(path.clone()) {
+            continue;
+        }
+        // The system's own do not lead anywhere else.
+        if !path.starts_with("/System") {
+            links(&path, depth, &mut left);
+        }
+    }
+    paths.into_iter().collect()
+}
+
+fn links(folder: &Path, depth: usize, found: &mut Vec<(PathBuf, usize)>) {
+    let Some(depth) = depth.checked_sub(1) else { return };
+    for entry in std::fs::read_dir(folder).into_iter().flatten().flatten() {
+        match entry.file_type() {
+            Ok(kind) if kind.is_symlink() => found.push((entry.path(), depth)),
+            Ok(kind) if kind.is_dir() => links(&entry.path(), depth, found),
+            _ => {}
+        }
+    }
+}
+
 fn collect(folder: &Path, depth: usize, seen: &mut HashSet<PathBuf>, files: &mut Vec<PathBuf>) {
     let Some(depth) = depth.checked_sub(1) else { return };
     for entry in std::fs::read_dir(folder).into_iter().flatten().flatten() {

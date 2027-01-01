@@ -1,6 +1,6 @@
 //! How spaces look, and the panel that changes that.
 
-use super::{Html, Theme, escape};
+use super::{Html, Theme, escape, styles};
 use crate::browser::{Field, Naming};
 use crate::commands::Command;
 use crate::spaces::Color;
@@ -79,23 +79,9 @@ pub fn count(tabs: usize) -> String {
 
 /// The name and the color of a space, for a new one or one that is there.
 pub fn naming(out: &mut Html, theme: Theme, naming: &Naming, can_delete: bool) {
-    const STYLE: &str = "\
-        body{background:var(--pane)}\
-        .edit{padding:14px 16px 16px}\
-        h1{font-size:13px;line-height:18px;font-weight:650;margin:0 0 4px}\
-        p{margin:0 0 10px;color:var(--dim);font-size:12px;line-height:16px;white-space:normal}\
-        .colors{margin:12px -3px 16px;gap:4px}\
-        .color{width:28px;height:28px;box-sizing:border-box;border:2px solid transparent;border-radius:14px;\
-               display:flex;align-items:center;justify-content:center}\
-        .color:hover{border-color:var(--line)}\
-        .color.on{border-color:var(--accent)}\
-        .dot{width:20px;height:20px;border-radius:10px}\
-        .end{gap:8px}\
-        .room{flex:1}\
-        .button.quiet{border-color:var(--pane);color:var(--bad);padding:0 8px;margin-left:-8px}\
-        .button.quiet:hover{border-color:var(--field)}";
     let is_new = naming.id.is_none();
-    out.add(&theme.head(STYLE)).add("<div class=edit role=dialog aria-labelledby=title><h1 id=title>");
+    out.add(&theme.head(styles::SPACE))
+        .add("<div class=edit role=dialog aria-labelledby=title><h1 id=title>");
     out.add(if is_new { "New space" } else { "Edit space" }).add("</h1>");
     if is_new {
         out.add("<p>It has its own tabs, logins, history and bookmarks.</p>");

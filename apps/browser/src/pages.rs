@@ -3,24 +3,28 @@
 //! However long a page takes, the window stays usable, and a page that breaks
 //! the engine does not take the browser down. The window sends [`Order`]s and
 //! gets [`News`]. All pages are on one thread, as they share fonts, cookies and
-//! stored data.
+//! stored data. That thread is in this process, or in others that the user asked
+//! for, see [`crate::apart`].
 
 use crate::accessible::Act;
+use crate::apart::Apart;
 use crate::files::{self, Dropped};
 use crate::frames::{Frames, Next};
 use crate::painter::{self, Job, Shot};
 use crate::platform;
-use crate::powers::{Power, Reply, Said};
+use crate::powers::{Agreed, Power, Reply, Said};
 use crate::printing::{self, Purpose};
+use crate::process;
 use crate::spaces::FIRST;
 use crate::trace::{Asked, Round};
+use serde::{Deserialize, Serialize};
 use spook_engine::accessibility::{Id, Spot, Update};
 use spook_engine::media::{Mixer, Opening};
 use spook_engine::{
-    Arrivals, ChoiceRequest, ChosenFile, Clip, ClipItem, Context, Dialog, Download, Failure, FileRequest,
-    Finding, Key, Landing, MediaCommand, Modifiers, MouseCursor, Needs, NodeId, NoticeOrder, Noticed,
-    NowPlaying, Page, Permission, Permit, Permits, PickerRequest, Picture, Problem, Region, Seeker, SignIn,
-    SiteData, TellPermit, Url, Visit, Wish,
+    Arrivals, ChoiceRequest, ChosenFile, Clip, ClipItem, Context, Departure, Dialog, Download, Failure,
+    FileRequest, Finding, Key, Landing, MediaCommand, Modifiers, MouseCursor, Needs, NodeId, NoticeOrder,
+    Noticed, NowPlaying, Page, Permission, Permit, Permits, PickerRequest, Picture, Problem, Region, Seeker,
+    SignIn, SiteData, TellPermit, Url, Visit, Wish, wire,
 };
 use spook_engine::{Assist, BlockKey};
 use std::cell::{Cell, Ref, RefCell};
@@ -41,22 +45,29 @@ pub type SpaceId = u64;
 
 /// Whose cookies, stored data and connections a page has. No two of them ever
 /// share any of that.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum Whose {
     Space(SpaceId),
     /// Private windows have their own, until the last one closes.
     Private,
 }
 
+static NEXT: AtomicU64 = AtomicU64::new(1);
+
 /// An id that nothing else has.
 pub fn next_id() -> u64 {
-    static NEXT: AtomicU64 = AtomicU64::new(1);
     NEXT.fetch_add(1, Ordering::Relaxed)
+}
+
+/// Has ids start there, so that those of several processes are different.
+pub fn count_from(first: u64) {
+    NEXT.store(first, Ordering::Relaxed);
 }
 
 /// A window, or rather the part of it that shows a page.
 pub type PaneId = u64;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ClipboardKey {
     Copy,
     Cut,
@@ -65,7 +76,27 @@ pub enum ClipboardKey {
 
 pub struct PasteRequest {
     pub tab: TabId,
-    pub reply: Sender<ClipItem>,
+    pub reply: Answering<ClipItem>,
+}
+
+/// Who waits for something. Letting go of this is an answer as well.
+pub struct Answering<T>(Box<dyn FnOnce(T) + Send>);
+
+impl<T> Answering<T> {
+    pub fn new(tell: impl FnOnce(T) + Send + 'static) -> Self {
+        Self(Box::new(tell))
+    }
+
+    pub fn send(self, answer: T) {
+        (self.0)(answer);
+    }
+}
+
+impl<T: Send + 'static> From<Sender<T>> for Answering<T> {
+    fn from(sender: Sender<T>) -> Self {
+        // This only fails if nobody waits any more.
+        Self::new(move |answer| _ = sender.send(answer))
+    }
 }
 
 /// How far one arrow key press or wheel notch scrolls.
@@ -84,7 +115,7 @@ const ANSWER: Duration = Duration::from_millis(16);
 const UNUSED: Duration = Duration::from_secs(10);
 const TIDY_PAUSE: Duration = Duration::from_secs(1);
 /// How many files a page can save until the user does something with it again.
-const MAX_FILES: usize = 10;
+pub const MAX_FILES: usize = 10;
 /// How often to look for files to save while a page waits for an answer.
 const FILES_PAUSE: Duration = Duration::from_millis(250);
 /// How long screen readers wait at least before they hear of the next change,
@@ -93,15 +124,16 @@ const READING_PAUSE: Duration = Duration::from_millis(60);
 const READING_SHARE: u32 = 8;
 
 /// Something that the wheel did, or fingers on a trackpad.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Serialize, Deserialize)]
 pub struct Turn {
     /// Later ones have greater numbers.
     pub id: u64,
+    #[serde(with = "wire::moment")]
     pub at: Instant,
     pub what: Wheel,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Serialize, Deserialize)]
 pub enum Wheel {
     /// Fingers start to scroll.
     Started,
@@ -109,14 +141,43 @@ pub enum Wheel {
     Turned(f32, f32, [f32; 2]),
 }
 
+/// What the local command-line driver and tests ask of a page in their own
+/// sessions.
+#[derive(Serialize, Deserialize)]
+pub enum Inspection {
+    Evaluate(String),
+    Console,
+    Metrics,
+}
+
+impl Inspection {
+    fn run(self, page: &mut Page) -> Result<String, String> {
+        use serde_json::json;
+        use spook_engine::timing::{Stage, measure};
+        match self {
+            Self::Evaluate(source) => measure(Stage::Script, || page.evaluate(&source)),
+            Self::Console => {
+                let messages: Vec<_> =
+                    page.messages().into_iter().map(|m| json!({"level":m.level,"text":m.text})).collect();
+                Ok(json!(messages).to_string())
+            }
+            Self::Metrics => {
+                let times = spook_engine::timing::take();
+                let mut stages = json!({});
+                for (i, name) in ["script", "style", "layout", "paint", "draw"].iter().enumerate() {
+                    stages[*name] =
+                        json!({"ms": times.spent[i].as_secs_f64() * 1000.0, "count":times.count[i]});
+                }
+                Ok(json!({"page_thread":stages}).to_string())
+            }
+        }
+    }
+}
+
+#[derive(Serialize, Deserialize)]
 pub enum Order {
-    /// Used by the local command-line driver and tests in their own sessions.
-    Inspect(TabId, Box<dyn FnOnce(&mut Page) + Send>),
-    /// Has a space keep its data in a directory, or forget it without one. This
-    /// comes before anything else about it. The first one is there from the start.
-    Space(SpaceId, Option<PathBuf>),
-    /// Closes all pages of a space, see [`News::SpaceClosed`].
-    CloseSpace(SpaceId),
+    /// The answer has the same number, see [`News::Inspected`].
+    Inspect(TabId, u64, Inspection),
     /// Makes a page. Private ones have nothing of the space.
     Open {
         tab: TabId,
@@ -146,8 +207,6 @@ pub enum Order {
     Zooms(Whose, BTreeMap<String, f32>),
     /// What sites may do, by origin and name.
     Permits(Whose, Said),
-    /// The user agreed to something, which the last order said as well.
-    Grant(TellPermit),
     /// A camera or microphone came or went.
     DevicesChanged,
     /// What became of something that the page has shown.
@@ -164,10 +223,10 @@ pub enum Order {
     /// Does something for the user with an element.
     Assist(TabId, Id, Act),
     /// These say when that was, as pages may only hear of it later.
-    Moved(PaneId, f32, f32, Modifiers, Instant),
+    Moved(PaneId, f32, f32, Modifiers, #[serde(with = "wire::moment")] Instant),
     Left(PaneId),
-    Pressed(PaneId, f32, f32, u8, Modifiers, Instant),
-    Released(PaneId, f32, f32, u8, Modifiers, Instant),
+    Pressed(PaneId, f32, f32, u8, Modifiers, #[serde(with = "wire::moment")] Instant),
+    Released(PaneId, f32, f32, u8, Modifiers, #[serde(with = "wire::moment")] Instant),
     Wheel(PaneId, Turn, Modifiers),
     KeyPressed(PaneId, Key),
     ClipboardKey(PaneId, Key, ClipboardKey),
@@ -207,6 +266,8 @@ pub enum Order {
     Drop(TabId, Dropped, Vec<ChosenFile>),
     /// The option that the user chose for what the page asked last.
     Pick(TabId, NodeId),
+    /// Goes on with what a page of another process began.
+    Arrive(TabId, Departure),
     /// What the user chose for the control that asked last, such as a date. More
     /// can follow unless this is final.
     Give(TabId, String, bool),
@@ -224,19 +285,34 @@ pub enum Order {
     ForgetSite(Whose, Option<String>),
     /// What a pane shows is being drawn, so that the next can follow.
     Taken(PaneId),
+    /// The window never got what was drawn last for a pane.
+    Missed(PaneId),
     /// Drawing a page broke the engine.
     Broke(TabId),
     /// Something happened in the background.
     Wake(TabId),
-    /// Writes everything to disk, and says where all tabs are.
-    Save(Sender<()>),
     Quit,
+    // These are only said within a process. They have to come last, as the others
+    // would be counted wrong.
+    /// Has a space keep its data in a directory, or forget it without one. This
+    /// comes before anything else about it. The first one is there from the start.
+    #[serde(skip)]
+    Space(SpaceId, Option<PathBuf>),
+    /// Closes all pages of a space, see [`News::SpaceClosed`].
+    #[serde(skip)]
+    CloseSpace(SpaceId),
+    /// The user agreed to something, which the last order said as well.
+    #[serde(skip)]
+    Grant(TellPermit),
+    /// Writes everything to disk, and says where all tabs are.
+    #[serde(skip)]
+    Save(Sender<()>),
 }
 
 impl Order {
     /// Whether the user waits for this to happen. A script that waits for an
     /// answer of the user does not get to be in the way then.
-    fn is_urgent(&self) -> bool {
+    pub fn is_urgent(&self) -> bool {
         self.is_input()
             && !matches!(
                 self,
@@ -250,7 +326,7 @@ impl Order {
     }
 
     /// Whether this is something that the user does.
-    fn is_input(&self) -> bool {
+    pub fn is_input(&self) -> bool {
         !matches!(
             self,
             Self::Area(..)
@@ -262,6 +338,7 @@ impl Order {
                 | Self::Caret(_)
                 | Self::Listen(_)
                 | Self::Taken(_)
+                | Self::Missed(_)
                 | Self::Broke(_)
                 | Self::Wake(_)
         )
@@ -276,10 +353,10 @@ pub struct Question {
     pub url: Option<Url>,
     /// Whether the page asked before, so the user may have enough of it.
     pub can_block: bool,
-    pub(crate) answer: Sender<Answer>,
+    pub(crate) answer: Answering<Answer>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Answer {
     Yes(String),
     No,
@@ -288,7 +365,7 @@ pub enum Answer {
 }
 
 /// The part of a window that shows a page.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Area {
     pub width: f32,
     pub height: f32,
@@ -304,16 +381,12 @@ impl Area {
     }
 }
 
+#[derive(Serialize, Deserialize)]
 pub enum News {
-    /// Nothing uses the files of a space anymore.
-    SpaceClosed(SpaceId),
-    /// What sites store in a space will be forgotten, for this reason.
-    SpaceForgets(SpaceId, String),
+    Inspected(TabId, u64, Result<String, String>),
     State(TabId, Box<State>),
-    Frame(PaneId, Frame),
     Cursor(PaneId, MouseCursor),
     Copied(PaneId, Clip),
-    PasteRequested(PasteRequest),
     /// The page takes files that the user drops there, once they are read.
     WantsDropped(TabId, Dropped),
     /// The page left it to the browser to open these files.
@@ -339,17 +412,12 @@ pub enum News {
     /// The page wants its tab to be closed, or to be in front.
     Closes(TabId),
     Focuses(TabId),
-    Asks(TabId, Question),
     /// A control of the page wants files.
     WantsFiles(TabId, FileRequest),
     /// A script puts text into the clipboard.
     Copies(TabId, Clip),
     /// The same with a picture.
     CopiesItem(TabId, ClipItem),
-    /// A script of this page wants to read the clipboard.
-    Wants(TabId, Power, Url, Reply),
-    /// The page may know where the user is.
-    Seeks(TabId, Seeker),
     /// The page wants to have something shown, and may.
     Notices(TabId, Url, NoticeOrder),
     /// What plays there now, if anything.
@@ -359,8 +427,6 @@ pub enum News {
     WantsValue(TabId, PickerRequest),
     /// Something is wrong with a control.
     Problem(TabId, Problem),
-    /// A file to save, or why there is none.
-    Download(TabId, Result<Download, String>),
     /// The page wants to be printed.
     Prints(TabId),
     Printed(TabId, Purpose, Result<Vec<u8>, String>),
@@ -372,6 +438,31 @@ pub enum News {
     /// What screen readers have to know about a page that is shown, or what
     /// changed about it.
     Accessible(TabId, Vec<Update>),
+    /// The page goes where only another process does.
+    Leaves(TabId, Departure),
+    // These are said in another way between processes, see [`crate::process`]. They
+    // have to come last, as the others would be counted wrong.
+    #[serde(skip)]
+    Frame(PaneId, Frame),
+    #[serde(skip)]
+    PasteRequested(PasteRequest),
+    #[serde(skip)]
+    Asks(TabId, Question),
+    /// A script of this page wants to read the clipboard.
+    #[serde(skip)]
+    Wants(TabId, Power, Url, Reply),
+    /// The page may know where the user is.
+    #[serde(skip)]
+    Seeks(TabId, Seeker),
+    /// A file to save, or why there is none.
+    #[serde(skip)]
+    Download(TabId, Result<Download, String>),
+    /// Nothing uses the files of a space anymore.
+    #[serde(skip)]
+    SpaceClosed(SpaceId),
+    /// What sites store in a space will be forgotten, for this reason.
+    #[serde(skip)]
+    SpaceForgets(SpaceId, String),
 }
 
 pub struct Frame {
@@ -387,7 +478,7 @@ pub struct Frame {
 }
 
 /// What the interface shows of a page.
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct State {
     pub url: Option<Url>,
     pub title: String,
@@ -420,18 +511,31 @@ impl State {
 
 pub type Waker = Arc<dyn Fn() + Send + Sync>;
 
+/// What a script waits for, and in which tab.
+pub type Asking = Rc<RefCell<Option<(TabId, Question)>>>;
+
 /// The window's side.
 pub struct Pages {
-    orders: Sender<Order>,
-    news: Receiver<News>,
-    jobs: Sender<Job>,
-    thread: Option<JoinHandle<()>>,
+    side: Side,
     /// Whether anything will be there after a restart.
     pub keeps_data: bool,
     /// Tells the window that something happened, from any thread.
     pub wake: Waker,
-    /// What a script waits for, and in which tab.
-    asking: RefCell<Option<(TabId, Question)>>,
+    asking: Asking,
+}
+
+/// Where the pages are.
+enum Side {
+    Here(Here),
+    Apart(Box<Apart>),
+}
+
+/// The thread that has all of them.
+struct Here {
+    orders: Sender<Order>,
+    news: Receiver<News>,
+    jobs: Sender<Job>,
+    thread: Option<JoinHandle<()>>,
     /// Set while the pages do not know of something that the user did.
     is_awaited: Arc<AtomicBool>,
 }
@@ -452,6 +556,27 @@ impl Pages {
         profile: Option<PathBuf>,
         speakers: Option<Arc<Mixer>>,
     ) -> std::io::Result<Self> {
+        if process::is_wanted() {
+            Self::apart(wake, profile, speakers)
+        } else {
+            Self::here(wake, profile, speakers)
+        }
+    }
+
+    /// Has the pages in processes of their own. This fails if those cannot be kept
+    /// away from files and the system.
+    pub fn apart(
+        wake: Waker,
+        profile: Option<PathBuf>,
+        speakers: Option<Arc<Mixer>>,
+    ) -> std::io::Result<Self> {
+        let asking = Asking::default();
+        let apart = Apart::start(wake.clone(), profile.as_deref(), speakers, asking.clone())?;
+        let keeps_data = apart.keeps_data;
+        Ok(Self { side: Side::Apart(apart.into()), keeps_data, wake, asking })
+    }
+
+    fn here(wake: Waker, profile: Option<PathBuf>, speakers: Option<Arc<Mixer>>) -> std::io::Result<Self> {
         let (orders, inbox) = channel();
         let (outbox, news) = channel();
         let (ready, is_ready) = channel();
@@ -491,47 +616,41 @@ impl Pages {
             };
             let _ = ready.send(Ok((first.keeps_data(), jobs.clone())));
             let _lock = first.profile_lock();
-            let host = Host {
-                jobs,
-                first,
-                spaces: HashMap::new(),
-                private: None,
-                tabs: HashMap::new(),
-                panes: HashMap::new(),
-                own,
-                outbox,
-                wake,
-                has_news: false,
-                is_awaited: awaited,
-                is_urgent,
-                asked: None,
-                answer: None,
-                zooms: Default::default(),
-                said: Rc::default(),
-                files: Rc::default(),
-                is_heard: false,
-                used: Instant::now(),
-                tidied: Instant::now(),
-            };
+            let can = platform::permissions();
+            let host = Host { wake, ..Host::new(first, jobs, own, outbox, can, (awaited, is_urgent)) };
             host.run(&inbox);
         };
         let thread = spook_engine::spawn_for_pages("pages", run)?;
         let gone = |_| std::io::Error::other("the engine did not start");
         let (keeps_data, jobs) = is_ready.recv().map_err(gone)??;
-        let asking = RefCell::default();
-        Ok(Self { orders, news, jobs, thread: Some(thread), keeps_data, wake: waker, asking, is_awaited })
+        let here = Here { orders, news, jobs, thread: Some(thread), is_awaited };
+        Ok(Self { side: Side::Here(here), keeps_data, wake: waker, asking: Asking::default() })
     }
 
     pub fn send(&self, order: Order) {
         if order.is_urgent() {
             self.asking.take();
         }
-        crate::trace::sent(&order);
+        let here = match &self.side {
+            Side::Here(here) => here,
+            Side::Apart(apart) => return apart.send(order),
+        };
+        if let Some(asked) = crate::trace::asked(&order) {
+            crate::trace::sent(asked);
+        }
         let is_input = order.is_input();
         // This only fails once the thread is gone, and nobody is left to tell.
-        let _ = self.orders.send(order);
+        let _ = here.orders.send(order);
         if is_input {
-            self.is_awaited.store(true, Ordering::Relaxed);
+            here.is_awaited.store(true, Ordering::Relaxed);
+        }
+    }
+
+    #[cfg(test)]
+    pub fn as_apart(&self) -> &Apart {
+        match &self.side {
+            Side::Here(_) => panic!("the pages are here"),
+            Side::Apart(apart) => apart,
         }
     }
 
@@ -550,8 +669,7 @@ impl Pages {
 
     pub fn answer(&self, answer: Answer) {
         if let Some((_, question)) = self.asking.take() {
-            // This only fails if the page is gone.
-            let _ = question.answer.send(answer);
+            question.answer.send(answer);
         }
     }
 
@@ -559,25 +677,39 @@ impl Pages {
     pub fn wheel(&self, pane: PaneId, what: Wheel, modifiers: Modifiers) {
         let turn = Turn { id: next_id(), at: Instant::now(), what };
         self.send(Order::Wheel(pane, turn, modifiers));
-        let _ = self.jobs.send(Job::Wheel(pane, turn));
+        if let Side::Here(here) = &self.side {
+            let _ = here.jobs.send(Job::Wheel(pane, turn));
+        }
     }
 
     /// Gives the memory of a frame back.
     pub fn give_back(&self, pane: PaneId, buffer: Vec<u8>) {
-        let _ = self.jobs.send(Job::Return(pane, buffer));
+        match &self.side {
+            Side::Here(here) => _ = here.jobs.send(Job::Return(pane, buffer)),
+            Side::Apart(apart) => apart.give_back(pane, buffer),
+        }
     }
 
     pub fn next(&self) -> Option<News> {
-        self.news.try_recv().ok()
+        match &self.side {
+            Side::Here(here) => here.news.try_recv().ok(),
+            Side::Apart(apart) => apart.next(),
+        }
     }
 
     /// Waits for news, for a while.
     pub fn wait(&self, limit: Duration) -> Option<News> {
-        self.news.recv_timeout(limit).ok()
+        match &self.side {
+            Side::Here(here) => here.news.recv_timeout(limit).ok(),
+            Side::Apart(apart) => apart.wait(limit),
+        }
     }
 
     /// Has everything written to disk. The states of all tabs are news then.
     pub fn save(&self) {
+        if let Side::Apart(apart) = &self.side {
+            return apart.save();
+        }
         let (sender, done) = channel();
         self.send(Order::Save(sender));
         // A page that takes forever must not keep the browser from quitting.
@@ -587,8 +719,10 @@ impl Pages {
 
 impl Drop for Pages {
     fn drop(&mut self) {
-        self.send(Order::Quit);
-        if let Some(thread) = self.thread.take() {
+        // Whoever has other processes ends them itself.
+        let Side::Here(here) = &mut self.side else { return };
+        let _ = here.orders.send(Order::Quit);
+        if let Some(thread) = here.thread.take() {
             let end = Instant::now() + Duration::from_secs(2);
             while !thread.is_finished() && Instant::now() < end {
                 std::thread::sleep(Duration::from_millis(2));
@@ -598,9 +732,12 @@ impl Drop for Pages {
 }
 
 /// The side of the pages.
-struct Host {
+pub struct Host {
     /// Has the data of the first space, and is never shown.
     first: Page,
+    /// Whether this is a process of pages that all have the data of that one. The
+    /// browser starts others for the rest.
+    pub is_apart: bool,
     /// The same for the others that are in use.
     spaces: HashMap<SpaceId, Page>,
     /// The same for private tabs, for as long as there are any.
@@ -623,7 +760,7 @@ struct Host {
     answer: Option<Instant>,
     zooms: HashMap<Whose, BTreeMap<String, f32>>,
     /// What the user said that sites may do.
-    said: Rc<RefCell<HashMap<Whose, Said>>>,
+    agreed: Rc<RefCell<Agreed>>,
     files: AllFiles,
     /// Whether a screen reader wants to know what is in pages.
     is_heard: bool,
@@ -634,6 +771,8 @@ struct Host {
 
 struct Tab {
     page: Page,
+    /// Whether another process sent it here, and it shows nothing yet.
+    has_arrived: bool,
     whose: Whose,
     zoom: f32,
     told: Option<State>,
@@ -736,6 +875,7 @@ impl Tab {
         let (is_touched, is_waiting) = (true, false);
         Self {
             page,
+            has_arrived: false,
             whose,
             zoom: 1.0,
             told: None,
@@ -786,7 +926,42 @@ impl Default for Pane {
 }
 
 impl Host {
-    fn run(mut self, inbox: &Receiver<Order>) {
+    /// All pages are made from the first one. The painter tells of what is awaited
+    /// and what is urgent.
+    pub fn new(
+        first: Page,
+        jobs: Sender<Job>,
+        own: Sender<Order>,
+        outbox: Sender<News>,
+        can: Vec<Permission>,
+        (is_awaited, is_urgent): (Arc<AtomicBool>, Arc<AtomicBool>),
+    ) -> Self {
+        Self {
+            first,
+            is_apart: false,
+            spaces: HashMap::new(),
+            private: None,
+            tabs: HashMap::new(),
+            panes: HashMap::new(),
+            own,
+            jobs,
+            outbox,
+            wake: Arc::new(|| {}),
+            has_news: false,
+            is_awaited,
+            is_urgent,
+            asked: None,
+            answer: None,
+            zooms: HashMap::new(),
+            agreed: Rc::new(RefCell::new(Agreed::new(can))),
+            files: Rc::default(),
+            is_heard: false,
+            used: Instant::now(),
+            tidied: Instant::now(),
+        }
+    }
+
+    pub fn run(mut self, inbox: &Receiver<Order>) {
         loop {
             let first = match self.next_turn() {
                 None => inbox.recv().map_err(|_| RecvTimeoutError::Disconnected),
@@ -928,8 +1103,10 @@ impl Host {
 
     fn follow(&mut self, order: Order) {
         match order {
-            Order::Inspect(id, inspect) => {
-                self.with(id, |tab| inspect(&mut tab.page));
+            Order::Inspect(id, serial, inspection) => {
+                let result = self.with(id, |tab| inspection.run(&mut tab.page));
+                let result = result.unwrap_or_else(|| Err("the page is gone".into()));
+                self.send(News::Inspected(id, serial, result));
             }
             Order::Space(space, directory) => self.open_space(space, directory),
             Order::CloseSpace(space) => self.close_space(space),
@@ -1000,7 +1177,7 @@ impl Host {
                 }
             }
             Order::Permits(whose, said) => {
-                self.said.borrow_mut().insert(whose, said);
+                self.agreed.borrow_mut().note(whose, said);
                 for tab in self.tabs.values_mut() {
                     tab.page.permits_changed();
                 }
@@ -1125,7 +1302,7 @@ impl Host {
                     ClipboardKey::Paste => {
                         let Some(tab) = self.panes.get(&pane).and_then(|p| p.tab) else { return };
                         let (reply, answer) = channel();
-                        self.send(News::PasteRequested(PasteRequest { tab, reply }));
+                        self.send(News::PasteRequested(PasteRequest { tab, reply: reply.into() }));
                         (self.wake)();
                         if let Ok(clip) = answer.recv_timeout(Duration::from_secs(1)) {
                             self.with(tab, |tab| tab.page.paste_item(&clip));
@@ -1207,6 +1384,12 @@ impl Host {
                 self.with(tab, |tab| tab.page.give_value(&value, is_final));
             }
             Order::Pick(tab, option) => _ = self.with(tab, |tab| tab.page.pick(option)),
+            Order::Arrive(tab, departure) => {
+                self.with(tab, |tab| {
+                    tab.has_arrived = true;
+                    tab.page.arrive(departure);
+                });
+            }
             Order::Download(tab, url) => {
                 self.with(tab, |tab| {
                     tab.user_acted();
@@ -1235,6 +1418,11 @@ impl Host {
             Order::Taken(pane) => {
                 if let Some(pane) = self.panes.get_mut(&pane) {
                     pane.is_full = false;
+                }
+            }
+            Order::Missed(pane) => {
+                if let Some(pane) = self.panes.get_mut(&pane) {
+                    pane.is_stale = true;
                 }
             }
             Order::Broke(tab) => {
@@ -1268,6 +1456,7 @@ impl Host {
     /// A page with this data, if there is any.
     fn stored(&self, whose: Whose) -> Option<&Page> {
         match whose {
+            _ if self.is_apart => Some(&self.first),
             Whose::Private => self.private.as_ref(),
             Whose::Space(FIRST) => Some(&self.first),
             Whose::Space(space) => self.spaces.get(&space),
@@ -1316,7 +1505,7 @@ impl Host {
             let _ = catch_unwind(AssertUnwindSafe(move || drop(page)));
         }
         self.zooms.remove(&Whose::Space(space));
-        self.said.borrow_mut().remove(&Whose::Space(space));
+        self.agreed.borrow_mut().forget(Whose::Space(space));
         self.send(News::SpaceClosed(space));
     }
 
@@ -1345,6 +1534,7 @@ impl Host {
         let whose = if is_private { Whose::Private } else { Whose::Space(space) };
         let apart = || self.first.private_sibling();
         let mut page = match whose {
+            _ if self.is_apart => self.first.sibling(),
             Whose::Private => self.private.get_or_insert_with(apart).sibling(),
             Whose::Space(FIRST) => self.first.sibling(),
             // It must not get the data of another one, whatever happens.
@@ -1388,23 +1578,8 @@ impl Host {
 
     /// Says what pages may do. What the system cannot do is not asked about.
     fn permits(&self, whose: Whose) -> Permits {
-        let said = self.said.clone();
-        Rc::new(move |permission, url| {
-            let power = Power::from(permission);
-            // The answer is only kept for sites that can be told apart.
-            let is_known = url.origin().is_tuple() || permission == Permission::Location;
-            // The system would write down what notifications of private windows say.
-            let is_kept = whose == Whose::Private && permission == Permission::Notifications;
-            if !platform::can(permission) || !is_known || is_kept {
-                return Permit::Denied;
-            }
-            let said = said.borrow();
-            match said.get(&whose).and_then(|said| power.of(said, url)) {
-                Some(true) => Permit::Granted,
-                Some(false) => Permit::Denied,
-                None => Permit::Ask,
-            }
-        })
+        let agreed = self.agreed.clone();
+        Rc::new(move |permission, url| agreed.borrow().permit(whose, permission, url))
     }
 
     fn links(&self) -> Links {
@@ -1433,13 +1608,21 @@ impl Host {
         for opener in touched {
             let links = self.links();
             let is_shown = self.panes.values().any(|pane| pane.tab == Some(opener));
+            let is_apart = self.is_apart;
             let found = self.with(opener, |tab| {
-                tab.page.device_lists().into_iter().for_each(platform::devices::list);
+                for tell in tab.page.device_lists() {
+                    // Only the browser's process gets to devices.
+                    if is_apart { tell(Vec::new()) } else { platform::devices::list(tell) }
+                }
                 tab.openings.extend(tab.page.openings());
                 // Those that do not wait anymore have nobody to fill them.
                 tab.openings.retain(|opening| Arc::strong_count(&opening.source) > 1);
                 // Nobody would know who films them in a tab that is not seen.
-                if is_shown {
+                if is_apart {
+                    for opening in std::mem::take(&mut tab.openings) {
+                        (opening.answer)(Err("There are no devices".to_owned()));
+                    }
+                } else if is_shown {
                     std::mem::take(&mut tab.openings).into_iter().for_each(platform::devices::open);
                 }
                 let (wanted, blocked): (Vec<_>, Vec<_>) =
@@ -1496,11 +1679,20 @@ impl Host {
                 let mut wishes = tab.page.wishes();
                 // Nobody can use a page that asks again and again.
                 wishes.retain(|wish| *wish != Wish::Print || !std::mem::replace(&mut tab.has_printed, true));
-                (opened, blocked, wishes, request, choices, (copied, wants), files)
+                // What was a file to save leaves the tab where it was before.
+                if tab.has_arrived && !tab.page.is_loading() {
+                    tab.has_arrived = false;
+                    if tab.page.is_stranded() {
+                        tab.page.reload();
+                    }
+                }
+                let wants = (copied, wants, tab.page.departure());
+                (opened, blocked, wishes, request, choices, wants, files)
             });
-            let Some((opened, blocked, wishes, request, choices, (copied, wants), files)) = found else {
+            let Some((opened, blocked, wishes, request, choices, wants, files)) = found else {
                 continue;
             };
+            let (copied, wants, departure) = wants;
             news.extend(copied);
             news.extend(wants);
             news.extend(choices.map(|request| News::WantsChoice(opener, request)));
@@ -1519,6 +1711,8 @@ impl Host {
                 Wish::Focus => News::Focuses(opener),
                 Wish::Print => News::Prints(opener),
             }));
+            // The tab is gone from here after this.
+            news.extend(departure.map(|departure| News::Leaves(opener, departure)));
         }
         news
     }

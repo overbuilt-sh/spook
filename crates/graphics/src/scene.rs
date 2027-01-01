@@ -250,6 +250,22 @@ impl Moment {
         has_changed
     }
 
+    /// Shows the same pictures of films and canvases as another moment, for those
+    /// that are in both. They go on by themselves, so two scenes that are made one
+    /// after the other can have others, although their lists are the same.
+    pub fn see_as(&mut self, other: &Self) {
+        for (screen, shown) in &mut self.films {
+            if let Some((_, picture)) = other.films.iter().find(|(known, _)| known == screen) {
+                shown.clone_from(picture);
+            }
+        }
+        for (surface, shown) in &mut self.surfaces {
+            if let Some(pixels) = other.surfaces.get(surface) {
+                shown.clone_from(pixels);
+            }
+        }
+    }
+
     pub fn has_films(&self) -> bool {
         !self.films.is_empty()
     }
@@ -323,6 +339,43 @@ mod tests {
         }
         drop(picture);
         assert!(weak.upgrade().is_none());
+    }
+
+    #[test]
+    fn films_that_go_on_are_no_difference_at_the_same_moment() {
+        use spook_media::{Append, News, Player, Ready};
+        use std::time::Duration;
+
+        let limit = Duration::from_secs(20);
+        let (tell, news) = std::sync::mpsc::channel();
+        let player = Player::new(true, Arc::new(move |new| _ = tell.send(new))).unwrap();
+        let film = include_bytes!("../../media/tests/flash-vp9-opus.webm");
+        player.append(0, film.to_vec(), Append::default());
+        player.finish();
+        while news.recv_timeout(limit).unwrap() != News::Ready(Ready::Enough) {}
+        let list = |left: f32| {
+            let mut list = DisplayList::default();
+            list.items.push(DisplayItem::Film { screen: player.screen(), rect: [left, 0.0, 64.0, 48.0] });
+            list.finish();
+            Arc::new(list)
+        };
+        let scene = |left| Scene::new(list(left), Color::WHITE, [0.0; 2]);
+        let is_same = |old: &Scene, new: &Scene| Rasterizer::default().is_same(old, new, [100, 100], 1.0);
+        let old = scene(0.0);
+        player.play();
+        let start = Instant::now();
+        let mut new = scene(0.0);
+        while is_same(&old, &new) {
+            assert!(start.elapsed() < limit, "it stands still");
+            std::thread::sleep(Duration::from_millis(5));
+            new = scene(0.0);
+        }
+        new.moment.see_as(&old.moment);
+        assert!(is_same(&old, &new));
+        // Anything else still is one.
+        let mut moved = scene(9.0);
+        moved.moment.see_as(&old.moment);
+        assert!(!is_same(&old, &moved));
     }
 
     #[test]
