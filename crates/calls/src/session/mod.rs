@@ -98,9 +98,10 @@ pub struct Transceiver {
     pub preferred: Option<Vec<Codec>>,
     pub is_stopping: bool,
     pub is_stopped: bool,
-    /// Whether `addTrack` made or used it. Only such ones are used for offers of the
-    /// other side, and stay when one is taken back.
+    /// Whether `addTrack` made it. Only such ones are used for offers of the other side.
     pub is_from_track: bool,
+    /// Whether `addTrack` used it since. It then stays when an offer is taken back.
+    pub has_track: bool,
 }
 
 /// What scripts have to be told after a description was set.
@@ -258,6 +259,7 @@ impl Session {
             is_stopping: false,
             is_stopped: false,
             is_from_track: false,
+            has_track: false,
         });
         self.last_key
     }
@@ -285,6 +287,12 @@ impl Session {
             (transceiver.is_stopping, transceiver.is_stopped) = (true, true);
             (transceiver.direction, transceiver.current) = (Direction::Neither, None);
         }
+    }
+
+    /// Whether this side has said how a section is sent. An offer of the other side
+    /// alone changes nothing.
+    pub fn has_transport(&self, mid: &str) -> bool {
+        self.local().is_some_and(|it| section(&it.description, mid).is_some_and(|it| !it.is_rejected))
     }
 
     /// The description of this side that counts, even if it is not agreed on.
@@ -320,9 +328,13 @@ impl Session {
                 return true;
             };
             let direction = transceiver.direction;
-            if direction.sends()
-                && !local.streams.iter().map(|it| &it.0).eq(told(&transceiver.streams).iter())
-            {
+            if direction.sends() && {
+                let mut known: Vec<&str> = local.streams.iter().map(|it| it.0.as_str()).collect();
+                let wanted = told(&transceiver.streams);
+                let mut wanted: Vec<&str> = wanted.iter().map(String::as_str).collect();
+                (known.sort_unstable(), wanted.sort_unstable());
+                known != wanted
+            } {
                 return true;
             }
             let theirs = remote.direction.reversed();

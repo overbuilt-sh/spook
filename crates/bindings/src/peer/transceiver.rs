@@ -450,7 +450,7 @@ pub fn add_track(cx: &mut Cx) -> JsResult {
     let pair = if let Some(pair) = all.iter().find(is_free) {
         if let Some(it) = peer.session.borrow_mut().transceiver_mut(pair.key) {
             it.direction = Direction::new(true, it.direction.receives());
-            (it.streams, it.track, it.is_from_track) = (streams, track.id().to_owned(), true);
+            (it.streams, it.track, it.has_track) = (streams, track.id().to_owned(), true);
         }
         pair.set_track(cx, given);
         pair.clone()
@@ -672,7 +672,7 @@ fn show_common(cx: &mut Cx, pair: &Pair, name: Option<&str>) -> ObjectId {
     }
     let extensions = array(cx, list);
     let name = name.map(|it| string(cx, it));
-    let rtcp = object(cx, &[("cname", name), ("reducedSize", name.map(|_| true.into()))]);
+    let rtcp = object(cx, &[("cname", name), ("reducedSize", Some(true.into()))]);
     object(
         cx,
         &[("headerExtensions", Some(extensions)), ("rtcp", Some(rtcp.into())), ("codecs", Some(codecs))],
@@ -909,7 +909,8 @@ pub fn face(cx: &mut Cx) -> JsResult<Rc<Pair>> {
 /// The transport, once a description has a section for this.
 fn transport(cx: &mut Cx) -> JsResult {
     let pair = face(cx)?;
-    let has_section = pair.read(|it| it.mid.is_some()).unwrap_or(false);
+    let mid = pair.read(|it| it.mid.clone()).flatten();
+    let has_section = mid.is_some_and(|mid| pair.peer.session.borrow().has_transport(&mid));
     let parts = pair.peer.parts.get().filter(|_| has_section);
     Ok(parts.map_or(Value::Null, |it| it.dtls))
 }

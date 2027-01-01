@@ -16,6 +16,7 @@ use crate::webidl::Member::{Get, Method, OrderedMap};
 use crate::webidl::{Cx, Interface, State, interface};
 use spook_calls::candidate::{Candidate, Kind};
 use spook_calls::sdp::Media;
+use spook_calls::session::Kind as SessionKind;
 use spook_js::{JsResult, Tracer, Value};
 use std::fmt::Write;
 use std::rc::Rc;
@@ -236,7 +237,9 @@ fn add_transport(all: &mut Vec<Entry>, peer: &Peer) {
         (own < owns.len()).then_some((own, other))
     });
     let fingerprint = peer.certificate.fingerprint();
-    let role = match peer.decides.get() {
+    // Until both know each other, who made the offer decides.
+    let offers = || peer.session.borrow().local().map(|it| it.kind == SessionKind::Offer);
+    let role = match peer.decides.get().or_else(offers) {
         None => "unknown",
         Some(true) => "controlling",
         Some(false) => "controlled",

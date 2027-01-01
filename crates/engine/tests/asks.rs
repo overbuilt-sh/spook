@@ -1650,7 +1650,7 @@ fn microphones_leave_out_echo_unless_the_page_wants_all() {
         says(&mut page, settings);
     }
     ask(&mut page, "{echoCancellation: {exact: true}, channelCount: {exact: 2}}");
-    says(&mut page, "OverconstrainedErrorchannelCount");
+    says(&mut page, "OverconstrainedErrorechoCancellation");
 
     // It opens again if that changes, and only then.
     let look =

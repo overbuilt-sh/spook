@@ -692,7 +692,8 @@ impl Work {
             traffic.sent[0] += 1;
             traffic.sent[1] += bytes.len() as u64;
             // All but the questions of ICE takes the way that was chosen.
-            if bytes.first().is_some_and(|it| *it >= 20) && traffic.ends != Some((from, to)) {
+            let is_known = traffic.ends == Some((from, to)) && traffic.way.is_some();
+            if !is_known && bytes.first().is_some_and(|it| *it >= 20) {
                 let is_own = |it: &Own| it.address == from && (it.relay.is_some() || it.server.is_none());
                 let own = self.owns.iter().position(is_own);
                 let other = self.others.iter().find(|it| it.address == Some(to));

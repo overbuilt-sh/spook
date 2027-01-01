@@ -187,8 +187,10 @@ impl Session {
         let direction = if section.is_rejected { Direction::Neither } else { direction };
         let did_receive = transceiver.fired.receives();
         if is_remote {
+            // Those who name no streams at all mean that there is one.
+            let named = section.streams.iter().map(|it| it.0.clone()).filter(|it| it != "-");
             let streams: Vec<_> =
-                section.streams.iter().map(|it| it.0.clone()).filter(|it| it != "-").collect();
+                if section.streams.is_empty() { vec!["default".to_owned()] } else { named.collect() };
             let streams = if direction.receives() { streams } else { Vec::new() };
             let has_changed = streams != transceiver.remote_streams;
             transceiver.remote_streams = streams;
@@ -258,7 +260,7 @@ impl Session {
             // One that this side made after the offer has no section, and just stays.
             let is_of_offer =
                 before.is_none() && transceiver.mid.is_some() && self.state == Signaling::RemoteOffer;
-            if is_of_offer && !transceiver.is_from_track {
+            if is_of_offer && !transceiver.is_from_track && !transceiver.has_track {
                 (transceiver.is_stopping, transceiver.is_stopped) = (true, true);
                 changes.push(Change::Removed(key));
             }

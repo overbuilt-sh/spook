@@ -36,6 +36,8 @@ struct Open {
     feedback: Vec<(Option<u8>, String)>,
     layers: Vec<(String, bool)>,
     paused: Vec<String>,
+    /// Streams in the old way, which count if there are no others.
+    old_streams: Vec<(String, Option<String>)>,
 }
 
 impl Description {
@@ -166,6 +168,7 @@ impl Open {
             feedback: Vec::new(),
             layers: Vec::new(),
             paused: Vec::new(),
+            old_streams: Vec::new(),
         })
     }
 
@@ -216,6 +219,14 @@ impl Open {
                 let (id, rest) = value.split_once(' ').unwrap_or((value, ""));
                 let id: u32 = id.parse().map_err(|_| "The number of a source is wrong")?;
                 let name = rest.strip_prefix("cname:").map(str::to_owned);
+                // An old way to name streams.
+                if let Some(words) = rest.strip_prefix("msid:") {
+                    let mut words = words.split_ascii_whitespace();
+                    let stream = (words.next().unwrap_or("-").to_owned(), words.next().map(str::to_owned));
+                    if !self.old_streams.contains(&stream) {
+                        push(&mut self.old_streams, stream)?;
+                    }
+                }
                 match section.sources.iter_mut().find(|it| it.0 == id) {
                     Some(source) => source.1 = name.or(source.1.take()),
                     None => push(&mut section.sources, (id, name))?,
@@ -267,8 +278,19 @@ impl Open {
 
     /// Puts together what was in different lines.
     fn close(self, shared: &Shared) -> Result<Section, Error> {
-        let Self { mut section, line, formats, port, direction, maps, parameters, feedback, layers, paused } =
-            self;
+        let Self {
+            mut section,
+            line,
+            formats,
+            port,
+            direction,
+            maps,
+            parameters,
+            feedback,
+            layers,
+            paused,
+            old_streams,
+        } = self;
         let fail = |message| Error { line, message };
         section.is_rejected = port == 0 && !section.is_bundle_only;
         section.direction = direction.or(shared.direction).unwrap_or_default();
@@ -280,6 +302,9 @@ impl Open {
             return Err(fail("A section has a name for ICE without a password, or the other way round"));
         }
         section.trickles |= shared.trickles;
+        if section.streams.is_empty() {
+            section.streams = old_streams;
+        }
         if section.fingerprints.is_empty() {
             section.fingerprints.clone_from(&shared.fingerprints);
         }
