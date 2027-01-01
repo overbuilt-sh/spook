@@ -335,6 +335,8 @@ impl<T: Fn(News)> Work<T> {
         for ip in addresses {
             let Ok(socket) = UdpSocket::bind((ip, 0)).await else { continue };
             let Ok(address) = socket.local_addr() else { continue };
+            // Until this is known, packets would be taken for ones that do not fit.
+            let _ = socket.writable().await;
             let shows = self.settings.shows_addresses;
             let Some(shown) = (if shows { Some(address) } else { self.hidden.hide(address) }) else {
                 continue;
