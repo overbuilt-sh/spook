@@ -2,7 +2,12 @@ use crate::heap::{Atom, BigIntId, Handle, ObjectId, StringId};
 
 /// A JavaScript value. Everything but numbers and constants is a handle into
 /// the heap, so values are cheap to copy.
+///
+/// What is in it always is in the same place, the second half. Otherwise numbers
+/// and handles begin in different ones, and a copy cuts through what was written
+/// just before, which processors have to wait for.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[repr(u64)]
 pub enum Value {
     #[default]
     Undefined,
@@ -18,6 +23,8 @@ pub enum Value {
     #[doc(hidden)]
     Empty,
 }
+
+const _: () = assert!(size_of::<Value>() == 16 && size_of::<Option<Value>>() == 16);
 
 impl Value {
     pub const TRUE: Self = Self::Bool(true);
