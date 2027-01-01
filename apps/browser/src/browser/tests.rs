@@ -2498,13 +2498,6 @@ fn tabs_show_who_films_until_the_user_has_enough() {
     let url = server(move |_| answer("200 OK", &html));
     go_to(&mut browser, url.clone(), "calls");
     click_page(&mut browser);
-    if crate::process::is_wanted() {
-        // Devices do not get to processes of pages yet, so nobody is asked.
-        until(&mut browser, |b| b.tabs.active().title().ends_with("Error"));
-        assert!(browser.tabs.active().wants.is_empty());
-        assert_eq!(browser.tabs.active().state.records, [false; 2]);
-        return;
-    }
     for power in [Power::Microphone, Power::Camera] {
         until(&mut browser, |b| b.tabs.active().wants.front().is_some_and(|want| want.power == power));
         assert_eq!(browser.tabs.active().state.records, [false; 2]);

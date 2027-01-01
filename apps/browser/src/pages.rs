@@ -24,7 +24,7 @@ use spook_engine::{
     Arrivals, ChoiceRequest, ChosenFile, Clip, ClipItem, Context, Departure, Dialog, Download, Failure,
     FileRequest, Finding, Key, Landing, MediaCommand, Modifiers, MouseCursor, Needs, NodeId, NoticeOrder,
     Noticed, NowPlaying, Page, Permission, Permit, Permits, PickerRequest, Picture, Problem, Region, Seeker,
-    SignIn, SiteData, TellPermit, Url, Visit, Wish, wire,
+    SignIn, SiteData, TellDevices, TellPermit, Url, Visit, Wish, wire,
 };
 use spook_engine::{Assist, BlockKey};
 use std::cell::{Cell, Ref, RefCell};
@@ -454,6 +454,15 @@ pub enum News {
     /// The page may know where the user is.
     #[serde(skip)]
     Seeks(TabId, Seeker),
+    /// The page wants to know which cameras and microphones there are, or to use one.
+    /// Only said between processes.
+    #[serde(skip)]
+    ListsDevices(TabId, TellDevices),
+    #[serde(skip)]
+    OpensDevice(TabId, Opening),
+    /// Whether a camera and a microphone are open for a page of another process.
+    #[serde(skip)]
+    Records(TabId, [bool; 2]),
     /// A file to save, or why there is none.
     #[serde(skip)]
     Download(TabId, Result<Download, String>),
@@ -1610,20 +1619,26 @@ impl Host {
             let is_shown = self.panes.values().any(|pane| pane.tab == Some(opener));
             let is_apart = self.is_apart;
             let found = self.with(opener, |tab| {
+                // Only the browser's process gets to devices.
+                let mut asks = Vec::new();
                 for tell in tab.page.device_lists() {
-                    // Only the browser's process gets to devices.
-                    if is_apart { tell(Vec::new()) } else { platform::devices::list(tell) }
+                    if is_apart {
+                        asks.push(News::ListsDevices(opener, tell));
+                    } else {
+                        platform::devices::list(tell);
+                    }
                 }
                 tab.openings.extend(tab.page.openings());
                 // Those that do not wait anymore have nobody to fill them.
                 tab.openings.retain(|opening| Arc::strong_count(&opening.source) > 1);
                 // Nobody would know who films them in a tab that is not seen.
-                if is_apart {
-                    for opening in std::mem::take(&mut tab.openings) {
-                        (opening.answer)(Err("There are no devices".to_owned()));
+                let openings = if is_shown { std::mem::take(&mut tab.openings) } else { Vec::new() };
+                for opening in openings {
+                    if is_apart {
+                        asks.push(News::OpensDevice(opener, opening));
+                    } else {
+                        platform::devices::open(opening);
                     }
-                } else if is_shown {
-                    std::mem::take(&mut tab.openings).into_iter().for_each(platform::devices::open);
                 }
                 let (wanted, blocked): (Vec<_>, Vec<_>) =
                     tab.page.new_tabs().into_iter().partition(|new| new.is_wanted);
@@ -1649,7 +1664,7 @@ impl Host {
                     .problem()
                     .map(|problem| News::Problem(opener, Problem { area: zoomed(problem.area), ..problem }));
                 let site = tab.page.url().cloned();
-                let mut wants: Vec<News> = picker.into_iter().chain(problem).collect();
+                let mut wants: Vec<News> = asks.into_iter().chain(picker).chain(problem).collect();
                 if let Some(site) = site {
                     let pastes = tab.page.clipboard_requests().into_iter();
                     wants.extend(

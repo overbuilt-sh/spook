@@ -26,10 +26,11 @@ pub fn open(opening: Opening) {
         Some(mode) => film(&feeder, mode),
         None => hum(&feeder),
     };
+    let name = if opening.mode.is_some() { "Test camera" } else { "Test microphone" };
     let result = std::thread::Builder::new().name("device".into()).spawn(run);
     // Nobody else holds the source until it has a track.
     let source = opening.source;
-    (opening.answer)(result.map(|_| ()).map_err(|error| error.to_string()));
+    (opening.answer)(result.map(|_| name.to_owned()).map_err(|error| error.to_string()));
     drop(source);
 }
 

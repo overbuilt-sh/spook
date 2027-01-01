@@ -9,18 +9,24 @@
 //! Neither side trusts the other. Files are taken apart again where they are
 //! decoded, and pictures have to have the size that they say.
 //!
+//! What cameras and microphones give goes from the browser to the pages in the same
+//! form, see [`send_live`].
+//!
 //! See `docs/decisions/0015-process-isolation.md`.
 
 #![cfg(unix)]
 
 mod client;
+mod live;
 mod server;
 
 pub use client::{Connect, Decoders};
+pub use live::{receive_live, send_live};
 pub use server::{Maker, System, serve};
 
 use serde::de::{Deserializer, Visitor};
 use serde::{Deserialize, Serialize, Serializer};
+use spook_media::{Colors, MAX_PIXELS, Plane};
 use std::fmt;
 
 /// The first message of each track, along with the end of its channel.
@@ -51,6 +57,50 @@ struct Picture {
     colors: u8,
     is_full: bool,
     planes: [(Bytes, usize); 3],
+}
+
+impl From<&spook_media::Picture> for Picture {
+    fn from(picture: &spook_media::Picture) -> Self {
+        let plane = |plane: &Plane| (Bytes(plane.data.clone()), plane.stride);
+        let [first, second, third] = &picture.planes;
+        Self {
+            size: [picture.width, picture.height],
+            halved: picture.halved,
+            colors: match picture.colors {
+                Colors::Bt601 => 0,
+                Colors::Bt709 => 1,
+                Colors::Bt2020 => 2,
+                Colors::Rgb => 3,
+            },
+            is_full: picture.is_full,
+            planes: [plane(first), plane(second), plane(third)],
+        }
+    }
+}
+
+impl Picture {
+    /// Nothing if the parts do not have the size that it says.
+    fn check(self) -> Option<spook_media::Picture> {
+        let Picture { size: [width, height], halved, colors, is_full, planes } = self;
+        if width.checked_mul(height).is_none_or(|size| size == 0 || size > MAX_PIXELS) {
+            return None;
+        }
+        let half = |length: usize, halved: bool| if halved { length.div_ceil(2) } else { length };
+        let sizes =
+            [[width, height]; 1].into_iter().chain([[half(width, halved[0]), half(height, halved[1])]; 2]);
+        let is_right = planes.iter().zip(sizes).all(|((data, stride), [width, height])| {
+            *stride >= width && stride.checked_mul(height).is_some_and(|size| size <= data.0.len())
+        });
+        let colors = match colors {
+            0 => Colors::Bt601,
+            1 => Colors::Bt709,
+            2 => Colors::Bt2020,
+            3 => Colors::Rgb,
+            _ => return None,
+        };
+        let planes = planes.map(|(data, stride)| Plane { data: data.0, stride });
+        is_right.then_some(spook_media::Picture { width, height, planes, halved, colors, is_full })
+    }
 }
 
 /// Bytes that are written and read at once.

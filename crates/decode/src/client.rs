@@ -3,7 +3,7 @@
 use crate::{Bytes, Kind, Open, Opened, Picture};
 use serde::de::DeserializeOwned;
 use spook_ipc::{Channel, Error, Sender};
-use spook_media::{Broken, Colors, Elsewhere, MAX_CHANNELS, MAX_PIXELS, Pictures, Plane, Sounds};
+use spook_media::{Broken, Elsewhere, MAX_CHANNELS, Pictures, Sounds};
 use std::os::fd::AsFd;
 use std::sync::{Arc, Mutex, PoisonError};
 
@@ -160,28 +160,5 @@ impl Sounds for Voice {
 }
 
 fn unpack_all(answer: Option<Vec<Picture>>) -> Result<Vec<Arc<spook_media::Picture>>, Broken> {
-    answer.ok_or(WRONG)?.into_iter().map(|picture| unpack(picture).map(Arc::new).ok_or(WRONG)).collect()
-}
-
-/// Nothing if the parts do not have the size that it says.
-fn unpack(picture: Picture) -> Option<spook_media::Picture> {
-    let Picture { size: [width, height], halved, colors, is_full, planes } = picture;
-    if width.checked_mul(height).is_none_or(|size| size == 0 || size > MAX_PIXELS) {
-        return None;
-    }
-    let half = |length: usize, halved: bool| if halved { length.div_ceil(2) } else { length };
-    let sizes =
-        [[width, height]; 1].into_iter().chain([[half(width, halved[0]), half(height, halved[1])]; 2]);
-    let is_right = planes.iter().zip(sizes).all(|((data, stride), [width, height])| {
-        *stride >= width && stride.checked_mul(height).is_some_and(|size| size <= data.0.len())
-    });
-    let colors = match colors {
-        0 => Colors::Bt601,
-        1 => Colors::Bt709,
-        2 => Colors::Bt2020,
-        3 => Colors::Rgb,
-        _ => return None,
-    };
-    let planes = planes.map(|(data, stride)| Plane { data: data.0, stride });
-    is_right.then_some(spook_media::Picture { width, height, planes, halved, colors, is_full })
+    answer.ok_or(WRONG)?.into_iter().map(|picture| picture.check().map(Arc::new).ok_or(WRONG)).collect()
 }

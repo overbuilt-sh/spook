@@ -187,9 +187,24 @@ There were three ways:
   most ten times in a minute.
 - A picture takes 0.4 ms to get there at 1080p and 1.7 ms at 4K, on an M4 Pro. With the buffers that macOS gives sockets by
   itself it was 2.2 and 9 ms.
-- Tests let it and the pages decode both in their sandboxes, and show that the pages reach none of 29 services and 15 drivers,
-  and this process only the registrar and the driver above.
+- Tests let it and the pages decode both in their sandboxes, and show that the pages reach none of 29 services and 15
+  drivers, and this process only the registrar and the driver above.
 - Our own decoders, as for VP9 and AV1, still run in the process of the pages. They need nothing from the system.
+
+### Cameras and microphones
+
+Only the browser opens them, and passes on what they give over a channel for each device. What a process says about them
+counts for nothing:
+
+- The browser opens a device only for a tab that a window shows, and only if the user lets the site that this tab shows
+  use that kind, and knows by itself which device is of which kind. The system asks the user as well.
+- It closes a device by itself if the user takes that back, if the tab shows another site or is closed, or if the process
+  lets go of the channel. That does not wait for the page.
+- The sign in the tab shows what is open, and not what the page says.
+- A process hears how many devices there are and how large their pictures are. It hears their names, which often have that
+  of the user in them, once the site may use them, and never what the system calls them.
+- Pictures are left out if the process does not read them in time, so that they do not pile up in the browser.
+- The process can still say that it shows another site, as long as all sites share one, see above.
 
 ### Who shares a process
 
@@ -213,8 +228,6 @@ channel.
 
 - Frames without the two copies, and a comparison of the speed both ways.
 - Folders that the user gives to a page.
-- Cameras and microphones. Only the browser can open them, and what they give does not cross the border yet. Until
-  then, pages in processes of their own hear that there are none, and the browser refuses those that ask anyway.
 - The application signed for the hardened runtime, see above. `bundle.sh` signs it as before for now.
 - Everything that pages ask the system for has to go through the browser, as with sound.
 

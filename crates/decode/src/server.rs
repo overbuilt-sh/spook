@@ -2,7 +2,7 @@
 
 use crate::{Bytes, Kind, Open, Opened, Picture};
 use spook_ipc::{Channel, Error};
-use spook_media::{Broken, Colors, Pictures, Sounds, system_pictures, system_sounds};
+use spook_media::{Broken, Pictures, Sounds, system_pictures, system_sounds};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -76,7 +76,8 @@ fn decode(channel: Channel, open: &Open, maker: &impl Maker) -> Result<(), Error
             loop {
                 let frame: Bytes = receiver.receive()?.0;
                 let decoded = decoder.decode(&frame.0).ok();
-                let pictures = decoded.map(|all| all.into_iter().map(pack).collect::<Vec<_>>());
+                let pictures = decoded
+                    .map(|all| all.iter().map(|picture| Picture::from(&**picture)).collect::<Vec<_>>());
                 sender.send(&pictures, &[])?;
             }
         }
@@ -92,21 +93,5 @@ fn decode(channel: Channel, open: &Open, maker: &impl Maker) -> Result<(), Error
                 sender.send(&decoded.map(|()| sound), &[])?;
             }
         }
-    }
-}
-
-fn pack(picture: Arc<spook_media::Picture>) -> Picture {
-    let picture = Arc::unwrap_or_clone(picture);
-    Picture {
-        size: [picture.width, picture.height],
-        halved: picture.halved,
-        colors: match picture.colors {
-            Colors::Bt601 => 0,
-            Colors::Bt709 => 1,
-            Colors::Bt2020 => 2,
-            Colors::Rgb => 3,
-        },
-        is_full: picture.is_full,
-        planes: picture.planes.map(|plane| (Bytes(plane.data), plane.stride)),
     }
 }

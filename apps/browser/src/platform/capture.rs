@@ -245,7 +245,7 @@ pub fn open(opening: Opening) {
         let (stop, stopped) = channel::<()>();
         let feeder = source.feeder();
         source.keep(stop);
-        answer(Ok(()));
+        answer(Ok(running.name()));
         drop(source);
         // This ends at once when the other side is dropped with the source.
         while stopped.recv_timeout(CHECK) == Err(RecvTimeoutError::Timeout) {
@@ -353,6 +353,12 @@ impl Running {
             self.device.unlockForConfiguration();
         }
         Ok(())
+    }
+
+    #[allow(unsafe_code)]
+    fn name(&self) -> String {
+        // SAFETY: This only reads what the device is.
+        unsafe { self.device.localizedName() }.to_string()
     }
 
     #[allow(unsafe_code)]

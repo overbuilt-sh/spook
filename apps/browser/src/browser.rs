@@ -818,6 +818,11 @@ impl Browser {
             News::Notices(id, site, order) if self.tabs.get(id).is_some() => {
                 self.take_notice(id, &site, order);
             }
+            News::Records(id, records) => {
+                let Some(tab) = self.any_tab_mut(id) else { return Some(News::Records(id, records)) };
+                tab.state.records = records;
+                self.is_stale = true;
+            }
             // Music goes on while another space is shown.
             News::Plays(id, now) if self.any_tab(id).is_some() => self.take_playing(id, now),
             News::WantsValue(id, request) if self.tabs.get(id).is_some() => self.open_picker(id, &request),

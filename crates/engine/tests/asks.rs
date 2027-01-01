@@ -1492,7 +1492,7 @@ fn film(page: &mut Page) -> Feeder {
     let opening = next(page, Page::openings);
     assert_eq!(opening.device, "one");
     let feeder = opening.source.feeder();
-    (opening.answer)(Ok(()));
+    (opening.answer)(Ok("Front".to_owned()));
     drop(opening.source);
     says(page, "Front");
     feeder
@@ -1559,7 +1559,7 @@ fn cameras_close_when_the_user_changes_their_mind() {
     let feeder = opening.source.feeder();
     permit.set(Permit::Denied);
     page.permits_changed();
-    (opening.answer)(Ok(()));
+    (opening.answer)(Ok("Front".to_owned()));
     drop(opening.source);
     says(&mut page, "NotAllowedError");
     assert!(!feeder.is_wanted());
@@ -1581,7 +1581,7 @@ fn cameras_close_with_their_page() {
     let opening = next(&mut page, Page::openings);
     let feeder = opening.source.feeder();
     drop(page);
-    (opening.answer)(Ok(()));
+    (opening.answer)(Ok("Front".to_owned()));
     drop(opening.source);
     assert!(!feeder.is_wanted());
 }
