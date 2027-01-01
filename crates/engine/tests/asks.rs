@@ -1626,3 +1626,49 @@ fn videos_show_what_a_camera_films() {
     feeder.give(&Live::End);
     says(&mut page, "true 64x48 playing ended over");
 }
+
+#[test]
+fn others_hear_the_microphone_while_it_is_on() {
+    let (mut page, _) = asking_page(Permit::Granted);
+    let call = "said = ''; a = new RTCPeerConnection(); b = new RTCPeerConnection();
+        a.onicecandidate = e => b.addIceCandidate(e.candidate);
+        b.onicecandidate = e => a.addIceCandidate(e.candidate);
+        level = () => b.getReceivers()[0].getSynchronizationSources()[0]?.audioLevel ?? -1;
+        b.ontrack = e => { track = e.track; track.onunmute = () => say('on ' + (e.streams[0].id === stream.id)) };
+        navigator.mediaDevices.getUserMedia({audio: true}).then(async s => {
+            stream = s; sender = a.addTrack(s.getTracks()[0], s);
+            await a.setLocalDescription(); await b.setRemoteDescription(a.localDescription);
+            await b.setLocalDescription(); await a.setRemoteDescription(b.localDescription);
+        })";
+    page.evaluate(call).unwrap();
+    next(&mut page, Page::device_lists)(devices());
+    let opening = next(&mut page, Page::openings);
+    assert_eq!(opening.device, "two");
+    let feeder = opening.source.feeder();
+    (opening.answer)(Ok(()));
+    drop(opening.source);
+    let mut until = |page: &mut Page, source: &str| {
+        for _ in 0..1000 {
+            feeder.give(&Live::Sound(vec![[0.5, 0.5]; 480].into()));
+            std::thread::sleep(std::time::Duration::from_millis(10));
+            page.update();
+            if page.evaluate(source).unwrap() == "true" {
+                return;
+            }
+        }
+        panic!("never {source}: {}", page.evaluate("said + a.connectionState + level()").unwrap());
+    };
+    until(&mut page, "said.includes('on true') && level() > 0.3");
+    // One that is turned off is silent, and one that is taken away sends nothing.
+    page.evaluate("stream.getTracks()[0].enabled = false").unwrap();
+    until(&mut page, "level() === 0");
+    page.evaluate("stream.getTracks()[0].enabled = true").unwrap();
+    until(&mut page, "level() > 0.3");
+    page.evaluate("sender.replaceTrack(null).then(() => at = b.getReceivers()[0].getSynchronizationSources()[0].timestamp)")
+        .unwrap();
+    until(&mut page, "typeof at === 'number' && performance.now() - at > 500");
+    page.evaluate("last = b.getReceivers()[0].getSynchronizationSources()[0].timestamp").unwrap();
+    until(&mut page, "performance.now() - last > 500");
+    page.evaluate("stream.getTracks()[0].stop()").unwrap();
+    assert!(!feeder.is_wanted());
+}

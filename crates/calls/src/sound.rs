@@ -49,6 +49,13 @@ impl Speaker {
         Some(Self { encoder, channels, rest: Vec::new(), time: 0 })
     }
 
+    /// How many bits a second it takes, if that is to be something else.
+    pub fn set_rate(&mut self, rate: Option<u32>) {
+        let usual = RATES[self.channels - 1];
+        let rate = rate.map_or(usual, |rate| i32::try_from(rate).unwrap_or(i32::MAX));
+        self.encoder.bitrate_bps = rate.clamp(6000, 256_000);
+    }
+
     /// Takes sound, and gives the packets that are full with it.
     pub fn say(&mut self, moments: &[Moment]) -> Vec<Spoken> {
         for &[left, right] in moments {
@@ -90,6 +97,8 @@ fn level(sound: &[f32]) -> i8 {
 const LEAST_DELAY: i64 = 20 * 48;
 /// What is later than this is lost.
 const MOST_DELAY: i64 = 200 * 48;
+/// The most that scripts can ask for.
+const MOST_WANTED: i64 = 4000 * 48;
 /// How long it is remembered how late packets were.
 const MEMORY: Duration = Duration::from_secs(4);
 /// How many packets in a row are made up before there is silence.
@@ -114,6 +123,8 @@ pub struct Listener {
     late: VecDeque<(Instant, i64)>,
     /// What to add to the time of a packet to have the one when it is heard.
     shift: i64,
+    /// The least that packets have to wait, as scripts can want more.
+    least: i64,
     /// How long the last packet was.
     length: usize,
     made_up: u32,
@@ -131,11 +142,18 @@ impl Listener {
             next: None,
             late: VecDeque::new(),
             shift: 0,
+            least: LEAST_DELAY,
             length: LENGTH,
             made_up: 0,
             lost: 0,
             heard: 0,
         })
+    }
+
+    /// Scripts can ask to wait longer, for fewer holes.
+    pub fn set_delay(&mut self, delay: Duration) {
+        let wanted = i64::try_from(delay.as_millis()).unwrap_or(i64::MAX).saturating_mul(48);
+        self.least = wanted.clamp(LEAST_DELAY, MOST_WANTED);
     }
 
     fn moments(&self, now: Instant) -> i64 {
@@ -166,7 +184,7 @@ impl Listener {
         }
         let soonest = self.late.iter().map(|it| it.1).min().unwrap_or_default();
         let latest = self.late.iter().map(|it| it.1).max().unwrap_or_default();
-        let wanted = soonest + (latest - soonest + LEAST_DELAY / 2).clamp(LEAST_DELAY, MOST_DELAY);
+        let wanted = soonest + (latest - soonest + LEAST_DELAY / 2).min(MOST_DELAY).max(self.least);
         // Waiting longer is needed at once. Less is nicer, but nobody should hear the change.
         self.shift = if is_first { wanted } else { wanted.max(self.shift - 48) };
         // Even one that is too late says how long to wait for the others.

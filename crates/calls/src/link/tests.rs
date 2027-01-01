@@ -240,7 +240,8 @@ fn sound_goes_both_ways() {
     // Only the first side says before which source it has.
     for side in [0, 1_u32] {
         let (source, sources) = (500 + side, if side == 1 { vec![500] } else { Vec::new() });
-        let flow = Flow { mid: "0".to_owned(), source, sends: Some(111), receives: true, sources };
+        let flow =
+            Flow { mid: "0".to_owned(), source, sends: Some(111), receives: true, is_stereo: false, sources };
         call.sides[side as usize].set_flows(&[flow]);
     }
     call.until("both trust each other", |news| {
@@ -267,7 +268,14 @@ fn sound_goes_both_ways() {
     }
 
     // Whoever does not want to hear something does not.
-    let quiet = Flow { mid: "0".to_owned(), source: 501, sends: None, receives: false, sources: vec![500] };
+    let quiet = Flow {
+        mid: "0".to_owned(),
+        source: 501,
+        sends: None,
+        receives: false,
+        is_stereo: false,
+        sources: vec![500],
+    };
     call.sides[1].set_flows(&[quiet]);
     for index in 10..15 {
         say(&mut call, 0, index);
@@ -280,6 +288,7 @@ fn sound_goes_both_ways() {
         source,
         sends: Some(111),
         receives: true,
+        is_stereo: false,
         sources: vec![0, 500, 501, 9],
     };
     call.sides[1].set_flows(&[odd("", 1), odd("a name that is far too long", 2), odd("x", 0), odd("y", 9)]);

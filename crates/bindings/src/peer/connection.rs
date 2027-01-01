@@ -7,6 +7,7 @@ use super::description::{self, Given, Shown};
 use super::error::CallProblem;
 use super::line::{Connect, Line, Order};
 use super::live;
+use super::transceiver::{self, Pair};
 use super::transports::Parts;
 use crate::dom::events;
 use crate::html::permission_status::{Permission, Permit, permit};
@@ -17,8 +18,8 @@ use crate::webidl::{Cx, Interface, State, interface};
 use spook_calls::candidate::{Candidate, Kind as CandidateKind};
 use spook_calls::codecs::Abilities;
 use spook_calls::link::{Certificate, MAX_SENT};
-use spook_calls::sdp::{Direction, Media, Section, Setup, with_candidates};
-use spook_calls::session::{Agreed, Credentials, Fault, Identity, Kind, Session, Signaling};
+use spook_calls::sdp::{Media, Section, Setup, with_candidates};
+use spook_calls::session::{Agreed, Credentials, Fault, Identity, Kind, Session, Signaling, Transceiver};
 use spook_js::{Error, JsResult, Tracer, Value};
 use spook_net::ports::{Own, Protocol, Settings};
 use std::cell::{Cell, OnceCell, RefCell};
@@ -34,6 +35,8 @@ type Run = Box<dyn FnOnce(&mut Cx, Value, &Rc<Peer>) -> JsResult>;
 struct Operation {
     run: Option<Run>,
     promise: Value,
+    /// What it needs until then.
+    keeps: Value,
 }
 
 /// A candidate of one side.
@@ -51,7 +54,7 @@ pub struct Peer {
     pub session: RefCell<Session>,
     config: RefCell<Config>,
     certificate: Certificate,
-    line: RefCell<Option<Line>>,
+    pub line: RefCell<Option<Line>>,
     /// What to tell the line once there is one.
     early: RefCell<Vec<Order>>,
     operations: RefCell<VecDeque<Operation>>,
@@ -84,6 +87,9 @@ pub struct Peer {
     connected: RefCell<Option<(Credentials, Credentials)>>,
     pub parts: Cell<Option<Parts>>,
     channels: RefCell<Vec<(u64, Value)>>,
+    pub pairs: RefCell<Vec<Rc<Pair>>>,
+    /// The streams of the other side, with their names.
+    pub streams: RefCell<Vec<(String, Value)>>,
     /// The objects that scripts saw last for each description.
     shown: RefCell<[Option<Value>; 4]>,
 }
@@ -94,7 +100,12 @@ impl State for Peer {
             [ice, dtls, sctp].into_iter().for_each(|part| tracer.value(part));
         }
         self.channels.borrow().iter().for_each(|(_, channel)| tracer.value(*channel));
-        self.operations.borrow().iter().for_each(|operation| tracer.value(operation.promise));
+        for operation in &*self.operations.borrow() {
+            tracer.value(operation.promise);
+            tracer.value(operation.keeps);
+        }
+        self.pairs.borrow().iter().for_each(|pair| pair.trace(tracer));
+        self.streams.borrow().iter().for_each(|(_, stream)| tracer.value(*stream));
         self.shown.borrow().iter().flatten().for_each(|shown| tracer.value(*shown));
         self.config.borrow().certificates.iter().for_each(|it| tracer.value(*it));
     }
@@ -154,6 +165,7 @@ impl Peer {
         self.line.take();
         self.early.take();
         self.operations.take();
+        self.pairs.borrow().iter().for_each(|pair| pair.fall_silent());
         [&self.ice, &self.dtls, &self.sctp, &self.state].iter().for_each(|state| state.set("closed"));
     }
 
@@ -445,9 +457,11 @@ impl Peer {
             let mut session = self.session.borrow_mut();
             if is_own { session.set_local(kind, sdp) } else { session.set_remote(kind, sdp) }
         };
-        if let Err(fault) = result {
-            return Err(Error::Exception(show_fault(cx, fault)));
-        }
+        let changes = match result {
+            Ok(changes) => changes,
+            Err(fault) => return Err(Error::Exception(show_fault(cx, fault))),
+        };
+        let news = self.take_changes(cx, object, changes)?;
         if kind == Kind::Rollback {
             let session = self.session.borrow();
             let fragment = open_section(session.local()).and_then(|(_, it)| it.fragment.clone());
@@ -470,6 +484,7 @@ impl Peer {
                 self.connect(cx, object)?;
             }
         }
+        self.update_voices(cx);
         let after = self.session.borrow().state();
         // An own offer that gives way passes through the state before it.
         let takes_back = !is_own && kind == Kind::Offer && before == Signaling::LocalOffer;
@@ -485,6 +500,7 @@ impl Peer {
         if before != after && !self.is_closed() {
             events::fire(cx, object, "signalingstatechange", false, false);
         }
+        transceiver::tell(cx, object, self, news);
         Ok(Value::Undefined)
     }
 
@@ -563,6 +579,7 @@ impl Peer {
                     let begins = answers == (last.setup != Some(Setup::Passive));
                     self.decides.set(Some(!answers));
                     self.begins.set(Some(begins));
+                    let (codecs, extensions) = session.numbers();
                     Some(Order::Connect(Box::new(Connect {
                         certificate: self.certificate.clone(),
                         own,
@@ -571,6 +588,8 @@ impl Peer {
                         decides: !answers,
                         begins,
                         max_message: MAX_MESSAGE,
+                        codecs,
+                        extensions,
                     })))
                 }
                 Some(before) if before != pair => Some(Order::Restart { own, other: names }),
@@ -636,6 +655,17 @@ fn chain(
     run: impl FnOnce(&mut Cx, Value, &Rc<Peer>) -> JsResult + 'static,
 ) -> JsResult {
     let peer = cx.state::<Peer>()?;
+    chain_on(cx, (cx.this, Value::Undefined), &peer, check, run)
+}
+
+/// The same for the connection of something else, which has to keep a value until then.
+pub fn chain_on(
+    cx: &mut Cx,
+    (object, keeps): (Value, Value),
+    peer: &Rc<Peer>,
+    check: impl FnOnce(&Session) -> Result<(), Fault>,
+    run: impl FnOnce(&mut Cx, Value, &Rc<Peer>) -> JsResult + 'static,
+) -> JsResult {
     if peer.is_closed() {
         return cx.throw("InvalidStateError", "The connection is closed");
     }
@@ -645,14 +675,14 @@ fn chain(
         return Err(Error::Exception(show_fault(cx, fault)));
     }
     let promise = new_promise(cx);
-    cx.world.hold_new(promise);
+    [promise, keeps].into_iter().for_each(|it| cx.world.hold_new(it));
     let is_first = {
         let mut operations = peer.operations.borrow_mut();
-        operations.push_back(Operation { run: Some(Box::new(run)), promise });
+        operations.push_back(Operation { run: Some(Box::new(run)), promise, keeps });
         operations.len() == 1
     };
     if is_first {
-        go_on(cx, cx.this, &peer);
+        go_on(cx, object, peer);
     }
     Ok(promise)
 }
@@ -719,18 +749,15 @@ fn create_offer(cx: &mut Cx) -> JsResult {
         Signaling::Stable | Signaling::LocalOffer => Ok(()),
         _ => Err(Fault::State("An offer cannot be made now")),
     };
-    let promise = chain(cx, can_offer, move |cx, _, peer| {
-        let result = {
-            let mut session = peer.session.borrow_mut();
-            for (media, is_wanted) in [(Media::Audio, wants_sound), (Media::Video, wants_picture)] {
-                let has =
-                    session.transceivers().iter().any(|it| it.media == media && it.direction.receives());
-                if is_wanted && !has {
-                    session.add(media, Direction::Receive, Vec::new(), String::new());
-                }
+    let promise = chain(cx, can_offer, move |cx, object, peer| {
+        for (media, is_wanted) in [(Media::Audio, wants_sound), (Media::Video, wants_picture)] {
+            let receives = |it: &Transceiver| it.media == media && it.direction.receives();
+            let has = peer.session.borrow().transceivers().iter().any(receives);
+            if is_wanted && !has {
+                transceiver::add_receiving(cx, object, peer, media)?;
             }
-            session.create_offer(restarts)
-        };
+        }
+        let result = peer.session.borrow_mut().create_offer(restarts);
         answer_with(cx, Kind::Offer, result)
     });
     if is_old { with_callbacks(cx, promise, cx.arg(0), cx.arg(1)) } else { promise }
@@ -917,6 +944,8 @@ fn construct(cx: &mut Cx) -> JsResult {
         connected: RefCell::default(),
         parts: Cell::new(None),
         channels: RefCell::default(),
+        pairs: RefCell::default(),
+        streams: RefCell::default(),
         shown: RefCell::default(),
     })?;
     if let (Value::Object(id), Some(peer)) = (object, cx.state_of::<Peer>(object)) {
@@ -933,6 +962,8 @@ fn close(cx: &mut Cx) -> JsResult {
             channel.ready.set(Ready::Closed);
         }
         peer.channels.take();
+        let pairs = peer.pairs.borrow().clone();
+        pairs.iter().for_each(|pair| pair.end_quietly(cx));
         peer.end();
         cx.world.peers.remove(peer.id);
     }
@@ -1010,6 +1041,12 @@ pub const CONNECTION: Interface =
             Ok(Value::Undefined)
         }),
         Method("createDataChannel", 1, channel::create),
+        Method("addTrack", 1, transceiver::add_track),
+        Method("removeTrack", 1, transceiver::remove_track),
+        Method("addTransceiver", 1, transceiver::add_transceiver),
+        Method("getTransceivers", 0, |cx| transceiver::list(cx, 0)),
+        Method("getSenders", 0, |cx| transceiver::list(cx, 1)),
+        Method("getReceivers", 0, |cx| transceiver::list(cx, 2)),
         Method("close", 0, close),
         Handler("onnegotiationneeded"),
         Handler("onicecandidate"),
@@ -1019,4 +1056,5 @@ pub const CONNECTION: Interface =
         Handler("onicegatheringstatechange"),
         Handler("onconnectionstatechange"),
         Handler("ondatachannel"),
+        Handler("ontrack"),
     ]);

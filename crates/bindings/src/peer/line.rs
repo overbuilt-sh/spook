@@ -1,11 +1,13 @@
 //! What keeps connections going while scripts do something else. One thread does this
 //! for all connections of a process. It sleeps unless there is something to do.
 
+use super::voice::{Voice, Wanted};
 use crate::embedder::Loader;
 use spook_calls::candidate::{Candidate, Kind};
-use spook_calls::link::{Certificate, ChannelKind, Link, News, Packet, Start, Ways};
-use spook_calls::sdp::Fingerprint;
+use spook_calls::link::{Certificate, ChannelKind, Flow, Link, News, Packet, Start, Ways};
+use spook_calls::sdp::{Codec, Extension, Fingerprint};
 use spook_calls::session::Credentials;
+use spook_media::Moment;
 use spook_net::ports::{self, Own, Ports, Settings};
 use std::collections::HashMap;
 use std::net::SocketAddr;
@@ -39,6 +41,9 @@ pub struct Connect {
     /// Whether this side begins with DTLS.
     pub begins: bool,
     pub max_message: u32,
+    /// What numbers in packets mean.
+    pub codecs: Vec<Codec>,
+    pub extensions: Vec<Extension>,
 }
 
 /// What a page wants of its connection.
@@ -66,6 +71,13 @@ pub enum Order {
     },
     Close {
         channel: u64,
+    },
+    /// What goes through each transceiver. Those that are left out end.
+    Voices(Vec<Wanted>),
+    /// Sound that is to be sent.
+    Speak {
+        key: u32,
+        moments: Arc<[Moment]>,
     },
 }
 
@@ -107,6 +119,10 @@ pub enum Said {
     Closed {
         channel: u64,
     },
+    /// Something comes through a transceiver.
+    Heard {
+        key: u32,
+    },
     /// The other side said goodbye.
     Ended,
     Failed(String),
@@ -142,6 +158,18 @@ static THREAD: LazyLock<Sender<(u64, Event)>> = LazyLock::new(|| {
     sender
 });
 
+/// Gives a connection what is to be sent, from any thread.
+pub struct Mouth {
+    number: u64,
+    events: Sender<(u64, Event)>,
+}
+
+impl Mouth {
+    pub fn speak(&self, key: u32, moments: Arc<[Moment]>) {
+        let _ = self.events.send((self.number, Event::Order(Order::Speak { key, moments })));
+    }
+}
+
 /// One connection. It ends with this.
 pub struct Line {
     number: u64,
@@ -171,11 +199,16 @@ impl Line {
             unread: Arc::default(),
             channels: Vec::new(),
             early: Vec::new(),
+            voices: Vec::new(),
             next: None,
             deadline: None,
         };
         line.tell(Event::New(Box::new(work)));
         line
+    }
+
+    pub fn mouth(&self) -> Mouth {
+        Mouth { number: self.number, events: self.events.clone() }
     }
 
     pub fn follow(&self, order: Order) {
@@ -253,6 +286,7 @@ struct Work {
     channels: Vec<Channel>,
     /// What the page wanted of channels before there was a link.
     early: Vec<Order>,
+    voices: Vec<Voice>,
     next: Option<Instant>,
     /// When it is lost, if no way is found until then.
     deadline: Option<Instant>,
@@ -302,6 +336,21 @@ impl Work {
                     self.find();
                 }
             }
+            Order::Voices(wanted) => {
+                let mut before = std::mem::take(&mut self.voices);
+                for wanted in wanted {
+                    let known = before.iter().position(|it| it.key() == wanted.key);
+                    let known = known.map(|at| before.swap_remove(at));
+                    self.voices.push(Voice::new(wanted, known));
+                }
+                self.set_flows();
+            }
+            Order::Speak { key, moments } => {
+                let voice = self.voices.iter_mut().find(|it| it.key() == key);
+                if let (Some(voice), Some(link), true) = (voice, &mut self.link, self.is_secured) {
+                    voice.speak(link, &moments, Instant::now());
+                }
+            }
             order if self.link.is_none() => self.early.push(order),
             Order::Open { channel, kind } => {
                 let opened = self.link.as_mut().and_then(|link| link.open(&kind));
@@ -323,6 +372,13 @@ impl Work {
                     link.close(channel.inner);
                 }
             }
+        }
+    }
+
+    fn set_flows(&mut self) {
+        if let Some(link) = &mut self.link {
+            let flows: Vec<Flow> = self.voices.iter().map(|it| it.flow().clone()).collect();
+            link.set_flows(&flows);
         }
     }
 
@@ -372,8 +428,8 @@ impl Work {
             decides: connect.decides,
             begins: connect.begins,
             max_message: connect.max_message,
-            codecs: &[],
-            extensions: &[],
+            codecs: &connect.codecs,
+            extensions: &connect.extensions,
         };
         let Some(mut link) = Link::new(&start, Instant::now()) else {
             return (self.tell)(Said::Failed("The other side cannot prove who it is".to_owned()));
@@ -384,6 +440,7 @@ impl Work {
         }
         self.owns.iter().for_each(|own| add_own(&mut link, own));
         self.link = Some(link);
+        self.set_flows();
         self.fragment.clone_from(&connect.other.fragment);
         self.deadline = Some(Instant::now() + PATIENCE);
         self.add_others();
@@ -484,7 +541,16 @@ impl Work {
                     self.channels.retain(|it| it.inner != channel);
                     Said::Closed { channel: outer }
                 }
-                News::Sound { .. } => continue,
+                News::Sound { mid, source, number, time, level, bytes } => {
+                    let Some(voice) = self.voices.iter_mut().find(|it| it.flow().mid == mid) else {
+                        continue;
+                    };
+                    let now = Instant::now();
+                    if !voice.came(now, source, number, time, level, bytes) {
+                        continue;
+                    }
+                    Said::Heard { key: voice.key() }
+                }
                 News::Ended => Said::Ended,
                 News::Failed(why) => Said::Failed(why),
             };
@@ -495,7 +561,9 @@ impl Work {
             }
             (self.tell)(said);
         }
-        self.next = [self.next, self.deadline].into_iter().flatten().min();
+        let now = Instant::now();
+        let heard = self.voices.iter_mut().filter_map(|voice| voice.play(now)).min();
+        self.next = [self.next, self.deadline, heard].into_iter().flatten().min();
     }
 
     fn send(&self, packets: Vec<Packet>) {
@@ -527,6 +595,7 @@ fn add_own(link: &mut Link, own: &Own) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use spook_media::{Live, LiveSource};
     use spook_net::policies::Space;
     use spook_net::{Limits, Request, Response, Socket, TellSocket};
     use std::sync::mpsc;
@@ -604,6 +673,8 @@ mod tests {
                 decides: side == 0,
                 begins: side == 1,
                 max_message: 262_144,
+                codecs: Vec::new(),
+                extensions: Vec::new(),
             };
             sides[side].0.follow(Order::Connect(Box::new(connect)));
         }
@@ -615,6 +686,34 @@ mod tests {
         assert!(channel >= THEIRS && bytes == b"first");
         other.follow(Order::Send { channel, is_binary: true, bytes: vec![9; 50_000] });
         assert_eq!(until(&first, message), (5, vec![9; 50_000]));
+        let (ear, sound) = mpsc::channel();
+        let sources = [LiveSource::new(), LiveSource::new()];
+        let taker = sources[1].take(move |live| {
+            if let Live::Sound(sound) = live {
+                let _ = ear.send(sound.clone());
+            }
+        });
+        for (side, line) in [&one, &other].into_iter().enumerate() {
+            let (source, sends) = (7 + side as u32, (side == 0).then_some(111));
+            let (mid, is_stereo, sources_of) = ("s".to_owned(), true, Vec::new());
+            let receives = side == 1;
+            let flow = Flow { mid, source, sends, receives, is_stereo, sources: sources_of };
+            let ear = Some(sources[side].feeder());
+            let (rate, delay, tally) = (None, Duration::ZERO, Arc::default());
+            line.follow(Order::Voices(vec![Wanted { key: 3, flow, ear, rate, delay, tally }]));
+        }
+        let mouth = one.mouth();
+        for _ in 0..30 {
+            mouth.speak(3, vec![[0.25, 0.0]; 480].into());
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(until(&second, |said| if let Said::Heard { key } = said { Some(key) } else { None }), 3);
+        let mut count = 0;
+        while count < 10 * 960 {
+            count += sound.recv_timeout(Duration::from_secs(20)).expect("sound").len();
+        }
+        drop(taker);
+
         one.follow(Order::Close { channel: 5 });
         let closed = |said| if let Said::Closed { channel } = said { Some(channel) } else { None };
         assert_eq!((until(&second, closed), until(&first, closed)), (channel, 5));

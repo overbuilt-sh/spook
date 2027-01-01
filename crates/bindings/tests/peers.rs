@@ -182,3 +182,71 @@ fn wrong_certificates_end_in_failure() {
     ");
     assert_eq!(log, "failed");
 }
+
+#[test]
+fn transceivers_follow_offers_and_answers() {
+    let log = run("
+        const own = a.addTransceiver('audio', { streams: [new MediaStream()] });
+        console.log(own.mid, own.direction, own.currentDirection, own.sender.track, own.receiver.track.muted);
+        b.ontrack = ({ track, streams, receiver, transceiver }) => {
+            console.log(track.kind, track.muted, streams.length, receiver === transceiver.receiver,
+                transceiver.direction, b.getTransceivers()[0] === transceiver, Object.isFrozen(streams));
+            streams[0].onremovetrack = event => console.log('left', event.track === track);
+            track.onmute = () => console.log('mute');
+            track.onended = () => console.log('ended');
+        };
+        await agree(a, b);
+        console.log(own.mid, own.currentDirection, b.getTransceivers()[0].currentDirection);
+        console.log(own.sender.transport === own.receiver.transport, own.sender.transport.state);
+        b.getTransceivers()[0].direction = 'sendrecv';
+        await agree(b, a);
+        console.log(own.currentDirection);
+        own.direction = 'inactive';
+        await agree(a, b);
+        console.log(own.currentDirection);
+        own.stop();
+        console.log(own.direction, own.currentDirection, own.receiver.track.readyState);
+        await agree(a, b);
+        console.log(own.currentDirection, own.mid, a.getTransceivers().length, b.getSenders().length);
+    ");
+    assert_eq!(
+        log,
+        "null sendrecv null null true\naudio true 1 true recvonly true true\n0 sendonly recvonly\n\
+         true new\nsendrecv\nleft true\ninactive\nstopped inactive live\nstopped null 0 0\nended"
+    );
+}
+
+#[test]
+fn parameters_and_codecs_can_be_read_and_set() {
+    let log = run("
+        const fails = async (f) => { try { await f(); console.log('fine') } catch (e) { console.log(e.name) } };
+        const { sender, receiver } = a.addTransceiver('audio', { sendEncodings: [{ maxBitrate: 20000 }] });
+        const parameters = sender.getParameters();
+        console.log(parameters.encodings.length, parameters.encodings[0].maxBitrate, parameters.codecs.length);
+        parameters.encodings[0].active = false;
+        await fails(() => sender.setParameters(parameters));
+        await fails(() => sender.setParameters(parameters));
+        console.log(sender.getParameters().encodings[0].active);
+        await fails(() => sender.setParameters({ ...sender.getParameters(), transactionId: 'x' }));
+        await fails(() => a.addTransceiver('video', { sendEncodings: [{ scaleResolutionDownBy: 0.5 }] }));
+        await fails(() => a.addTransceiver('smell'));
+        await fails(() => sender.replaceTrack(null));
+        await fails(() => sender.replaceTrack(receiver.track));
+        await fails(() => a.addTrack(receiver.track));
+        await fails(() => { receiver.jitterBufferTarget = 5000 });
+        const { codecs } = RTCRtpSender.getCapabilities('audio');
+        console.log(codecs.map(it => `${it.mimeType} ${it.clockRate} ${it.channels}`).join());
+        await fails(() => a.getTransceivers()[0].setCodecPreferences(codecs));
+        await fails(() => a.getTransceivers()[0].setCodecPreferences([{ mimeType: 'audio/x', clockRate: 1 }]));
+        await agree(a, b);
+        console.log(receiver.getParameters().codecs[0].payloadType, sender.getParameters().rtcp.cname.length);
+        a.close();
+        console.log(receiver.track.readyState, a.getSenders().length, a.getTransceivers()[0].direction);
+    ");
+    assert_eq!(
+        log,
+        "1 20000 0\nfine\nInvalidStateError\nfalse\nInvalidModificationError\nRangeError\nTypeError\n\
+         fine\nfine\nInvalidAccessError\nRangeError\naudio/opus 48000 2\nfine\nInvalidModificationError\n\
+         111 16\nended 0 stopped"
+    );
+}

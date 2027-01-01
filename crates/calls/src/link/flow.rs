@@ -28,6 +28,8 @@ pub struct Flow {
     /// What the codec is called, if this side sends.
     pub sends: Option<u8>,
     pub receives: bool,
+    /// Whether the other side wants to hear both ears.
+    pub is_stereo: bool,
     /// The sources of the other side, if it says them before.
     pub sources: Vec<u32>,
 }
