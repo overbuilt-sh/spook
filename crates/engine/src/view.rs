@@ -1110,6 +1110,15 @@ impl View {
         }
     }
 
+    /// When this asks to be woken as it brings styles up to date.
+    #[cfg(test)]
+    pub(crate) fn due_after_styles(&self) -> Option<Instant> {
+        self.due.set(None);
+        self.container_changes.set(self.container_changes.get() + 1);
+        self.update_styles();
+        self.due.get()
+    }
+
     fn update_styles_once(&self) {
         self.update_sheets();
         let document = self.document.borrow();
@@ -1195,7 +1204,7 @@ impl View {
         {
             panic!("a style is out of date: {difference}");
         }
-        if let Some(next) = self.next_step() {
+        if let Some(next) = self.next_step_by(&|name| engine.is_registered(name)) {
             self.wake_at(next);
         }
         self.instances.clear();

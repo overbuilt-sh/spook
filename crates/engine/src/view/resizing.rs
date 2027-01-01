@@ -133,13 +133,14 @@ impl Resizing {
         }
         let mut values = Vec::new();
         for (axis, name) in ["width", "height"].into_iter().enumerate().filter(|(axis, _)| self.axes[*axis]) {
-            // What did not change yet stays as it was written.
-            if self.now[axis].is_none() && by[axis].round() == 0.0 {
-                continue;
-            }
             let [grip, most, least] = self.limits[axis];
             let new = (self.start[axis] + by[axis]).round().max(grip).min(most).max(least);
-            if new.is_finite() && self.now[axis] != Some(new) {
+            // What did not change yet stays as it was written.
+            let is_same = match self.now[axis] {
+                Some(now) => now == new,
+                None => by[axis].round() == 0.0 || (new - self.start[axis]).abs() < 0.5,
+            };
+            if new.is_finite() && !is_same {
                 self.now[axis] = Some(new);
                 values.push((name.to_owned(), format!("{new}px")));
             }
