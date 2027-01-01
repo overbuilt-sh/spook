@@ -18,6 +18,7 @@ use crate::html::geolocation::Requests;
 use crate::html::idle::Idle;
 use crate::html::input::Input;
 use crate::html::location::is_same_document;
+use crate::html::media::session::Sessions;
 use crate::html::messaging::Known;
 use crate::html::navigable::Navigable;
 use crate::html::notifications::Notices;
@@ -178,6 +179,7 @@ pub struct World {
     pub idle: Idle,
     pub requests: Requests,
     pub notices: Notices,
+    pub sessions: Sessions,
     pub statuses: Statuses,
     /// How often scripts or users copied something here.
     pub clips: Cell<u64>,
@@ -407,6 +409,7 @@ impl World {
             idle: Idle::default(),
             requests: Requests::default(),
             notices: Notices::default(),
+            sessions: Sessions::default(),
             statuses: Statuses::default(),
             clips: Cell::new(0),
             next_timer: Cell::new(1),
@@ -672,6 +675,7 @@ impl World {
         self.idle.close(window.realm);
         self.requests.close(Some(window.realm));
         self.notices.close(Some(window.realm));
+        self.sessions.close(window.realm);
         self.statuses.close(Some(window.realm));
         self.frames.borrow_mut().retain(|(_, callback)| vm.realm_of(*callback) != Some(window.realm));
         // What these leave behind may send something.
@@ -941,6 +945,7 @@ impl World {
         self.idle.values().iter().for_each(|v| tracer.value(*v));
         self.requests.trace(tracer);
         self.notices.trace(tracer);
+        self.sessions.trace(tracer);
         self.statuses.trace(tracer);
         self.frames.borrow().iter().for_each(|(_, v)| tracer.value(*v));
         self.running_frames.borrow().iter().for_each(|(_, v)| tracer.value(*v));

@@ -172,6 +172,7 @@ pub fn listen(send: impl Fn(Request) + Send + Sync + 'static) {
     let Some(main) = MainThreadMarker::new() else { return };
     let send = Arc::new(send);
     super::notices::listen(send.clone());
+    super::media_keys::listen(send.clone());
     let mut commands = Vec::new();
     for (_, entries) in entries() {
         for entry in entries {

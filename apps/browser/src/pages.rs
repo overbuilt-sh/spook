@@ -18,9 +18,9 @@ use spook_engine::accessibility::{Id, Spot, Update};
 use spook_engine::media::Mixer;
 use spook_engine::{
     Arrivals, ChoiceRequest, ChosenFile, Clip, ClipItem, Context, Dialog, Download, Failure, FileRequest,
-    Finding, Key, Landing, Modifiers, MouseCursor, Needs, NodeId, NoticeOrder, Noticed, Page, Permission,
-    Permit, Permits, PickerRequest, Picture, Problem, Region, Seeker, SignIn, SiteData, TellPermit, Url,
-    Visit, Wish,
+    Finding, Key, Landing, MediaCommand, Modifiers, MouseCursor, Needs, NodeId, NoticeOrder, Noticed,
+    NowPlaying, Page, Permission, Permit, Permits, PickerRequest, Picture, Problem, Region, Seeker, SignIn,
+    SiteData, TellPermit, Url, Visit, Wish,
 };
 use spook_engine::{Assist, BlockKey};
 use std::cell::{Cell, Ref, RefCell};
@@ -150,6 +150,8 @@ pub enum Order {
     Grant(TellPermit),
     /// What became of something that the page has shown.
     Noticed(TabId, u64, Noticed),
+    /// The user pressed a key for what plays there.
+    Media(TabId, MediaCommand),
     /// Whether the user prefers dark pages.
     PrefersDark(bool),
     Needs(Needs),
@@ -348,6 +350,8 @@ pub enum News {
     Seeks(TabId, Seeker),
     /// The page wants to have something shown, and may.
     Notices(TabId, Url, NoticeOrder),
+    /// What plays there now, if anything.
+    Plays(TabId, Option<Box<NowPlaying>>),
     /// A control of the page wants to show its options.
     WantsChoice(TabId, ChoiceRequest),
     WantsValue(TabId, PickerRequest),
@@ -629,6 +633,8 @@ struct Tab {
     whose: Whose,
     zoom: f32,
     told: Option<State>,
+    /// What the browser knows to play here.
+    plays: Option<NowPlaying>,
     /// The number of the last order to go somewhere.
     followed: u64,
     /// The number of the last order to leave fullscreen.
@@ -727,6 +733,7 @@ impl Tab {
             whose,
             zoom: 1.0,
             told: None,
+            plays: None,
             followed: 0,
             left: 0,
             is_touched,
@@ -992,6 +999,7 @@ impl Host {
                 }
             }
             Order::Grant(tell) => tell(Permit::Granted),
+            Order::Media(tab, command) => _ = self.with(tab, |tab| tab.page.media_command(command)),
             Order::Noticed(tab, id, what) => _ = self.with(tab, |tab| tab.page.noticed(id, what)),
             Order::Zooms(whose, zooms) => {
                 self.zooms.insert(whose, zooms);
@@ -1460,6 +1468,11 @@ impl Host {
                     wants.extend(tab.page.seekers().into_iter().map(|seeker| News::Seeks(opener, seeker)));
                     let notices = tab.page.notices().into_iter();
                     wants.extend(notices.map(|order| News::Notices(opener, site.clone(), order)));
+                }
+                let plays = tab.page.now_playing();
+                if plays != tab.plays {
+                    tab.plays.clone_from(&plays);
+                    wants.push(News::Plays(opener, plays.map(Box::new)));
                 }
                 let copied = tab.page.copied().map(|text| News::Copies(opener, text));
                 let copied = copied.or_else(|| Some(News::CopiesItem(opener, tab.page.copied_item()?)));

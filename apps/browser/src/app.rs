@@ -12,6 +12,7 @@ use crate::instance::HandOver;
 use crate::output::{Output, Outputs};
 use crate::pages::{LINE, News, Order, PasteRequest, SpaceId, TabId, Whose};
 use crate::platform::{self, Request, title_bar};
+use crate::playing::Playing;
 use crate::printing;
 use crate::session::{Place, SavedWindow};
 use crate::settings::Appearance;
@@ -96,6 +97,7 @@ pub struct App {
     is_heard: bool,
     /// The tab that is dragged out of its window.
     drag: Option<Drag>,
+    playing: Playing,
     pub error: Option<Box<dyn Error>>,
 }
 
@@ -183,6 +185,7 @@ impl App {
             link,
             is_heard: false,
             drag: None,
+            playing: Playing::default(),
             error: None,
         })
     }
@@ -465,6 +468,10 @@ impl App {
                     platform::show_notice(tab, site, notice);
                 }
                 Effect::Notice(tab, _, NoticeOrder::Close(id)) => platform::close_notice(tab, id),
+                Effect::Plays(tab, now) => {
+                    self.playing.set(tab, now.map(|now| *now));
+                    platform::show_playing(self.playing.now());
+                }
                 Effect::Paper(purpose, file, name) => {
                     if purpose == printing::Purpose::Print && platform::CAN_PRINT {
                         if !platform::print(window, &file) {
@@ -600,6 +607,8 @@ impl App {
             window.browser.is_resting = true;
         }
         window.browser.notices().for_each(|(tab, id)| platform::close_notice(tab, id));
+        window.browser.players().for_each(|tab| self.playing.set(tab, None));
+        platform::show_playing(self.playing.now());
         if let Some(told) = window.told.take() {
             self.link.tell(Tell::WindowClosed(told.id));
             self.close_surfaces(&told, None);
@@ -986,6 +995,11 @@ impl ApplicationHandler<Wake> for App {
                     self.act(index, event_loop);
                 }
             }
+            Wake::Request(Request::Media(command)) => {
+                if let Some((tab, _)) = self.playing.now() {
+                    self.windows.iter().any(|window| window.browser.media(*tab, command));
+                }
+            }
             Wake::Request(Request::Needs) => {
                 for window in &mut self.windows {
                     window.browser.set_needs(platform::needs());
@@ -999,7 +1013,7 @@ impl ApplicationHandler<Wake> for App {
                     Request::Run(command) => browser.run(command),
                     Request::Key(key) => browser.key_pressed(&key, None),
                     // These were taken above.
-                    Request::Noticed(..) | Request::Needs => {}
+                    Request::Noticed(..) | Request::Media(_) | Request::Needs => {}
                     Request::Open(_) => {
                         window.focus_window();
                         browser.run(Command::NewWindow { is_private: false });
@@ -1028,6 +1042,7 @@ impl ApplicationHandler<Wake> for App {
         self.shared.downloads.borrow().stop_all();
         let notices = self.windows.iter().flat_map(|window| window.browser.notices());
         notices.for_each(|(tab, id)| platform::close_notice(tab, id));
+        platform::show_playing(None);
         self.shared.pages.save();
         drop(self.take_news());
         self.save(false);

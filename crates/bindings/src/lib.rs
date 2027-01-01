@@ -64,6 +64,7 @@ pub use html::loads::allows_auto_sizes;
 pub use html::location::{FragmentTarget, fragment_target};
 pub use html::markup::{Decoding, Markup, encoding_so_far, escape, read as read_markup};
 pub use html::media::controls as media_controls;
+pub use html::media::session::{Can, MediaCommand, NowPlaying, command as media_command};
 pub use html::notifications::{Notice, Noticed, noticed};
 pub use html::permission_status::{Permission, Permit, TellPermit, permits_changed};
 pub use html::pickers::{Offer, Picker, PickerKind, PickerRequest, give as give_value};
@@ -242,6 +243,8 @@ const MAIN: &[&Interface] = &[
     &html::geolocation::POSITION,
     &html::geolocation::COORDINATES,
     &html::geolocation::POSITION_ERROR,
+    &html::media::session::METADATA,
+    &html::media::session::SESSION,
     &html::notifications::NOTIFICATION,
     &html::permission_status::PERMISSIONS,
     &html::permission_status::PERMISSION_STATUS,

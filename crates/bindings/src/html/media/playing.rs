@@ -5,6 +5,7 @@
 use super::Failure as Error;
 use super::controls::Look;
 use super::parts::{self, Known};
+use super::session;
 use super::source::{self, Source};
 use super::tracks::timeline;
 use crate::cssom::observers;
@@ -676,6 +677,8 @@ fn show_state(cx: &Cx, media: &Media) {
     {
         element.extra_mut().media = Some(state);
     }
+    drop(document);
+    session::changed(cx);
 }
 
 fn set_network(cx: &Cx, media: &Media, network: u8) {
@@ -1505,6 +1508,7 @@ pub fn has_failed(cx: &mut Cx, media: &Media) -> bool {
 pub fn duration_changed(cx: &mut Cx, media: &Rc<Media>, duration: f64) {
     media.duration.set(duration);
     if media.ready.get() > Ready::Nothing {
+        session::changed(cx);
         fire_soon(cx, media, "durationchange");
         if media.position() > duration {
             seek(cx, media, duration);
@@ -1537,6 +1541,7 @@ fn hear_player(cx: &mut Cx, media: &Rc<Media>, news: News) {
             let duration = duration.map_or(f64::INFINITY, seconds);
             media.duration.set(duration);
             if media.ready.get() > Ready::Nothing {
+                session::changed(cx);
                 fire(cx, media, "durationchange");
             }
         }
@@ -1875,6 +1880,7 @@ fn start(cx: &mut Cx, media: &Rc<Media>) {
     if media.is_paused.get() {
         timeline::starting(cx, media);
         media.is_paused.set(false);
+        session::started(cx, media);
         show_state(cx, media);
         hide_poster(cx, media);
         fire_soon(cx, media, "play");
@@ -2009,6 +2015,7 @@ pub fn set_muted(cx: &mut Cx, media: &Rc<Media>, is_muted: bool) {
 }
 
 pub fn volume_changed(cx: &mut Cx, media: &Rc<Media>) {
+    session::changed(cx);
     fire_soon(cx, media, "volumechange");
     follow_volume(cx, media);
 }

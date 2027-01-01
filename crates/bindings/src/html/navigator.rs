@@ -48,6 +48,7 @@ pub const NAVIGATOR: Interface = interface("Navigator")
         Get("pdfViewerEnabled", |_| Ok(Value::FALSE)),
         super::clipboard::OF_NAVIGATOR,
         super::geolocation::OF_NAVIGATOR,
+        super::media::session::OF_NAVIGATOR,
         Get("userActivation", super::user_activation::user_activation),
         Method("javaEnabled", 0, |_| Ok(Value::FALSE)),
         Member::Secure(&Method("getGamepads", 0, super::gamepad::get)),
