@@ -3144,11 +3144,14 @@ fn old_names_of_pseudo_classes_leave_the_other_selectors_of_a_rule_valid() {
 fn arrows_of_numbers_can_be_hidden_as_in_webkit() {
     let hides = |css: &str| style_of(css, "<input id=t>").hides_steps;
     assert!(!hides(""));
-    assert!(hides("#t::-webkit-outer-spin-button, #t::-webkit-inner-spin-button { -webkit-appearance: none }"));
+    assert!(hides(
+        "#t::-webkit-outer-spin-button, #t::-webkit-inner-spin-button { -webkit-appearance: none }"
+    ));
     assert!(hides("::-webkit-inner-spin-button { display: none }"));
     assert!(!hides("p::-webkit-inner-spin-button { display: none }"));
     // The strongest rule counts, and the element itself stays as it is.
-    let css = "#t::-webkit-inner-spin-button { display: block } ::-webkit-inner-spin-button { display: none }";
+    let css =
+        "#t::-webkit-inner-spin-button { display: block } ::-webkit-inner-spin-button { display: none }";
     assert!(!hides(css));
     let css = "#t::-webkit-inner-spin-button { display: none; color: red }";
     let style = style_of(css, "<input id=t>");
