@@ -864,6 +864,14 @@ impl Page {
         self.shown.view.next_step()
     }
 
+    /// How long after the last frame the page asks for another one as its styles
+    /// are brought up to date.
+    #[cfg(test)]
+    pub(crate) fn wait_after_styles(&self) -> Option<Duration> {
+        let view = &self.shown.view;
+        view.due_after_styles().map(|due| due.duration_since(view.motion.last().0))
+    }
+
     /// Whether anything changed since the page was last drawn.
     pub fn needs_drawing(&self) -> bool {
         self.previous.is_none()

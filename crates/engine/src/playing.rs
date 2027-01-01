@@ -486,9 +486,7 @@ mod tests {
                 <script></script><div id=t></div>"
             ));
             page.played_scene(1.0);
-            let view = &page.shown.view;
-            let due = view.due_after_styles().expect("something moves");
-            due.duration_since(view.motion.last().0)
+            page.wait_after_styles().expect("something moves")
         };
         assert!(wait("") > Duration::from_millis(500));
         // This one really moves all the time.
