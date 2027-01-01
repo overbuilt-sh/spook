@@ -17,7 +17,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::SystemTime;
 
 /// A place on earth, in degrees and meters.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Place {
     pub latitude: f64,
     pub longitude: f64,
@@ -33,7 +33,7 @@ pub struct Place {
 }
 
 /// Why nobody knows where the user is.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum NoPlace {
     /// The user, or the system, does not want pages to know.
     Denied,
@@ -57,6 +57,16 @@ pub struct Seeker {
 }
 
 impl Seeker {
+    /// Somebody who waits for it as long as `is_wanted` is true.
+    pub fn new(
+        is_exact: bool,
+        after: f64,
+        is_wanted: Arc<AtomicBool>,
+        answer: impl FnOnce(Result<Place, NoPlace>) + Send + 'static,
+    ) -> Self {
+        Self { is_exact, after, is_wanted, answer: Box::new(answer) }
+    }
+
     /// Whether the page still waits. If nobody does, there is no need to look,
     /// but it still has to be told something.
     pub fn is_wanted(&self) -> bool {
@@ -210,7 +220,7 @@ fn seek(cx: &mut Cx, id: u32) {
             request.timer = timer;
         }
     }
-    cx.world.embedder.locate(Seeker { is_exact, after, is_wanted, answer: Box::new(answer) });
+    cx.world.embedder.locate(Seeker::new(is_exact, after, is_wanted, answer));
 }
 
 /// The callback to tell, which is the last time if it is over.

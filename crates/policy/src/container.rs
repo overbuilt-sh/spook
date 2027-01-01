@@ -38,8 +38,9 @@ pub(crate) struct State {
     /// Whether it asks not to share anything with others of its site.
     #[serde(skip)]
     is_apart: bool,
-    /// These only count where the document is, and do not go elsewhere.
-    #[serde(skip)]
+    /// Only the document origin is needed for loading elsewhere. It can
+    /// differ from the origin used for CSP above.
+    #[serde(with = "crate::wire::document")]
     permissions: Permissions,
     #[serde(skip)]
     permissions_reported: Permissions,
@@ -487,6 +488,20 @@ impl Policies {
             Report::new("csp-hash", vec![endpoint], entries)
         };
         wanted.into_iter().map(report).collect()
+    }
+
+    /// What was not allowed since the last time, to tell whoever has the original
+    /// of this copy with [`Policies::note`].
+    pub fn noted(&self) -> Option<(Vec<Violation>, Vec<Report>)> {
+        let all = (self.violations(), self.reports());
+        (!all.0.is_empty() || !all.1.is_empty()).then_some(all)
+    }
+
+    /// Notes what a copy did not allow.
+    pub fn note(&self, (violations, reports): (Vec<Violation>, Vec<Report>)) {
+        let now = Instant::now();
+        lock(&self.violations).extend(violations.into_iter().map(|violation| (now, violation)));
+        self.report(reports);
     }
 
     /// Whether something may be loaded even if it is not what it should be:

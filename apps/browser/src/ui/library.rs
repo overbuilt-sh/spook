@@ -1,6 +1,6 @@
 //! The pages for the history and the bookmarks.
 
-use super::{Html, Theme, icon, icons, tile};
+use super::{Html, Theme, icon, icons, styles, tile};
 use crate::bookmarks::{Bookmark, Bookmarks};
 use crate::browser::Field;
 use crate::commands::Command;
@@ -8,18 +8,6 @@ use crate::history::{Seen, marked, short};
 use crate::ui::Screen;
 
 const DAY: i64 = 24 * 60 * 60;
-
-pub const LIST: &str = "\
-    .item{height:36px;padding:0 10px;margin:0 -10px;border-radius:8px;gap:12px}\
-    .item:hover{background:var(--hover)}\
-    .item b{font-weight:650}\
-    .item .icon{width:24px;height:24px;visibility:hidden}\
-    .item:hover .icon{visibility:visible}\
-    .item .icon:hover{background:var(--down)}\
-    .time{width:42px;flex:none;color:var(--dim);font-size:12px}\
-    .title{flex:0 1 auto}\
-    .site{flex:1 1 0;color:var(--dim);font-size:12px}\
-    .none{padding:48px 0;text-align:center;color:var(--dim)}";
 
 /// The day that a time is on: its number, and the seconds since it began.
 fn day(time: u64, offset: i64) -> (i64, i64) {
@@ -81,7 +69,7 @@ pub struct HistoryLook<'a> {
 
 pub fn history(out: &mut Html, theme: Theme, look: &HistoryLook) {
     let HistoryLook { query, words, found, has_more, now, offset } = look;
-    out.add(&theme.head(&format!("{}{LIST}", super::PAGE)));
+    out.add(&theme.head(format_args!("{}{}", styles::PAGE, styles::LIST)));
     out.add("<div class=page><div class='row top'><h1>History</h1><div class=search>");
     out.field(Field::History, query, "Search in history").add("</div>");
     out.button("Import…", "", Command::ImportHistory);
@@ -116,11 +104,7 @@ pub fn history(out: &mut Html, theme: Theme, look: &HistoryLook) {
 }
 
 pub fn bookmarks(out: &mut Html, theme: Theme, all: &Bookmarks, query: &str, words: &[String]) {
-    const OWN: &str = "\
-        .item .icon.edit{visibility:hidden}\
-        .item:hover .icon.edit{visibility:visible}\
-        .folder{color:var(--dim);flex:none}";
-    out.add(&theme.head(&format!("{}{LIST}{OWN}", super::PAGE)));
+    out.add(&theme.head(format_args!("{}{}{}", styles::PAGE, styles::LIST, styles::BOOKMARKS)));
     out.add("<div class=page><div class='row top'><h1>Bookmarks</h1><div class=search>");
     out.field(Field::Bookmarks, query, "Search in bookmarks").add("</div>");
     out.button("New folder", "", Command::NewFolder);
@@ -167,15 +151,7 @@ pub fn bookmarks(out: &mut Html, theme: Theme, all: &Bookmarks, query: &str, wor
 
 /// The bar below the address, for the bookmarks that are in no folder.
 pub fn bar(out: &mut Html, theme: Theme, all: &Bookmarks) {
-    const STYLE: &str = "\
-        body{background:var(--pane)}\
-        .bar{height:32px;padding:0 6px;gap:2px;overflow:hidden}\
-        .one{height:26px;padding:0 8px;border-radius:7px;gap:7px;max-width:170px;box-sizing:border-box;\
-             color:var(--soft);font-size:12px;flex:none}\
-        .one:hover,.one.down{background:var(--hover);color:var(--text)}\
-        .folder{color:var(--dim);flex:none}\
-        .empty{color:var(--dim);font-size:12px;padding:0 8px}";
-    out.add(&theme.head(STYLE)).add("<div class='row bar'>");
+    out.add(&theme.head(styles::BAR)).add("<div class='row bar'>");
     // More than this never fit.
     for one in all.list.iter().take(60) {
         let command = match one.url() {

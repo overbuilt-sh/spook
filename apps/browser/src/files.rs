@@ -1,10 +1,11 @@
 //! Files that the user gives to pages.
 
+use serde::{Deserialize, Serialize};
 use spook_engine::{ChosenFile, FILE_KINDS, Modifiers};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 /// Files that the user drops on a page, and where.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Dropped {
     pub paths: Vec<PathBuf>,
     /// In the pane, and later in the page.
@@ -19,6 +20,19 @@ pub fn kinds(paths: &[PathBuf]) -> Vec<String> {
         _ => String::new(),
     };
     paths.iter().map(kind).collect()
+}
+
+/// A path with the same [`kinds`] and nothing else of this one, for processes that
+/// must not know more yet.
+pub fn stand_in(path: &Path) -> PathBuf {
+    if path.is_dir() {
+        return PathBuf::new();
+    }
+    let mut other = PathBuf::from("file");
+    if let Some(ending) = path.extension() {
+        other.set_extension(ending);
+    }
+    other
 }
 
 /// The endings of files that a page accepts, or none if those are not known
@@ -77,6 +91,14 @@ mod tests {
         assert!(endings(&["image/*"]).contains(&"webp".to_owned()));
         assert!(endings(&["image/png", "application/x-unknown"]).is_empty());
         assert!(endings(&[]).is_empty());
+    }
+
+    #[test]
+    fn stand_ins_only_tell_the_kind() {
+        let paths = ["/home/me/secret.PDF", "/home/me/no-ending", "/"].map(PathBuf::from);
+        let others: Vec<PathBuf> = paths.iter().map(|path| stand_in(path)).collect();
+        assert_eq!(others, ["file.PDF", "file", ""].map(PathBuf::from));
+        assert_eq!(kinds(&others), kinds(&paths));
     }
 
     #[test]

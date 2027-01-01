@@ -1,0 +1,7 @@
+body{background:var(--pane)}
+.edit{padding:14px 16px 16px}
+h1{font-size:13px;line-height:18px;font-weight:650;margin:0 0 10px}
+.in{gap:8px;margin:10px 0 16px;padding:0 8px;height:28px;border-radius:8px;color:var(--soft)}
+.in:hover,.in.down{background:var(--hover)}
+.in .cut{flex:1}
+.end{gap:8px;justify-content:flex-end}

@@ -2224,7 +2224,7 @@ fn show_problem(cx: &mut Cx, node: NodeId, target: NodeId) {
 }
 
 /// What is wrong with a control, for the user to read next to it.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Problem {
     /// Where it is in the window: left, top, width and height, in whole pixels.
     pub area: [i32; 4],

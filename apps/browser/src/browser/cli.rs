@@ -1,5 +1,6 @@
 //! A software window driven over stdin, with no desktop profile or listening port.
 use super::*;
+use crate::pages::Inspection;
 use serde_json::{Value, json};
 use spook_compositor::Software;
 use std::io::{self, BufRead, Write};
@@ -23,6 +24,7 @@ struct Session {
     draw_time: Duration,
     since: Instant,
     dismissed: u64,
+    reply: Option<(TabId, u64, Result<String, String>)>,
 }
 
 fn ms(time: Duration) -> f64 {
@@ -61,6 +63,7 @@ impl Session {
             let next = shared.next_news().or_else(|| if index == 0 { shared.pages.wait(wait) } else { None });
             let Some(news) = next else { break };
             match news {
+                News::Inspected(tab, serial, result) => self.reply = Some((tab, serial, result)),
                 News::Asks(..) | News::Download(..) => self.dismissed += 1,
                 other => {
                     self.frames += u64::from(matches!(other, News::Frame(..)));
@@ -84,38 +87,37 @@ impl Session {
         }
     }
 
-    fn page(&mut self, work: impl FnOnce(&mut Page) -> Reply + Send + 'static) -> Reply {
+    fn page(&mut self, work: Inspection) -> Result<String, String> {
         let tab = self.window.tabs.active();
         if tab.screen.is_some() || tab.is_broken {
             return Err("open a page first".into());
         }
-        let (tx, rx) = mpsc::channel();
-        self.window.send(Order::Inspect(
-            tab.id,
-            Box::new(move |page| {
-                let _ = tx.send(work(page));
-            }),
-        ));
+        let id = tab.id;
+        let serial = crate::pages::next_id();
+        self.window.send(Order::Inspect(id, serial, work));
         let start = Instant::now();
         loop {
-            match rx.try_recv() {
-                Ok(reply) => return reply,
-                Err(mpsc::TryRecvError::Disconnected) => return Err("page unavailable".into()),
-                Err(_) if start.elapsed() >= LIMIT => return Err("page did not respond in 30s".into()),
-                Err(_) => self.pump(Duration::from_millis(2)),
+            if let Some((tab, number, result)) = self.reply.take()
+                && (tab, number) == (id, serial)
+            {
+                return result;
             }
+            if self.window.tabs.get(id).is_none_or(|tab| tab.is_broken) {
+                return Err("page unavailable".into());
+            }
+            if start.elapsed() >= LIMIT {
+                return Err("page did not respond in 30s".into());
+            }
+            self.pump(Duration::from_millis(2));
         }
     }
 
+    fn json(&mut self, work: Inspection) -> Reply {
+        serde_json::from_str(&self.page(work)?).map_err(|e| e.to_string())
+    }
+
     fn metrics(&mut self) -> Reply {
-        let mut result = self.page(|_| {
-            let times = spook_engine::timing::take();
-            let mut stages = json!({});
-            for (i, name) in ["script", "style", "layout", "paint", "draw"].iter().enumerate() {
-                stages[*name] = json!({"ms": ms(times.spent[i]), "count":times.count[i]});
-            }
-            Ok(json!({"page_thread":stages}))
-        })?;
+        let mut result = self.json(Inspection::Metrics)?;
         result["interval_ms"] = json!(ms(self.since.elapsed()));
         self.since = Instant::now();
         result["page_frames"] = json!(std::mem::take(&mut self.frames));
@@ -217,7 +219,7 @@ impl Session {
                 let start = Instant::now();
                 loop {
                     let source = format!("Boolean({arg})");
-                    if self.page(move |p| p.evaluate(&source).map(Value::String))? == "true" {
+                    if self.page(Inspection::Evaluate(source))? == "true" {
                         break;
                     }
                     if start.elapsed() >= LIMIT {
@@ -228,12 +230,13 @@ impl Session {
             }
             "eval" => {
                 let source = arg.to_owned();
-                return self.page(move |p| {
-                    use spook_engine::timing::{Stage, measure};
-                    measure(Stage::Script, || p.evaluate(&source)).map(Value::String)
-                });
+                return self.page(Inspection::Evaluate(source)).map(Value::String);
             }
-            "text" => return self.page(|p| p.evaluate("document.body?.innerText ?? ''").map(Value::String)),
+            "text" => {
+                return self
+                    .page(Inspection::Evaluate("document.body?.innerText ?? ''".into()))
+                    .map(Value::String);
+            }
             "inspect" | "resources" => {
                 let source = if command == "resources" {
                     "JSON.stringify(performance.getEntriesByType('resource').map(e=>({name:e.name,start:e.startTime,ms:e.duration,type:e.initiatorType})))".to_owned()
@@ -243,16 +246,9 @@ impl Session {
                         json!(arg)
                     )
                 };
-                return self
-                    .page(move |p| serde_json::from_str(&p.evaluate(&source)?).map_err(|e| e.to_string()));
+                return self.json(Inspection::Evaluate(source));
             }
-            "console" => {
-                return self.page(|p| {
-                    Ok(Value::Array(
-                        p.messages().into_iter().map(|m| json!({"level":m.level,"text":m.text})).collect(),
-                    ))
-                });
-            }
+            "console" => return self.json(Inspection::Console),
             "metrics" => return self.metrics(),
             "screenshot" => {
                 self.draw();
@@ -282,7 +278,7 @@ pub(crate) fn run() -> Result<(), Box<dyn std::error::Error>> {
         println!("{HELP}");
         return Ok(());
     }
-    let pages = Pages::start(Arc::new(|| {}), None, None)?;
+    let pages = Pages::start(Arc::new(|| {}), Default::default(), None)?;
     let shared = Shared::new(pages, Store::new(None));
     let mut window = Browser::new(shared.clone(), shared.space(FIRST), false);
     window.new_tab();
@@ -295,6 +291,7 @@ pub(crate) fn run() -> Result<(), Box<dyn std::error::Error>> {
         draw_time: Duration::ZERO,
         since: Instant::now(),
         dismissed: 0,
+        reply: None,
     };
     session.draw();
     let (tx, rx) = mpsc::sync_channel(1);

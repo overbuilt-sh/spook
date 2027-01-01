@@ -11,7 +11,7 @@ use std::rc::Rc;
 
 /// What the user can choose. Values are as in HTML, such as "2026-12-24" or
 /// "#ff0000".
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum PickerKind {
     Date,
     Month,
@@ -25,14 +25,14 @@ pub enum PickerKind {
 }
 
 /// A value that the page offers, with what it says about it.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Offer {
     pub value: String,
     pub label: String,
 }
 
 /// A control wants a value, and the host answers with [`give`].
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct PickerRequest {
     pub node: NodeId,
     /// Where it is in the window: left, top, width and height, in whole pixels.
@@ -41,7 +41,7 @@ pub struct PickerRequest {
 }
 
 /// What there is to choose from.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Picker {
     pub kind: PickerKind,
     /// Empty if there is none yet.

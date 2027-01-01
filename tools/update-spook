@@ -127,10 +127,12 @@ from_here() {
   fi
   git show ${sha}:apps/browser/macos/bundle.sh | grep -q TRIAL || fail "${sha[1,9]} is from before Spook could be built like this: use --github"
 
-  # Too big: first what only saves time, then all of it.
+  # Too big: first the other profiles, then what only saves time, then all of it.
   too_big() { (($(du -sk $B | cut -f1) > MOST * 1000000)) }
   if too_big; then
-    rm -rf $B/*/incremental(N); too_big && rm -rf $B/*(N/)
+    for other in $B/*/.cargo-lock(N:h); do [[ ${other:t} == $PROFILE ]] || rm -rf $other; done
+    too_big && rm -rf $B/*/incremental(N)
+    too_big && rm -rf $B/*(N/)
     say "removed old build files"
   fi
   [[ -n $nothing || -e $B/$PROFILE/spook-browser ]] \

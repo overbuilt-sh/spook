@@ -144,6 +144,12 @@ pub fn can(permission: Permission) -> bool {
     cfg!(test)
 }
 
+/// All that it can do.
+pub fn permissions() -> Vec<Permission> {
+    let all = [Permission::Location, Permission::Notifications, Permission::Camera, Permission::Microphone];
+    all.into_iter().filter(|which| can(*which)).collect()
+}
+
 /// Other systems pass addresses as arguments, and have no menu bar.
 #[cfg(not(target_os = "macos"))]
 mod other {

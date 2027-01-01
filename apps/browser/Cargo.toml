@@ -12,6 +12,9 @@ workspace = true
 [features]
 # For benchmarks/: trust only the certificate authority in SPOOK_TRUST_ONLY.
 replay = []
+# For developing: the style sheets of the interface are read again from the source when they change. Never in what
+# somebody gets, which bundle.sh checks.
+live-styles = []
 
 [dependencies]
 arboard = { version = "3", default-features = false }
@@ -20,11 +23,15 @@ getrandom.workspace = true
 png.workspace = true
 iana-time-zone = "0.1"
 rfd = { version = "0.18", default-features = false, features = ["xdg-portal"] }
+serde.workspace = true
 serde_json.workspace = true
 softbuffer.workspace = true
 spook-compositor.workspace = true
 spook-engine.workspace = true
+spook-ipc.workspace = true
 spook-pdf.workspace = true
+spook-remote.workspace = true
+spook-sandbox.workspace = true
 sys-locale = "0.3"
 unicode-segmentation.workspace = true
 winit.workspace = true
@@ -33,6 +40,7 @@ winit.workspace = true
 rustix.workspace = true
 futures-core = "0.3"
 serde.workspace = true
+tikv-jemalloc-ctl.workspace = true
 tikv-jemallocator.workspace = true
 zbus = { version = "6.12", default-features = false, features = ["default-rt"] }
 

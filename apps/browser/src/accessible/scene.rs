@@ -88,6 +88,9 @@ pub struct Content {
     pub runs: Vec<(usize, Id)>,
 }
 
+/// How far inwards to look for what is at a place.
+const DEEPEST: usize = 1500;
+
 /// What stands for something that is no text.
 pub const HOLE: char = '\u{FFFC}';
 
@@ -468,13 +471,18 @@ impl Scene {
 
     /// What is at a place in the window, from something inwards.
     pub fn at(&self, from: Key, x: f32, y: f32) -> Option<Key> {
+        self.at_within(from, x, y, DEEPEST)
+    }
+
+    fn at_within(&self, from: Key, x: f32, y: f32, depth: usize) -> Option<Key> {
         let holds = |key: Key| {
             let Some([left, top, width, height]) = self.area(key) else { return false };
             x >= left && y >= top && x < left + width && y < top + height
         };
         // Later ones are over those before them, and what has no place of its
         // own can still hold something that has.
-        let inside = self.children(from).into_iter().rev().find_map(|child| self.at(child, x, y));
+        let children = if depth > 0 { self.children(from) } else { Vec::new() };
+        let inside = children.into_iter().rev().find_map(|child| self.at_within(child, x, y, depth - 1));
         inside.or_else(|| holds(from).then_some(from))
     }
 
@@ -590,6 +598,7 @@ impl Scene {
             }
             trees.push(tree);
         }
+        untangle(&mut trees);
         self.surfaces.insert(surface, trees);
         if let Some((id, before)) = window.zip(before) {
             let mut around = Vec::new();
@@ -608,6 +617,32 @@ impl Scene {
     fn window_of_surface(&self, surface: SurfaceId) -> Option<u64> {
         let shows = |window: &&Window| window.surfaces.iter().any(|place| place.surface == surface);
         self.windows.iter().find(shows).map(|window| window.id)
+    }
+}
+
+/// Documents are in at most one other, and never in themselves. A process that a
+/// page has taken over may say something else, and whoever follows that would
+/// never come to an end.
+fn untangle(trees: &mut [Tree]) {
+    let roots: Vec<Id> = trees.iter().filter_map(|tree| Some(tree.root()?.id)).collect();
+    let mut seen = HashSet::new();
+    for first in roots {
+        if !seen.insert(first) {
+            continue;
+        }
+        let mut next = vec![first];
+        while let Some(root) = next.pop() {
+            let mut own = trees.iter_mut().filter(|tree| tree.root().is_some_and(|node| node.id == root));
+            if let Some(tree) = own.next() {
+                tree.keep_documents(|document| {
+                    let is_new = seen.insert(document);
+                    if is_new {
+                        next.push(document);
+                    }
+                    is_new
+                });
+            }
+        }
     }
 }
 
@@ -793,6 +828,7 @@ pub fn is_on(node: &Node) -> bool {
 mod tests {
     use super::*;
     use spook_engine::Page;
+    use spook_engine::accessibility::Details;
 
     fn window(surfaces: &[SurfaceId]) -> Window {
         let place =
@@ -860,6 +896,40 @@ mod tests {
         // What is in the frame counts from its corner.
         assert!(scene.area(button).unwrap()[1] > scene.area(frame).unwrap()[1]);
         assert_eq!(scene.children(Key::Window(1)).len(), 1);
+    }
+
+    #[test]
+    fn documents_that_hold_each_other_come_to_an_end() {
+        let id = |node| Id { node, part: 0 };
+        let mut page = page("<p>a</p>");
+        let some = page.read_accessible().swap_remove(0).nodes.swap_remove(0);
+        let shows = |own: u64, other: u64| {
+            let details = Details { document: Some(id(other)), ..Details::default() };
+            let node = Node {
+                id: id(own),
+                children: Vec::new(),
+                area: Some([0.0, 0.0, 9.0, 9.0]),
+                details: Some(details.into()),
+                ..some.clone()
+            };
+            Update {
+                root: id(own),
+                is_whole: true,
+                nodes: vec![node],
+                gone: Vec::new(),
+                focus: None,
+                selection: None,
+                scroll: [0.0; 2],
+            }
+        };
+        let mut scene = Scene::default();
+        scene.set_window(window(&[7]));
+        scene.update(7, vec![shows(1, 2), shows(2, 1), shows(3, 4), shows(4, 3), shows(5, 5)]);
+        assert_eq!(scene.all().len(), 4);
+        assert_eq!(scene.at(Key::Window(1), 11.0, 51.0), Some(Key::Node(7, id(2))));
+        for own in 1..6 {
+            assert_eq!(scene.area(Key::Node(7, id(own))).is_some(), own < 3, "{own}");
+        }
     }
 
     #[test]

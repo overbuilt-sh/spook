@@ -5,7 +5,7 @@ use spook_engine::{Rasterizer, Sheet};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
 /// What to do with a page once it is a file.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Purpose {
     Print,
     Save,

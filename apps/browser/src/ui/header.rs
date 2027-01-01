@@ -1,6 +1,6 @@
 //! The controls above the page: moving through the history, and the address.
 
-use super::{Button, Theme, Typed, escape, icon, icons};
+use super::{Button, Theme, Typed, escape, icon, icons, styles};
 use crate::tabs::{Tab, name_of};
 use std::borrow::Cow;
 use std::fmt::Write;
@@ -29,33 +29,6 @@ pub fn text_area(width: f32) -> (f32, f32) {
     (x + PADDING, wide - 2.0 * PADDING)
 }
 
-const STYLE: &str = "\
-    body{background:var(--pane)}\
-    .bar{position:relative;height:42px}\
-    .left{position:absolute;left:8px;top:7px}\
-    .right{position:absolute;right:8px;top:7px}\
-    .field{position:absolute;top:7px;height:28px;box-sizing:border-box;border:1px solid var(--field);\
-           border-radius:14px;background:var(--field);justify-content:center;padding:0 14px;cursor:text}\
-    .field:hover{background:var(--field-hover);border-color:var(--field-hover)}\
-    .field.focused{background:var(--pane);border-color:var(--accent);box-shadow:0 0 0 1px var(--accent)}\
-    .right .track{position:absolute;left:6px;top:25px;width:18px;height:3px;border-radius:2px;\
-                  background:var(--down);overflow:hidden}\
-    .right .part{height:3px;background:var(--accent)}\
-    .name{color:var(--text)}\
-    .sign{margin-right:6px;color:var(--dim);flex:none}\
-    .sign svg{width:12px;height:12px}\
-    .warn{color:var(--warn);margin-right:7px;flex:none}\
-    .tools{position:absolute;right:3px;top:2px;gap:4px}\
-    .tools .icon{width:22px;height:22px;border-radius:11px;color:var(--dim)}\
-    .tools .icon:hover{color:var(--text);background:var(--down)}\
-    .tools .kept,.tools .kept:hover{color:var(--accent)}\
-    .kept path{fill:currentColor}\
-    .chip{height:22px;box-sizing:border-box;border-radius:11px;padding:0 9px;\
-          background:var(--hover);color:var(--soft);font-size:11px;cursor:default}\
-    .chip:hover{background:var(--down);color:var(--text)}\
-    .chip svg{width:13px;height:13px;margin-right:4px}\
-    .field .text{position:absolute;left:13px;right:13px;top:0}";
-
 pub struct Look<'a> {
     pub theme: Theme,
     pub tab: &'a Tab,
@@ -73,7 +46,7 @@ pub struct Look<'a> {
 
 pub fn html(look: &Look) -> String {
     let Look { theme, tab, width, typing, down, .. } = look;
-    let mut html = theme.head(STYLE);
+    let mut html = theme.head(styles::HEADER);
     html += "<div class=bar role=toolbar aria-label=Navigation><div class='row left'>";
     let has_page = tab.screen.is_none();
     let button = |html: &mut String, id: &str, icon: &str, label: &str, is_enabled: bool| {

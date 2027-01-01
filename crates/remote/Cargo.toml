@@ -1,0 +1,17 @@
+[package]
+name = "spook-remote"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+description = "The network, cookies and stored data of pages that are in another process"
+
+[lints]
+workspace = true
+
+[dependencies]
+serde.workspace = true
+spook-engine.workspace = true
+spook-ipc.workspace = true
+spook-net.workspace = true
+spook-storage.workspace = true

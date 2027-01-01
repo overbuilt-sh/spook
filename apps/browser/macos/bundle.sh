@@ -35,6 +35,12 @@ else
   fi
 fi
 
+# A program with the feature "live-styles" takes its looks from a folder of whoever built it.
+if grep -q "styles are read from " "$built/spook-browser"; then
+  echo "This program reads its style sheets from the source, which is only for developing." >&2
+  exit 1
+fi
+
 rm -rf "$app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 cp "$built/spook-browser" "$app/Contents/MacOS/Spook"

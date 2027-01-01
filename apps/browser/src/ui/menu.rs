@@ -1,7 +1,7 @@
 //! Menus that open over the window.
 
 use super::spaces::badge;
-use super::{Theme, escape, icon, icons};
+use super::{Theme, escape, icon, icons, styles};
 use crate::commands::{Command, Shortcut};
 use crate::spaces::Color;
 use std::fmt::Write;
@@ -132,22 +132,7 @@ impl Menu {
     }
 
     pub fn html(&self, theme: Theme) -> String {
-        const STYLE: &str = "\
-            body{background:var(--pane)}\
-            .menu{padding:5px}\
-            .item{height:28px;box-sizing:border-box;padding:0 10px;border-radius:7px;gap:24px}\
-            .chosen{background:var(--accent);color:var(--on-accent)}\
-            .chosen .keys{color:var(--on-accent)}\
-            .off{color:var(--off)}\
-            .keys{color:var(--dim);flex:none}\
-            .off .keys{color:var(--off)}\
-            .label{flex:1}\
-            .marked{gap:9px;padding-left:8px}\
-            .check{width:16px;flex:none;color:var(--accent)}\
-            .chosen .check{color:var(--on-accent)}\
-            .name{color:var(--dim);font-size:12px;font-weight:600}\
-            .between{height:1px;margin:4px 10px;background:var(--line)}";
-        let mut html = theme.head(STYLE);
+        let mut html = theme.head(styles::MENU);
         let _ = write!(html, "<div class=menu id=items role=menu aria-label='{}'>", self.name);
         for (index, item) in self.items.iter().enumerate() {
             let (label, command, is_enabled, mark) = match item {
