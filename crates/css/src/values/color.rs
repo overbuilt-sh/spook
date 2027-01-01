@@ -498,7 +498,7 @@ const SYSTEM: &[(&str, u32)] = &[
     ("buttonborder", 0x767676), ("field", 0xffffff), ("fieldtext", 0x000000), ("highlight", 0xb5d5ff),
     ("highlighttext", 0x000000), ("selecteditem", 0xb5d5ff), ("selecteditemtext", 0x000000),
     ("mark", 0xffff00), ("marktext", 0x000000), ("graytext", 0x808080), ("accentcolor", 0x0075ff),
-    ("accentcolortext", 0xffffff), ("activeborder", 0x767676), ("activecaption", 0xffffff),
+    ("accentcolortext", 0xffffff), ("-webkit-focus-ring-color", 0x0075ff), ("activeborder", 0x767676), ("activecaption", 0xffffff),
     ("appworkspace", 0xffffff), ("background", 0xffffff), ("buttonhighlight", 0xefefef),
     ("buttonshadow", 0xefefef), ("captiontext", 0x000000), ("inactiveborder", 0x767676),
     ("inactivecaption", 0xffffff), ("inactivecaptiontext", 0x808080), ("infobackground", 0xffffff),

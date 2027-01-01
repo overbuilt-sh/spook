@@ -2272,6 +2272,56 @@ fn all_but_the_first_summary_inherits_from_the_details_content() {
 }
 
 #[test]
+fn names_from_webkit_stand_for_the_standard_ones() {
+    for (old, now, value) in [
+        ("-webkit-margin-start", "margin-left", "7px"),
+        ("-webkit-margin-after", "margin-bottom", "7px"),
+        ("-webkit-padding-end", "padding-right", "7px"),
+        ("-webkit-padding-before", "padding-top", "7px"),
+        ("-webkit-logical-width", "width", "7px"),
+        ("-webkit-max-logical-height", "max-height", "7px"),
+        ("-WEBKIT-text-decoration", "text-decoration-line", "underline"),
+    ] {
+        let style = style_of(&format!("#t{{{old}:{value}}}"), "<div id=t>");
+        assert_eq!(style.value_text(now).as_deref(), Some(value), "{old}");
+    }
+    let style = |css: &str| style_of(&format!("#t{{{css}}}"), "<div id=t>");
+    // They follow the direction of the text, and the last one counts.
+    let turned = style("direction:rtl;-webkit-margin-start:3px;margin-inline-end:4px;-webkit-margin-end:5px");
+    assert_eq!(turned.value_text("margin-right").unwrap(), "3px");
+    assert_eq!(turned.value_text("margin-left").unwrap(), "5px");
+    let line = style("-webkit-border-end:2px solid red;-webkit-border-end-width:3px");
+    assert_eq!(line.value_text("border-right-width").unwrap(), "3px");
+    assert_eq!(line.value_text("border-right-style").unwrap(), "solid");
+    let list = declaration_texts("-webkit-margin-start: 2px");
+    assert_eq!(write_declarations(&list), "margin-inline-start: 2px;");
+    for (name, old, now) in [
+        ("width", "-webkit-max-content", "max-content"),
+        ("min-width", "-webkit-min-content", "min-content"),
+        ("cursor", "-webkit-grab", "grab"),
+        ("unicode-bidi", "-webkit-isolate", "isolate"),
+    ] {
+        assert_eq!(style(&format!("{name}:{old}")).value_text(name).as_deref(), Some(now));
+    }
+    let ring = style("outline:5px auto -webkit-focus-ring-color");
+    assert_eq!(ring.value_text("outline-style").unwrap(), "auto");
+    assert_eq!(ring.value_text("outline-color").unwrap(), "rgb(0, 117, 255)");
+    // What only phones have is how pages tell them apart.
+    for (name, value) in [("-webkit-touch-callout", "none"), ("-webkit-overflow-scrolling", "touch")] {
+        assert_eq!(value_text(name, value), None, "{name}");
+    }
+}
+
+#[test]
+fn rules_for_filled_in_fields_keep_the_others_next_to_them() {
+    for state in ["-webkit-autofill", "autofill", "-webkit-full-screen"] {
+        let style =
+            style_of(&format!("#t:{state}, #t{{color:green}} #t:{state}{{color:red}}"), "<input id=t>");
+        assert_eq!(style.color, GREEN, "{state}");
+    }
+}
+
+#[test]
 fn only_html_elements_are_hidden_by_an_attribute() {
     let look = |html: &str| {
         let style = style_of("", html);
