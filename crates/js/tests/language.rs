@@ -146,6 +146,10 @@ fn own_properties_and_loops_over_them() {
             "ab,01,01,0z,q,ep",
         ),
         (
+            "const f = o => { let s = ''; for (const k in o) s += k + ' '; return s }; const hidden = [3, 4]; hidden.b = 1; Object.defineProperty(hidden, 'h', { value: 1 }); hidden[7] = 1; hidden.a = 1; class C { #p = 1; q = 2; get r() { return 1 } } const many = {}; for (let i = 0; i < 60; i++) many['k' + i] = i; const gone = { a: 1, b: 2, 5: 1, c: 3 }; delete gone.b; gone.b = 1; [f(hidden), f([, 1]), f(new C), f(many).length, f(gone), f({}), f([]), f({ get x() { return 1 } })].join('|')",
+            "0 1 7 b a |1 |q |230|5 a c b |||x ",
+        ),
+        (
             "const o = { a: 1, b: 2, c: 3 }; let s = ''; for (const k in o) { s += k; delete o.b; o.d = 1 } s",
             "ac",
         ),
