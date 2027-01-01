@@ -9,7 +9,7 @@ use crate::dom::events::{self, event};
 use crate::dom::exception::DomException;
 use crate::html::permission_status::{Permission, Permit, permit};
 use crate::streams::{new_promise, resolve};
-use crate::webidl::Field::Required;
+use crate::webidl::Field::RequiredOf;
 use crate::webidl::Member::{Async, Attr, Field, Get, Handler, Method};
 use crate::webidl::{Cx, Interface, State, interface};
 use crate::world::World;
@@ -298,13 +298,19 @@ pub const TRACK: Interface = interface("MediaStreamTrack").extends("EventTarget"
     }),
     Method("getSettings", 0, |cx| {
         let track = cx.state::<Track>()?;
-        let settings = track.input.as_ref().map(|input| input.settings.borrow().clone()).unwrap_or_default();
+        let mut settings =
+            track.input.as_ref().map(|input| input.settings.borrow().clone()).unwrap_or_default();
+        if !track.is_live() {
+            // Only what the device is stays.
+            settings.retain(|(name, _)| matches!(*name, "deviceId" | "facingMode" | "groupId"));
+        }
         Ok(write(cx, &settings))
     }),
     Async("applyConstraints", 0, apply),
 ]);
 
-pub const TRACK_EVENT: Interface = event("MediaStreamTrackEvent", &[Field("track", Required)]);
+pub const TRACK_EVENT: Interface =
+    event("MediaStreamTrackEvent", &[Field("track", RequiredOf("MediaStreamTrack"))]);
 
 pub const OVERCONSTRAINED: Interface = interface("OverconstrainedError")
     .extends("DOMException")

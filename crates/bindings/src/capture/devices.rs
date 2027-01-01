@@ -140,6 +140,8 @@ impl Seen {
                     ("sampleRate", Word::Number(f64::from(RATE))),
                     ("sampleSize", Word::Number(16.0)),
                     ("channelCount", Word::Number(f64::from((*channels).clamp(1, 2)))),
+                    // About what devices give at once.
+                    ("latency", Word::Number(0.01)),
                     ("echoCancellation", Word::Flag(false)),
                     ("autoGainControl", Word::Flag(false)),
                     ("noiseSuppression", Word::Flag(false)),

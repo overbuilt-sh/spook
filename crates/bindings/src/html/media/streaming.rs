@@ -42,7 +42,7 @@ pub fn open(cx: &mut Cx, media: &Rc<Media>) {
     media.address.borrow_mut().clear();
     let player = Arc::new(Player::live(playing::teller(cx, media)));
     playing::begin(cx, media, player);
-    playing::stream_opened(cx, media);
+    playing::stream_opened(media);
     follow(cx, media);
 }
 

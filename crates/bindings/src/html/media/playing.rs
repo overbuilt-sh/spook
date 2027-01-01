@@ -107,6 +107,8 @@ pub struct Media {
     /// What was played, and since where it plays now.
     played: RefCell<Vec<[f64; 2]>>,
     played_from: Cell<Option<f64>>,
+    /// The position that scripts were told, and in which task.
+    told_position: Cell<Option<(u64, f64)>>,
     promises: RefCell<Vec<Value>>,
     settlements: RefCell<VecDeque<Rc<PlaySettlement>>>,
     next_callback: Cell<u32>,
@@ -483,6 +485,19 @@ impl Media {
         }
     }
 
+    /// The position as scripts see it, which does not change while one runs:
+    /// <https://html.spec.whatwg.org/multipage/media.html#official-playback-position>
+    pub fn official_position(&self, task: u64) -> f64 {
+        match self.told_position.get() {
+            Some((known, position)) if known == task => position,
+            _ => {
+                let position = self.position();
+                self.told_position.set(Some((task, position)));
+                position
+            }
+        }
+    }
+
     fn at_resource_end(&self) -> bool {
         self.ready.get() >= Ready::Metadata && self.position() >= self.duration.get()
     }
@@ -526,10 +541,10 @@ impl Media {
         }
     }
 
-    pub fn played(&self) -> Vec<[f64; 2]> {
+    pub fn played(&self, task: u64) -> Vec<[f64; 2]> {
         let mut ranges = self.played.borrow().clone();
         if let Some(from) = self.played_from.get() {
-            add_range(&mut ranges, [from, self.position()]);
+            add_range(&mut ranges, [from, self.official_position(task).max(from)]);
         }
         ranges
     }
@@ -651,6 +666,7 @@ pub fn media(cx: &mut Cx, node: NodeId) -> JsResult<Rc<Media>> {
         start: Cell::new(0.0),
         played: RefCell::default(),
         played_from: Cell::new(None),
+        told_position: Cell::new(None),
         promises: RefCell::default(),
         settlements: RefCell::default(),
         next_callback: Cell::new(0),
@@ -922,6 +938,7 @@ pub fn fire_soon(cx: &Cx, media: &Rc<Media>, name: &'static str) {
 
 /// <https://html.spec.whatwg.org/multipage/media.html#media-element-load-algorithm>
 pub fn load(cx: &mut Cx, media: &Rc<Media>) {
+    media.told_position.take();
     // Finish outcomes already decided by play/pause in task order before
     // aborting requests that are still waiting for data. Keep later batches
     // traced while allocating exceptions for the current one.
@@ -1214,9 +1231,9 @@ pub fn begin(cx: &Cx, media: &Media, player: Arc<Player>) {
     media.is_foreign.take();
 }
 
-/// The player has all that it will be told about a stream.
-pub fn stream_opened(cx: &Cx, media: &Media) {
-    set_network(cx, media, IDLE);
+/// A stream never is there as a whole, so it stays loading, but the page does not
+/// wait for it.
+pub fn stream_opened(media: &Media) {
     media.delays_load.set(false);
 }
 
@@ -1586,6 +1603,7 @@ fn set_error(cx: &mut Cx, media: &Media, code: u8, why: &'static str) {
 // What the player tells.
 
 fn hear(cx: &mut Cx, media: &Rc<Media>, news: News) {
+    media.told_position.take();
     let source = media.source.borrow().as_ref().map(|(source, _)| *source);
     match (news, source) {
         (News::Duration(duration), Some(source)) => {
@@ -2042,6 +2060,7 @@ pub fn set_position(cx: &mut Cx, media: &Rc<Media>, to: f64) {
     if media.is_streaming() {
         // Nothing else is there.
     } else if media.ready.get() == Ready::Nothing {
+        media.told_position.take();
         media.start.set(to);
     } else {
         seek(cx, media, to);
@@ -2053,6 +2072,7 @@ pub fn seek(cx: &mut Cx, media: &Rc<Media>, to: f64) {
     if media.ready.get() == Ready::Nothing || media.is_streaming() {
         return;
     }
+    media.told_position.take();
     hide_poster(cx, media);
     media.note_played(false);
     media.is_seeking.set(true);

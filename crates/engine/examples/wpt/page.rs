@@ -76,7 +76,17 @@ impl Surroundings {
     }
 
     fn serve(&mut self, page: &mut Page) {
-        self.questions.extend(page.permission_requests());
+        for (permission, tell) in page.permission_requests() {
+            if !matches!(permission, Permission::Camera | Permission::Microphone) {
+                self.questions.push((permission, tell));
+                continue;
+            }
+            // Many tests only say that somebody has to agree, and the runners of
+            // other browsers do. Nothing real is behind it.
+            self.permits[permission as usize].set(Permit::Granted);
+            page.permits_changed();
+            tell(Permit::Granted);
+        }
         for order in page.notices() {
             if let NoticeOrder::Show(notice) = order {
                 page.noticed(notice.id, Noticed::Shown);

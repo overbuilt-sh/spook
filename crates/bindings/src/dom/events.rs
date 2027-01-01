@@ -431,7 +431,18 @@ pub fn construct(cx: &mut Cx) -> JsResult {
 
 /// Whether an interface is for events that `new` can make.
 pub const fn event(name: &'static str, members: &'static [Member]) -> Interface {
-    Interface { constructor: Constructor::New(1, construct), members, ..interface(name) }.extends("Event")
+    // The dictionary has to be there if something in it has to.
+    let (mut needed, mut at) = (1, 0);
+    while at < members.len() {
+        if let Member::Field(_, Field::Required | Field::RequiredOf(_) | Field::RequiredOneOf(_)) =
+            members[at]
+        {
+            needed = 2;
+        }
+        at += 1;
+    }
+    Interface { constructor: Constructor::New(needed, construct), members, ..interface(name) }
+        .extends("Event")
 }
 
 // Listeners.

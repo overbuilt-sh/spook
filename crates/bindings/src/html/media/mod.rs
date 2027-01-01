@@ -88,12 +88,18 @@ pub const AUDIO_VIDEO: Interface = interface("HTMLMediaElement").extends("HTMLEl
         },
     ),
     Get("buffered", |cx| ranges(cx, Media::buffered)),
-    Get("played", |cx| ranges(cx, Media::played)),
+    Get("played", |cx| {
+        let task = cx.world.tasks_begun.get();
+        ranges(cx, |media| media.played(task))
+    }),
     Get("seekable", |cx| ranges(cx, Media::seekable)),
     Get("seeking", |cx| flag(cx, false, |media| media.is_seeking.get())),
     Attr(
         "currentTime",
-        |cx| number(cx, 0.0, Media::position),
+        |cx| {
+            let task = cx.world.tasks_begun.get();
+            number(cx, 0.0, |media| media.official_position(task))
+        },
         |cx| {
             let to = cx.finite(cx.arg(0))?;
             let media = media(cx)?;

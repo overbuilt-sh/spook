@@ -33,7 +33,7 @@ enum Kind {
 
 /// All that can be asked for, in the order in which dictionaries are read, and
 /// whether cameras and microphones know it.
-const KNOWN: [(&str, Kind, [bool; 2]); 14] = [
+const KNOWN: [(&str, Kind, [bool; 2]); 15] = [
     ("aspectRatio", Kind::Number, [true, false]),
     ("autoGainControl", Kind::Flag, [false, true]),
     ("channelCount", Kind::Whole, [false, true]),
@@ -43,6 +43,7 @@ const KNOWN: [(&str, Kind, [bool; 2]); 14] = [
     ("frameRate", Kind::Number, [true, false]),
     ("groupId", Kind::Text, [true, true]),
     ("height", Kind::Whole, [true, false]),
+    ("latency", Kind::Number, [false, true]),
     ("noiseSuppression", Kind::Flag, [false, true]),
     ("resizeMode", Kind::Text, [true, false]),
     ("sampleRate", Kind::Whole, [false, true]),

@@ -239,6 +239,8 @@ pub struct World {
     pub players: crate::html::media::Players,
     pub audio: crate::webaudio::Contexts,
     pub tracks: crate::capture::Tracks,
+    /// How many tasks there were, to tell whether this still is the same one.
+    pub tasks_begun: Cell<u64>,
     pub jobs: crate::jobs::Jobs,
     pub locks: crate::html::locks::Locks,
     /// Objects that have to stay although no script can reach them.
@@ -457,6 +459,7 @@ impl World {
             players: crate::html::media::Players::default(),
             audio: crate::webaudio::Contexts::default(),
             tracks: crate::capture::Tracks::default(),
+            tasks_begun: Cell::default(),
             jobs: crate::jobs::Jobs::default(),
             locks: crate::html::locks::Locks::default(),
             kept: RefCell::default(),
@@ -1108,6 +1111,7 @@ impl World {
         self.sent.set(None);
         let outermost = self.deadline.get().is_none();
         if outermost {
+            self.tasks_begun.set(self.tasks_begun.get() + 1);
             let budget = match self.window_of(vm.current_realm()).stops.get() {
                 // Nobody waits for these.
                 _ if self.is_worker() => WORKER_BUDGET,

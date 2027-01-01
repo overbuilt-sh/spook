@@ -1594,6 +1594,25 @@ fn only_secure_pages_and_their_own_frames_have_devices() {
 }
 
 #[test]
+fn windows_that_are_gone_do_not_hold_up_others() {
+    for kind in ["iframe", "frame"] {
+        let (mut page, _) = asking_page(Permit::Granted);
+        let ask = format!(
+            "frame = document.createElement('{kind}'); document.documentElement.append(frame);
+             own = frame.contentWindow.navigator.mediaDevices; own.enumerateDevices(); frame.remove();
+             own.enumerateDevices(); navigator.mediaDevices.enumerateDevices().then(all => say(all.length)); ''"
+        );
+        page.evaluate(&ask).unwrap();
+        next(&mut page, |page| {
+            let lists = page.device_lists();
+            lists.into_iter().for_each(|tell| tell(devices()));
+            if page.evaluate("said").unwrap().is_empty() { Vec::new() } else { vec![()] }
+        });
+        says(&mut page, "2");
+    }
+}
+
+#[test]
 fn videos_show_what_a_camera_films() {
     let (mut page, _) = asking_page(Permit::Granted);
     let feeder = film(&mut page);
