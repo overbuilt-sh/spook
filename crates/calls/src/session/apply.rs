@@ -28,10 +28,10 @@ impl Session {
                 &mut self.last_answer
             }
         };
-        let Made { description, keys, .. } =
+        let Made { description, keys, text } =
             made.take_if(|made| text.is_empty() || made.text == text).ok_or(Fault::Modified)?;
         self.version = description.version;
-        let agreed = Agreed { kind, description: Rc::new(description) };
+        let agreed = Agreed { kind, text: text.into(), description: Rc::new(description) };
         let sections = &agreed.description.sections;
         let mut changes = Vec::new();
 
@@ -103,7 +103,7 @@ impl Session {
         if kind == Kind::Offer && self.state == Signaling::Stable {
             self.remember();
         }
-        let agreed = Agreed { kind, description: Rc::new(description) };
+        let agreed = Agreed { kind, text: text.into(), description: Rc::new(description) };
         for section in &agreed.description.sections {
             self.saw_mid(section.mid.as_deref());
             if section.media == Media::Data {

@@ -6,6 +6,7 @@
 use crate::client::{Client, Event, Loading};
 use crate::cookies::{Access, Cookies};
 use crate::events::{EventStream, StreamNews};
+use crate::ports::{self, Ports};
 use crate::socket::{Limits, News, Socket};
 use crate::{Error, Load, Place, Request, Response, Url};
 use spook_policy::Space;
@@ -49,6 +50,9 @@ pub trait Loads: Send + Sync {
         tell: TellSocket,
     ) -> Socket;
 
+    /// See [`Ports::open`].
+    fn open_ports(&self, settings: ports::Settings, tell: ports::Tell) -> Ports;
+
     /// See [`EventStream::open`].
     fn listen(&self, request: Request, ended: Ended, tell: TellStream) -> EventStream;
 
@@ -87,6 +91,10 @@ impl Loads for Client {
         tell: TellSocket,
     ) -> Socket {
         Socket::open(request, origin, protocols, self.clone(), limits, tell)
+    }
+
+    fn open_ports(&self, settings: ports::Settings, tell: ports::Tell) -> Ports {
+        Ports::open(settings, tell)
     }
 
     fn listen(&self, request: Request, ended: Ended, tell: TellStream) -> EventStream {

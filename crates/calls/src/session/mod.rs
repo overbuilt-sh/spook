@@ -65,6 +65,8 @@ pub enum Fault {
 #[derive(Clone, Debug)]
 pub struct Agreed {
     pub kind: Kind,
+    /// As it was given.
+    pub text: Rc<str>,
     pub description: Rc<Description>,
 }
 

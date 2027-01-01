@@ -76,6 +76,11 @@ pub enum News {
     Ways(Ways),
     /// Both know each other now, and everything is encrypted.
     Secured,
+    /// The number that both sides have for a channel of this side.
+    Stream {
+        channel: u32,
+        stream: u16,
+    },
     /// A channel can be used. One of the other side says what it is.
     Opened {
         channel: u32,
@@ -95,6 +100,8 @@ pub enum News {
     Closed {
         channel: u32,
     },
+    /// The other side said goodbye.
+    Ended,
     /// Nothing comes of this connection anymore.
     Failed(String),
 }
@@ -133,6 +140,7 @@ pub struct Start<'a> {
 struct Channel {
     number: u32,
     id: ChannelId,
+    stream: Option<u16>,
     is_open: bool,
     /// Whether it closes once everything arrived.
     is_closing: bool,
@@ -256,6 +264,7 @@ impl Link {
         self.channels.push(Channel {
             number: self.last,
             id,
+            stream: None,
             is_open: false,
             is_closing: false,
             queue: VecDeque::new(),
@@ -304,6 +313,12 @@ impl Link {
             link.rtc.handle_input(Input::Timeout(now)).map_err(|error| error.to_string())?;
             loop {
                 let next = link.poll(&mut turn)?;
+                if !link.rtc.is_alive() {
+                    link.was_told = true;
+                    turn.news.push(News::Ended);
+                    return Ok(());
+                }
+                link.number_streams(&mut turn.news);
                 if !link.write(&mut turn)? {
                     turn.next = Some(next);
                     return Ok(());
@@ -352,7 +367,8 @@ impl Link {
                 if let Some(channel) = self.channels.iter_mut().find(|it| it.number == number) {
                     channel.is_open = true;
                 }
-                let stream = self.rtc.direct_api().sctp_stream_id_by_channel_id(id);
+                self.number_streams(news);
+                let stream = self.channels.iter().find(|it| it.id == id).and_then(|it| it.stream);
                 let kind = (!is_own).then(|| self.kind(id, label));
                 news.push(News::Opened { channel: number, stream, kind });
             }
@@ -368,6 +384,15 @@ impl Link {
                 }
             }
             _ => {}
+        }
+    }
+
+    fn number_streams(&mut self, news: &mut Vec<News>) {
+        for channel in self.channels.iter_mut().filter(|it| it.stream.is_none()) {
+            channel.stream = self.rtc.direct_api().sctp_stream_id_by_channel_id(channel.id);
+            if let Some(stream) = channel.stream {
+                news.push(News::Stream { channel: channel.number, stream });
+            }
         }
     }
 

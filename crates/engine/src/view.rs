@@ -78,6 +78,7 @@ use spook_layout::{
 };
 use spook_media::{Opening, Sound};
 use spook_net::policies::{Cause, Destination, Policies, ReferrerPolicy};
+use spook_net::ports::Ports;
 use spook_net::{
     Control, Credentials, Event, EventStream, Load, Loading, Place, ScriptCookies, Socket, StreamNews,
     TellSocket, Url,
@@ -3947,6 +3948,10 @@ impl Loader for Background {
         tell: TellSocket,
     ) -> Socket {
         self.network.open_socket(request, origin, protocols, limits, tell)
+    }
+
+    fn open_ports(&self, settings: spook_net::ports::Settings, tell: spook_net::ports::Tell) -> Ports {
+        self.network.open_ports(settings, tell)
     }
 
     fn wake(&self) {

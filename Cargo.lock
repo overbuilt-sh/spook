@@ -4356,6 +4356,7 @@ dependencies = [
  "rustix 1.1.7",
  "sha1",
  "spook-animation",
+ "spook-calls",
  "spook-crypto",
  "spook-css",
  "spook-databases",

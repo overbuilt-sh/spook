@@ -20,6 +20,7 @@ spook-compositor = { path = "crates/compositor" }
 spook-graphics = { path = "crates/graphics" }
 spook-pdf = { path = "crates/pdf" }
 spook-svg = { path = "crates/svg" }
+spook-calls = { path = "crates/calls" }
 spook-policy = { path = "crates/policy" }
 spook-crypto = { path = "crates/crypto" }
 spook-databases = { path = "crates/databases" }

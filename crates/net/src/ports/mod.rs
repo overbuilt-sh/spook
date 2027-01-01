@@ -114,6 +114,8 @@ pub enum Order {
     },
 }
 
+pub type Tell = Box<dyn Fn(News) + Send + Sync>;
+
 /// The ports of one connection. They close with this.
 pub struct Ports(Box<dyn Fn(Order) + Send + Sync>);
 

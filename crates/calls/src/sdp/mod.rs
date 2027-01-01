@@ -14,6 +14,28 @@ pub const MAX_SECTIONS: usize = 512;
 /// How many of anything else a section may have, such as codecs or candidates.
 pub const MAX_ITEMS: usize = 512;
 
+/// Adds candidates to the end of one section, and leaves all else as it was written.
+pub fn with_candidates(text: &str, section: usize, candidates: &[String], has_all: bool) -> String {
+    let mut starts = text.match_indices("\nm=").map(|(at, _)| at + 1);
+    if starts.nth(section).is_none() {
+        return text.to_owned();
+    }
+    let (before, after) = text.split_at(starts.next().unwrap_or(text.len()));
+    let mut whole = before.to_owned();
+    if !whole.ends_with('\n') {
+        whole.push_str("\r\n");
+    }
+    for candidate in candidates {
+        whole.push_str("a=");
+        whole.push_str(candidate);
+        whole.push_str("\r\n");
+    }
+    if has_all {
+        whole.push_str("a=end-of-candidates\r\n");
+    }
+    whole + after
+}
+
 /// What is wrong with a description, and in which line, counted from 1.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Error {

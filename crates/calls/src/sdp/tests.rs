@@ -140,3 +140,13 @@ fn damaged_offers_do_no_harm() {
     }
     assert!(understood > 1000, "{understood}");
 }
+
+#[test]
+fn candidates_are_added_to_their_section() {
+    let text = "v=0\r\nm=audio 9 X 0\r\na=mid:0\r\nm=video 9 X 0\r\na=mid:1";
+    let add = |section, has_all| with_candidates(text, section, &["candidate:1".to_owned()], has_all);
+    let first = "v=0\r\nm=audio 9 X 0\r\na=mid:0\r\na=candidate:1\r\nm=video 9 X 0\r\na=mid:1";
+    assert_eq!(add(0, false), first);
+    assert_eq!(add(1, true), format!("{text}\r\na=candidate:1\r\na=end-of-candidates\r\n"));
+    assert_eq!(add(2, true), text);
+}

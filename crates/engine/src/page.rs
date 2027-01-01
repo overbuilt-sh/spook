@@ -1616,9 +1616,11 @@ impl Page {
             world.post.set_asleep(true);
             old.view.navigations();
         }
-        // Dropping it closes its cameras and microphones.
-        let has_recorded =
-            old.scripts.as_ref().is_some_and(|scripts| scripts.world.tracks.has_recorded.get());
+        // Dropping it closes its cameras, microphones and calls.
+        let has_recorded = old
+            .scripts
+            .as_ref()
+            .is_some_and(|scripts| scripts.world.tracks.has_recorded.get() || scripts.world.peers.are_open());
         if !has_recorded
             && self.history.iter().any(|entry| entry.place.document == old.id)
             && let Some(due) = self.kept.put(old)

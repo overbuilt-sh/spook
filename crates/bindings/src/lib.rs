@@ -18,6 +18,7 @@ mod files;
 mod html;
 mod indexed_db;
 mod jobs;
+mod peer;
 mod performance;
 mod post;
 mod region;
@@ -256,6 +257,19 @@ const MAIN: &[&Interface] = &[
     &capture::TRACK,
     &capture::TRACK_EVENT,
     &capture::OVERCONSTRAINED,
+    &peer::CONNECTION,
+    &peer::CERTIFICATE,
+    &peer::SESSION_DESCRIPTION,
+    &peer::ICE_CANDIDATE,
+    &peer::ICE_EVENT,
+    &peer::ICE_ERROR_EVENT,
+    &peer::DATA_CHANNEL,
+    &peer::DATA_CHANNEL_EVENT,
+    &peer::ICE_TRANSPORT,
+    &peer::DTLS_TRANSPORT,
+    &peer::SCTP_TRANSPORT,
+    &peer::RTC_ERROR,
+    &peer::RTC_ERROR_EVENT,
     &html::permission_status::PERMISSIONS,
     &html::permission_status::PERMISSION_STATUS,
     &html::permissions::PERMISSIONS_POLICY,

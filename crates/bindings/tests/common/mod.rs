@@ -6,6 +6,7 @@ use spook_bindings::{
 };
 use spook_dom::{Document, NodeId};
 use spook_js::{Limits, Vm};
+use spook_net::ports;
 use spook_net::{Client, Place, ScriptCookies, Socket, TellSocket};
 use spook_storage::Stores;
 use std::cell::{Cell, RefCell};
@@ -53,6 +54,9 @@ impl Loader for Resources {
             return open(tell);
         }
         Socket::open(request, origin, protocols, self.2.clone(), limits, tell)
+    }
+    fn open_ports(&self, settings: ports::Settings, tell: ports::Tell) -> ports::Ports {
+        ports::Ports::open(settings, tell)
     }
     fn wake(&self) {}
 }

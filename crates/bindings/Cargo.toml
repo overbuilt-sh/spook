@@ -19,6 +19,7 @@ brotli-decompressor.workspace = true
 flate2.workspace = true
 icu_properties.workspace = true
 indexmap.workspace = true
+spook-calls.workspace = true
 spook-css.workspace = true
 spook-crypto.workspace = true
 spook-databases.workspace = true

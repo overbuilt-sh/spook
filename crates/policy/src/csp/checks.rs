@@ -172,6 +172,14 @@ impl Policy {
         (!is_allowed).then(|| self.violation("script-src", "wasm-eval".to_owned(), ""))
     }
 
+    /// Whether pages may be called. Words that nobody knows do not allow it:
+    /// <https://w3c.github.io/webappsec-csp/#directive-webrtc>
+    pub fn check_webrtc(&self) -> Option<Violation> {
+        let words = self.directive("webrtc")?;
+        let is_allowed = matches!(words, [word] if word.eq_ignore_ascii_case("'allow'"));
+        (!is_allowed).then(|| self.violation("webrtc", String::new(), ""))
+    }
+
     /// Whether an element may show something of a kind without saying where it
     /// is. That counts as if it was the document itself:
     /// <https://w3c.github.io/webappsec-csp/#directive-object-src>

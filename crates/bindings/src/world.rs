@@ -235,6 +235,7 @@ pub struct World {
     pub reactions: Reactions,
     pub databases: crate::indexed_db::Live,
     pub sockets: crate::html::websocket::Sockets,
+    pub peers: crate::peer::Peers,
     pub sources: crate::html::event_source::Sources,
     pub players: crate::html::media::Players,
     pub audio: crate::webaudio::Contexts,
@@ -455,6 +456,7 @@ impl World {
             reactions: Reactions::default(),
             databases: crate::indexed_db::Live::default(),
             sockets: crate::html::websocket::Sockets::default(),
+            peers: crate::peer::Peers::default(),
             sources: crate::html::event_source::Sources::default(),
             players: crate::html::media::Players::default(),
             audio: crate::webaudio::Contexts::default(),
@@ -496,6 +498,7 @@ impl World {
         self.commons.shared.blobs.close(&self.post);
         self.databases.close(|_| true);
         self.sockets.close(|_| true);
+        self.peers.close(|_| true);
         self.sources.close(|_| true);
         self.players.close(|_| true);
         self.audio.close(None);
@@ -693,6 +696,7 @@ impl World {
         self.close_channels(|_, listening| listening.realm == window.realm);
         self.databases.close(|realm| realm == window.realm);
         self.sockets.close(|realm| realm == window.realm);
+        self.peers.close(|realm| realm == window.realm);
         self.sources.close(|realm| realm == window.realm);
         self.players.close(|realm| realm == window.realm);
         self.players.discard_callbacks(|callback| vm.realm_of(callback) == Some(window.realm));
@@ -961,6 +965,7 @@ impl World {
         self.kept.borrow().iter().for_each(|o| tracer.object(*o));
         self.databases.trace(tracer);
         self.sockets.trace(tracer);
+        self.peers.trace(tracer);
         self.sources.trace(tracer);
         self.players.trace(tracer);
         self.audio.trace(tracer);
@@ -1034,6 +1039,7 @@ impl World {
         self.wasm.collected(is_live);
         self.databases.collected(is_live);
         self.sockets.collected(is_live);
+        self.peers.collected(is_live);
         self.sources.collected(is_live);
         self.players.collected(is_live);
         self.tracks.collected(is_live);
@@ -1693,7 +1699,7 @@ impl World {
         // Without workers there is only one post box, which tells by itself.
         (!has_workers || post::sent() == sent).then(|| {
             let sound = self.players.rest().min(self.audio.rest());
-            rest.min(self.sockets.rest()).min(self.sources.rest()).min(sound)
+            rest.min(self.sockets.rest()).min(self.peers.rest()).min(self.sources.rest()).min(sound)
         })
     }
 }

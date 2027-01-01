@@ -213,3 +213,12 @@ fn packets_of_strangers_do_no_harm() {
     call.sides[0].send(own, false, b"still here".to_vec());
     call.until("it still works", |news| !messages(&news[1]).is_empty());
 }
+
+#[test]
+fn the_other_side_hears_the_end() {
+    let mut call = Call::new(|_| {});
+    call.open(&ChannelKind::default());
+    call.sides[0].end();
+    call.until("it ends", |news| news[1].contains(&News::Ended));
+    assert!(call.sides[1].turn(call.now).next.is_none());
+}
