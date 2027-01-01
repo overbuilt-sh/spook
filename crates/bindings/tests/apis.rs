@@ -2640,3 +2640,11 @@ fn the_name_of_the_browser_has_the_form_that_sites_know() {
     assert_eq!(page.eval("navigator.userAgent === 'Mozilla/' + navigator.appVersion"), "true");
     assert_eq!(page.eval("navigator.vendor"), "Apple Computer, Inc.");
 }
+
+#[test]
+fn screens_say_how_they_are_turned() {
+    let mut page = Page::new("", &[]);
+    let read = "(() => { const way = screen.orientation;
+        return [way.type, way.angle, way === screen.orientation, way instanceof EventTarget].join() })()";
+    assert_eq!(page.eval(read), "landscape-primary,0,true,true");
+}

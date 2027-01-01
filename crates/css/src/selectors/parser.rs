@@ -586,6 +586,7 @@ fn parse_pseudo_element(
             "checkmark" if double => PseudoElement::Checkmark,
             "placeholder" | "-webkit-input-placeholder" if double => PseudoElement::Placeholder,
             "selection" if double => PseudoElement::Selection,
+            "-webkit-scrollbar" if double && !place.is_strict => PseudoElement::Scrollbar,
             "target-text" if double => PseudoElement::TargetText,
             "cue" if double => PseudoElement::Cue,
             "backdrop" | "file-selector-button" | "search-text" | "spelling-error" | "grammar-error"
@@ -832,7 +833,9 @@ fn parse_pseudo(cursor: &mut Cursor, place: Place) -> Option<PseudoClass> {
                 "popover-open" => PseudoClass::State(State::PopoverOpen),
                 "active-view-transition" => PseudoClass::ViewTypes(None),
                 "modal" => PseudoClass::State(State::Modal),
-                "fullscreen" => PseudoClass::State(State::Fullscreen),
+                "fullscreen" | "-webkit-full-screen" => PseudoClass::State(State::Fullscreen),
+                // Nothing is filled in for the user yet. Rules that are for other fields too still count.
+                "autofill" | "-webkit-autofill" => PseudoClass::Never,
                 "open" => PseudoClass::State(State::Open),
                 "playing" => PseudoClass::State(State::Playing),
                 "paused" => PseudoClass::State(State::Paused),

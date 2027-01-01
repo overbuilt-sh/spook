@@ -2969,6 +2969,24 @@ impl View {
         Some((own, seen, scroller.range, self.offset(Some(node)), self.style_of(node)?))
     }
 
+    /// Whether the page hides the scroll bars of an element, across and down,
+    /// with `::-webkit-scrollbar`. Those of the window are as `<html>` or `<body>` say.
+    pub fn hides_bars(&self, node: Option<NodeId>) -> [bool; 2] {
+        let (styles, document) = (self.styles.borrow(), self.document.borrow());
+        let units = |font: &_, unit| self.fonts.unit(font, unit);
+        let hides = |node| styles.hides_bars(&document, node, &units).unwrap_or_default();
+        if let Some(node) = node {
+            return hides(node);
+        }
+        let named = |around: NodeId, name: &str| {
+            let is_it = |node: &NodeId| document.element(*node).is_some_and(|element| element.is_html(name));
+            document.children(around).find(is_it)
+        };
+        let Some(root) = named(document.root(), "html") else { return [false; 2] };
+        let (root, body) = (hides(root), named(root, "body").map(hides).unwrap_or_default());
+        [root[0] || body[0], root[1] || body[1]]
+    }
+
     /// Changes when something scrolls or stops.
     fn scroll_state(&self) -> (u64, bool) {
         (self.scrolls.get(), self.is_at_rest())

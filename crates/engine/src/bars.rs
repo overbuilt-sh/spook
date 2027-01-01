@@ -100,6 +100,9 @@ impl Bar {
         if width == BarWidth::None || most <= least || clip[2] <= 0.0 || clip[3] <= 0.0 {
             return None;
         }
+        if width == BarWidth::Auto && view.hides_bars(recent.node)[axis] {
+            return None;
+        }
         // Two of them do not share the corner.
         let corner = if range[1 - axis][1] > range[1 - axis][0] { REACH } else { GAP };
         // Nor do they cover the one that the box can be resized with.
