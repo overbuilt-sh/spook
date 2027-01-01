@@ -5,7 +5,7 @@
 
 use super::connection::{Peer, chain_on};
 use super::line::Order;
-use super::sight::Easel;
+use super::sight::{Easel, WRITES};
 use super::stats;
 use super::voice::{Tally, Wanted, lock};
 use super::{frozen, word};
@@ -18,7 +18,6 @@ use crate::webidl::Member::{Async, Attr, Field, Get, Method, Static};
 use crate::webidl::{Cx, Interface, State, interface};
 use spook_calls::codecs::{self, Abilities};
 use spook_calls::painter::Wishes;
-use spook_calls::picture;
 use spook_calls::sdp::{Codec, Direction, Extension, Media};
 use spook_calls::session::{Change, Fault, Transceiver};
 use spook_js::{Error, JsResult, ObjectId, Tracer, Value};
@@ -29,8 +28,6 @@ use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-/// Which pictures can be sent.
-const WRITES: &[picture::Kind] = &[picture::Kind::Vp8];
 const DIRECTIONS: [&str; 5] = ["sendrecv", "sendonly", "recvonly", "inactive", "stopped"];
 /// How many a connection may have, which is also how many sections can be read.
 const MAX_PAIRS: usize = 500;
@@ -315,10 +312,11 @@ impl Peer {
             if source.is_none() || !encoding.as_ref().is_some_and(|it| it.is_active) {
                 flow.sends = None;
             }
-            let easel = (pair.media == Media::Video && flow.sends.is_some()).then(|| {
-                let known = pair.easel.borrow().clone();
-                let easel =
-                    known.unwrap_or_else(|| Arc::new(Easel::new(key, line.mouth(), pair.tally.clone())));
+            let kind = flow.repeats.as_ref().and_then(|it| it.kind).filter(|_| flow.sends.is_some());
+            let easel = kind.map(|kind| {
+                let known = pair.easel.borrow().clone().filter(|it| it.kind == kind);
+                let easel = known
+                    .unwrap_or_else(|| Arc::new(Easel::new(key, kind, line.mouth(), pair.tally.clone())));
                 easel.set_wishes(Wishes {
                     frames: encoding.as_ref().and_then(|it| it.frames),
                     scale: encoding.as_ref().and_then(|it| it.scale).unwrap_or(1.0),

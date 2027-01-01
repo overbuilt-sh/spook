@@ -4,7 +4,7 @@
 use super::line::Mouth;
 use super::voice::{Tally, Wanted, lock};
 use spook_calls::link::{Flow, Link};
-use spook_calls::painter::{Painter, Planes, Wishes};
+use spook_calls::painter::{self, Make, Painter, Planes, Wishes};
 use spook_calls::picture::{Frame, Joiner, Kind};
 use spook_media::{Codec, Feeder, Live, LivePictures, Picture};
 use std::sync::mpsc::{Receiver, SyncSender, TrySendError, sync_channel};
@@ -96,48 +96,84 @@ impl Desk {
 }
 
 /// Encodes what a track shows. Its thread ends with this.
-pub struct Easel(Arc<Desk>);
+pub struct Easel {
+    desk: Arc<Desk>,
+    pub kind: Kind,
+}
 
 impl Easel {
-    pub fn new(key: u32, mouth: Mouth, tally: Arc<Mutex<Tally>>) -> Self {
+    pub fn new(key: u32, kind: Kind, mouth: Mouth, tally: Arc<Mutex<Tally>>) -> Self {
         let desk = Arc::new(Desk::default());
         let own = desk.clone();
-        let run = move || paint(&own, key, &mouth, &tally);
+        let run = move || paint(&own, key, kind, &mouth, &tally);
         // Without a thread, nothing is sent.
         drop(std::thread::Builder::new().name("picture".to_owned()).spawn(run));
-        Self(desk)
+        Self { desk, kind }
     }
 
     /// One that was not encoded yet makes place.
     pub fn show(&self, picture: Arc<Picture>) {
-        self.0.change(|state| state.picture = Some(picture));
+        self.desk.change(|state| state.picture = Some(picture));
     }
 
     pub fn set_wishes(&self, wishes: Wishes) {
-        self.0.change(|state| state.wishes = wishes);
+        self.desk.change(|state| state.wishes = wishes);
     }
 
     fn set_room(&self, room: u64) {
-        self.0.change(|state| state.room = room);
+        self.desk.change(|state| state.room = room);
     }
 
     fn open(&self) {
-        self.0.change(|state| state.is_open = true);
+        self.desk.change(|state| state.is_open = true);
     }
 
     fn ask_for_key(&self) {
-        self.0.change(|state| _ = state.wants_key.get_or_insert_with(Instant::now));
+        self.desk.change(|state| _ = state.wants_key.get_or_insert_with(Instant::now));
     }
 }
 
 impl Drop for Easel {
     fn drop(&mut self) {
-        self.0.change(|state| state.is_over = true);
+        self.desk.change(|state| state.is_over = true);
     }
 }
 
-fn paint(desk: &Desk, key: u32, mouth: &Mouth, tally: &Mutex<Tally>) {
-    let mut painter = Painter::new(Instant::now());
+/// What can be sent.
+#[cfg(target_os = "macos")]
+pub const WRITES: &[Kind] = &[Kind::Vp8, Kind::H264];
+#[cfg(not(target_os = "macos"))]
+pub const WRITES: &[Kind] = &[Kind::Vp8];
+
+fn brush(kind: Kind) -> Make {
+    match kind {
+        Kind::Vp8 => painter::vp8,
+        #[cfg(target_os = "macos")]
+        Kind::H264 => |size| Some(Box::new(Hardware(spook_media::Press::new(size)?))),
+        #[cfg(not(target_os = "macos"))]
+        Kind::H264 => |_| None,
+    }
+}
+
+/// What the computer has for H.264.
+#[cfg(target_os = "macos")]
+struct Hardware(spook_media::Press);
+
+#[cfg(target_os = "macos")]
+impl painter::Brush for Hardware {
+    fn paint(
+        &mut self,
+        picture: &Planes<'_>,
+        is_key: bool,
+        rate: u32,
+        frames: u32,
+    ) -> Option<(bool, Vec<u8>)> {
+        self.0.press(picture.planes, picture.strides, is_key, [rate, frames])
+    }
+}
+
+fn paint(desk: &Desk, key: u32, kind: Kind, mouth: &Mouth, tally: &Mutex<Tally>) {
+    let mut painter = Painter::new(kind, brush(kind), Instant::now());
     let mut last: Option<Arc<Picture>> = None;
     loop {
         let (picture, is_key) = {
@@ -297,7 +333,7 @@ impl Sight {
 
     /// How many bits a second would be of use.
     pub fn wish(&self) -> u64 {
-        self.wanted.easel.as_ref().filter(|_| self.is_sending()).map_or(0, |it| lock(&it.0.state).wish)
+        self.wanted.easel.as_ref().filter(|_| self.is_sending()).map_or(0, |it| lock(&it.desk.state).wish)
     }
 
     pub fn set_room(&self, room: u64) {

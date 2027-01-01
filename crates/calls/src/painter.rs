@@ -45,6 +45,56 @@ impl Planes<'_> {
     }
 }
 
+/// Encodes pictures of one size, which those of the system do, too.
+pub trait Brush {
+    /// There may be at most `rate` bits and `frames` pictures in a second. Returns
+    /// whether the picture needs no other, and its bytes, as in [`Frame`].
+    fn paint(
+        &mut self,
+        picture: &Planes<'_>,
+        is_key: bool,
+        rate: u32,
+        frames: u32,
+    ) -> Option<(bool, Vec<u8>)>;
+}
+
+/// Makes one for a size, if that is possible.
+pub type Make = fn([u32; 2]) -> Option<Box<dyn Brush>>;
+
+struct Vp8 {
+    encoder: Encoder,
+    size: [u32; 2],
+}
+
+/// The encoder for VP8.
+pub fn vp8(size: [u32; 2]) -> Option<Box<dyn Brush>> {
+    let config = EncoderConfig::new(size[0], size[1], MAX_FRAMES as u32, LEVELS[FIRST].1 as u32);
+    Some(Box::new(Vp8 { encoder: Encoder::new(config).ok()?, size }))
+}
+
+impl Brush for Vp8 {
+    fn paint(
+        &mut self,
+        picture: &Planes<'_>,
+        is_key: bool,
+        rate: u32,
+        frames: u32,
+    ) -> Option<(bool, Vec<u8>)> {
+        if picture.size != self.size {
+            return None;
+        }
+        self.encoder.set_rates(rate, frames);
+        let encoded = self.encoder.encode(&raw(picture), is_key).ok()??;
+        Some((encoded.keyframe, encoded.data))
+    }
+}
+
+fn raw<'a>(picture: &Planes<'a>) -> vp8_encoder::Picture<'a> {
+    let ([width, height], [y, u, v]) = (picture.size, picture.planes);
+    let [y_stride, uv_stride] = picture.strides;
+    vp8_encoder::Picture { width, height, y, u, v, y_stride, uv_stride }
+}
+
 /// What a page wants.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Wishes {
@@ -111,7 +161,9 @@ fn fit(size: [u32; 2], scale: f64, area: f64) -> [u32; 2] {
 }
 
 pub struct Painter {
-    encoder: Option<([u32; 2], Encoder)>,
+    kind: Kind,
+    make: Make,
+    brush: Option<([u32; 2], Box<dyn Brush>)>,
     level: Level,
     wishes: Wishes,
     /// How many bits a second there is room for.
@@ -126,9 +178,11 @@ pub struct Painter {
 }
 
 impl Painter {
-    pub fn new(now: Instant) -> Self {
+    pub fn new(kind: Kind, make: Make, now: Instant) -> Self {
         Self {
-            encoder: None,
+            kind,
+            make,
+            brush: None,
             level: Level { at: FIRST, since: None, load: 0.0, regret: None },
             wishes: Wishes::default(),
             room: LEVELS[FIRST].1,
@@ -146,7 +200,7 @@ impl Painter {
 
     /// The size of the pictures that are sent.
     pub fn size(&self) -> [u32; 2] {
-        self.encoder.as_ref().map_or([0; 2], |it| it.0)
+        self.brush.as_ref().map_or([0; 2], |it| it.0)
     }
 
     fn rate(&self) -> u64 {
@@ -190,39 +244,26 @@ impl Painter {
         let begins = Instant::now();
         let size = fit(picture.size, self.wishes.scale, LEVELS[self.level.at].0);
         let (rate, frames) = (self.rate() as u32, (1.0 / self.each.as_secs_f64()).round().max(1.0) as u32);
-        let encoder = match &mut self.encoder {
-            Some((known, encoder)) if *known == size => {
-                encoder.set_rates(rate, frames);
-                encoder
-            }
-            encoder => {
-                let [width, height] = size;
-                let new = Encoder::new(EncoderConfig::new(width, height, frames, rate)).ok()?;
-                &mut encoder.insert((size, new)).1
-            }
-        };
-        let [y, u, v] = picture.planes;
-        let [y_stride, uv_stride] = picture.strides;
-        let [width, height] = picture.size;
-        let whole = vp8_encoder::Picture { width, height, y, u, v, y_stride, uv_stride };
-        let encoded = if size == picture.size {
-            encoder.encode(&whole, is_key)
+        if self.brush.as_ref().is_none_or(|it| it.0 != size) {
+            self.brush = (self.make)(size).map(|it| (size, it));
+        }
+        let (_, brush) = self.brush.as_mut()?;
+        let painted = if size == picture.size {
+            brush.paint(picture, is_key, rate, frames)
         } else {
             self.scaled.clear();
-            scale_i420(&whole, size[0], size[1], &mut self.scaled);
-            let small = vp8_encoder::Picture::from_i420(&self.scaled, size[0], size[1])?;
-            encoder.encode(&small, is_key)
+            scale_i420(&raw(picture), size[0], size[1], &mut self.scaled);
+            let [light, color] = [size[0] * size[1], size[0] * size[1] / 4].map(|it| it as usize);
+            let (y, colors) = self.scaled.split_at_checked(light)?;
+            let (u, v) = colors.split_at_checked(color)?;
+            let strides = [size[0], size[0] / 2].map(|it| it as usize);
+            brush.paint(&Planes { size, planes: [y, u, v], strides }, is_key, rate, frames)
         };
         let room = self.room.min(self.most());
         self.level.judge(now, room, begins.elapsed(), self.each);
-        let encoded = encoded.ok()??;
+        let (is_key, bytes) = painted?;
         let since = now.saturating_duration_since(self.start);
-        Some(Frame {
-            kind: Kind::Vp8,
-            is_key: encoded.keyframe,
-            time: (since.as_micros() as u64) * CLOCK / 1_000_000,
-            bytes: encoded.data,
-        })
+        Some(Frame { kind: self.kind, is_key, time: (since.as_micros() as u64) * CLOCK / 1_000_000, bytes })
     }
 }
 
@@ -267,7 +308,7 @@ mod tests {
     #[test]
     fn pictures_are_encoded_and_scaled() {
         let start = Instant::now();
-        let mut painter = Painter::new(start);
+        let mut painter = Painter::new(Kind::Vp8, vp8, start);
         let (y, color) = (vec![90; 1300 * 720], vec![128; 660 * 360]);
         let picture = Planes { size: [1280, 720], planes: [&y, &color, &color], strides: [1300, 660] };
         let first = painter.paint(&picture, false, start).unwrap();

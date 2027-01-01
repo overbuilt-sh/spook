@@ -53,7 +53,11 @@ impl Session {
                 receives: current.receives(),
                 is_stereo: codec.is_some_and(|it| parameter(it, "stereo") == Some("1")),
                 sources,
-                repeats: (it.media == Media::Video).then(|| Repeats { own: it.repeats, others }),
+                repeats: (it.media == Media::Video).then(|| Repeats {
+                    own: it.repeats,
+                    others,
+                    kind: codec.and_then(|it| picture::Kind::of(&it.name)),
+                }),
             };
             Some((it.key, flow))
         };

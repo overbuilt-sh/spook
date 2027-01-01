@@ -330,7 +330,7 @@ fn pictures_arrive_whole_even_if_packets_are_lost() {
                 receives: true,
                 is_stereo: false,
                 sources,
-                repeats: Some(Repeats { own: 601 + side * 10, others }),
+                repeats: Some(Repeats { own: 601 + side * 10, others, kind: None }),
             }
         };
         for side in [0, 1] {
@@ -379,7 +379,7 @@ fn the_other_side_can_ask_for_a_picture_that_needs_no_other() {
             receives: true,
             is_stereo: false,
             sources: Vec::new(),
-            repeats: Some(Repeats { own: 601 + side * 10, others: Vec::new() }),
+            repeats: Some(Repeats { own: 601 + side * 10, others: Vec::new(), kind: None }),
         };
         call.sides[side as usize].set_flows(&[flow]);
     }

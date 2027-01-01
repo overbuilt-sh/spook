@@ -54,6 +54,8 @@ pub struct Repeats {
     pub own: u32,
     /// Sources of the other side, each with that of its repeats.
     pub others: Vec<(u32, u32)>,
+    /// What the pictures of this side are encoded as.
+    pub kind: Option<picture::Kind>,
 }
 
 /// One section that is known to the connection.
@@ -200,7 +202,7 @@ impl Link {
                     others.push(*pair);
                 }
             }
-            Repeats { own: it.own, others }
+            Repeats { others, ..it.clone() }
         });
         let flow = Flow { sources, repeats, ..flow.clone() };
         let is_picture = flow.repeats.is_some();

@@ -36,7 +36,7 @@ pub use reader::Reader;
 pub use resample::{Moment, Resampler};
 /// What cameras and microphones of macOS give.
 #[cfg(target_os = "macos")]
-pub use system::{picture_in, sound_in};
+pub use system::{picture_in, press::Press, sound_in};
 pub use webm::{Event, Start};
 pub use whole::decode_whole;
 
