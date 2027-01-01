@@ -72,6 +72,8 @@ def main():
     if "-h" in args or "--help" in args:
         sys.exit(__doc__)
     lock = building.alone()
+    # Both take many GB for all the test programs, and where something panics is told without them.
+    os.environ |= {"CARGO_PROFILE_DEV_DEBUG": "0", "CARGO_INCREMENTAL": "0"}
     if args[:1] == ["--at"]:
         building.go_to(args[1])
         args = args[2:]
@@ -86,7 +88,6 @@ def main():
     affected = users(some, crates)
     short = lambda names: " ".join(sorted(n.removeprefix("spook-") for n in names))
     print("changed:", short(some), "\nuse them:", short(affected - some) or "none", flush=True)
-    building.make_room()
 
     # Only looks: writing the files, even to put them back, has their crates built again.
     ok, log = building.run("format", ["fmt", "--all", "--check"])

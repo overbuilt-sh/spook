@@ -7,8 +7,10 @@ TARGET = pathlib.Path(os.environ.get("CARGO_TARGET_DIR", ROOT / "target"))
 CARGO = ["cargo", "+" + os.environ.get("SPOOK_TOOLCHAIN", "1.101.0")]
 # Lines in backtraces are enough for tests, and all else takes gigabytes.
 os.environ.setdefault("CARGO_PROFILE_DEV_DEBUG", "line-tables-only")
-# What the build files may take, in GB.
-ROOM = float(os.environ.get("SPOOK_TARGET_GB", 10 if sys.platform == "darwin" else 20))
+# What the build files may take before a run, in GB, and what has to be free on the disk of a machine, as others build
+# there too.
+ROOM = float(os.environ.get("SPOOK_TARGET_GB", 10 if sys.platform == "darwin" else 12))
+FREE = 0 if sys.platform == "darwin" else 20
 
 
 def elsewhere(command):
@@ -48,21 +50,26 @@ def make_room():
     """Removes the build files that were not used for longest, a whole profile at a time, until the rest fits."""
     profiles = [p.parent for p in TARGET.glob("*/.cargo-lock")]
     sizes = {p: size(p) for p in profiles}
+    # Kept programs and logs count, but stay.
+    other = size(TARGET) - sum(sizes.values())
+    fits = lambda: other + sum(sizes.values()) <= ROOM * 1e9 and shutil.disk_usage(TARGET).free >= FREE * 1e9
     used = lambda p: (p / ".used").stat().st_mtime if (p / ".used").exists() else 0
     for profile in sorted(profiles, key=used):
-        if sum(sizes.values()) <= ROOM * 1e9:
-            break
+        if fits():
+            return
         # Usually enough, and what others wrote stays built.
         old = profile / "incremental"
         if old.exists():
             sizes[profile] -= size(old)
             shutil.rmtree(old)
             print(f"room: removed {old}", flush=True)
-            if sum(sizes.values()) <= ROOM * 1e9:
-                break
+            if fits():
+                return
         shutil.rmtree(profile)
         sizes.pop(profile)
         print(f"room: removed {profile}", flush=True)
+    if not fits():
+        print(f"room: {shutil.disk_usage(TARGET).free / 1e9:.0f} GB are free, and nothing is left here to remove", flush=True)
 
 
 def alone():
@@ -86,6 +93,9 @@ def mark_used(folder):
 
 def run(name, args, **env):
     """Runs cargo with its output in a file. Gives whether it went well, and the file."""
+    # Before each, as one run can write more than all before it.
+    if args[0] != "fmt":
+        make_room()
     log = TARGET / "logs" / name
     log.parent.mkdir(parents=True, exist_ok=True)
     start = time.monotonic()
