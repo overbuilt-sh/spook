@@ -131,7 +131,7 @@ const HINTS: [(&str, &[&str]); 6] = [
 /// <https://w3c.github.io/mediacapture-screen-share/#dom-mediadevices-getdisplaymedia>
 pub fn get_display_media(cx: &mut Cx) -> JsResult {
     let options = cx.dict(0)?;
-    let mut read = |cx: &mut Cx, name: &str, usual: bool| {
+    let read = |cx: &mut Cx, name: &str, usual: bool| {
         Ok(match cx.member(options, name)? {
             Some(value @ (Value::Object(_) | Value::Null)) => Some(Constraints::read(cx, value)?),
             Some(value) if !cx.vm.to_boolean(value) => None,
