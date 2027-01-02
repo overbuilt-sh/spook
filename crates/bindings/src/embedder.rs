@@ -21,6 +21,7 @@ use spook_css::{Color, ComputedStyle, CueClasses, Declaration, Longhand};
 use spook_dom::{Element, Namespace, NodeId};
 use spook_net::policies::Cause;
 pub use spook_net::policies::{Destination, Policies, ReferrerPolicy};
+use spook_net::ports::Ports;
 pub use spook_net::{
     CacheMode, Credentials, Mode, Priority, Redirect, Request, Response, ResponseKind, Revisit,
 };
@@ -505,6 +506,12 @@ pub trait Loader: Send + Sync {
         limits: spook_net::Limits,
         tell: TellSocket,
     ) -> Socket;
+
+    /// Opens ports for a call, and calls `tell` with what happens there, on any
+    /// thread. Without a network, nothing does.
+    fn open_ports(&self, _: spook_net::ports::Settings, _: spook_net::ports::Tell) -> Ports {
+        Ports::new(|_| {})
+    }
 
     /// Wakes the thread of the page, for a call to `World::run`.
     fn wake(&self);

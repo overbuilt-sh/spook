@@ -12,6 +12,8 @@ pub struct DomException {
     pub closing: Closing,
     /// What an `OverconstrainedError` is about.
     pub constraint: String,
+    /// What an `RTCError` says.
+    pub call: Option<crate::peer::CallProblem>,
 }
 
 /// What a `WebSocketError` says about the end of a connection.
@@ -42,6 +44,7 @@ impl DomException {
             limits: Limits::default(),
             closing: Closing::default(),
             constraint: String::new(),
+            call: None,
         }
     }
 

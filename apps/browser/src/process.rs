@@ -221,6 +221,7 @@ enum FromPages {
         id: u64,
         device: String,
         mode: Option<Mode>,
+        is_clean: bool,
     },
     /// There is something to hear.
     Plays,
@@ -657,9 +658,10 @@ impl Teller {
                 FromPages::ListsDevices { tab, id }
             }
             News::OpensDevice(tab, opening) => {
-                let (id, device, mode) = (pages::next_id(), opening.device.clone(), opening.mode);
+                let (id, device) = (pages::next_id(), opening.device.clone());
+                let (mode, is_clean) = (opening.mode, opening.is_clean);
                 lock(&self.waiting).openings.insert(id, opening);
-                FromPages::OpensDevice { tab, id, device, mode }
+                FromPages::OpensDevice { tab, id, device, mode, is_clean }
             }
             News::Download(tab, file) => {
                 let id = pages::next_id();
@@ -1468,7 +1470,7 @@ impl Ear {
     }
 
     /// Opens a camera or microphone if the user said yes to the site, and sees the tab.
-    fn open_device(&self, tab: TabId, id: u64, device: &str, mode: Option<Mode>) {
+    fn open_device(&self, tab: TabId, id: u64, device: &str, mode: Option<Mode>, is_clean: bool) {
         let refused = || Err("The browser does not open it".to_owned());
         let due = Due(self.voice.clone(), Some(ToPages::Opened(id, refused())));
         let power = if mode.is_some() { Permission::Camera } else { Permission::Microphone };
@@ -1518,7 +1520,7 @@ impl Ear {
                 Err(_) => lamp.look(tab),
             }
         };
-        platform::devices::open(Opening { device, mode, source, answer: Box::new(answer) });
+        platform::devices::open(Opening { device, mode, is_clean, source, answer: Box::new(answer) });
     }
 
     fn hear(&mut self, message: FromPages) -> Result<(), Error> {
@@ -1609,8 +1611,9 @@ impl Ear {
                 }));
                 return Ok(());
             }
-            FromPages::OpensDevice { tab, id, device, mode } => {
-                self.open_device(tab, id, &device, mode);
+            FromPages::OpensDevice { tab, id, device, mode, is_clean } => {
+                // Only microphones have echo.
+                self.open_device(tab, id, &device, mode, is_clean && mode.is_none());
                 return Ok(());
             }
             FromPages::WantsDecoders if !cfg!(target_os = "macos") => {

@@ -1,0 +1,16 @@
+[package]
+name = "spook-calls"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+description = "Calls between pages: what offers and answers say, and the connections that come of them"
+
+[lints]
+workspace = true
+
+[dependencies]
+fabric_opus.workspace = true
+opus-pure.workspace = true
+str0m.workspace = true
+vp8-encoder.workspace = true

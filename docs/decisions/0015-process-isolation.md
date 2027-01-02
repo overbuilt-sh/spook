@@ -228,6 +228,9 @@ channel.
 
 - Frames without the two copies, and a comparison of the speed both ways.
 - Folders that the user gives to a page.
+- Calls between pages. Only the browser may open ports, and `Loads::open_ports` does not cross the border yet, so such
+  pages find no address of their own. [Calls](0025-calls.md) says how it should.
+  H.264 in calls needs the encoder of the system as well, and its decoder in the process above.
 - The application signed for the hardened runtime, see above. `bundle.sh` signs it as before for now.
 - Everything that pages ask the system for has to go through the browser, as with sound.
 

@@ -172,6 +172,8 @@ pub enum DeviceKind {
     Microphone {
         rate: u32,
         channels: u32,
+        /// Whether it can be opened without echo and noise.
+        can_clean: bool,
     },
     Speaker,
 }
@@ -195,6 +197,8 @@ pub struct Opening {
     pub device: String,
     /// `None` for microphones. The rate may be lower than that of the camera.
     pub mode: Option<Mode>,
+    /// Without what the loudspeakers play, and without noise.
+    pub is_clean: bool,
     pub source: Arc<LiveSource>,
     /// Says how the system calls it for the user once it is open, or why it is not.
     pub answer: Box<dyn FnOnce(Result<String, String>) + Send>,

@@ -616,7 +616,8 @@ fn only_the_browser_decides_who_films() {
 
     let mode = Some(Mode { size: [64, 48], rate: 30.0 });
     let opens = |ear: &mut Ear, tab, device: &str, mode| {
-        ear.hear(FromPages::OpensDevice { tab, id: 2, device: device.to_owned(), mode }).unwrap();
+        ear.hear(FromPages::OpensDevice { tab, id: 2, device: device.to_owned(), mode, is_clean: false })
+            .unwrap();
         let Ok((ToPages::Opened(2, result), mut handles)) = said.try_recv() else { panic!() };
         assert_eq!((result.is_ok(), handles.len()), (!handles.is_empty(), usize::from(result.is_ok())));
         handles.pop()

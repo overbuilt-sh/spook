@@ -5,6 +5,7 @@ use spook_ipc::{decode, encode};
 use spook_net::policies::Space;
 use spook_net::{
     Cookies, Done, Ended, Limits, Loads, Place, Response, Tell as TellLoad, TellSocket, TellStream, Url,
+    ports,
 };
 use std::time::Duration;
 
@@ -33,6 +34,10 @@ impl Loads for Nowhere {
     fn open_socket(&self, _: Request, _: String, _: Vec<String>, limits: Limits, _: TellSocket) -> Socket {
         assert!(limits.max_unread <= MAX_UNREAD);
         Socket::new(|_| ())
+    }
+
+    fn open_ports(&self, _: ports::Settings, _: ports::Tell) -> ports::Ports {
+        unreachable!("nobody can ask for this yet")
     }
 
     fn listen(&self, _: Request, _: Ended, _: TellStream) -> EventStream {

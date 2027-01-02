@@ -6,6 +6,7 @@
 
 use serde_json::{Value, json};
 use spook_engine::{Key, Modifiers, Page, Services, parse_address};
+use spook_net::ports;
 use spook_net::{
     Done, Ended, Error as NetError, Event, EventStream, Limits, Loading, Loads, Place, Request, Response,
     Socket, Tell, TellSocket, TellStream, Url, policies::Space,
@@ -188,6 +189,10 @@ impl Loads for Watched {
         tell: TellSocket,
     ) -> Socket {
         self.network.open_socket(request, origin, protocols, limits, tell)
+    }
+
+    fn open_ports(&self, settings: ports::Settings, tell: ports::Tell) -> ports::Ports {
+        self.network.open_ports(settings, tell)
     }
 
     fn listen(&self, request: Request, ended: Ended, tell: TellStream) -> EventStream {

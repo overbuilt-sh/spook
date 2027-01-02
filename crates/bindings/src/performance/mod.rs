@@ -388,7 +388,7 @@ pub fn own(cx: &mut Cx) -> JsResult {
 }
 
 /// The time of `performance.now() === 0` on the clock of the system.
-fn origin(cx: &mut Cx) -> f64 {
+pub fn origin(cx: &mut Cx) -> f64 {
     let made = |cx: &mut Cx| {
         let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
         let now = now.map_or(0.0, |d| d.as_secs_f64() * 1000.0);

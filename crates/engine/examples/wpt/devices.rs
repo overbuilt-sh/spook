@@ -16,7 +16,11 @@ pub fn all() -> Vec<Device> {
     };
     vec![
         device("camera", "Test camera", DeviceKind::Camera { modes, facing: Some(Facing::User) }),
-        device("microphone", "Test microphone", DeviceKind::Microphone { rate: RATE, channels: 1 }),
+        device(
+            "microphone",
+            "Test microphone",
+            DeviceKind::Microphone { rate: RATE, channels: 1, can_clean: false },
+        ),
     ]
 }
 

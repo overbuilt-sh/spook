@@ -22,6 +22,8 @@ mod print;
 #[cfg(target_os = "macos")]
 pub mod surfaces;
 pub mod title_bar;
+#[cfg(all(target_os = "macos", not(test)))]
+mod voice;
 
 use crate::commands::Command;
 use crate::pages::TabId;

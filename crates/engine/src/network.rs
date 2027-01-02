@@ -11,6 +11,7 @@ use spook_bindings::{
 use spook_graphics::Bitmap;
 use spook_media::Mixer;
 use spook_net::policies::{Destination, Policies, ReferrerPolicy, Sandbox};
+use spook_net::ports;
 use spook_net::{
     CacheMode, Control, Credentials, Error, Event, EventStream, Load, Loading, Loads, Mode, Place, Request,
     Response, ScriptCookies, Socket, StreamNews, TellSocket, Url,
@@ -530,6 +531,11 @@ impl Network {
         tell: TellSocket,
     ) -> Socket {
         self.outside.open_socket(request, origin, protocols, limits, tell)
+    }
+
+    /// Opens ports for a call between pages.
+    pub fn open_ports(&self, settings: ports::Settings, tell: ports::Tell) -> ports::Ports {
+        self.outside.open_ports(settings, tell)
     }
 
     /// Opens a stream of messages.

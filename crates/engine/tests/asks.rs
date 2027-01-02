@@ -1475,7 +1475,7 @@ fn devices() -> Vec<Device> {
     let modes = vec![Mode { size: [64, 48], rate: 30.0 }];
     vec![
         device("one", "Front", DeviceKind::Camera { modes, facing: None }),
-        device("two", "Desk", DeviceKind::Microphone { rate: 48_000, channels: 1 }),
+        device("two", "Desk", DeviceKind::Microphone { rate: 48_000, channels: 2, can_clean: true }),
     ]
 }
 
@@ -1624,6 +1624,48 @@ fn windows_that_are_gone_do_not_hold_up_others() {
 }
 
 #[test]
+fn microphones_leave_out_echo_unless_the_page_wants_all() {
+    let (mut page, _) = asking_page(Permit::Granted);
+    let ask = |page: &mut Page, wanted: &str| {
+        let ask =
+            "said = ''; tell = t => (s => [s.echoCancellation, s.noiseSuppression, s.channelCount].join())(
+                t.getSettings());
+            navigator.mediaDevices.getUserMedia({audio: WANTED}).then(s => {
+                track = s.getTracks()[0]; say(tell(track)) }, e => say(e.name + e.constraint))";
+        page.evaluate(&ask.replace("WANTED", wanted)).unwrap();
+        next(page, Page::device_lists)(devices());
+    };
+    let open = |page: &mut Page| {
+        let opening = next(page, Page::openings);
+        (opening.answer)(Ok("Front".to_owned()));
+        opening.is_clean
+    };
+    for (wanted, is_clean, settings) in [
+        ("true", true, "true,true,1"),
+        ("{echoCancellation: false}", false, "false,false,2"),
+        ("{echoCancellation: {exact: true}, channelCount: 2}", true, "true,true,1"),
+    ] {
+        ask(&mut page, wanted);
+        assert_eq!(open(&mut page), is_clean, "{wanted}");
+        says(&mut page, settings);
+    }
+    ask(&mut page, "{echoCancellation: {exact: true}, channelCount: {exact: 2}}");
+    says(&mut page, "OverconstrainedErrorechoCancellation");
+
+    // It opens again if that changes, and only then.
+    let look =
+        "JSON.stringify([track.getCapabilities().echoCancellation, track.getCapabilities().channelCount])";
+    assert_eq!(page.evaluate(look).unwrap(), r#"[[true,false],{"max":2,"min":1}]"#);
+    let change = "said = ''; track.applyConstraints({echoCancellation: WANTED}).then(() => say(tell(track)))";
+    page.evaluate(&change.replace("WANTED", "true")).unwrap();
+    says(&mut page, "true,true,1");
+    assert!(page.openings().is_empty());
+    page.evaluate(&change.replace("WANTED", "false")).unwrap();
+    assert!(!open(&mut page));
+    says(&mut page, "false,false,2");
+}
+
+#[test]
 fn videos_show_what_a_camera_films() {
     let (mut page, _) = asking_page(Permit::Granted);
     let feeder = film(&mut page);
@@ -1636,4 +1678,119 @@ fn videos_show_what_a_camera_films() {
     assert_eq!(page.evaluate("v.duration + ' ' + v.seekable.length").unwrap(), "Infinity 0");
     feeder.give(&Live::End);
     says(&mut page, "true 64x48 playing ended over");
+}
+
+#[test]
+fn others_hear_the_microphone_while_it_is_on() {
+    let (mut page, _) = asking_page(Permit::Granted);
+    let call = "said = ''; a = new RTCPeerConnection(); b = new RTCPeerConnection();
+        a.onicecandidate = e => b.addIceCandidate(e.candidate);
+        b.onicecandidate = e => a.addIceCandidate(e.candidate);
+        now = () => performance.timeOrigin + performance.now();
+        level = () => b.getReceivers()[0].getSynchronizationSources()[0]?.audioLevel ?? -1;
+        b.ontrack = e => { track = e.track; track.onunmute = () => say('on ' + (e.streams[0].id === stream.id)) };
+        navigator.mediaDevices.getUserMedia({audio: true}).then(async s => {
+            stream = s; sender = a.addTrack(s.getTracks()[0], s);
+            await a.setLocalDescription(); await b.setRemoteDescription(a.localDescription);
+            await b.setLocalDescription(); await a.setRemoteDescription(b.localDescription);
+        })";
+    page.evaluate(call).unwrap();
+    next(&mut page, Page::device_lists)(devices());
+    let opening = next(&mut page, Page::openings);
+    assert_eq!(opening.device, "two");
+    let feeder = opening.source.feeder();
+    (opening.answer)(Ok("Front".to_owned()));
+    drop(opening.source);
+    let until = |page: &mut Page, source: &str| {
+        for _ in 0..1000 {
+            feeder.give(&Live::Sound(vec![[0.5, 0.5]; 480].into()));
+            std::thread::sleep(std::time::Duration::from_millis(10));
+            page.poll();
+            if page.evaluate(source).unwrap() == "true" {
+                return;
+            }
+        }
+        panic!(
+            "never {source}: {}",
+            page.evaluate("said + window.heard + a.connectionState + level()").unwrap()
+        );
+    };
+    until(&mut page, "said.includes('on true') && level() > 0.3");
+    let numbers = "window.heard ??= ''; a.getStats().then(r => { const all = [...r.values()], of = type => all.find(it => it.type === type);
+        const out = of('outbound-rtp'), way = r.get(of('transport').selectedCandidatePairId);
+        said = [out.packetsSent > 5, r.get(out.codecId).mimeType, r.get(out.mediaSourceId).audioLevel,
+            r.get(way.localCandidateId).type, way.bytesReceived > 100].join() });
+        b.getReceivers()[0].getStats().then(r => { const all = [...r.values()], into = all.find(it => it.type === 'inbound-rtp');
+        heard = [into.packetsReceived > 5, into.packetsLost, into.totalSamplesDuration > 0,
+            r.get(into.codecId).type, all.some(it => it.type === 'outbound-rtp')].join() })";
+    let wanted = "said === 'true,audio/opus,0.5,local-candidate,true' && heard === 'true,0,true,codec,false'";
+    until(&mut page, &format!("{numbers}; {wanted}"));
+    // One that is turned off is silent, and one that is taken away sends nothing.
+    page.evaluate("stream.getTracks()[0].enabled = false").unwrap();
+    until(&mut page, "level() === 0");
+    page.evaluate("stream.getTracks()[0].enabled = true").unwrap();
+    until(&mut page, "level() > 0.3");
+    page.evaluate("sender.replaceTrack(null).then(() => at = b.getReceivers()[0].getSynchronizationSources()[0].timestamp)")
+        .unwrap();
+    until(&mut page, "typeof at === 'number' && now() - at > 500");
+    page.evaluate("last = b.getReceivers()[0].getSynchronizationSources()[0].timestamp").unwrap();
+    until(&mut page, "now() - last > 500");
+    page.evaluate("stream.getTracks()[0].stop()").unwrap();
+    assert!(!feeder.is_wanted());
+}
+
+#[test]
+fn others_see_the_camera_while_it_is_on() {
+    let (mut page, _) = asking_page(Permit::Granted);
+    let call = "said = ''; a = new RTCPeerConnection(); b = new RTCPeerConnection(); light = -1;
+        a.onicecandidate = e => b.addIceCandidate(e.candidate);
+        b.onicecandidate = e => a.addIceCandidate(e.candidate);
+        v = document.createElement('video'); v.muted = true; document.body.append(v);
+        canvas = document.createElement('canvas').getContext('2d', {willReadFrequently: true});
+        look = () => { if (v.videoWidth) { canvas.drawImage(v, 0, 0, 8, 8);
+            light = canvas.getImageData(4, 4, 1, 1).data[1] } return light };
+        b.ontrack = e => { v.srcObject = e.streams[0]; v.play(); e.track.onunmute = () => say('on') };
+        navigator.mediaDevices.getUserMedia({video: true}).then(async s => {
+            stream = s; sender = a.addTrack(s.getTracks()[0], s);
+            await a.setLocalDescription(); await b.setRemoteDescription(a.localDescription);
+            await b.setLocalDescription(); await a.setRemoteDescription(b.localDescription);
+        })";
+    page.evaluate(call).unwrap();
+    next(&mut page, Page::device_lists)(devices());
+    let opening = next(&mut page, Page::openings);
+    let feeder = opening.source.feeder();
+    (opening.answer)(Ok("Front".to_owned()));
+    drop(opening.source);
+    let until = |page: &mut Page, source: &str| {
+        for _ in 0..600 {
+            let mut picture = Picture::black(64, 48);
+            picture.planes[0].data.fill(200);
+            feeder.give(&Live::Picture(Arc::new(picture)));
+            std::thread::sleep(std::time::Duration::from_millis(33));
+            page.poll();
+            if page.evaluate(source).unwrap() == "true" {
+                return;
+            }
+        }
+        let state = "said + a.connectionState + v.videoWidth + ' ' + look() + ' ' + window.numbers";
+        panic!("never {source}: {}", page.evaluate(state).unwrap());
+    };
+    until(&mut page, "said.includes('on') && v.videoWidth === 64 && v.videoHeight === 48 && look() > 190");
+    let numbers = "a.getStats().then(async r => { const of = (r, type) => [...r.values()].find(it => it.type === type);
+        const out = of(r, 'outbound-rtp'), film = r.get(out.mediaSourceId), into = of(await b.getStats(), 'inbound-rtp');
+        numbers = [r.get(out.codecId).mimeType, film.width, out.frameHeight, out.framesEncoded > 5, out.keyFramesEncoded > 0,
+            into.framesDecoded > 5, into.frameWidth, into.keyFramesDecoded > 0].join() })";
+    let wanted = "window.numbers === 'video/VP8,64,48,true,true,true,64,true'";
+    until(&mut page, &format!("{numbers}; {wanted}"));
+    // One that is turned off is black, and one in half the size is smaller.
+    page.evaluate("stream.getTracks()[0].enabled = false").unwrap();
+    until(&mut page, "look() < 10");
+    page.evaluate(
+        "stream.getTracks()[0].enabled = true; p = sender.getParameters();
+         p.encodings[0].scaleResolutionDownBy = 2; sender.setParameters(p)",
+    )
+    .unwrap();
+    until(&mut page, "v.videoWidth === 32 && look() > 190");
+    page.evaluate("stream.getTracks()[0].stop()").unwrap();
+    assert!(!feeder.is_wanted());
 }
