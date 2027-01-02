@@ -250,9 +250,9 @@ impl Link {
         });
         api.set_remote_ice_credentials(credentials(start.other));
         api.set_ice_controlling(start.decides);
-        if start.extensions.iter().any(|it| it.uri.contains("transport-wide-cc")) {
-            api.enable_twcc_feedback();
-        }
+        // Sound and pictures may come later than data. Only packets that want an answer
+        // get one, and without it the other side sends as little as it can.
+        api.enable_twcc_feedback();
         api.start_dtls(start.begins).ok()?;
         Some(Self {
             rtc,

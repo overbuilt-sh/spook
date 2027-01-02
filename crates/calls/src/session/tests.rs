@@ -281,3 +281,42 @@ fn scripts_can_edit_what_this_side_says() {
     let offer = other.create_offer(false).unwrap().replace("recvonly", "sendrecv");
     assert_eq!(other.set_local(Kind::Offer, &offer), Err(Fault::Modified));
 }
+
+#[test]
+fn numbers_of_extensions_keep_what_they_mean() {
+    let uris = |side: &Session, at: usize| {
+        let section = &side.local().unwrap().description.sections[at];
+        section.extensions.iter().map(|it| (it.id, it.uri.clone())).collect::<Vec<_>>()
+    };
+    // As Firefox has them.
+    let swapped = |text: &str| {
+        let text = text.replace("a=extmap:3 ", "a=extmap:x ").replace("a=extmap:4 ", "a=extmap:3 ");
+        text.replace("a=extmap:x ", "a=extmap:7 ")
+    };
+    // With data alone, the usual ones count, and others that come later are left out.
+    let (mut one, mut other) = (side(), side());
+    one.want_data();
+    exchange(&mut one, &mut other);
+    other.numbers();
+    add_track(&mut one, Media::Video, "a");
+    let offer = swapped(&one.create_offer(false).unwrap());
+    other.set_remote(Kind::Offer, &offer).unwrap();
+    let answer = other.create_answer().unwrap();
+    other.set_local(Kind::Answer, &answer).unwrap();
+    assert_eq!(uris(&other, 1).iter().map(|it| it.0).collect::<Vec<_>>(), [2]);
+
+    // If they came first, all later sections have them too.
+    let (mut one, mut other) = (side(), side());
+    add_track(&mut one, Media::Video, "a");
+    other.set_remote(Kind::Offer, &swapped(&one.create_offer(false).unwrap())).unwrap();
+    let answer = other.create_answer().unwrap();
+    other.set_local(Kind::Answer, &answer).unwrap();
+    other.numbers();
+    let first = uris(&other, 0);
+    assert_eq!(first.iter().map(|it| it.0).collect::<Vec<_>>(), [2, 7, 3]);
+    add_track(&mut other, Media::Video, "b");
+    add_track(&mut other, Media::Video, "c");
+    let offer = other.create_offer(false).unwrap();
+    other.set_local(Kind::Offer, &offer).unwrap();
+    assert_eq!(uris(&other, 1), first);
+}

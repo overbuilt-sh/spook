@@ -195,6 +195,9 @@ and `echoCancellation` says `false` otherwise. Linux and Windows have nothing fo
 - No identity providers, no connections without `BUNDLE`, no AV1, VP9 or H.265 to send.
 - Sound and pictures of one call are each played when they come, and not held back for each other.
 - `getStats()` does not say what the other side reports, nor how long packets take to come back.
+- What numbers of header extensions mean is fixed with the first answer. If that only has data, and the other side
+  then offers pictures with other numbers, as Firefox does, those are left out. It then sends smaller pictures than it
+  could.
 - New STUN and TURN servers do not count for a connection that has looked for candidates once.
 - Canvases can give their pictures to a call, and audio graphs their sound, but `<video>` and `<audio>` cannot. There
   is no sharing of screens and no `MediaRecorder`.
