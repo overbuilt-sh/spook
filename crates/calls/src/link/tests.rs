@@ -16,6 +16,8 @@ struct Call {
     sent: usize,
     /// How many refusals are lost.
     loses_refusals: usize,
+    /// An address that nothing comes from or gets to anymore.
+    gone: Option<SocketAddr>,
 }
 
 fn credentials(name: &str) -> Credentials {
@@ -50,7 +52,7 @@ impl Call {
             link.start_data(side == 1);
             link
         });
-        Self { sides, news: [Vec::new(), Vec::new()], now, loses: 0, sent: 0, loses_refusals: 0 }
+        Self { sides, news: [Vec::new(), Vec::new()], now, loses: 0, sent: 0, loses_refusals: 0, gone: None }
     }
 
     /// Lets time pass until `is_done`, or fails after a minute.
@@ -76,6 +78,9 @@ impl Call {
             for packet in turn.packets {
                 self.sent += 1;
                 is_quiet = false;
+                if self.gone.is_some_and(|gone| [packet.from, packet.to].contains(&gone)) {
+                    continue;
+                }
                 if packet.bytes == REFUSAL && self.loses_refusals > 0 {
                     self.loses_refusals -= 1;
                     continue;
@@ -416,4 +421,34 @@ fn the_other_side_can_ask_for_a_picture_that_needs_no_other() {
     call.sides[0].show("v", &Frame { kind: picture::Kind::H264, ..vp8(true, 10, 9) }, call.now);
     call.step();
     assert_eq!(call.news[1].len(), count);
+}
+
+/// Firefox takes new ports for each restart.
+#[test]
+fn a_restart_finds_the_other_side_at_a_new_address() {
+    for moves in [0, 1] {
+        let mut call = Call::new(|_| {});
+        let channels = call.open(&ChannelKind::default());
+        let mut addresses: [SocketAddr; 2] = [ONE, OTHER].map(|it| it.parse().unwrap());
+        call.gone = Some(addresses[moves]);
+        addresses[moves].set_port(3000);
+        let names = [credentials("anew"), credentials("again")];
+        call.news = [Vec::new(), Vec::new()];
+        for side in [0, 1] {
+            call.sides[side].restart(&names[side], &names[1 - side]);
+            call.sides[side].add_own(candidate::Kind::Host, addresses[side], addresses[side]);
+        }
+        // Nothing is known of the other side yet.
+        call.step();
+        for side in [0, 1] {
+            let other = addresses[1 - side];
+            let text = format!("candidate:1 1 udp 2113937151 name.local {} typ host", other.port());
+            call.sides[side].add_other(&candidate::Candidate::read(&text).unwrap(), other);
+            call.sides[side].send(channels[side], true, vec![7]);
+        }
+        let start = call.now;
+        call.until("both hear", |news| news.iter().all(|it| !messages(it).is_empty()));
+        assert!(call.now - start < Duration::from_secs(4), "{:?}", call.now - start);
+        assert!(!call.news.iter().any(|it| it.contains(&News::Ways(Ways::Disconnected))));
+    }
 }

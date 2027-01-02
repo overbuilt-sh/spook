@@ -12,7 +12,10 @@ const begin = performance.now();
 const post = (path, body) => fetch(`/${path}?side=${side}`, { method: "POST", body: JSON.stringify(body) });
 // Signals must not overtake each other.
 let sent = Promise.resolve();
-const tell = (body) => (sent = sent.then(() => post("signal", body)));
+const tell = (body) => {
+    if (body.description) note("says", body.description.type);
+    sent = sent.then(() => post("signal", body));
+};
 const pause = (seconds) => new Promise((done) => setTimeout(done, seconds * 1000));
 addEventListener("error", (event) => note("error", event.message));
 addEventListener("unhandledrejection", (event) => note("rejection", String(event.reason)));
@@ -68,6 +71,7 @@ async function signal({ description, candidate }) {
     try {
         if (description) {
             ignores = !polite && description.type === "offer" && (makes || peer.signalingState !== "stable");
+            note(ignores ? "ignores" : "takes", description.type);
             if (ignores) return;
             await peer.setRemoteDescription(description);
             if (description.type !== "offer") return;
@@ -88,6 +92,12 @@ async function media(kinds = { audio: true, video: { width: 640, height: 360 } }
 
 const canvas = Object.assign(document.createElement("canvas"), { width: 16, height: 16 });
 const paint = canvas.getContext("2d", { willReadFrequently: true });
+
+/** What to know of a step that failed. */
+function state() {
+    const ways = peer.getTransceivers().map((it) => `${it.mid} ${it.direction} ${it.currentDirection} ${it.receiver.track.muted}`);
+    return [peer.signalingState, peer.iceConnectionState, peer.connectionState, ...ways, ...log.slice(-12)].join("; ");
+}
 
 /** The mean and the largest brightness of what the other side shows. */
 function light() {

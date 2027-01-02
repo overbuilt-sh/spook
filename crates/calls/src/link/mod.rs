@@ -220,6 +220,10 @@ pub struct Link {
     flows: Vec<flow::Open>,
     /// Which codec each number is, for pictures.
     kinds: Vec<(u8, picture::Kind)>,
+    /// The addresses of both sides since the last start.
+    addresses: Vec<Candidate>,
+    /// Whether no way was found since the last start.
+    is_looking: bool,
 }
 
 impl Link {
@@ -263,6 +267,8 @@ impl Link {
             refusal: None,
             flows: Vec::new(),
             kinds,
+            addresses: Vec::new(),
+            is_looking: true,
         })
     }
 
@@ -271,12 +277,19 @@ impl Link {
         self.guard(|link| link.rtc.direct_api().start_sctp(begins));
     }
 
-    /// Looks for new ways with new names.
+    /// Looks for new ways with new names. Both sides have to add their addresses again.
+    /// What is sent goes the old way until there is a new one.
     pub fn restart(&mut self, own: &Credentials, other: &Credentials) {
         self.guard(|link| {
             let mut api = link.rtc.direct_api();
             api.set_local_ice_credentials(credentials(own));
             api.set_remote_ice_credentials(credentials(other));
+            // The old way would stay the chosen one until it is given up, which takes
+            // long, and the other side may have left it already.
+            for address in std::mem::take(&mut link.addresses) {
+                api.invalidate_candidate(&address);
+            }
+            link.is_looking = true;
         });
     }
 
@@ -290,6 +303,7 @@ impl Link {
         };
         if let Ok(candidate) = candidate {
             self.guard(|link| {
+                link.addresses.push(candidate.clone());
                 link.rtc.add_local_candidate(candidate);
             });
         }
@@ -308,7 +322,10 @@ impl Link {
             ..candidate.clone()
         };
         if let Ok(candidate) = Candidate::from_sdp_string(&plain.to_string()) {
-            self.guard(|link| link.rtc.add_remote_candidate(candidate));
+            self.guard(|link| {
+                link.addresses.push(candidate.clone());
+                link.rtc.add_remote_candidate(candidate);
+            });
         }
     }
 
@@ -462,13 +479,18 @@ impl Link {
                 self.is_secured = true;
                 news.push(News::Secured);
             }
-            Event::IceConnectionStateChange(state) => news.push(News::Ways(match state {
-                IceConnectionState::New => Ways::New,
-                IceConnectionState::Checking => Ways::Checking,
-                IceConnectionState::Connected => Ways::Connected,
-                IceConnectionState::Completed => Ways::Completed,
-                IceConnectionState::Disconnected => Ways::Disconnected,
-            })),
+            Event::IceConnectionStateChange(state) => {
+                let ways = match state {
+                    IceConnectionState::New => Ways::New,
+                    IceConnectionState::Connected => Ways::Connected,
+                    IceConnectionState::Completed => Ways::Completed,
+                    // The addresses of the other side may still come.
+                    IceConnectionState::Disconnected if !self.is_looking => Ways::Disconnected,
+                    IceConnectionState::Checking | IceConnectionState::Disconnected => Ways::Checking,
+                };
+                self.is_looking &= !matches!(ways, Ways::Connected | Ways::Completed);
+                news.push(News::Ways(ways));
+            }
             Event::ChannelOpen(id, label) => {
                 let is_own = self.channels.iter().any(|it| it.id == id);
                 let number = if is_own { self.number(id) } else { Some(self.know(id)) };

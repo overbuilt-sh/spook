@@ -179,6 +179,9 @@ class Call:
         except RuntimeError as error:
             self.failed += 1
             print(f"  FAIL  {what}: {error}", flush=True)
+            for side in SIDES:
+                with contextlib.suppress(RuntimeError):
+                    print(f"        {side}: {self.run(side, 'return state()', 5)}", flush=True)
 
     def connect(self):
         # Who answers adds its tracks to what it is offered.
