@@ -45,18 +45,27 @@ fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 }
 
 extern_protocol!(
+    /// # Safety
+    ///
+    /// Its methods have to have the types that the system calls them with.
     #[name = "SCContentSharingPickerObserver"]
     #[allow(unsafe_code)]
     unsafe trait PickerObserver: NSObjectProtocol {}
 );
 
 extern_protocol!(
+    /// # Safety
+    ///
+    /// Its methods have to have the types that the system calls them with.
     #[name = "SCStreamOutput"]
     #[allow(unsafe_code)]
     unsafe trait StreamOutput: NSObjectProtocol {}
 );
 
 extern_protocol!(
+    /// # Safety
+    ///
+    /// Its methods have to have the types that the system calls them with.
     #[name = "SCStreamDelegate"]
     #[allow(unsafe_code)]
     unsafe trait StreamDelegate: NSObjectProtocol {}

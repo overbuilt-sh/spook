@@ -1912,7 +1912,8 @@ fn what_tracks_give_can_be_recorded_and_played() {
         recorder.onstart = () => { said = ''; say(recorder.mimeType) }; recorder.start(); recorder.pause(); recorder.resume()";
     page.evaluate(setup).unwrap();
     says(&mut page, "video/webm;codecs=vp8,opus");
-    let stop = "said = ''; recorder.onstop = () => say([recorder.state, order.join(' ')]);
+    let stop =
+        "said = ''; recorder.onstart = null; recorder.onstop = () => say([recorder.state, order.join(' ')]);
         setTimeout(() => recorder.requestData(), 100); setTimeout(() => recorder.stop(), 250)";
     page.evaluate(stop).unwrap();
     says(&mut page, "inactive,start pause resume dataavailable dataavailable stop");
