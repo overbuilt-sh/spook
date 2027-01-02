@@ -19,6 +19,7 @@ pub mod gamut;
 mod gradient;
 mod icon;
 mod kept;
+mod later;
 mod line;
 mod live;
 mod painted;
@@ -43,9 +44,9 @@ pub use display_list::{
     Tiling,
 };
 pub use gradient::{Gradient, GradientLine};
+pub use later::Surface;
 pub use live::{Live, Look, LookPart};
 pub use rasterizer::Rasterizer;
 pub use scene::{Moment, Scene, Snapshot};
 pub use stroke::outline as stroke_outline;
-pub use surface::Surface;
 pub use track::Track;

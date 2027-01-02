@@ -216,7 +216,7 @@ impl Context {
     }
 
     /// Fills a path in the way of `style`.
-    fn paint(&self, cx: &Cx, path: &Path, even_odd: bool, style: &Style) {
+    fn paint(&self, cx: &Cx, path: Path, even_odd: bool, style: &Style) {
         style.with_ink(self.attributes.space, |ink| {
             self.put(cx, path, even_odd, &self.settings.borrow().pen(ink));
         });
@@ -224,9 +224,9 @@ impl Context {
     }
 
     /// <https://html.spec.whatwg.org/multipage/canvas.html#drawing-model>
-    fn put(&self, cx: &Cx, path: &Path, even_odd: bool, pen: &Pen) {
+    fn put(&self, cx: &Cx, path: Path, even_odd: bool, pen: &Pen) {
         let Some(groups) = self.filter_groups(cx) else { return self.surface().fill(path, even_odd, pen) };
-        let Some((picture, [x, y])) = self.filtered(cx, path, even_odd, pen, groups) else { return };
+        let Some((picture, [x, y])) = self.filtered(cx, &path, even_odd, pen, groups) else { return };
         let [width, height] = picture.size().map(|side| side as f32);
         let (from, to) = ([0.0, 0.0, width, height], [x, y, width, height]);
         // The shadow is that of the result.
@@ -315,14 +315,23 @@ impl Context {
     fn fill(&self, cx: &Cx, outline: &Outline, even_odd: bool) {
         let style = self.settings.borrow().fill.clone();
         if let Some(path) = surface::filled(&outline.commands) {
-            self.paint(cx, &path, even_odd, &style);
+            self.paint(cx, path, even_odd, &style);
         }
     }
 
     fn stroke(&self, cx: &Cx, outline: &Outline) {
         let style = self.settings.borrow().stroke.clone();
-        if let Some(path) = self.settings.borrow().outline(outline) {
-            self.paint(cx, &path, false, &style);
+        let settings = self.settings.borrow();
+        if settings.filter.is_some() {
+            if let Some(path) = settings.outline(outline) {
+                self.paint(cx, path, false, &style);
+            }
+        } else if !outline.commands.is_empty() {
+            style.with_ink(self.attributes.space, |ink| {
+                let transform = settings.transform.map(|n| n as f32);
+                self.surface().stroke(&outline.commands, &settings.line, transform, &settings.pen(ink));
+            });
+            self.backing.changed(cx);
         }
     }
 }
@@ -562,7 +571,7 @@ fn clear_rect(cx: &mut Cx) -> JsResult {
         let mut path = Outline::default();
         path.rect(rect, settings.transform);
         if let Some(path) = surface::filled(&path.commands) {
-            surface.erase(&path, settings.clip.as_ref());
+            surface.erase(path, settings.clip.as_ref());
         }
     }
     context.backing.changed(cx);
@@ -861,7 +870,7 @@ fn draw_colored(cx: &Cx, context: &Context, text: PlacedText, color: Color) {
     let [left, top, width, height] = [left, top, width, height].map(|n| n as f32);
     let (from, to) = ([0.0, 0.0, width, height], [left, top, width, height]);
     if let Some((path, ink)) = surface::image_shape(&picture, from, to, pen.transform) {
-        context.put(cx, &path, false, &Pen { ink: &ink, ..pen });
+        context.put(cx, path, false, &Pen { ink: &ink, ..pen });
     }
     context.backing.changed(cx);
 }
@@ -1037,7 +1046,7 @@ fn draw_image(cx: &mut Cx) -> JsResult {
     let settings = context.settings.borrow();
     let pen = settings.pen(&ink);
     if let Some((path, ink)) = surface::image_shape(&picture, from, to, pen.transform) {
-        context.put(cx, &path, false, &Pen { ink: &ink, ..pen });
+        context.put(cx, path, false, &Pen { ink: &ink, ..pen });
     }
     context.backing.changed(cx);
     Ok(Value::Undefined)
@@ -1202,18 +1211,18 @@ const MEMBERS: &[Member] = &[
     ),
     Method("createLinearGradient", 4, |cx| {
         let [a, b, x, y] = finite::<4>(cx)?;
-        ink::gradient(cx, Ink::Linear { from: [a, b], to: [x, y], stops: Vec::new() })
+        ink::gradient(cx, Ink::Linear { from: [a, b], to: [x, y], stops: Arc::default() })
     }),
     Method("createRadialGradient", 6, |cx| {
         let [a, b, r, x, y, end] = finite::<6>(cx)?;
         if r < 0.0 || end < 0.0 {
             return cx.throw("IndexSizeError", "The radius is negative");
         }
-        ink::gradient(cx, Ink::Radial { from: [a, b, r], to: [x, y, end], stops: Vec::new() })
+        ink::gradient(cx, Ink::Radial { from: [a, b, r], to: [x, y, end], stops: Arc::default() })
     }),
     Method("createConicGradient", 3, |cx| {
         let [start, x, y] = finite::<3>(cx)?;
-        ink::gradient(cx, Ink::Conic { center: [x, y], start, stops: Vec::new() })
+        ink::gradient(cx, Ink::Conic { center: [x, y], start, stops: Arc::default() })
     }),
     Method("createPattern", 2, ink::pattern),
     // Shadows.
@@ -1287,7 +1296,8 @@ const MEMBERS: &[Member] = &[
         let context = cx.state::<Context>()?;
         let path = context.with_path(path, |path| surface::filled(&path.commands));
         let around = context.settings.borrow().clip.clone();
-        let clip = Clip::new(&context.surface(), path.as_ref(), even_odd, around.as_ref());
+        let size = context.surface().usable_size();
+        let clip = size.and_then(|size| Clip::new(size, path.as_ref(), even_odd, around.as_ref()));
         settings(cx, |s| s.clip = clip)
     }),
     Method("isPointInPath", 2, |cx| {
@@ -1507,7 +1517,7 @@ fn draw_focus(cx: &mut Cx) -> JsResult {
         let ink = Ink::Color(Tint::from(FOCUS_RING).shown_in(context.attributes.space));
         let pen =
             Pen { transform: identity, alpha: 1.0, blend: Blend::OVER, shadow: None, ..settings.pen(&ink) };
-        context.surface().fill(&ring, false, &pen);
+        context.surface().fill(ring, false, &pen);
         context.backing.changed(cx);
     }
     Ok(Value::Undefined)

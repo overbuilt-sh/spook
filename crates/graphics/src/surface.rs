@@ -1,8 +1,9 @@
-//! A picture that is drawn on step by step, as by a `<canvas>`.
+//! What is drawn on a `<canvas>`, and how.
 
 use crate::effects::blend;
 use crate::filler;
 use crate::gamut;
+pub use crate::later::Surface;
 use crate::rasterizer::path;
 use crate::shadow::{blurred, soften};
 use crate::trim::{fine, stroked, trimmed};
@@ -27,7 +28,9 @@ const MAX_PIXELS: u32 = 1 << 26;
 /// The most that shadows are blurred, in pixels.
 const MAX_DEVIATION: f32 = 150.0;
 
-pub struct Surface {
+/// The pixels that are drawn on.
+#[derive(Clone)]
+pub(crate) struct Sheet {
     width: u32,
     height: u32,
     /// `None` if it is empty or too large to draw on.
@@ -49,17 +52,17 @@ pub enum Ink {
     Linear {
         from: [f32; 2],
         to: [f32; 2],
-        stops: Vec<(f32, Color)>,
+        stops: Arc<Vec<(f32, Color)>>,
     },
     Radial {
         from: [f32; 3],
         to: [f32; 3],
-        stops: Vec<(f32, Color)>,
+        stops: Arc<Vec<(f32, Color)>>,
     },
     Conic {
         center: [f32; 2],
         start: f32,
-        stops: Vec<(f32, Color)>,
+        stops: Arc<Vec<(f32, Color)>>,
     },
     /// Copies of a picture, across and down.
     Pattern {
@@ -90,7 +93,7 @@ pub struct Shadow {
 
 impl Shadow {
     /// Whether it can be seen. One that is exactly behind its shape is not drawn, whatever its color.
-    fn shows(&self) -> bool {
+    pub(crate) fn shows(&self) -> bool {
         self.color.a > 0 && (self.blur > 0.0 || self.offset != [0.0; 2])
     }
 }
@@ -388,27 +391,26 @@ pub fn apart(
 ) -> Option<Surface> {
     let side = |from: i32, to: i32| u32::try_from(to.saturating_sub(from)).ok();
     let mut surface = Surface::new(side(left, right)?, side(top, bottom)?);
-    surface.pixels.as_ref()?;
+    surface.usable_size()?;
     surface.set_space(space);
     let (left, top) = (left as f32, top as f32);
     let path = path.clone().transform(Transform::from_translate(-left, -top))?;
     let [a, b, c, d, e, f] = pen.transform;
     let transform = [a, b, c, d, e - left, f - top];
-    surface.fill(&path, even_odd, &Pen { transform, blend: Blend::OVER, shadow: None, clip: None, ..*pen });
+    surface.fill(path, even_odd, &Pen { transform, blend: Blend::OVER, shadow: None, clip: None, ..*pen });
     Some(surface)
 }
 
 impl Clip {
-    /// A clip by a path, inside of another one.
+    /// A clip by a path for a surface of a size, inside of another one.
     pub fn new(
-        surface: &Surface,
+        [width, height]: [u32; 2],
         path: Option<&Path>,
         even_odd: bool,
         around: Option<&Self>,
     ) -> Option<Self> {
-        let pixels = surface.pixels.as_ref()?;
-        let mut mask = Mask::new(pixels.width(), pixels.height())?;
-        if let Some(path) = path.and_then(|path| trimmed(path, surface.width, surface.height)) {
+        let mut mask = Mask::new(width, height)?;
+        if let Some(path) = path.and_then(|path| trimmed(path, width, height)) {
             mask.fill_path(&fine(path), rule(even_odd), true, Transform::identity());
         }
         if let Some(around) = around {
@@ -418,15 +420,24 @@ impl Clip {
         }
         Some(Self(Arc::new(mask)))
     }
+
+    pub(crate) fn bytes(&self) -> &[u8] {
+        self.0.data()
+    }
 }
 
-impl Surface {
+impl Sheet {
+    /// Whether one of this size can be drawn on.
+    pub fn fits(width: u32, height: u32) -> bool {
+        let is_small = width <= MAX_SIDE && height <= MAX_SIDE && width.saturating_mul(height) <= MAX_PIXELS;
+        is_small && width > 0 && height > 0
+    }
+
     pub fn new(width: u32, height: u32) -> Self {
-        let fits = width <= MAX_SIDE && height <= MAX_SIDE && width.saturating_mul(height) <= MAX_PIXELS;
         Self {
             width,
             height,
-            pixels: if fits { Pixmap::new(width, height).map(Arc::new) } else { None },
+            pixels: if Self::fits(width, height) { Pixmap::new(width, height).map(Arc::new) } else { None },
             is_opaque: false,
             space: Space::Srgb,
             shown: None,
@@ -449,10 +460,6 @@ impl Surface {
         (self.space, self.shown) = (space, None);
     }
 
-    pub fn space(&self) -> Space {
-        self.space
-    }
-
     pub fn set_opaque(&mut self, is_opaque: bool) {
         self.is_opaque = is_opaque;
         self.settle();
@@ -465,16 +472,8 @@ impl Surface {
         }
     }
 
-    pub fn width(&self) -> u32 {
-        self.width
-    }
-
-    pub fn height(&self) -> u32 {
-        self.height
-    }
-
     /// The pixels to show, as sRGB.
-    pub(crate) fn pixels(&mut self) -> Option<Arc<Pixmap>> {
+    pub fn pixels(&mut self) -> Option<Arc<Pixmap>> {
         let pixels = self.pixels.as_ref()?;
         if self.space == Space::Srgb {
             return Some(pixels.clone());
@@ -490,17 +489,12 @@ impl Surface {
         Some(shown)
     }
 
-    /// How much memory it takes.
-    pub fn bytes(&self) -> usize {
-        let shown = self.shown.as_ref().map(|(_, shown)| shown);
-        self.pixels.iter().chain(shown).map(|pixels| pixels.data().len()).sum()
-    }
-
     /// What it shows now, to draw elsewhere.
     pub fn picture(&self) -> Option<Picture> {
         Some(Picture { pixels: self.pixels.clone()?, space: self.space })
     }
 
+    #[cfg(test)]
     pub fn clear(&mut self) {
         if let Some(pixels) = self.pixels.as_mut().map(Arc::make_mut) {
             pixels.fill(tiny_skia::Color::TRANSPARENT);
@@ -579,6 +573,7 @@ impl Surface {
 
     /// Draws a part of a picture into a rectangle. The pen's ink does not
     /// matter, and its transform is for the rectangle.
+    #[cfg(test)]
     pub fn draw(&mut self, picture: &Picture, from: [f32; 4], to: [f32; 4], pen: &Pen) {
         if let Some((path, ink)) = image_shape(picture, from, to, pen.transform) {
             self.fill(&path, false, &Pen { ink: &ink, ..*pen });
@@ -849,6 +844,7 @@ fn shape_mask(
 
 #[cfg(test)]
 mod tests {
+    use super::Sheet as Surface;
     use super::*;
 
     const RED: Color = Color { r: 255, g: 0, b: 0, a: 255 };
@@ -890,7 +886,7 @@ mod tests {
     #[test]
     fn shapes_clips_and_blends() {
         let mut surface = Surface::new(20, 20);
-        let clip = Clip::new(&surface, Some(&square(0.0, 10.0)), false, None);
+        let clip = Clip::new([20, 20], Some(&square(0.0, 10.0)), false, None);
         let ink = Ink::Color(RED);
         surface.fill(&square(5.0, 15.0), false, &Pen { clip: clip.as_ref(), ..pen(&ink) });
         assert_eq!(surface.read(7, 7, 1, 1), [255, 0, 0, 255]);

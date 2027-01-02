@@ -12,6 +12,7 @@ use spook_graphics::surface::{Ink, Picture};
 use spook_js::{JsResult, Tracer, Value};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
+use std::sync::Arc;
 
 /// Color stops kept in one gradient.
 const MAX_STOPS: usize = 4096;
@@ -31,7 +32,7 @@ impl Gradient {
         }
         let mut ink = self.ink.borrow().clone();
         if let Ink::Linear { stops, .. } | Ink::Radial { stops, .. } | Ink::Conic { stops, .. } = &mut ink {
-            for ((_, color), written) in stops.iter_mut().zip(&*self.written.borrow()) {
+            for ((_, color), written) in Arc::make_mut(stops).iter_mut().zip(&*self.written.borrow()) {
                 *color = written.shown_in(space);
             }
         }
@@ -171,7 +172,7 @@ pub const CANVAS_GRADIENT: Interface =
             && stops.len() < MAX_STOPS
         {
             let place = stops.partition_point(|(known, _)| *known <= at as f32);
-            stops.insert(place, (at as f32, color.shown));
+            Arc::make_mut(stops).insert(place, (at as f32, color.shown));
             written.insert(place, color.written);
         }
         Ok(Value::Undefined)
@@ -193,7 +194,7 @@ mod tests {
 
     #[test]
     fn stops_are_borrowed_and_can_change_between_drawings() {
-        let ink = Ink::Linear { from: [0.0; 2], to: [1.0, 0.0], stops: vec![(0.0, Color::BLACK)] };
+        let ink = Ink::Linear { from: [0.0; 2], to: [1.0, 0.0], stops: Arc::new(vec![(0.0, Color::BLACK)]) };
         let gradient = Rc::new(Gradient { ink: RefCell::new(ink), written: RefCell::default() });
         let saved = Style::Gradient(Value::Undefined, gradient.clone()).clone();
         let count = |style: &Style| {
@@ -208,7 +209,7 @@ mod tests {
         };
         assert_eq!(count(&saved), 1);
         if let Ink::Linear { stops, .. } = &mut *gradient.ink.borrow_mut() {
-            stops.push((1.0, Color::WHITE));
+            Arc::make_mut(stops).push((1.0, Color::WHITE));
         }
         assert_eq!(count(&saved), 2);
     }

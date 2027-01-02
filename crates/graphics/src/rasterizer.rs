@@ -476,7 +476,7 @@ impl Rasterizer {
                 DisplayItem::Surface { surface, rect, is_sharp } => {
                     let tiling = Tiling { is_sharp: *is_sharp, ..Tiling::once(*rect) };
                     if let Some(place) = Placement::new(canvas, *rect, &tiling)
-                        && let Some(pixels) = self.moment.pixels(surface)
+                        && let Some(pixels) = self.moment.surface(surface).pixels()
                     {
                         place.fill(canvas, &pixels);
                     }

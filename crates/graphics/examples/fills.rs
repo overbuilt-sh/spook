@@ -30,7 +30,7 @@ fn main() {
     let (width, height) = (800.0_f32, 400.0_f32);
     let mut surface = Surface::new(width as u32, height as u32);
     let area = filled(&rect([30.0, 10.0, width - 40.0, height - 40.0])).expect("it is not empty");
-    let clip = Clip::new(&surface, Some(&area), false, None);
+    let clip = Clip::new([width as u32, height as u32], Some(&area), false, None);
     let line = |width| Line {
         width,
         cap: LineCap::Butt,
@@ -53,7 +53,7 @@ fn main() {
                 clip: clip.as_ref().filter(|_| is_inside),
                 smooth: true,
             };
-            path.iter().for_each(|path| surface.fill(path, false, &pen));
+            path.into_iter().for_each(|path| surface.fill(path, false, &pen));
         };
         // The grid, bars, a line with its points, and what is below it.
         for index in 0..20 {
@@ -79,6 +79,8 @@ fn main() {
             draw(filled(&circle(x, y, 3.0)), [255, 99, 132, 255], true);
             draw(outline(&circle(x, y, 3.0), &line(1.0), WHOLE), [255, 255, 255, 255], true);
         }
+        // Nothing is drawn before somebody wants to see it.
+        surface.picture();
     }
     let sum: u64 = surface.read(0, 0, width as u32, height as u32).iter().map(|byte| u64::from(*byte)).sum();
     println!("{sum}");

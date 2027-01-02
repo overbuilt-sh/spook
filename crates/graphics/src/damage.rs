@@ -406,8 +406,8 @@ impl<'a> Comparison<'a> {
             return Some(is_alike || pair.plain && self.is_everywhere(old, new));
         }
         if let DisplayItem::Surface { surface, .. } = self.new.item(new) {
-            let pixels = |placed: &Placed| placed.scene.moment.pixels(surface).map(|it| Arc::as_ptr(&it));
-            if pixels(&self.old) != pixels(&self.new) {
+            let [old, new] = [&self.old, &self.new].map(|placed| placed.scene.moment.surface(surface));
+            if !old.is_same(&new) {
                 return Some(false);
             }
         }

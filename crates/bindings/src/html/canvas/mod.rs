@@ -135,7 +135,7 @@ impl Backing {
         if !self.is_clean() {
             return cx.throw("SecurityError", "The canvas shows data of other origins");
         }
-        let file = format.write(&self.surface());
+        let file = format.write(&mut self.surface());
         Ok(file)
     }
 }
@@ -164,7 +164,7 @@ impl Format {
         Ok(Self::new(&kind, cx.arg(first + 1).as_number()))
     }
 
-    fn write(self, surface: &Surface) -> Option<Vec<u8>> {
+    fn write(self, surface: &mut Surface) -> Option<Vec<u8>> {
         match self {
             Self::Png => surface.to_png(),
             Self::Jpeg(quality) => surface.to_jpeg(quality),
@@ -334,7 +334,7 @@ fn file(cx: &mut Cx, format: Format) -> JsResult<Option<Vec<u8>>> {
     refuse_placeholder(cx)?;
     match backing_of(cx, cx.this) {
         Some(backing) => backing.file(cx, format),
-        None => Ok(format.write(&blank(cx, size(cx, node)))),
+        None => Ok(format.write(&mut blank(cx, size(cx, node)))),
     }
 }
 

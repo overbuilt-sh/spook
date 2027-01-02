@@ -1,5 +1,6 @@
 //! All that a window shows of a page at one moment.
 
+use crate::later::Shot;
 use crate::{DisplayItem, DisplayList, Look, Shift, Surface, Track};
 use spook_css::Color;
 use spook_media::{Picture, Screen};
@@ -170,7 +171,7 @@ impl Scene {
     /// the scene is there.
     pub fn is_heavy(&self) -> bool {
         const MOST: usize = 4 << 20;
-        self.moment.surfaces.values().flatten().map(|pixels| pixels.data().len()).sum::<usize>() > MOST
+        self.moment.surfaces.values().map(Shot::bytes).sum::<usize>() > MOST
     }
 
     pub fn new(list: Arc<DisplayList>, background: Color, scroll: [f32; 2]) -> Self {
@@ -194,7 +195,7 @@ impl Scene {
 pub struct Moment {
     shifts: HashMap<usize, [f32; 2]>,
     looks: HashMap<u64, Look>,
-    surfaces: HashMap<usize, Option<Arc<Pixmap>>>,
+    surfaces: HashMap<usize, Shot>,
     films: Vec<(Screen, Option<Arc<Picture>>)>,
 }
 
@@ -215,7 +216,7 @@ impl Moment {
                     moment.looks.entry(live.id).or_insert_with(|| live.get());
                 }
                 DisplayItem::Surface { surface, .. } => {
-                    moment.surfaces.insert(address(&**surface), pixels(surface));
+                    moment.surfaces.insert(address(&**surface), shot(surface));
                 }
                 DisplayItem::Film { screen, .. }
                     if !moment.films.iter().any(|(known, _)| known == screen) =>
@@ -260,8 +261,8 @@ impl Moment {
             }
         }
         for (surface, shown) in &mut self.surfaces {
-            if let Some(pixels) = other.surfaces.get(surface) {
-                shown.clone_from(pixels);
+            if let Some(shot) = other.surfaces.get(surface) {
+                shown.clone_from(shot);
             }
         }
     }
@@ -293,13 +294,14 @@ impl Moment {
         }
     }
 
-    pub(crate) fn pixels(&self, surface: &Mutex<Surface>) -> Option<Arc<Pixmap>> {
-        self.surfaces.get(&address(surface)).cloned().unwrap_or_else(|| pixels(surface))
+    /// What a surface showed then, which may not be drawn yet.
+    pub(crate) fn surface(&self, surface: &Mutex<Surface>) -> Shot {
+        self.surfaces.get(&address(surface)).cloned().unwrap_or_else(|| shot(surface))
     }
 }
 
-fn pixels(surface: &Mutex<Surface>) -> Option<Arc<Pixmap>> {
-    surface.lock().unwrap_or_else(PoisonError::into_inner).pixels()
+fn shot(surface: &Mutex<Surface>) -> Shot {
+    surface.lock().unwrap_or_else(PoisonError::into_inner).shot()
 }
 
 #[cfg(test)]
