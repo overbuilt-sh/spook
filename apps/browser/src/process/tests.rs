@@ -22,6 +22,7 @@ fn be_decoders() {
     decode().unwrap();
 }
 
+#[track_caller]
 fn wait_for<T>(pages: &Pages, find: impl Fn(News) -> Option<T>) -> T {
     let end = Instant::now() + LIMIT;
     while Instant::now() < end {
@@ -32,6 +33,7 @@ fn wait_for<T>(pages: &Pages, find: impl Fn(News) -> Option<T>) -> T {
     panic!("it did not come")
 }
 
+#[track_caller]
 fn titled(pages: &Pages, tab: TabId, title: &str) {
     wait_for(pages, |news| match news {
         News::State(id, state) if id == tab && state.title == title => Some(()),
@@ -97,6 +99,7 @@ fn tabs_come_back_after_their_process_broke() {
 }
 
 /// Waits until the first pixel of a pane has a color.
+#[track_caller]
 fn shows(pages: &Pages, pane: PaneId, color: [u8; 3]) {
     wait_for(pages, |news| match news {
         News::Frame(of, frame) if of == pane => {
@@ -154,6 +157,7 @@ fn go(pages: &Pages, tab: TabId, url: &str, order: u64) {
 }
 
 /// The next state of a tab that is at an address, and is done.
+#[track_caller]
 fn arrives(pages: &Pages, tab: TabId, url: &str) -> State {
     let url = Url::parse(url).unwrap();
     wait_for(pages, |news| match news {
@@ -165,6 +169,7 @@ fn arrives(pages: &Pages, tab: TabId, url: &str) -> State {
     })
 }
 
+#[track_caller]
 fn evaluate(pages: &Pages, tab: TabId, script: &str) -> String {
     let id = pages::next_id();
     pages.send(Order::Inspect(tab, id, pages::Inspection::Evaluate(script.into())));
