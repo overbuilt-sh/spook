@@ -19,6 +19,8 @@ pub struct Fragment {
     pub region: Option<(Area, bool)>,
     /// How far its animations are at first, in seconds.
     pub time: f64,
+    /// Where they stop.
+    pub end: Option<f64>,
 }
 
 impl Fragment {
@@ -31,7 +33,8 @@ impl Fragment {
         }
         let (region, time) = (region(fragment), time(fragment));
         if region.is_some() || time.is_some() {
-            return Self { region, time: time.unwrap_or(0.0), ..Self::default() };
+            let (time, end) = time.unwrap_or_default();
+            return Self { region, time, end, ..Self::default() };
         }
         let Some(target) = document.element_by_id(root, &text) else { return Self::default() };
         let element = document.element(target).filter(|element| element.name == "view");
@@ -124,17 +127,19 @@ fn region(fragment: &str) -> Option<(Area, bool)> {
     found
 }
 
-/// The start of the last time range:
+/// The start of the last time range, and its end if it has one:
 /// <https://www.w3.org/TR/media-frags/#naming-time>
-fn time(fragment: &str) -> Option<f64> {
+fn time(fragment: &str) -> Option<(f64, Option<f64>)> {
     let mut parts = fragment.split('&').filter_map(|part| part.split_once('='));
     let value = percent_decode(parts.rfind(|(name, _)| percent_decode(name) == "t")?.1);
     let value = value.strip_prefix("npt:").unwrap_or(&value);
     let (start, end) = value.split_once(',').unwrap_or((value, ""));
     let read = |text: &str| clock_value(text).map(Time::seconds);
     let start = if start.is_empty() && !end.is_empty() { 0.0 } else { read(start)? };
-    let is_right = end.is_empty() || read(end).is_some_and(|end| end > start);
-    is_right.then_some(start)
+    if end.is_empty() {
+        return Some((start, None));
+    }
+    read(end).filter(|end| *end > start).map(|end| (start, Some(end)))
 }
 
 /// Bytes that are written with a percent sign.
@@ -164,6 +169,14 @@ mod tests {
         assert_eq!(region("xywh=percent:50,50,60,1"), None);
         assert_eq!(region("name&xywh=1,2,3,4"), None);
         assert_eq!(region("xywh=+1,2,3,4"), None);
+    }
+
+    #[test]
+    fn times_can_have_an_end() {
+        assert_eq!(time("t=npt:3,3.5"), Some((3.0, Some(3.5))));
+        assert_eq!(time("t=,2"), Some((0.0, Some(2.0))));
+        assert_eq!(time("t=1"), Some((1.0, None)));
+        assert_eq!(time("t=2,1"), None);
     }
 
     #[test]

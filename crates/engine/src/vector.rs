@@ -398,6 +398,11 @@ impl Vector {
         let Some((timeline, start)) = &self.timeline else { return (false, Next::Never) };
         let mut timeline = timeline.borrow_mut();
         let time = start.elapsed().as_secs_f64() + self.fragment.time;
+        // The end is not part of the range, so what is there just before it stays:
+        // <https://www.w3.org/TR/media-frags/#naming-time>
+        let last = self.fragment.end.map(|end| (end - 0.001).max(self.fragment.time));
+        let is_over = last.is_some_and(|last| time >= last);
+        let time = last.map_or(time, |last| time.min(last));
         timeline.advance(&self.document.borrow(), time, false);
         let before = self.document.borrow().animation_version();
         if self.styled.borrow().is_empty() {
@@ -415,7 +420,7 @@ impl Vector {
             }
             self.drawn.borrow_mut().clear();
         }
-        (is_new, timeline.next())
+        (is_new, if is_over { Next::Never } else { timeline.next() })
     }
 
     /// Computes styles for a size, if they are not known. Returns their place.

@@ -770,3 +770,26 @@ fn frames_that_are_gone_have_no_screen() {
     assert_eq!(page.evaluate(&format!("f.remove(); {read}(own.screen)")).as_deref(), Ok("0,0,0,0,24"));
     assert_eq!(page.evaluate(&format!("{read}(screen)")).as_deref(), Ok("200,100,200,100,24"));
 }
+
+#[test]
+fn addresses_say_when_the_animations_of_a_picture_end() {
+    let moving = "<svg xmlns='http://www.w3.org/2000/svg' width='50' height='50'>\
+        <rect width='50' height='50' fill='red'><set attributeName='fill' to='lime' begin='3s' dur='0.05s'/></rect></svg>";
+    let (red, lime) = ([255, 0, 0, 255], [0, 255, 0, 255]);
+    for (range, shown) in [("t=npt:3,3.01", lime), ("t=3", red), ("t=1,2", red)] {
+        let mut page = Page::new(200.0, 100.0);
+        let address = format!("data:image/svg+xml,{moving}#{range}");
+        page.load_html(
+            &format!(
+                "<body style='margin:0'><div style=\"height:50px;background:url(&quot;{address}&quot;)\">"
+            ),
+            None,
+        );
+        page.wait();
+        page.run_until(Duration::from_millis(200), &mut |page| {
+            pixel(page, 1);
+            false
+        });
+        assert_eq!(pixel(&mut page, 1), shown, "{range}");
+    }
+}
