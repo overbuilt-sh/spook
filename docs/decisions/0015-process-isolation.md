@@ -247,7 +247,7 @@ Everything that differs with `--separate-pages`, by what was read in the code an
 | Windows that pages open, `opener` | Work | `pop_ups_wait_to_be_allowed`, `pages_can_use_everything` |
 | Going back to a page as it was | Works, but not between the web and files | `pages_can_use_everything` |
 | End of a process | Each of its tabs says so, and loads again when the user wants | `tabs_say_that_their_process_ended_and_can_be_loaded_again` |
-| Many tabs | Work, all of a space in one process | `tabs_say_that_their_process_ended_and_can_be_loaded_again` has two. What they cost was not measured |
+| Many tabs | Work, all of a space in one process | `tabs_say_that_their_process_ended_and_can_be_loaded_again` has two, and 30 were open to measure them |
 | Zoom | Works | `zoom_belongs_to_sites` |
 | Finding words | Works | `words_are_found_in_pages` |
 | Screen readers | The tree and what they do cross. VoiceOver itself was not tried | `screen_readers_hear_of_pages_and_use_them` |
@@ -258,11 +258,27 @@ Open:
 
 - **H.264 in calls.** It needs the encoder of the system as well, and its decoder in the process above. Until then,
   pages in a process of their own offer only VP8, which all browsers have to know.
-- Frames without the two copies, and a comparison of the speed both ways.
+- Frames without the two copies.
 - The application signed for the hardened runtime, see above. `bundle.sh` signs it as before for now.
 - A process for each site. Until then, the end of a process ends all pages of a space.
 
 ## What it costs
+
+Measured on January 2, 2027 on Linux with 4 processors, with the same program both ways, built without optimizing across
+crates. All sites were from one server, and all tabs of one space:
+
+| | Without | With `--separate-pages` |
+|---|---:|---:|
+| Memory with 1 tab | 79 MB | 102 MB |
+| Memory with 10 tabs | 444 MB | 471 MB |
+| Memory with 30 tabs | 1195 MB | 1221 MB |
+| From the start of the program to a picture, median of 6 | 168 ms | 179 ms |
+| From opening a page to its picture, median of 120 | 133 ms | 135 ms |
+| Speedometer 3.1, 3 pairs of 10 rounds | 5.46, 5.32, 5.02 | 5.37, 5.33, 4.92 |
+
+The picture counts once the page has painted it, before it is copied to the window. A process for each site will cost more.
+
+What to expect of that:
 
 - **Memory.** Every process has a runtime, caches and fonts. Fonts and the interface's data should be shared,
   read-only. With many tabs, those of the same site share a process, but different sites never do, however little

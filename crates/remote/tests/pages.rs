@@ -337,7 +337,7 @@ fn who_lies_about_itself_gets_no_further_with_ports() {
 fn packets_go_from_one_process_to_another() {
     let browser = Services::default();
     let ((one, _), (other, _)) = (remote(browser.clone()), remote(browser));
-    let ((here, first), (there, second)) = (open_ports(&one), open_ports(&other));
+    let ((here, first), (_there, second)) = (open_ports(&one), open_ports(&other));
     let (own, far) = (own_address(&first), own_address(&second));
     here.follow(ports::Order::Find { number: 1, host: far.shown.clone(), port: far.address.port() });
     let to: SocketAddr = loop {

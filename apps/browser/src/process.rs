@@ -1370,7 +1370,7 @@ fn write(
     for (message, handles) in sayings {
         let message = match message {
             ToPages::Order(mut order @ (Order::Files(..) | Order::Drop(..))) => {
-                let tickets = lend(files_of(&mut order), &lent);
+                let tickets = lend(files_of(&mut order), lent);
                 ToPages::Files(order, tickets)
             }
             message => message,

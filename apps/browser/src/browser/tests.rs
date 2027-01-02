@@ -3744,7 +3744,7 @@ fn pages_can_use_everything() {
     let pad = spook_engine::Gamepad { buttons: vec![1.0; 17], axes: vec![0.0; 4], standard: true };
     browser.send(Order::Gamepad(tab, 0, Some(pad)));
     until(&mut browser, is_titled("used"));
-    let mut look = |browser: &mut Browser, script: &str| {
+    let look = |browser: &mut Browser, script: &str| {
         let id = next_id();
         browser.send(Order::Inspect(tab, id, Inspection::Evaluate(script.to_owned())));
         loop {
