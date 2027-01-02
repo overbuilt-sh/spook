@@ -1105,7 +1105,6 @@ impl Apart {
         self.processes.borrow().get(&group).map(|process| process.number)
     }
 
-    #[cfg(test)]
     /// Has there be fewer processes, and tabs go sooner.
     #[cfg(test)]
     pub fn set_limits(&self, most: usize, unseen: Duration) {
@@ -1113,6 +1112,7 @@ impl Apart {
         self.unseen.set(unseen);
     }
 
+    #[cfg(test)]
     pub fn count(&self) -> usize {
         self.processes.borrow().len()
     }
