@@ -4652,3 +4652,20 @@ fn a_page_is_loaded_before_the_timers_that_its_last_frame_starts() {
         at(serve(move |path| html(path, if path == "/a" { "" } else { frame })).join("/").unwrap());
     expect(&mut page, "log.join()", "frame,page,timer");
 }
+
+#[test]
+fn scripts_in_a_sandbox_may_navigate_what_they_open_through_another_window() {
+    let opens = "<script>const inner = document.createElement('iframe'); document.body.append(inner);
+        var opened = inner.contentWindow.open('/opened')</script>";
+    let url = serve(move |path| html(path, if path == "/opens" { opens } else { "" }));
+    let mut page = Page::new(200.0, 100.0);
+    page.set_opens_windows(true);
+    page.navigate(url.join("/top").unwrap());
+    page.wait();
+    page.evaluate(
+        "const frame = document.createElement('iframe'); frame.src = '/opens';
+         frame.sandbox = 'allow-scripts allow-same-origin allow-popups'; document.body.append(frame); 0",
+    )
+    .unwrap();
+    expect(&mut page, "frame.contentWindow.opened?.document.title", "/opened");
+}

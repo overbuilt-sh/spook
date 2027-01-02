@@ -2126,6 +2126,10 @@ pub fn open(cx: &mut Cx) -> JsResult {
     let has_opener = !(has("noopener") || has("noreferrer"));
     let is_by_user = cx.window().user.is_active();
     let Some((target, is_new)) = choose(cx, &name, has_opener, url.as_ref()) else { return Ok(Value::Null) };
+    if is_new && !source.sandbox.is_open() {
+        // The script that asked may navigate it, whichever window it asked.
+        *target.maker.borrow_mut() = Rc::downgrade(&source.navigable);
+    }
     if is_new && has_opener && target.tab.is_none() {
         // Other browsers show windows that do not know this one like any other.
         let mut features = features.clone();
