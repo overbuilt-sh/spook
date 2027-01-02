@@ -27,7 +27,7 @@ use spook_engine::{
 };
 use spook_ipc::{Channel, Error, Handle, Memory, Receiver, Sender, VERSION};
 use spook_remote::flow::{Flow, Inlet, Piece, Taken, arriving};
-use spook_remote::{Challenges, Rules, connect, serve};
+use spook_remote::{Addresses, Challenges, Rules, connect, serve};
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::io;
 use std::os::fd::AsFd;
@@ -844,7 +844,9 @@ impl Process {
         let voice = Voice(Arc::new(Mutex::new(Some(say))));
         let (hello, has_begun) = channel();
         let challenges = Challenges::default();
-        let rules = Rules { files: group.is_files, challenges: challenges.clone() };
+        let own = known.clone();
+        let addresses = Addresses::new(move || lock(&own).may_record_somewhere());
+        let rules = Rules { files: group.is_files, challenges: challenges.clone(), addresses };
         let own = open_services(services.clone(), rules, &child)?;
         let has_sound = speakers.is_some();
         let (begin, begun) = channel();
@@ -1165,6 +1167,11 @@ impl Known {
             return false;
         };
         self.agreed.permit(*whose, power, url) == Permit::Granted
+    }
+
+    fn may_record_somewhere(&self) -> bool {
+        let powers = [Permission::Camera, Permission::Microphone];
+        self.tabs.keys().any(|tab| powers.into_iter().any(|power| self.may_record(*tab, power)))
     }
 
     /// The devices that have to be closed, by [`end`] once nobody has this any more.

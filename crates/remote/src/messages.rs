@@ -2,9 +2,12 @@
 
 use serde::{Deserialize, Serialize};
 use spook_net::policies::{Report, Space, Violation};
-use spook_net::{Changed, End, Error, Limits, Load, Place, Request, Response, Said, ScriptCookie, Url, wire};
+use spook_net::{
+    Changed, End, Error, Limits, Load, Place, Request, Response, Said, ScriptCookie, Url, ports, wire,
+};
 use std::collections::{BTreeMap, HashMap};
 use std::io;
+use std::net::SocketAddr;
 
 /// Larger bodies go in several messages.
 pub const PIECE: usize = 1 << 20;
@@ -70,6 +73,24 @@ pub enum Ask {
     /// The oldest message of a stream was read.
     TookFromStream(Id),
     DropStream(Id),
+    /// Opens ports for a call.
+    OpenPorts(Id, Box<ports::Settings>),
+    FindAddress {
+        id: Id,
+        number: u64,
+        host: String,
+        port: u16,
+    },
+    SendPacket {
+        id: Id,
+        from: SocketAddr,
+        to: SocketAddr,
+        #[serde(with = "wire::vec")]
+        bytes: Vec<u8>,
+    },
+    /// So many bytes of packets were read, the oldest ones first.
+    TookPackets(Id, usize),
+    ClosePorts(Id),
     /// Tells from now on when cookies change.
     WatchCookies,
     /// The parts before are the text.
@@ -174,6 +195,7 @@ pub enum Tell {
     Stream(Id, StreamNews),
     /// One connection of a stream is over.
     StreamEnded(Id, Box<Load>),
+    Ports(Id, PortNews),
     CookiesChanged,
     Answer(Id, Answer),
 }
@@ -205,6 +227,28 @@ pub enum StreamNews {
     },
     Interrupted,
     Failed,
+}
+
+/// See [`ports::News`].
+#[derive(Debug, Serialize, Deserialize)]
+pub enum PortNews {
+    Own(ports::Own),
+    Problem {
+        url: String,
+        code: u16,
+        text: String,
+    },
+    Gathered,
+    Found {
+        number: u64,
+        address: SocketAddr,
+    },
+    Packet {
+        from: SocketAddr,
+        to: SocketAddr,
+        #[serde(with = "wire::vec")]
+        bytes: Vec<u8>,
+    },
 }
 
 #[derive(Debug, Serialize, Deserialize)]

@@ -4,14 +4,15 @@
 use crate::flow::{Flow, Piece, Taken};
 use crate::lock;
 use crate::messages::{
-    Answer, ArchiveQuestion, Ask, Controlled, Id, MAX_BODY, PIECE, Question, SocketNews, StreamNews, Tell,
+    Answer, ArchiveQuestion, Ask, Controlled, Id, MAX_BODY, PIECE, PortNews, Question, SocketNews,
+    StreamNews, Tell,
 };
 use spook_engine::{Services, realm};
 use spook_ipc::{Channel, Error as Failure, Handle, Sender, VERSION};
-use spook_net::policies::Policies;
+use spook_net::policies::{Policies, Space};
 use spook_net::{
     Control, Controller, Error, Event, EventStream, Loading, Message, Mode, News, Place, Received, Reply,
-    Request, Response, Rest, Said, Socket, StreamMessage, StreamNews as StreamEvent, Url, Writer,
+    Request, Response, Rest, Said, Socket, StreamMessage, StreamNews as StreamEvent, Url, Writer, ports,
 };
 use std::collections::{HashMap, VecDeque};
 use std::fmt;
@@ -30,6 +31,10 @@ const MAX_FILES: usize = 200;
 const MAX_AREA: usize = 64 << 20;
 /// How much may be unread in a socket at most.
 const MAX_UNREAD: usize = 16 << 20;
+/// How many calls can go on, each of which has ports of the system.
+const MAX_CALLS: usize = 1024;
+/// No packet can be longer.
+const MAX_PACKET: usize = 1 << 16;
 
 type Shared<T> = Arc<Mutex<T>>;
 
@@ -41,6 +46,29 @@ pub struct Rules {
     pub files: bool,
     /// Which servers asked who the user is.
     pub challenges: Challenges,
+    /// Whether they may know addresses in the network of the user.
+    pub addresses: Addresses,
+}
+
+/// Says whether some page of a process may use a camera or microphone. Whoever wants to
+/// be seen may know where the user is in the network. Nobody may by default.
+#[derive(Clone, Default)]
+pub struct Addresses(Option<Arc<dyn Fn() -> bool + Send + Sync>>);
+
+impl Addresses {
+    pub fn new(may_know: impl Fn() -> bool + Send + Sync + 'static) -> Self {
+        Self(Some(Arc::new(may_know)))
+    }
+
+    fn may_know(&self) -> bool {
+        self.0.as_ref().is_some_and(|may_know| may_know())
+    }
+}
+
+impl fmt::Debug for Addresses {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("Addresses")
+    }
 }
 
 impl Rules {
@@ -167,6 +195,17 @@ struct Server {
     received: Shared<HashMap<Id, Received>>,
     streams: HashMap<Id, EventStream>,
     unread: Shared<HashMap<Id, VecDeque<StreamMessage>>>,
+    ports: HashMap<Id, OpenPorts>,
+    /// The nearest place that a page came from. Others cannot say that they are nearer.
+    nearest: Shared<Space>,
+}
+
+/// Ports of a call, and the packets that the page has not read.
+struct OpenPorts {
+    ports: ports::Ports,
+    unread: Shared<VecDeque<ports::Arrived>>,
+    /// How much the page has read of the first of them.
+    read: usize,
 }
 
 #[derive(Default)]
@@ -232,6 +271,8 @@ impl Server {
             received: Arc::default(),
             streams: HashMap::new(),
             unread: Arc::default(),
+            ports: HashMap::new(),
+            nearest: Arc::new(Mutex::new(Space::Public)),
         })
     }
 
@@ -360,6 +401,33 @@ impl Server {
                 let unread = lock(&self.unread).remove(&id);
                 drop(unread);
             }
+            Ask::OpenPorts(id, settings) => self.open_ports(id, *settings)?,
+            Ask::FindAddress { id, number, host, port } => {
+                if let Some(open) = self.ports.get(&id) {
+                    open.ports.follow(ports::Order::Find { number, host, port });
+                }
+            }
+            Ask::SendPacket { id, from, to, bytes } => {
+                if bytes.len() > MAX_PACKET {
+                    return Err(Failure::Broken("a packet is too long"));
+                }
+                if let Some(open) = self.ports.get(&id) {
+                    open.ports.follow(ports::Order::Send { from, to, bytes });
+                }
+            }
+            Ask::TookPackets(id, length) => {
+                if let Some(open) = self.ports.get_mut(&id) {
+                    let mut unread = lock(&open.unread);
+                    open.read = open.read.saturating_add(length);
+                    while let Some(packet) = unread.pop_front_if(|packet| packet.bytes.len() <= open.read) {
+                        open.read -= packet.bytes.len();
+                    }
+                    if unread.is_empty() {
+                        open.read = 0;
+                    }
+                }
+            }
+            Ask::ClosePorts(id) => _ = self.ports.remove(&id),
             Ask::WatchCookies => {
                 if !std::mem::replace(&mut self.is_watching, true) {
                     let out = self.out.clone();
@@ -416,6 +484,42 @@ impl Server {
         Ok(())
     }
 
+    /// Opens ports. All rules about what goes through them are there, and go by what is
+    /// true and not by what the page says.
+    fn open_ports(&mut self, id: Id, settings: ports::Settings) -> Result<(), Failure> {
+        is_full(&self.ports, id)?;
+        if self.ports.len() >= MAX_CALLS {
+            self.out.say(Tell::Ports(id, PortNews::Gathered));
+            return Ok(());
+        }
+        let nearest = if self.rules.files { Space::Loopback } else { *lock(&self.nearest) };
+        let settings = ports::Settings {
+            space: settings.space.min(nearest),
+            shows_addresses: settings.shows_addresses && self.rules.addresses.may_know(),
+            ..settings
+        };
+        let (out, unread) = (self.out.clone(), Shared::<VecDeque<ports::Arrived>>::default());
+        let kept = unread.clone();
+        let tell = move |news| {
+            let news = match news {
+                ports::News::Own(own) => PortNews::Own(own),
+                ports::News::Problem { url, code, text } => PortNews::Problem { url, code, text },
+                ports::News::Gathered => PortNews::Gathered,
+                ports::News::Found { number, address } => PortNews::Found { number, address },
+                ports::News::Packet(packet) => {
+                    let (from, to, bytes) = (packet.from, packet.to, packet.bytes.clone());
+                    // It counts as unread until the page says that it has read it.
+                    lock(&kept).push_back(packet);
+                    PortNews::Packet { from, to, bytes }
+                }
+            };
+            out.say(Tell::Ports(id, news));
+        };
+        let ports = self.services.network.open_ports(settings, Box::new(tell));
+        self.ports.insert(id, OpenPorts { ports, unread, read: 0 });
+        Ok(())
+    }
+
     fn may_load(&self, request: &Request) -> bool {
         request.url.scheme() != "file" || self.rules.files
     }
@@ -457,6 +561,7 @@ impl Server {
         let (files, noted) = (self.files.clone(), Noted::of(&request));
         let is_page = request.mode == Mode::Navigate && request.place.is_none();
         let challenges = self.rules.challenges.clone();
+        let nearest = self.nearest.clone();
         let mut arrived = None;
         let tell = move |event| {
             // Nobody has to wait for what is found out while loading.
@@ -466,6 +571,8 @@ impl Server {
                     // Only servers can ask that, and service workers say what they like.
                     if is_page && !lock(&loads).get(&id).is_some_and(|load| load.is_made) {
                         challenges.note(&response);
+                        let mut nearest = lock(&nearest);
+                        *nearest = response.space.max(*nearest);
                     }
                     let rest = response.rest.take();
                     arrived = response.times.arrived.clone();

@@ -3,7 +3,7 @@
 use crate::flow::{Inlet, Taken, arriving};
 use crate::lock;
 use crate::messages::{Answer, ArchiveQuestion, Ask, Controlled, Id, MAX_BODY, PIECE, Question, Tell};
-use crate::messages::{SocketNews, StreamNews as StreamTold};
+use crate::messages::{PortNews, SocketNews, StreamNews as StreamTold};
 use spook_engine::{Areas, Browser, Services};
 use spook_ipc::{Channel, Handle, Receiver, Sender, VERSION};
 use spook_net::policies::{Policies, Space};
@@ -23,6 +23,9 @@ use std::time::Instant;
 
 type Watcher = Box<dyn Fn() -> bool + Send>;
 type Shared<T> = Arc<Mutex<T>>;
+
+/// How much of packets is read before the browser hears of it. It lets much more wait.
+const READ: usize = 64 << 10;
 
 const GONE: &str = "the browser is gone";
 
@@ -109,10 +112,15 @@ struct Open {
     files: HashMap<Id, Inlet>,
     sockets: HashMap<Id, Arc<TellSocket>>,
     streams: HashMap<Id, Shared<(Ended, TellStream)>>,
+    ports: HashMap<Id, OpenPorts>,
     /// Service workers that were asked, by the number of that. Nothing if it is
     /// not known yet how to stop that.
     working: HashMap<Id, Option<Loading>>,
 }
+
+/// Who hears of ports, and how much they have read.
+#[derive(Clone)]
+struct OpenPorts(Arc<ports::Tell>, Arc<dyn Fn(usize) + Send + Sync>);
 
 struct LoadSide {
     arrived: OnceLock<Arc<AtomicUsize>>,
@@ -254,6 +262,18 @@ impl Link {
             }
             Tell::Socket(id, news) => self.hear_of_socket(id, news, body),
             Tell::Stream(id, news) => self.hear_of_stream(id, news, body),
+            Tell::Ports(id, news) => {
+                let Some(OpenPorts(tell, read)) = lock(&self.open).ports.get(&id).cloned() else { return };
+                tell(match news {
+                    PortNews::Own(own) => ports::News::Own(own),
+                    PortNews::Problem { url, code, text } => ports::News::Problem { url, code, text },
+                    PortNews::Gathered => ports::News::Gathered,
+                    PortNews::Found { number, address } => ports::News::Found { number, address },
+                    PortNews::Packet { from, to, bytes } => {
+                        ports::News::Packet(ports::Arrived::new([from, to], bytes, read))
+                    }
+                });
+            }
             Tell::StreamEnded(id, load) => {
                 let stream = lock(&self.open).streams.get(&id).cloned();
                 if let Some(stream) = stream {
@@ -525,10 +545,33 @@ impl Loads for Network {
         })
     }
 
-    /// Calls find no addresses from here yet, as only the browser may open ports.
-    fn open_ports(&self, _: ports::Settings, tell: ports::Tell) -> ports::Ports {
-        tell(ports::News::Gathered);
-        ports::Ports::new(|_| ())
+    fn open_ports(&self, settings: ports::Settings, tell: ports::Tell) -> ports::Ports {
+        let (link, id) = (&self.0, self.0.id());
+        let (own, count) = (Arc::downgrade(link), AtomicUsize::new(0));
+        let read = move |length| {
+            // Not each packet is worth a message.
+            if count.fetch_add(length, Ordering::Relaxed) + length >= READ {
+                let length = count.swap(0, Ordering::Relaxed);
+                if let Some(own) = own.upgrade() {
+                    own.say(&Ask::TookPackets(id, length));
+                }
+            }
+        };
+        {
+            let mut open = lock(&link.open);
+            if !open.is_over {
+                open.ports.insert(id, OpenPorts(Arc::new(tell), Arc::new(read)));
+            }
+        }
+        link.say(&Ask::OpenPorts(id, Box::new(settings)));
+        let end = OnPortsDrop(link.clone(), id);
+        ports::Ports::new(move |order| {
+            let OnPortsDrop(link, id) = &end;
+            link.say(&match order {
+                ports::Order::Find { number, host, port } => Ask::FindAddress { id: *id, number, host, port },
+                ports::Order::Send { from, to, bytes } => Ask::SendPacket { id: *id, from, to, bytes },
+            });
+        })
     }
 
     fn listen(&self, mut request: Request, ended: Ended, tell: TellStream) -> EventStream {
@@ -563,6 +606,16 @@ impl Loads for Network {
             Some((Answer::Names(names), ..)) => names,
             _ => Vec::new(),
         }
+    }
+}
+
+struct OnPortsDrop(Arc<Link>, Id);
+
+impl Drop for OnPortsDrop {
+    fn drop(&mut self) {
+        let dropped = lock(&self.0.open).ports.remove(&self.1);
+        drop(dropped);
+        self.0.say(&Ask::ClosePorts(self.1));
     }
 }
 

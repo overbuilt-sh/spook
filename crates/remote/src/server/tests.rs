@@ -37,7 +37,7 @@ impl Loads for Nowhere {
     }
 
     fn open_ports(&self, _: ports::Settings, _: ports::Tell) -> ports::Ports {
-        unreachable!("nobody can ask for this yet")
+        ports::Ports::new(|_| ())
     }
 
     fn listen(&self, _: Request, _: Ended, _: TellStream) -> EventStream {
@@ -62,6 +62,10 @@ fn server() -> (Server, spook_ipc::Receiver) {
     let (own, other) = Channel::pair().unwrap();
     let Channel { sender: _keep, receiver } = Channel::from_handle(other).unwrap();
     (Server::start(own.sender, services(), Rules::default()).unwrap(), receiver)
+}
+
+fn settings() -> ports::Settings {
+    ports::Settings { space: Space::Loopback, shows_addresses: true, is_relayed: false, servers: Vec::new() }
 }
 
 fn url(text: &str) -> Url {
@@ -107,6 +111,11 @@ fn who_breaks_the_rules_is_found_out() {
     let twice = [1, 1].map(|id| open(id, "wss://example.org/"));
     assert_eq!(broken(twice.into()), "a number is in use");
     assert_eq!(broken(vec![open(1, "https://example.org/")]), "this is no address of a socket");
+    let ports = || Ask::OpenPorts(1, Box::new(settings()));
+    assert_eq!(broken(vec![ports(), ports()]), "a number is in use");
+    let port = "192.0.2.1:9".parse().unwrap();
+    let packet = Ask::SendPacket { id: 1, from: port, to: port, bytes: vec![0; MAX_PACKET + 1] };
+    assert_eq!(broken(vec![ports(), packet]), "a packet is too long");
     let part = |size| Ask::Part(vec![0xff; size]);
     assert_eq!(broken(vec![part(1), Ask::StopLoad(1)]), "nothing belongs to a body");
     assert_eq!(broken(vec![part(PIECE + 1)]), "a body is too long");
@@ -240,6 +249,16 @@ fn anything_can_be_said() {
         Ask::Listen { id: 4, request: request("https://example.org/") },
         Ask::TookFromStream(4),
         Ask::DropStream(4),
+        Ask::OpenPorts(5, Box::new(settings())),
+        Ask::FindAddress { id: 5, number: 1, host: "192.0.2.1".into(), port: 9 },
+        Ask::SendPacket {
+            id: 5,
+            from: "192.0.2.1:9".parse().unwrap(),
+            to: "192.0.2.2:9".parse().unwrap(),
+            bytes: b"packet".to_vec(),
+        },
+        Ask::TookPackets(5, 6),
+        Ask::ClosePorts(5),
         Ask::WatchCookies,
         Ask::WriteArea("https://example.org".into()),
         Ask::ForgetArea("https://example.org".into()),

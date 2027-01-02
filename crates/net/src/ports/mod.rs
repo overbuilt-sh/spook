@@ -14,6 +14,7 @@ use crate::policy::BAD_PORTS;
 use crate::transport::{own_addresses, runtime};
 use addresses::{Hidden, Name};
 use guard::Guard;
+use serde::{Deserialize, Serialize};
 use std::io;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::sync::Arc;
@@ -26,8 +27,10 @@ use turn::Relay;
 
 /// How many servers are asked at most.
 pub const MAX_SERVERS: usize = 16;
-/// How much may wait for a page that is busy. More is lost, as packets may be.
+/// How much may wait for a page that is busy, or for us. More is lost, as packets may
+/// be.
 const MAX_UNREAD: usize = 1 << 20;
+const MAX_UNSENT: usize = 4 << 20;
 /// When to ask a server again, and then to give up.
 const PAUSES: [Duration; 5] = [
     Duration::from_millis(500),
@@ -43,7 +46,7 @@ const ONCE: [Duration; 1] = [Duration::from_secs(8)];
 const MAX_WAITING: usize = 256;
 
 /// A server that tells how others see this computer, or that passes packets on.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Server {
     /// As the page wrote it.
     pub url: String,
@@ -53,7 +56,7 @@ pub struct Server {
     pub turn: Option<Turn>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Turn {
     pub protocol: Protocol,
     pub username: String,
@@ -61,14 +64,14 @@ pub struct Turn {
 }
 
 /// How to talk to a server that passes packets on.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Protocol {
     Udp,
     Tcp,
     Tls,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Settings {
     /// Where the page is from.
     pub space: Space,
@@ -80,7 +83,7 @@ pub struct Settings {
 }
 
 /// An own address that others may try.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Own {
     /// Whether a server saw it, and which one.
     pub server: Option<String>,
@@ -99,12 +102,19 @@ pub struct Arrived {
     pub from: SocketAddr,
     pub to: SocketAddr,
     pub bytes: Vec<u8>,
-    unread: Arc<AtomicUsize>,
+    read: Arc<dyn Fn(usize) + Send + Sync>,
+}
+
+impl Arrived {
+    /// `read` hears how long it was once it is gone.
+    pub fn new([from, to]: [SocketAddr; 2], bytes: Vec<u8>, read: Arc<dyn Fn(usize) + Send + Sync>) -> Self {
+        Self { from, to, bytes, read }
+    }
 }
 
 impl Drop for Arrived {
     fn drop(&mut self) {
-        self.unread.fetch_sub(self.bytes.len(), Ordering::Relaxed);
+        (self.read)(self.bytes.len());
     }
 }
 
@@ -141,6 +151,17 @@ pub enum Order {
     },
 }
 
+impl Order {
+    /// About how much memory it takes.
+    fn size(&self) -> usize {
+        size_of::<Self>()
+            + match self {
+                Self::Find { host, .. } => host.len(),
+                Self::Send { bytes, .. } => bytes.len(),
+            }
+    }
+}
+
 pub type Tell = Box<dyn Fn(News) + Send + Sync>;
 
 /// The ports of one connection. They close with this.
@@ -150,8 +171,14 @@ impl Ports {
     /// Opens ports and looks for own addresses. Calls `tell` on any thread.
     pub fn open(settings: Settings, tell: impl Fn(News) + Send + Sync + 'static) -> Self {
         let (sender, orders) = unbounded_channel();
-        runtime().spawn(run(settings, orders, tell));
-        Self::new(move |order| _ = sender.send(order))
+        let unsent = Arc::<AtomicUsize>::default();
+        runtime().spawn(run(settings, (orders, unsent.clone()), tell));
+        Self::new(move |order| {
+            let size = order.size();
+            if unsent.fetch_add(size, Ordering::Relaxed) > MAX_UNSENT || sender.send(order).is_err() {
+                unsent.fetch_sub(size, Ordering::Relaxed);
+            }
+        })
     }
 
     /// Ports that are elsewhere. `follow` is dropped with them.
@@ -216,12 +243,20 @@ struct Work<T> {
     /// Addresses that the page knows already.
     told: Vec<SocketAddr>,
     unread: Arc<AtomicUsize>,
+    /// Hears how much of that was read.
+    read: Arc<dyn Fn(usize) + Send + Sync>,
     was_gathered: bool,
 }
 
-async fn run(settings: Settings, mut orders: UnboundedReceiver<Order>, tell: impl Fn(News) + Send + Sync) {
+async fn run(
+    settings: Settings,
+    (mut orders, unsent): (UnboundedReceiver<Order>, Arc<AtomicUsize>),
+    tell: impl Fn(News) + Send + Sync,
+) {
     let guard = Guard::new(settings.space, Instant::now());
     let (streams, mut came_over): (_, Receiver<stream::Came>) = channel(MAX_WAITING);
+    let unread = Arc::<AtomicUsize>::default();
+    let own = unread.clone();
     let mut work = Work {
         settings,
         tell,
@@ -233,7 +268,8 @@ async fn run(settings: Settings, mut orders: UnboundedReceiver<Order>, tell: imp
         relays: Vec::new(),
         streams,
         told: Vec::new(),
-        unread: Arc::default(),
+        unread,
+        read: Arc::new(move |length| _ = own.fetch_sub(length, Ordering::Relaxed)),
         was_gathered: false,
     };
     work.open().await;
@@ -261,7 +297,10 @@ async fn run(settings: Settings, mut orders: UnboundedReceiver<Order>, tell: imp
         let [first, second] = &mut buffers;
         tokio::select! {
             order = orders.recv() => match order {
-                Some(order) => work.follow(order),
+                Some(order) => {
+                    unsent.fetch_sub(order.size(), Ordering::Relaxed);
+                    work.follow(order);
+                }
                 None => break,
             },
             found = &mut search, if is_searching => {
@@ -600,12 +639,16 @@ impl<T: Fn(News)> Work<T> {
     /// Passes on what somebody sent to an own address.
     fn arrived(&mut self, from: SocketAddr, own: SocketAddr, shown: SocketAddr, bytes: &[u8]) {
         self.guard.came(Instant::now(), from, own, bytes);
+        // They say nothing, and would not count as unread.
+        if bytes.is_empty() {
+            return;
+        }
         let Some(from) = self.hidden.show(from, self.settings.shows_addresses) else { return };
         if self.unread.fetch_add(bytes.len(), Ordering::Relaxed) > MAX_UNREAD {
             self.unread.fetch_sub(bytes.len(), Ordering::Relaxed);
             return;
         }
-        let arrived = Arrived { from, to: shown, bytes: bytes.to_vec(), unread: self.unread.clone() };
+        let arrived = Arrived::new([from, shown], bytes.to_vec(), self.read.clone());
         (self.tell)(News::Packet(arrived));
     }
 

@@ -17,7 +17,7 @@ mod messages;
 mod server;
 
 pub use client::connect;
-pub use server::{Challenges, Rules, serve};
+pub use server::{Addresses, Challenges, Rules, serve};
 
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
