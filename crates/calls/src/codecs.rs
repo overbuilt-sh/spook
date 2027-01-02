@@ -66,6 +66,18 @@ pub fn extensions(media: Media) -> Vec<Extension> {
     all.iter().map(|&(id, uri)| Extension { id, direction: None, uri: uri.to_owned() }).collect()
 }
 
+/// What each number in packets means, for a whole connection: `known` is agreed on, and
+/// the others are as usual.
+pub fn meanings(known: &[Extension]) -> Vec<Extension> {
+    let mut all = known.to_vec();
+    for usual in [Media::Audio, Media::Video].into_iter().flat_map(extensions) {
+        if all.iter().all(|it| it.id != usual.id && it.uri != usual.uri) {
+            all.push(usual);
+        }
+    }
+    all
+}
+
 /// The value of one parameter in a text such as `minptime=10;useinbandfec=1`.
 pub fn parameter<'a>(codec: &'a Codec, name: &str) -> Option<&'a str> {
     let pairs = codec.parameters.as_deref()?.split(';').filter_map(|it| it.split_once('='));

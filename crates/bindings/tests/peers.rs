@@ -125,7 +125,7 @@ fn wrong_use_is_told() {
         await fails(() => a.setRemoteDescription({ type: 'offer', sdp: 'nonsense' }));
         a.createDataChannel('');
         const offer = await a.createOffer();
-        await fails(() => a.setLocalDescription({ type: 'offer', sdp: offer.sdp + 'a=x\\r\\n' }));
+        await fails(() => a.setLocalDescription({ type: 'offer', sdp: offer.sdp.replace('ice-ufrag:', 'ice-ufrag:x') }));
         await fails(() => a.setLocalDescription(offer));
         a.close();
         await fails(() => a.createOffer());

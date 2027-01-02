@@ -1,7 +1,7 @@
 //! What both sides agreed on, for whoever sends and receives.
 
 use super::{Agreed, Kind, Session, section};
-use crate::codecs::parameter;
+use crate::codecs::{meanings, parameter};
 use crate::link::{Flow, Repeats};
 use crate::picture;
 use crate::sdp::{Codec, Extension, Media, Section};
@@ -64,7 +64,8 @@ impl Session {
         self.transceivers.iter().filter_map(flow).collect()
     }
 
-    /// What numbers in packets mean, in all sections.
+    /// What numbers in packets mean, in all sections. Those of extensions keep what they
+    /// mean from now on.
     pub fn numbers(&self) -> (Vec<Codec>, Vec<Extension>) {
         let (mut codecs, mut extensions) = (Vec::<Codec>::new(), Vec::<Extension>::new());
         let Some((local, remote)) = self.pair() else { return (codecs, extensions) };
@@ -83,7 +84,25 @@ impl Session {
                 }
             }
         }
+        self.meanings.get_or_init(|| meanings(&extensions));
         (codecs, extensions)
+    }
+
+    /// Whether the number of an extension means the same as in the connection that there is.
+    pub(super) fn is_usable(&self, extension: &Extension) -> bool {
+        let Some(known) = self.meanings.get() else { return true };
+        known.iter().any(|it| (it.id, &it.uri) == (extension.id, &extension.uri))
+    }
+
+    /// Gives extensions the numbers that they have there.
+    pub(super) fn renumber(&self, extensions: &mut Vec<Extension>) {
+        let Some(known) = self.meanings.get() else { return };
+        for extension in extensions.iter_mut() {
+            if let Some(known) = known.iter().find(|it| it.uri == extension.uri) {
+                extension.id = known.id;
+            }
+        }
+        extensions.retain(|it| self.is_usable(it));
     }
 
     /// The name that the other side gave the track of a section.

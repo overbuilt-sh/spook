@@ -106,7 +106,7 @@ pub(super) fn create(cx: &mut Cx, node: NodeId) -> JsResult {
     let Ok(gl) = Context::new(budget, size[0] as usize, size[1] as usize, attributes) else {
         return Ok(Value::Null);
     };
-    let backing = Backing::new(cx, size, true);
+    let backing = Backing::shown(cx, cx.this, size);
     if !size.contains(&0) && backing.surface().bytes() == 0 {
         return Ok(Value::Null);
     }

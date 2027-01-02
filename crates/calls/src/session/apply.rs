@@ -1,7 +1,7 @@
 //! Takes descriptions of both sides.
 
 use super::{Agreed, Before, Change, Fault, Kind, Made, Session, Signaling, Undo};
-use crate::sdp::{Description, Direction, Media, Section, Setup};
+use crate::sdp::{Codec, Description, Direction, Media, Section, Setup};
 use std::rc::Rc;
 
 impl Session {
@@ -31,8 +31,10 @@ impl Session {
         };
         // A first answer may be said again, also as the last one.
         let keeps = kind == Kind::Pranswer;
-        let fitting = made.as_ref().filter(|made| text.is_empty() || made.text == text);
-        let Made { description, keys, text } = fitting.cloned().ok_or(Fault::Modified)?;
+        let fitting = made.as_ref().and_then(|made| {
+            if text.is_empty() || made.text == text { Some(made.clone()) } else { edited(made, text) }
+        });
+        let Made { description, keys, text } = fitting.ok_or(Fault::Modified)?;
         if !keeps {
             *made = None;
         }
@@ -309,6 +311,36 @@ impl Session {
             description.sections[index].mid = mid;
         }
     }
+}
+
+/// What a script made of an own description. The standard refuses all of that, but other
+/// browsers do not, and many pages choose codecs or qualities this way. It must still be
+/// the same connection, and nothing that this side did not say it can do.
+fn edited(made: &Made, text: &str) -> Option<Made> {
+    let new = Description::read(text).ok()?;
+    let old = &made.description;
+    let is_same = |(new, old): (&Section, &Section)| {
+        let knows = |codec: &Codec| {
+            let parts = |it: &Codec| (it.payload, it.name.to_ascii_lowercase(), it.clock, it.channels);
+            old.codecs.iter().any(|old| parts(old) == parts(codec))
+        };
+        (new.media, &new.mid, new.is_rejected) == (old.media, &old.mid, old.is_rejected)
+            && (&new.fragment, &new.password) == (&old.fragment, &old.password)
+            && (&new.fingerprints, new.setup) == (&old.fingerprints, old.setup)
+            && (new.shares_rtcp, new.sctp_port) == (old.shares_rtcp, old.sctp_port)
+            && new.direction.and(old.direction) == new.direction
+            && new.codecs.is_empty() == old.codecs.is_empty()
+            && new.codecs.iter().all(knows)
+            && new
+                .extensions
+                .iter()
+                .all(|it| old.extensions.iter().any(|old| (old.id, &old.uri) == (it.id, &it.uri)))
+    };
+    let fits = new.sections.len() == old.sections.len()
+        && new.bundles == old.bundles
+        && new.sections.iter().zip(&old.sections).all(is_same);
+    let description = Description { id: old.id, version: old.version, ..new };
+    fits.then(|| Made { text: text.to_owned(), description, keys: made.keys.clone() })
 }
 
 /// Whether a description can be used at all, and goes on from the one before.

@@ -94,6 +94,7 @@ pub enum Processor {
     Panner(Box<panner::Panner>),
     Script(Box<script::Script>),
     Feed(Box<dyn feed::Feed>),
+    Drain(Box<dyn feed::Drain>),
     Worklet(Box<worklet::Worklet>),
 }
 
@@ -108,6 +109,7 @@ impl Processor {
             Self::Constant(_) | Self::Player(_) | Self::Oscillator(_) | Self::Feed(_) => (0, 1),
             Self::Splitter(outputs) => (1, *outputs),
             Self::Merger(inputs) => (*inputs, 1),
+            Self::Drain(_) => (1, 0),
             Self::Worklet(worklet) => worklet.ports(),
             _ => (1, 1),
         }
@@ -202,6 +204,7 @@ impl Processor {
             Self::Panner(panner) => panner.process(io),
             Self::Script(script) => script.process(io),
             Self::Feed(feed) => feed::process(feed.as_mut(), io),
+            Self::Drain(drain) => feed::drain(drain.as_mut(), io),
             // The graph sees to these itself, unless there is nothing to do.
             Self::Worklet(_) => Activity::IDLE,
         }

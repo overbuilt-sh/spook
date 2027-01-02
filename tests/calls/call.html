@@ -1,0 +1,153 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>One side of a call</title>
+<video id="other" autoplay playsinline width="320" height="180"></video>
+<script>
+// One side of a call. It gets code to run and signals of the other side from
+// `call.py`, and sends back what comes of them.
+const side = new URLSearchParams(location.search).get("side");
+const log = [];
+const note = (...words) => log.push(`${((performance.now() - begin) / 1000).toFixed(1)} ${words.join(" ")}`);
+const begin = performance.now();
+const post = (path, body) => fetch(`/${path}?side=${side}`, { method: "POST", body: JSON.stringify(body) });
+// Signals must not overtake each other.
+let sent = Promise.resolve();
+const tell = (body) => {
+    if (body.description) note("says", body.description.type);
+    sent = sent.then(() => post("signal", body));
+};
+const pause = (seconds) => new Promise((done) => setTimeout(done, seconds * 1000));
+addEventListener("error", (event) => note("error", event.message));
+addEventListener("unhandledrejection", (event) => note("rejection", String(event.reason)));
+
+async function until(what, test, seconds = 20) {
+    for (const end = performance.now() + seconds * 1000; performance.now() < end; await pause(0.1)) {
+        if (await test()) return true;
+    }
+    throw new Error(`never: ${what}`);
+}
+
+let peer, stream, channel, polite, makes, ignores;
+const heard = [];
+
+function listen(one) {
+    channel = one;
+    channel.binaryType = "arraybuffer";
+    channel.onmessage = ({ data }) => heard.push(typeof data === "string" ? data : new Uint8Array(data));
+    channel.onclose = () => note("channel closed");
+}
+
+// As in https://w3c.github.io/webrtc-pc/#perfect-negotiation-example
+function start(isPolite) {
+    polite = isPolite;
+    [makes, ignores] = [false, false];
+    peer = new RTCPeerConnection();
+    peer.onnegotiationneeded = async () => {
+        try {
+            makes = true;
+            await peer.setLocalDescription();
+            tell({ description: peer.localDescription });
+        } catch (error) {
+            note("negotiation", error);
+        } finally {
+            makes = false;
+        }
+    };
+    peer.onicecandidate = ({ candidate }) => tell({ candidate });
+    peer.ontrack = ({ track, streams }) => {
+        note("track", track.kind, streams.length);
+        if (other.srcObject !== streams[0]) {
+            other.srcObject = streams[0];
+            other.play().catch((error) => note("play", error));
+        }
+        for (const name of ["mute", "unmute", "ended"]) track.addEventListener(name, () => note(track.kind, name));
+    };
+    peer.ondatachannel = (event) => listen(event.channel);
+    peer.onconnectionstatechange = () => note("connection", peer.connectionState);
+    peer.oniceconnectionstatechange = () => note("ice", peer.iceConnectionState);
+}
+
+async function signal({ description, candidate }) {
+    try {
+        if (description) {
+            ignores = !polite && description.type === "offer" && (makes || peer.signalingState !== "stable");
+            note(ignores ? "ignores" : "takes", description.type);
+            if (ignores) return;
+            await peer.setRemoteDescription(description);
+            if (description.type !== "offer") return;
+            await peer.setLocalDescription();
+            tell({ description: peer.localDescription });
+        } else {
+            await peer.addIceCandidate(candidate);
+        }
+    } catch (error) {
+        if (!ignores) note("signal", error);
+    }
+}
+
+async function media(kinds = { audio: true, video: { width: 640, height: 360 } }) {
+    stream = await navigator.mediaDevices.getUserMedia(kinds);
+    for (const track of stream.getTracks()) peer.addTrack(track, stream);
+}
+
+const canvas = Object.assign(document.createElement("canvas"), { width: 16, height: 16 });
+const paint = canvas.getContext("2d", { willReadFrequently: true });
+
+/** What to know of a step that failed. */
+function state() {
+    const ways = peer.getTransceivers().map((it) => `${it.mid} ${it.direction} ${it.currentDirection} ${it.receiver.track.muted}`);
+    return [peer.signalingState, peer.iceConnectionState, peer.connectionState, ...ways, ...log.slice(-12)].join("; ");
+}
+
+/** The mean and the largest brightness of what the other side shows. */
+function light() {
+    if (!other.videoWidth) return [-1, -1];
+    paint.drawImage(other, 0, 0, 16, 16);
+    const bytes = paint.getImageData(0, 0, 16, 16).data;
+    const green = [...bytes].filter((_, at) => at % 4 === 1);
+    return [green.reduce((a, b) => a + b) / green.length, Math.max(...green)];
+}
+
+/** The numbers of a connection that tests look at. */
+async function numbers() {
+    const all = [...(await peer.getStats()).values()];
+    // Those of transceivers that are not used anymore stay.
+    const used = (way) => peer.getTransceivers().filter((it) => it.currentDirection?.match(way)).map((it) => it.mid);
+    const mids = { "inbound-rtp": used(/recv/), "outbound-rtp": used(/send/) };
+    const of = (type, kind) => all.find((it) => it.type === type && it.kind === kind && mids[type].includes(it.mid)) ?? {};
+    const pick = (from, ...names) => Object.fromEntries(names.map((name) => [name, from[name]]));
+    const codec = (of) => all.find((it) => it.id === of.codecId)?.mimeType;
+    const [hears, sees, says, shows] = [
+        of("inbound-rtp", "audio"), of("inbound-rtp", "video"), of("outbound-rtp", "audio"), of("outbound-rtp", "video"),
+    ];
+    return {
+        hears: { codec: codec(hears), ...pick(hears, "packetsReceived", "packetsLost", "audioLevel", "totalAudioEnergy",
+            "jitterBufferDelay", "jitterBufferEmittedCount", "concealedSamples", "totalSamplesReceived") },
+        sees: { codec: codec(sees), ...pick(sees, "packetsReceived", "packetsLost", "framesDecoded", "framesDropped",
+            "keyFramesDecoded", "frameWidth", "frameHeight", "pliCount") },
+        says: { codec: codec(says), ...pick(says, "packetsSent") },
+        shows: { codec: codec(shows), ...pick(shows, "framesEncoded", "keyFramesEncoded", "frameWidth", "frameHeight",
+            "targetBitrate", "pliCount", "framesPerSecond", "qualityLimitationReason") },
+        room: all.find((it) => it.type === "candidate-pair" && it.nominated && it.availableOutgoingBitrate)?.availableOutgoingBitrate,
+        light: light(),
+    };
+}
+
+(async () => {
+    for (;;) {
+        const response = await fetch(`/next?side=${side}`, { cache: "no-store" });
+        for (const message of await response.json()) {
+            if (message.signal) {
+                // In their order, but not after code that waits for them.
+                signal.last = (signal.last ?? Promise.resolve()).then(() => signal(message.signal));
+                continue;
+            }
+            const run = new Function(`return (async () => { ${message.code} })()`);
+            run().then(
+                (value) => post("result", { id: message.id, value: value ?? null }),
+                (error) => post("result", { id: message.id, error: `${error}; ${log.slice(-8).join("; ")}` }),
+            );
+        }
+    }
+})();
+</script>

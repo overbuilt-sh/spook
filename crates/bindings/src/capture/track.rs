@@ -32,10 +32,14 @@ pub struct Track {
     is_muted: Cell<bool>,
     /// `None` once it has ended. The device closes with the last track of it.
     source: RefCell<Option<Arc<LiveSource>>>,
+    /// Read on other threads, as the source goes on for copies of this.
+    pub has_ended: Arc<AtomicBool>,
     /// Hears of its end.
     taker: RefCell<Option<Taker>>,
     pub constraints: RefCell<Constraints>,
     input: Option<Rc<Input>>,
+    /// Set to ask a canvas for a picture.
+    pub asks: Option<Arc<AtomicBool>>,
 }
 
 impl State for Track {}
@@ -59,6 +63,7 @@ impl Track {
 
     /// Ends it without telling.
     pub fn end(&self) {
+        self.has_ended.store(true, Ordering::Relaxed);
         self.taker.take();
         self.source.take();
     }
@@ -143,9 +148,11 @@ pub fn make(
             is_enabled: Arc::new(AtomicBool::new(true)),
             is_muted: Cell::new(false),
             source: RefCell::new(Some(source)),
+            has_ended: Arc::default(),
             taker: RefCell::default(),
             constraints: RefCell::new(constraints),
             input,
+            asks: None,
         },
     )
 }
@@ -162,11 +169,32 @@ pub fn make_remote(cx: &mut Cx, is_video: bool, source: Arc<LiveSource>, id: Opt
             is_enabled: Arc::new(AtomicBool::new(true)),
             is_muted: Cell::new(true),
             source: RefCell::new(Some(source)),
+            has_ended: Arc::default(),
             taker: RefCell::default(),
             constraints: RefCell::default(),
             input: None,
+            asks: None,
         },
     )
+}
+
+/// One with pictures of a canvas. Setting `asks` asks for one.
+pub fn make_of_canvas(cx: &mut Cx, source: Arc<LiveSource>, asks: Arc<AtomicBool>) -> JsResult {
+    let track = Track {
+        number: Cell::default(),
+        is_video: true,
+        id: random_uuid().unwrap_or_default(),
+        label: String::new(),
+        is_enabled: Arc::new(AtomicBool::new(true)),
+        is_muted: Cell::new(false),
+        source: RefCell::new(Some(source)),
+        has_ended: Arc::default(),
+        taker: RefCell::default(),
+        constraints: RefCell::default(),
+        input: None,
+        asks: Some(asks),
+    };
+    make_as(cx, "CanvasCaptureMediaStreamTrack", track)
 }
 
 /// Says at once whether something comes from another browser.
@@ -178,8 +206,12 @@ pub fn mute(cx: &mut Cx, object: Value, is_quiet: bool) {
 }
 
 fn make_with(cx: &mut Cx, track: Track) -> JsResult {
+    make_as(cx, "MediaStreamTrack", track)
+}
+
+fn make_as(cx: &mut Cx, interface: &str, track: Track) -> JsResult {
     let source = track.source();
-    let value = cx.create("MediaStreamTrack", track)?;
+    let value = cx.create(interface, track)?;
     let (Value::Object(object), Some(source), Some(track)) = (value, source, cx.state_of::<Track>(value))
     else {
         return Ok(value);
@@ -241,9 +273,11 @@ pub fn copy(cx: &mut Cx, track: &Track) -> JsResult {
             is_enabled: Arc::new(AtomicBool::new(track.is_enabled.load(Ordering::Relaxed))),
             is_muted: track.is_muted.clone(),
             source: track.source.clone(),
+            has_ended: Arc::new(AtomicBool::new(!track.is_live())),
             taker: RefCell::default(),
             constraints: track.constraints.clone(),
             input: track.input.clone(),
+            asks: None,
         },
     )
 }

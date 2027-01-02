@@ -7,7 +7,8 @@ mod make;
 mod tests;
 
 use crate::codecs::Abilities;
-use crate::sdp::{self, Codec, Description, Direction, Fingerprint, Media, Section};
+use crate::sdp::{self, Codec, Description, Direction, Extension, Fingerprint, Media, Section};
+use std::cell::OnceCell;
 use std::rc::Rc;
 
 /// The name and password of one side for ICE.
@@ -169,6 +170,8 @@ pub struct Session {
     undo: Option<Undo>,
     last_offer: Option<Made>,
     last_answer: Option<Made>,
+    /// What numbers of extensions mean in the connection, once there is one.
+    meanings: OnceCell<Vec<Extension>>,
 }
 
 /// What a session needs to know about this side.
@@ -212,6 +215,7 @@ impl Session {
             undo: None,
             last_offer: None,
             last_answer: None,
+            meanings: OnceCell::new(),
         }
     }
 
