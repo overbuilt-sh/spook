@@ -1094,17 +1094,19 @@ impl Page {
                     let fragment = place.url.fragment().map(str::to_owned);
                     let view = &self.shown.view;
                     let is_kept = view.fragment_kept.get() == Some(view.viewport_requests.get());
+                    // An empty one is what is left of an address that only names text.
+                    let fallback = fragment.clone().filter(|fragment| !fragment.is_empty());
                     let goal = match text {
                         // Another address or state for the same entry does not change
                         // where the page was asked to go.
                         None if replace && !scrolls && is_kept => match self.shown.goal.take() {
-                            Some(Goal::Text(named)) if named.again.is_none() => {
+                            Some(Goal::Text(text)) if text.again.is_none() => {
                                 view.fragment_pending.set(true);
-                                Some(Goal::Text(NamedText { fallback: fragment, ..named }))
+                                Some(Goal::Text(NamedText { fallback, ..text }))
                             }
                             _ => None,
                         },
-                        Some(text) => match (Search::directives(&text), fragment) {
+                        Some(text) => match (Search::directives(&text), fallback) {
                             (Some(text), fallback) => {
                                 Some(Goal::Text(NamedText { text, fallback, is_own: true, again: None }))
                             }
