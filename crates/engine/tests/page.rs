@@ -745,6 +745,26 @@ fn draws_images() {
 }
 
 #[test]
+fn resolutions_of_sets_are_not_for_pictures_without_pixels() {
+    let mut page = Page::new(200.0, 100.0);
+    let svg = "data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' width='20' height='20'>\
+        <rect width='20' height='20' fill='red'/></svg>";
+    page.load_html(
+        &format!(
+            "<body style='margin:0'><div style='height:50px;background:image-set(url(&quot;{svg}&quot;) 2x) \
+             no-repeat'></div><img id=a srcset=\"{} 2x\">",
+            svg.replace(' ', "%20"),
+            svg = svg.replace('\'', "%27"),
+        ),
+        None,
+    );
+    page.wait();
+    let red = [255, 0, 0, 255];
+    assert_eq!([5, 15, 25].map(|x| pixel(&mut page, x, 5)), [red, red, [255; 4]]);
+    assert_eq!(page.evaluate("a.naturalWidth").as_deref(), Ok("10"));
+}
+
+#[test]
 fn sets_of_pictures_know_their_resolution() {
     // It has two pixels next to each other.
     let png = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAIAAAABCAIAAAB7QOjdAAAADUlEQVR4nGP4zwAE/wEHAAH/4iOeWQAAAABJRU5ErkJggg==";

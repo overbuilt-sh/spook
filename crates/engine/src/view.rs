@@ -2310,8 +2310,12 @@ impl View {
                 None if element.is_none() => link::density(address),
                 None => 1.0,
             };
+            // In styles that is only about pictures made of pixels:
+            // <https://drafts.csswg.org/css-images-4/#image-set-notation>
+            let is_exact = |image: &Image| element.is_none() && matches!(image, Image::Vector(_));
             let dense = |image: Image| match density {
                 1.0 => image,
+                _ if is_exact(&image) => image,
                 density => Image::Dense(image.into(), density),
             };
             // Scripts ask for it once the user is near.
