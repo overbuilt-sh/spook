@@ -6,7 +6,7 @@ mod rect;
 mod shared;
 
 pub use matrix::{MATRIX, MATRIX_READ_ONLY, flat, new_flat};
-pub use rect::{RECT, RECT_READ_ONLY, new_rect};
+pub use rect::{RECT, RECT_READ_ONLY, fixed_rect, new_rect};
 pub use shared::{home, put, raw, set_home};
 
 use crate::embedder::Rect;

@@ -29,6 +29,7 @@ mod url_api;
 mod url_pattern;
 mod wasm;
 mod webaudio;
+mod webcodecs;
 mod webidl;
 mod window;
 mod workers;
@@ -250,6 +251,18 @@ const MAIN: &[&Interface] = &[
     &html::media::session::METADATA,
     &html::media::session::SESSION,
     &html::notifications::NOTIFICATION,
+    &webcodecs::COLOR_SPACE,
+    &webcodecs::AUDIO_CHUNK,
+    &webcodecs::VIDEO_CHUNK,
+    &webcodecs::AUDIO_DATA,
+    &webcodecs::VIDEO_FRAME,
+    &webcodecs::AUDIO_DECODER,
+    &webcodecs::VIDEO_DECODER,
+    &webcodecs::AUDIO_ENCODER,
+    &webcodecs::VIDEO_ENCODER,
+    &webcodecs::IMAGE_TRACK,
+    &webcodecs::IMAGE_TRACKS,
+    &webcodecs::IMAGE_DECODER,
     &capture::MEDIA_DEVICES,
     &capture::DEVICE_INFO,
     &capture::INPUT_INFO,

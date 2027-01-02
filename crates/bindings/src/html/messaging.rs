@@ -5,6 +5,7 @@ use super::structured_clone::{self, Stored};
 use crate::dom::events;
 use crate::post::{Commons, Post, lock};
 use crate::streams::crossing;
+use crate::webcodecs::Media;
 use crate::webidl::Member::{Get, Handler, Method};
 use crate::webidl::{Cx, Interface, State, interface};
 use crate::world::World;
@@ -20,12 +21,35 @@ pub struct Message {
     moved: Vec<Moved>,
 }
 
+impl Message {
+    /// The value on this side, and the ports that came with it.
+    fn open(self, cx: &mut Cx) -> (JsResult, Vec<Value>) {
+        let (mut failed, mut moved) = (None, Vec::with_capacity(self.moved.len()));
+        for part in self.moved {
+            let part = part.open(cx).unwrap_or_else(|error| {
+                failed.get_or_insert(error);
+                Value::Null
+            });
+            cx.hold(&[part]);
+            moved.push(part);
+        }
+        let data = match failed {
+            Some(error) => Err(error),
+            None => structured_clone::load_with(cx, &self.stored, &moved),
+        };
+        let ports = moved.into_iter().filter(|moved| cx.state_of::<Port>(*moved).is_some()).collect();
+        (data, ports)
+    }
+}
+
 /// <https://html.spec.whatwg.org/multipage/structured-data.html#transferable-objects>
 pub enum Moved {
     Port(End),
     Bitmap(Bitmap),
     Canvas(Backing),
     Stream(crossing::Moved),
+    /// With the agent cluster that may have it.
+    Media(Media, String),
 }
 
 impl Moved {
@@ -36,6 +60,7 @@ impl Moved {
             Self::Bitmap(bitmap) => bitmap_object(cx, bitmap),
             Self::Canvas(backing) => open_canvas(cx, backing),
             Self::Stream(stream) => stream.open(cx),
+            Self::Media(media, home) => media.open(cx, &home),
         }
     }
 }
@@ -46,6 +71,7 @@ enum Movable {
     Bitmap(Rc<Holder>),
     Canvas(Rc<Offscreen>),
     Stream(Value),
+    Media(Value),
 }
 
 impl Movable {
@@ -55,6 +81,7 @@ impl Movable {
             || cx.state_of::<Holder>(value).is_some()
             || cx.state_of::<Offscreen>(value).is_some()
             || crossing::can_move(cx, value)
+            || Media::can_move(cx, value)
     }
 
     fn of(cx: &Cx, value: Value) -> Option<Self> {
@@ -67,6 +94,9 @@ impl Movable {
         if crossing::can_move(cx, value) {
             return Some(Self::Stream(value));
         }
+        if Media::can_move(cx, value) {
+            return Media::is_open(cx, value).then_some(Self::Media(value));
+        }
         let canvas = cx.state_of::<Offscreen>(value)?;
         canvas.backing().map(|_| Self::Canvas(canvas))
     }
@@ -78,6 +108,9 @@ impl Movable {
             Self::Canvas(canvas) => canvas.take().map(Moved::Canvas),
             // Something that moved before can have locked it.
             Self::Stream(stream) => Some(Moved::Stream(crossing::take(cx, *stream)?)),
+            Self::Media(media) => {
+                Media::take(cx, *media).map(|media| Moved::Media(media, structured_clone::cluster(cx)))
+            }
         })
     }
 }
@@ -406,11 +439,7 @@ pub fn open_message(
     message: Message,
     make: impl FnOnce(&mut Cx, &str, Value, Value) -> Value,
 ) -> Value {
-    let Message { stored, moved } = message;
-    let moved: Vec<Value> = moved.into_iter().map(|moved| moved.open(cx).unwrap_or(Value::Null)).collect();
-    cx.hold(&moved);
-    let data = structured_clone::load_with(cx, &stored, &moved);
-    let ports = moved.into_iter().filter(|moved| cx.state_of::<Port>(*moved).is_some()).collect();
+    let (data, ports) = message.open(cx);
     let (kind, data) = data.map_or(("messageerror", Value::Null), |data| ("message", data));
     cx.hold(&[data]);
     let ports = cx.vm.new_array(ports);
@@ -419,11 +448,7 @@ pub fn open_message(
 }
 
 pub fn receive(cx: &mut Cx, target: Value, message: Message, origin: Option<url::Origin>, source: Value) {
-    let Message { stored, moved } = message;
-    let moved: Vec<Value> = moved.into_iter().map(|moved| moved.open(cx).unwrap_or(Value::Null)).collect();
-    cx.hold(&moved);
-    let data = structured_clone::load_with(cx, &stored, &moved);
-    let ports = moved.into_iter().filter(|moved| cx.state_of::<Port>(*moved).is_some()).collect();
+    let (data, ports) = message.open(cx);
     deliver(cx, target, data, ports, origin, source);
 }
 

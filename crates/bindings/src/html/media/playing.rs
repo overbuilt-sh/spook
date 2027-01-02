@@ -2148,6 +2148,11 @@ pub fn hear_it(cx: &Cx, media: &Media) {
     }
 }
 
+/// When in its film a `<video>` is.
+pub fn place(cx: &Cx, node: NodeId) -> f64 {
+    cx.world.players.of(node).map_or(0.0, |media| media.position())
+}
+
 /// The picture of a `<video>` for a canvas, and whether scripts may know what is
 /// on it.
 pub fn frame(cx: &Cx, node: NodeId) -> Option<(Arc<Picture>, bool)> {

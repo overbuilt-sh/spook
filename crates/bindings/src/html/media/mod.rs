@@ -17,8 +17,8 @@ use crate::webidl::{Cx, Interface, State, interface};
 pub use playing::media as player_of;
 pub use playing::{
     Media, Players, adopted, attribute_changed, children_changed, connected, disconnected, find_new, frame,
-    is_in_hidden_frame, look, may_play_hidden, moving, pause_hidden, removing, run_video_frames, set_route,
-    visibility_changed,
+    is_in_hidden_frame, look, may_play_hidden, moving, pause_hidden, place, removing, run_video_frames,
+    set_route, visibility_changed,
 };
 use spook_js::{JsResult, Value};
 use spook_media::Answer;

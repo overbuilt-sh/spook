@@ -133,6 +133,8 @@ pub struct Decoder {
     shape: Shape,
     rate: u32,
     channels: usize,
+    /// Whether the speakers are in the order of these files.
+    is_mixed: bool,
 }
 
 impl Decoder {
@@ -166,7 +168,13 @@ impl Decoder {
         if short(12)? != block || word(8)? != rate * u32::from(block) {
             return Err(WRONG);
         }
-        Ok(Self { shape, rate, channels: usize::from(channels) })
+        Ok(Self { shape, rate, channels: usize::from(channels), is_mixed: true })
+    }
+
+    /// One for sound from elsewhere, whose speakers stay as they are.
+    pub fn in_order(format: u16, bytes: usize, rate: u32, channels: usize) -> Result<Self, Broken> {
+        let shape = Shape::new(format, bytes).ok_or(WRONG)?;
+        Ok(Self { shape, rate, channels, is_mixed: false })
     }
 }
 
@@ -181,7 +189,9 @@ impl Sounds for Decoder {
         }
         let start = out.len();
         out.extend(data.chunks_exact(self.shape.bytes).map(|sample| self.shape.read(sample)));
-        reorder(&mut out[start..], self.channels);
+        if self.is_mixed {
+            reorder(&mut out[start..], self.channels);
+        }
         Ok(())
     }
 }

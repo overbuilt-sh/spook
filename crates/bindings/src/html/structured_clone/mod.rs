@@ -13,6 +13,7 @@ use crate::dom::exception::DomException;
 use crate::fetch::blob::{self, Blob};
 use crate::files;
 use crate::wasm::ModuleState;
+use crate::webcodecs::Media;
 use crate::webidl::Cx;
 use spook_js::{JsResult, JsString, ObjectId, PropertyKey, Shape, SharedMemory, Value};
 use std::collections::HashMap;
@@ -93,6 +94,8 @@ enum Object {
     Bitmap(canvas::Bitmap),
     Geometry(geometry::Stored),
     /// With the agent cluster that may have it.
+    Media(Media, String),
+    /// With the agent cluster that may have it.
     Module(ModuleState, String),
     /// An object that moves to the other side: its place in the list of those.
     Moved(usize),
@@ -112,6 +115,7 @@ impl Object {
                 | Self::Image(_)
                 | Self::Bitmap(_)
                 | Self::Geometry(_)
+                | Self::Media(..)
         )
     }
 }
@@ -141,7 +145,7 @@ pub fn store_for_storage(cx: &mut Cx, value: Value) -> JsResult<Stored> {
 
 /// Which windows and workers can share memory with this one.
 /// <https://tc39.es/ecma262/#sec-agent-clusters>
-fn cluster(cx: &Cx) -> String {
+pub fn cluster(cx: &Cx) -> String {
     let origin = &cx.window().origin;
     let site = url::Url::parse(&origin.ascii_serialization()).ok().and_then(|url| spook_net::site(&url));
     let site = match site {
@@ -352,6 +356,11 @@ impl Writer {
                     Object::Bitmap(bitmap)
                 } else if let Some(stored) = geometry::store(cx, value) {
                     Object::Geometry(stored)
+                } else if let Some(media) = Media::of(cx, value)? {
+                    if self.for_storage {
+                        return cx.throw("DataCloneError", "Pictures and sound of codecs cannot be stored");
+                    }
+                    Object::Media(media, cluster(cx))
                 } else if let Some(module) = cx.state_of::<ModuleState>(value) {
                     // <https://webassembly.github.io/spec/web-api/#serialization>
                     if self.for_storage {
@@ -455,6 +464,7 @@ pub fn load_with(cx: &mut Cx, stored: &Stored, moved: &[Value]) -> JsResult {
             Object::Image(pixels) => pixels::image(cx, pixels.clone())?,
             Object::Bitmap(bitmap) => canvas::bitmap_object(cx, bitmap.clone())?,
             Object::Geometry(stored) => geometry::load(cx, stored)?,
+            Object::Media(media, home) => media.clone().open(cx, home)?,
             Object::Shared(memory, home) => {
                 if *home != cluster(cx) {
                     return cx.throw("DataCloneError", "Memory cannot be shared with other sites");

@@ -218,7 +218,9 @@ impl Body {
         }
         let writer = Rc::new(RefCell::new(Some(writer)));
         let taker = writer.clone();
-        let take = move |bytes| taker.borrow().as_ref().is_some_and(|writer| writer.push(bytes));
+        let take = move |_: &mut Cx, _: &[Value], bytes| {
+            taker.borrow().as_ref().is_some_and(|writer| writer.push(bytes))
+        };
         let result = forward(cx, stream, Vec::new(), take, move |cx, _, result| {
             if let Some(writer) = writer.take() {
                 match result {

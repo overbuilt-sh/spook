@@ -15,6 +15,7 @@ mod mp4;
 mod mpeg;
 mod ogg;
 mod picture;
+mod pieces;
 mod player;
 mod reader;
 mod resample;
@@ -31,13 +32,14 @@ pub use codec::{
     Elsewhere, LivePictures, MAX_CHANNELS, MAX_PIXELS, Pictures, Sounds, decode_elsewhere, has_live_h264,
     system_pictures, system_sounds,
 };
-pub use kinds::{Answer, can_append, can_play, has_no_times};
+pub use kinds::{Answer, Voice, can_append, can_play, has_no_times, picture_codec, sound_codec};
 pub use live::{
     Device, DeviceKind, Facing, Feeder, Live, LiveSource, Mode, Opening, Shared, Sharing, Squeezer, Taker,
     Unshared,
 };
 pub use mixer::{Mixer, Output, Sound, Source};
 pub use picture::{Colors, Picture, Plane};
+pub use pieces::{Plain, h264_stream, opus_delay, pictures_of, plain_sounds, sounds_of};
 pub use player::{Append, Done, Failure, Limits, News, Player, Ready, Screen, Tell};
 pub use reader::Reader;
 pub use resample::{Moment, Resampler};

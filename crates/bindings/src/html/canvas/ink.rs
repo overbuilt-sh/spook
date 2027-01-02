@@ -142,7 +142,10 @@ pub fn gradient(cx: &mut Cx, ink: Ink) -> JsResult {
 }
 
 pub fn pattern(cx: &mut Cx) -> JsResult {
-    let source = super::source(cx, cx.arg(0))?;
+    let mut source = super::source(cx, cx.arg(0))?;
+    if cx.state_of::<crate::webcodecs::FrameHolder>(cx.arg(0)).is_some() {
+        source = source.map(Source::fitted);
+    }
     let repeats = match cx.string_not_null(1)?.as_str() {
         "" | "repeat" => [true, true],
         "repeat-x" => [true, false],

@@ -298,6 +298,8 @@ pub enum Exposed {
     Window,
     Worker,
     DedicatedWorker,
+    /// In windows and workers of one page.
+    WithDedicatedWorkers,
     /// Only where it is the interface of the global object.
     Itself,
     /// Everywhere but in service workers.
@@ -395,6 +397,11 @@ impl Interface {
 
     pub const fn in_dedicated_workers(self) -> Self {
         Self { exposed: Exposed::DedicatedWorker, ..self }
+    }
+
+    /// In windows and workers of one page.
+    pub const fn with_dedicated_workers(self) -> Self {
+        Self { exposed: Exposed::WithDedicatedWorkers, ..self }
     }
 
     pub const fn factory(self, name: &'static str, op: Op) -> Self {
@@ -716,6 +723,7 @@ pub fn install(
             Exposed::Window => scope != "Window",
             Exposed::Worker => scope == "Window",
             Exposed::DedicatedWorker => scope != "DedicatedWorkerGlobalScope",
+            Exposed::WithDedicatedWorkers => !matches!(scope, "Window" | "DedicatedWorkerGlobalScope"),
             Exposed::Lasting => scope == SERVICE,
             Exposed::WithServiceWorkers => !matches!(scope, "Window" | SERVICE),
             Exposed::LastingWorker => matches!(scope, "Window" | SERVICE),

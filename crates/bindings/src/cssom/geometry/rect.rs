@@ -29,6 +29,11 @@ pub fn new_rect(cx: &mut Cx, rect: Rect) -> JsResult {
     cx.create("DOMRect", DomRect::new(rect))
 }
 
+/// One that scripts cannot change.
+pub fn fixed_rect(cx: &mut Cx, rect: Rect) -> JsResult {
+    cx.create("DOMRectReadOnly", DomRect::new(rect))
+}
+
 fn rect(cx: &mut Cx) -> JsResult<Rect> {
     let rect = cx.state::<DomRect>()?;
     if rect.home.get().is_some() {

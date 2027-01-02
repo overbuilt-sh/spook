@@ -180,7 +180,7 @@ impl Format {
 }
 
 /// The `colorSpace` of a dictionary, if it has one.
-fn color_space(cx: &mut Cx, options: Option<ObjectId>) -> JsResult<Option<Space>> {
+pub fn color_space(cx: &mut Cx, options: Option<ObjectId>) -> JsResult<Option<Space>> {
     let Some(word) = cx.member_string(options, "colorSpace")? else { return Ok(None) };
     match SPACES.into_iter().find(|space| space.name() == word) {
         Some(space) => Ok(Some(space)),
@@ -381,6 +381,19 @@ impl Source {
     pub fn new(picture: Picture, is_clean: bool) -> Self {
         Self { size: picture.size().map(f64::from), picture, is_clean }
     }
+
+    /// The same with as many pixels as its size says.
+    fn fitted(self) -> Self {
+        let from = self.picture.size();
+        let to = self.size.map(|side| (side.round() as u32).max(1));
+        if from == to {
+            return self;
+        }
+        match bitmap::resized(&self.picture, to, false, true) {
+            Some(picture) => Self { picture, ..self },
+            None => self,
+        }
+    }
 }
 
 /// The picture that a value stands for, or `None` if there is nothing to draw
@@ -397,6 +410,9 @@ pub fn source_at(
     is_styled: bool,
     scale: &dyn Fn([f64; 2]) -> f64,
 ) -> JsResult<Option<Source>> {
+    if let Some(found) = crate::webcodecs::frame_source(cx, value) {
+        return found;
+    }
     if let Some(bitmap) = cx.state_of::<Holder>(value) {
         return match bitmap.get() {
             Some(Bitmap { picture, is_clean }) => Ok(Some(Source::new(picture, is_clean))),

@@ -1,5 +1,7 @@
 //! What can be played: <https://html.spec.whatwg.org/multipage/media.html#mime-types>
 
+use crate::{Codec, Plain};
+
 /// What `canPlayType` says.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Answer {
@@ -127,7 +129,10 @@ fn is_vp9(codec: &str) -> Option<bool> {
     let rest: Option<Vec<u8>> = parts.collect();
     // More bits are for brighter pictures than we can show.
     let is_known_level = matches!(level, 10 | 11 | 20 | 21 | 30 | 31 | 40 | 41 | 50 | 51);
-    Some(profile <= 1 && depth == 8 && is_known_level && rest?.len() <= 5)
+    let rest = rest?;
+    // The first one says how much color there is. With profile 0, it has half the size.
+    let fits = rest.first().is_none_or(|color| *color <= if profile == 0 { 1 } else { 3 });
+    Some(profile <= 1 && depth == 8 && is_known_level && fits && rest.len() <= 5)
 }
 
 /// <https://aomediacodec.github.io/av1-isobmff/#codecsparam>
@@ -139,9 +144,71 @@ fn is_av1(codec: &str) -> Option<bool> {
     Some(profile == "0" && level <= 13 && depth == "08" && parts.count() <= 6)
 }
 
+/// What a script names if it decodes itself, without a file. Names are exact here:
+/// <https://w3c.github.io/webcodecs/codec_registry.html>
+pub fn picture_codec(name: &str) -> Option<Codec> {
+    match name {
+        "vp8" => Some(Codec::Vp8),
+        _ if is_vp9(name) == Some(true) => Some(Codec::Vp9),
+        _ if is_av1(name) == Some(true) => Some(Codec::Av1),
+        _ if HAS_SYSTEM && is_h264(name) == Some(true) => Some(Codec::H264),
+        _ => None,
+    }
+}
+
+/// Sound that a script can have decoded.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Voice {
+    Coded(Codec),
+    Plain(Plain),
+}
+
+/// The same for sound.
+pub fn sound_codec(name: &str) -> Option<Voice> {
+    Some(match name {
+        "opus" => Voice::Coded(Codec::Opus),
+        "vorbis" => Voice::Coded(Codec::Vorbis),
+        "mp3" | "mp4a.69" | "mp4a.6B" => Voice::Coded(Codec::Mp3),
+        "pcm-u8" => Voice::Plain(Plain::U8),
+        "pcm-s16" => Voice::Plain(Plain::S16),
+        "pcm-s24" => Voice::Plain(Plain::S24),
+        "pcm-s32" => Voice::Plain(Plain::S32),
+        "pcm-f32" => Voice::Plain(Plain::F32),
+        "alaw" => Voice::Plain(Plain::ALaw),
+        "ulaw" => Voice::Plain(Plain::MuLaw),
+        _ if HAS_SYSTEM && is_aac(name) => Voice::Coded(Codec::Aac),
+        _ => return None,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn scripts_name_codecs_exactly() {
+        for (name, codec) in [
+            ("vp8", Some(Codec::Vp8)),
+            ("vp09.00.10.08", Some(Codec::Vp9)),
+            ("vp09.01.10.08.03", Some(Codec::Vp9)),
+            ("av01.0.04M.08", Some(Codec::Av1)),
+            ("vP8", None),
+            (" vp8", None),
+            ("vp08.00.10.08", None),
+            ("vp9", None),
+            ("vp09.00.10.08.02", None),
+            ("vp09.02.10.10", None),
+            ("vp09.99.99.08", None),
+            ("hvc1.1.6.L123.00", None),
+        ] {
+            assert_eq!(picture_codec(name), codec, "{name}");
+        }
+        assert_eq!(sound_codec("opus"), Some(Voice::Coded(Codec::Opus)));
+        assert_eq!(sound_codec("pcm-s24"), Some(Voice::Plain(Plain::S24)));
+        for name in ["Opus", "opus.123", "flac", "", "mp4a.FF.9"] {
+            assert_eq!(sound_codec(name), None, "{name}");
+        }
+    }
 
     #[test]
     fn scripts_are_not_offered_av1() {

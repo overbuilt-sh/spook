@@ -5,7 +5,8 @@
 //! are 48 000 in a second.
 
 use fabric_opus::Decoder;
-use opus_pure::{Application, OpusEncoder, RateControl};
+pub use opus_pure::{Application, Signal};
+use opus_pure::{Bandwidth, MAX_PACKET_BYTES, OpusEncoder, RateControl, Repacketizer};
 use std::collections::{BTreeMap, VecDeque};
 use std::time::{Duration, Instant};
 
@@ -99,6 +100,122 @@ impl Speaker {
     pub fn pause(&mut self, moments: u32) {
         self.rest.clear();
         self.time = self.time.wrapping_add(moments);
+    }
+}
+
+/// How a script wants its sound.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Manner {
+    pub channels: usize,
+    /// How many bits a second.
+    pub rate: Option<u32>,
+    pub is_constant: bool,
+    /// How many moments a packet has: a multiple of 120, and up to 5760.
+    pub length: usize,
+    /// From 0 to 10.
+    pub effort: u8,
+    /// How many packets of a hundred are lost.
+    pub loss: u8,
+    /// Whether packets can stand in for the one before.
+    pub has_spare: bool,
+    /// Whether there is nothing for silence.
+    pub skips_silence: bool,
+    pub signal: Option<Signal>,
+    pub application: Application,
+}
+
+/// Encodes Opus for scripts.
+pub struct Writer {
+    encoder: OpusEncoder,
+    manner: Manner,
+    /// How many moments each of the parts of a packet has.
+    part: usize,
+    rest: Vec<f32>,
+    /// Whether there was sound since the start.
+    has_begun: bool,
+}
+
+impl Writer {
+    pub fn new(manner: Manner) -> Option<Self> {
+        let Manner { channels, length, .. } = manner;
+        if !(1..=2).contains(&channels) || !(120..=LONGEST).contains(&length) || !length.is_multiple_of(120) {
+            return None;
+        }
+        let mut encoder = OpusEncoder::new(RATE as i32, channels, manner.application).ok()?;
+        if let Some(rate) = manner.rate {
+            encoder.bitrate_bps = i32::try_from(rate).ok()?;
+        }
+        if manner.is_constant {
+            encoder.rate_control = RateControl::Cbr;
+        }
+        encoder.complexity = manner.effort.into();
+        encoder.packet_loss_perc = manner.loss.into();
+        encoder.use_inband_fec = manner.has_spare;
+        encoder.use_dtx = manner.skips_silence;
+        encoder.signal_type = manner.signal;
+        let is_usual = matches!(length, 120 | 240 | 480 | 960 | 1920 | 2880 | 3840 | 4800 | 5760);
+        let part = match length {
+            _ if is_usual => length,
+            _ if length.is_multiple_of(240) => 240,
+            _ => 120,
+        };
+        if !is_usual {
+            // All parts of a packet have to be of the same kind.
+            encoder.force_channels = Some(channels);
+            encoder.force_bandwidth = Some(Bandwidth::Fullband);
+        }
+        Some(Self { encoder, manner, part, rest: Vec::new(), has_begun: false })
+    }
+
+    /// How many moments of the first packet are from before the sound began.
+    pub fn delay(&self) -> usize {
+        self.encoder.lookahead()
+    }
+
+    fn packet(&mut self, sound: &[f32]) -> Option<Vec<u8>> {
+        let mut packer = Repacketizer::new();
+        let mut bytes = vec![0; MAX_PACKET_BYTES];
+        for part in sound.chunks_exact(self.part * self.manner.channels) {
+            let length = self.encoder.encode(part, self.part, &mut bytes).ok()?;
+            if self.part == self.manner.length {
+                bytes.truncate(length);
+                return Some(bytes);
+            }
+            packer.cat(&bytes[..length]).ok()?;
+        }
+        packer.out().ok()
+    }
+
+    /// Takes sound with one number for each speaker in turn, and gives the packets that
+    /// are full with it. Those that say nothing are empty.
+    pub fn write(&mut self, sound: &[f32]) -> Option<Vec<Vec<u8>>> {
+        self.has_begun |= !sound.is_empty();
+        self.rest.extend_from_slice(sound);
+        let rest = std::mem::take(&mut self.rest);
+        let parts = rest.chunks_exact(self.manner.length * self.manner.channels);
+        self.rest = parts.remainder().to_vec();
+        let mut packets = Vec::new();
+        for part in parts {
+            let packet = self.packet(part)?;
+            let is_silent = self.manner.skips_silence && packet.len() <= 2;
+            packets.push(if is_silent { Vec::new() } else { packet });
+        }
+        Some(packets)
+    }
+
+    /// Gives what is left, and what the encoder still holds back. It starts over after
+    /// this.
+    pub fn end(&mut self) -> Option<Vec<Vec<u8>>> {
+        if !self.has_begun {
+            return Some(Vec::new());
+        }
+        let size = self.manner.length * self.manner.channels;
+        let held = self.delay() * self.manner.channels;
+        let whole = (self.rest.len() + held).next_multiple_of(size);
+        let packets = self.write(&vec![0.0; whole - self.rest.len()]);
+        self.encoder.reset_state().ok()?;
+        self.has_begun = false;
+        packets
     }
 }
 
@@ -286,6 +403,39 @@ mod tests {
     use super::*;
 
     const STEP: Duration = Duration::from_millis(20);
+
+    #[test]
+    fn scripts_get_packets_of_the_length_they_want() {
+        let manner = Manner {
+            channels: 2,
+            rate: Some(96_000),
+            is_constant: false,
+            length: 960,
+            effort: 5,
+            loss: 0,
+            has_spare: false,
+            skips_silence: false,
+            signal: None,
+            application: Application::Audio,
+        };
+        let sound: Vec<f32> = (0..48_000).map(|at| (at as f32 / 30.0).sin() / 2.0).collect();
+        for length in [120, 360, 960, 1440, 1560, 5760] {
+            let mut writer = Writer::new(Manner { length, ..manner }).unwrap();
+            let mut packets = writer.write(&sound).unwrap();
+            packets.extend(writer.end().unwrap());
+            assert!(packets.len() * length >= 24_000 + writer.delay());
+            let mut decoder = Decoder::new(2).unwrap();
+            for packet in packets {
+                assert_eq!(decoder.decode(&packet).unwrap().len(), length * 2, "{length}");
+            }
+            assert_eq!(writer.end(), Some(Vec::new()));
+        }
+        assert!(Writer::new(Manner { length: 100, ..manner }).is_none());
+        // Silence takes nothing if that is wanted.
+        let mut writer = Writer::new(Manner { skips_silence: true, ..manner }).unwrap();
+        let packets = writer.write(&vec![0.0; 192_000]).unwrap();
+        assert!(packets.iter().filter(|it| it.is_empty()).count() > packets.len() / 2);
+    }
 
     /// A tone of 440 Hz, and the packets with it.
     fn tone(count: usize, is_stereo: bool) -> Vec<Spoken> {

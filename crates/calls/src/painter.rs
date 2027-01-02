@@ -3,7 +3,7 @@
 
 use crate::picture::{CLOCK, Frame, Kind};
 use std::time::{Duration, Instant};
-use vp8_encoder::{Encoder, EncoderConfig, scale_i420};
+use vp8_encoder::{Encoder, EncoderConfig, TemporalLayers, scale_i420};
 
 /// How many pixels pictures have at most, and how many bits a second that needs.
 const LEVELS: [(f64, u64); 4] =
@@ -93,6 +93,45 @@ fn raw<'a>(picture: &Planes<'a>) -> vp8_encoder::Picture<'a> {
     let ([width, height], [y, u, v]) = (picture.size, picture.planes);
     let [y_stride, uv_stride] = picture.strides;
     vp8_encoder::Picture { width, height, y, u, v, y_stride, uv_stride }
+}
+
+/// A picture that a script has encoded.
+pub struct Painted {
+    pub is_key: bool,
+    pub bytes: Vec<u8>,
+    /// Those above 0 can be left out.
+    pub layer: u8,
+}
+
+/// Encodes VP8 for scripts, which say themselves how large and how good it is. No
+/// picture is left out.
+pub struct Film(Encoder);
+
+impl Film {
+    /// The largest side that there can be.
+    pub const MAX_SIDE: u32 = 16_383;
+
+    /// `layers` is how many parts there are of which the later ones can be left out,
+    /// up to 3.
+    pub fn new([width, height]: [u32; 2], rate: u32, frames: u32, layers: u8) -> Option<Self> {
+        let layers = match layers {
+            1 => TemporalLayers::L1T1,
+            2 => TemporalLayers::L1T2,
+            3 => TemporalLayers::L1T3,
+            _ => return None,
+        };
+        let mut config = EncoderConfig::new(width, height, frames.max(1), rate).with_temporal_layers(layers);
+        config.max_bitrate_bps = u32::MAX;
+        Encoder::new(config).ok().map(Self)
+    }
+
+    pub fn paint(&mut self, picture: &Planes<'_>, is_key: bool) -> Option<Painted> {
+        if !picture.is_whole() {
+            return None;
+        }
+        let encoded = self.0.encode(&raw(picture), is_key).ok()??;
+        Some(Painted { is_key: encoded.keyframe, bytes: encoded.data, layer: encoded.temporal_id })
+    }
 }
 
 /// What a page wants.
@@ -270,6 +309,28 @@ impl Painter {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn films_of_scripts_keep_every_picture() {
+        let size = [64, 48];
+        let mut noise = 1u32;
+        let mut film = Film::new(size, 1000, 30, 2).unwrap();
+        for at in 0..8 {
+            let mut plane = |length: usize| -> Vec<u8> {
+                let next = |_| {
+                    noise = noise.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+                    (noise >> 16) as u8
+                };
+                (0..length).map(next).collect()
+            };
+            let (y, u, v) = (plane(64 * 48), plane(32 * 24), plane(32 * 24));
+            let picture = Planes { size, planes: [&y, &u, &v], strides: [64, 32] };
+            let painted = film.paint(&picture, at == 4).unwrap();
+            assert_eq!(painted.is_key, at % 4 == 0);
+            assert_eq!(painted.layer, at % 2);
+        }
+        assert!(Film::new([0, 1], 1000, 30, 1).is_none() && Film::new(size, 1000, 30, 4).is_none());
+    }
 
     #[test]
     fn sizes_keep_their_shape() {

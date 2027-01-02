@@ -232,7 +232,9 @@ impl Writer {
                 file.path.iter().for_each(|name| self.bytes(name.as_bytes()));
             }
             // These cannot be stored.
-            Object::Shared(..) | Object::Module(..) | Object::Moved(_) | Object::Open => self.0.push(u8::MAX),
+            Object::Shared(..) | Object::Module(..) | Object::Moved(_) | Object::Open | Object::Media(..) => {
+                self.0.push(u8::MAX)
+            }
         }
     }
 }

@@ -136,23 +136,29 @@ impl Plan {
         if to == from && !self.is_flipped {
             return Some(picture);
         }
-        let mut out = Surface::new(to[0], to[1]);
-        out.set_space(picture.space());
-        let ink = Ink::Color(Color::BLACK);
-        let down = if self.is_flipped { [-1.0, to[1] as f32] } else { [1.0, 0.0] };
-        let pen = Pen {
-            ink: &ink,
-            transform: [1.0, 0.0, 0.0, down[0], 0.0, down[1]],
-            alpha: 1.0,
-            blend: Blend::OVER,
-            shadow: None,
-            clip: None,
-            smooth: self.is_smooth && to != from,
-        };
-        let whole = |size: [u32; 2]| [0.0, 0.0, size[0] as f32, size[1] as f32];
-        out.draw(&picture, whole(from), whole(to), &pen);
-        out.picture()
+        resized(&picture, to, self.is_flipped, self.is_smooth)
     }
+}
+
+/// A picture with another size, and upside down if that is wanted.
+pub fn resized(picture: &Picture, to: [u32; 2], is_flipped: bool, is_smooth: bool) -> Option<Picture> {
+    let from = picture.size();
+    let mut out = Surface::new(to[0], to[1]);
+    out.set_space(picture.space());
+    let ink = Ink::Color(Color::BLACK);
+    let down = if is_flipped { [-1.0, to[1] as f32] } else { [1.0, 0.0] };
+    let pen = Pen {
+        ink: &ink,
+        transform: [1.0, 0.0, 0.0, down[0], 0.0, down[1]],
+        alpha: 1.0,
+        blend: Blend::OVER,
+        shadow: None,
+        clip: None,
+        smooth: is_smooth && to != from,
+    };
+    let whole = |size: [u32; 2]| [0.0, 0.0, size[0] as f32, size[1] as f32];
+    out.draw(picture, whole(from), whole(to), &pen);
+    out.picture()
 }
 
 /// `createImageBitmap(image, options)` and `createImageBitmap(image, x, y, width, height, options)`
@@ -186,7 +192,9 @@ pub fn create(cx: &mut Cx) -> JsResult {
         }
         pixels.picture().map(|picture| Source::new(picture, true))
     } else {
-        super::source_at(cx, value, false, &|_| 1.0)?
+        let source = super::source_at(cx, value, false, &|_| 1.0)?;
+        let is_frame = cx.state_of::<crate::webcodecs::FrameHolder>(value).is_some();
+        source.map(|source| if is_frame { source.fitted() } else { source })
     };
     if source.is_none() {
         return cx.throw("InvalidStateError", "There is no picture yet");

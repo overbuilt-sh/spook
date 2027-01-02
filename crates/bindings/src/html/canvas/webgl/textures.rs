@@ -261,7 +261,8 @@ pub(super) fn image(cx: &mut Cx, sub: bool) -> JsResult {
         if !src.is_clean {
             return cx.throw("SecurityError", "The texture source is not origin-clean");
         }
-        Some(src)
+        let is_frame = cx.state_of::<crate::webcodecs::FrameHolder>(pixels).is_some();
+        Some(if is_frame { src.fitted() } else { src })
     } else {
         None
     };

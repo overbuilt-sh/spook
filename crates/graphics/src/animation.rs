@@ -3,7 +3,7 @@
 
 use crate::frames::{self, Gif, Outline, enough};
 use crate::profile::Profile;
-use crate::{Bitmap, bitmap, gamut, partial};
+use crate::{Bitmap, bitmap, gamut, icon, partial};
 use gif::{DisposalMethod, Repeat};
 use image_webp::{LoopCount, WebPDecoder};
 use png::{BlendOp, DecodeOptions, Decoder, DisposeOp, FrameControl, Limits, Reader, Transformations};
@@ -38,6 +38,38 @@ pub struct Animation {
     canvas: Option<Pixmap>,
     /// What to do before the next frame.
     disposal: Disposal,
+}
+
+/// What there is in a picture, as far as the start of its file tells.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Contents {
+    pub frames: u32,
+    /// How often it plays after the first time, if that has an end.
+    pub repeats: Option<u32>,
+    pub is_animated: bool,
+}
+
+impl Contents {
+    /// `None` if more of the file is needed to know, or if it is damaged.
+    pub fn of(file: &[u8]) -> Option<Self> {
+        /// The header of an icon file, and what it says about the first one.
+        const ICON: usize = 6 + 16;
+        if let Some(Animation { frames, plays, .. }) = Animation::read(file) {
+            let repeats = plays.map(|plays| plays.saturating_sub(1));
+            return Some(Self { frames, repeats, is_animated: true });
+        }
+        let is_there = if frames::is_gif(file) {
+            Outline::of(file)?.frames > 0
+        } else if icon::is_icon(file) {
+            file.len() >= ICON
+        } else if file.starts_with(b"\x89PNG") {
+            Bitmap::png_size(file).is_some()
+        } else {
+            let reader = image::ImageReader::new(Cursor::new(file)).with_guessed_format().ok()?;
+            reader.into_dimensions().is_ok()
+        };
+        is_there.then_some(Self { frames: 1, repeats: Some(0), is_animated: false })
+    }
 }
 
 /// Where it is in the file. There is nothing before each time that it plays.

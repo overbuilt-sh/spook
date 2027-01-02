@@ -10,7 +10,7 @@ use std::cell::{Cell, RefCell};
 type Finish = dyn FnOnce(&mut Cx, &[Value], Result<Vec<u8>, Value>);
 
 /// Gets each piece, and returns whether there should be more.
-type Take = dyn Fn(Vec<u8>) -> bool;
+type Take = dyn Fn(&mut Cx, &[Value], Vec<u8>) -> bool;
 
 /// Gathers all bytes of a stream, or passes them on.
 #[derive(Default)]
@@ -50,7 +50,7 @@ pub fn forward(
     cx: &mut Cx,
     stream: Value,
     values: Vec<Value>,
-    take: impl Fn(Vec<u8>) -> bool + 'static,
+    take: impl Fn(&mut Cx, &[Value], Vec<u8>) -> bool + 'static,
     f: impl FnOnce(&mut Cx, &[Value], Result<Vec<u8>, Value>) + 'static,
 ) -> JsResult<()> {
     start(cx, stream, Some(Box::new(take)), values, Box::new(f))
@@ -92,8 +92,9 @@ pub fn chunk(cx: &mut Cx, collect: Value, chunk: Value) {
         cancel(cx, stream, reason);
         return finish(cx, collect, Some(reason));
     };
-    if let Some(take) = &hidden::<Collect>(cx, collect).take {
-        if take(bytes) {
+    let state = hidden::<Collect>(cx, collect);
+    if let Some(take) = &state.take {
+        if take(cx, &state.values, bytes) {
             return read_on(cx, collect);
         }
         let reason = new_type_error(cx, "Nobody needs the rest of the stream");
