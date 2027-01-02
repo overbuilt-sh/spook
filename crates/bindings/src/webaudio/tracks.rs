@@ -124,8 +124,9 @@ impl Feed for Ear {
         }
         let is_enabled = self.is_enabled.load(Ordering::Relaxed);
         let mut is_mono = true;
+        let count = left.len();
         let sides = left.iter_mut().zip(right.iter_mut());
-        for ((left, right), moment) in sides.zip(self.waiting.drain(..left.len())) {
+        for ((left, right), moment) in sides.zip(self.waiting.drain(..count)) {
             [*left, *right] = if is_enabled { moment } else { [0.0; 2] };
             is_mono &= *left == *right;
         }
