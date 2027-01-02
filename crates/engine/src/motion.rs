@@ -78,7 +78,7 @@ impl Motion {
         let mut changes = styles.update(input);
         let mut animations = self.animations.borrow_mut();
         if !animations.is_empty() {
-            changes.gone.iter().for_each(|node| animations.forget(*node));
+            animations.forget_all(&changes.gone);
         }
         let document = input.document;
         let moving = std::mem::take(&mut changes.moving);
@@ -156,6 +156,35 @@ mod tests {
     /// The opacity of `#t` right after a script ran.
     fn opacity(page: &mut Page, script: &str) -> f32 {
         page.evaluate(&format!("{script}; getComputedStyle(t).opacity")).unwrap().parse().unwrap()
+    }
+
+    #[test]
+    fn the_last_target_that_covers_a_property_counts() {
+        let mut page = Page::new(100.0, 100.0);
+        page.load_html(
+            "<!doctype html><p id=t style='margin: 0; opacity: 0; --own: 1'>t<script></script>",
+            None,
+        );
+        page.wait();
+        let mut moves = |transition: &str| {
+            let script = format!(
+                "t.style.cssText = 'transition: none; margin: 0; opacity: 0; color: red; --own: 1'; t.offsetWidth;
+                 t.style.transition = '{transition}'; t.offsetWidth;
+                 t.style.margin = '10px'; t.style.opacity = 1; t.style.color = 'blue'; t.style.setProperty('--own', 2);
+                 t.offsetWidth; t.getAnimations().map(a => a.transitionProperty + a.effect.getTiming().duration).sort().join()"
+            );
+            page.evaluate(&script).unwrap()
+        };
+        assert_eq!(moves("opacity 50s"), "opacity50000");
+        assert_eq!(moves("OPACITY 50s, unknown 9s"), "opacity50000");
+        assert_eq!(
+            moves("margin 50s, margin-left 60s, margin-top 0s"),
+            "margin-bottom50000,margin-left60000,margin-right50000"
+        );
+        assert_eq!(moves("all 50s, margin 0s, color 70s"), "color70000,opacity50000");
+        assert_eq!(moves("color 70s, all 50s, margin 0s"), "color50000,opacity50000");
+        assert_eq!(moves("--own 50s allow-discrete"), "--own50000");
+        assert_eq!(moves("unknown 9s"), "");
     }
 
     #[test]

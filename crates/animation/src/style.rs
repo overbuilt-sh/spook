@@ -12,6 +12,7 @@ use spook_css::motion::{self, Fill, MotionStyle, cycled};
 use spook_css::timeline::{RangeEdge, Timeline};
 use spook_css::{ComputedStyle, Display, Keyframe, Longhand, Mixed, PARTS, PseudoElement};
 use spook_dom::NodeId;
+use std::collections::HashSet;
 use std::rc::{Rc, Weak};
 
 /// What the style of an element or pseudo-element asked for.
@@ -40,7 +41,11 @@ fn course(style: &MotionStyle, property: Longhand) -> Option<Course> {
 }
 
 fn course_of(style: &MotionStyle, covers: impl Fn(&motion::Target) -> bool) -> Option<Course> {
-    let index = style.targets.iter().rposition(covers)?;
+    course_at(style, style.targets.iter().rposition(covers)?)
+}
+
+/// What a style says for one of its targets.
+fn course_at(style: &MotionStyle, index: usize) -> Option<Course> {
     let course = Course {
         duration: cycled(&style.target_durations, index).flatten().unwrap_or(0.0).max(0.0),
         delay: cycled(&style.target_delays, index).flatten().unwrap_or(0.0),
@@ -242,9 +247,18 @@ impl Animations {
     }
 
     /// Ends what belongs to an element that left the document.
-    pub fn forget(&mut self, node: NodeId) {
+    fn forget(&mut self, node: NodeId) {
         self.end_all((node, None));
         PARTS.iter().for_each(|part| self.end_all((node, Some(*part))));
+    }
+
+    /// The same for many, few of which have anything.
+    pub fn forget_all(&mut self, gone: &[NodeId]) {
+        if self.styled.is_empty() {
+            return;
+        }
+        let styled: HashSet<NodeId> = self.styled.keys().map(|(node, _)| *node).collect();
+        gone.iter().filter(|node| styled.contains(node)).for_each(|node| self.forget(*node));
     }
 
     /// Ends what belongs to elements that have no style any more.
@@ -435,9 +449,13 @@ impl Animations {
                 styled.transitions.push((property, next));
             }
         };
+        let targets: Vec<_> = motion.targets.iter().map(motion::Target::covered).collect();
+        #[cfg(test)]
+        tests::LOOKED_UP.set(tests::LOOKED_UP.get() + targets.len());
         Longhand::with_all(|all| {
             for property in all.iter().filter(|property| !property.is_fixed()) {
-                if let Some(own) = course(motion, *property) {
+                let index = targets.iter().rposition(|target| target.covers(*property));
+                if let Some(own) = index.and_then(|index| course_at(motion, index)) {
                     start(*property, own);
                 }
             }
@@ -492,5 +510,38 @@ impl Animations {
         let content = Content::Transition { property, from, to };
         let animation = Animation::new(self.next_id(), Some(target), timing, content, source);
         self.begin(animation, false)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::cell::Cell;
+
+    thread_local! {
+        /// How many names of properties styles were asked for.
+        pub static LOOKED_UP: Cell<usize> = const { Cell::new(0) };
+    }
+
+    #[test]
+    fn names_of_targets_are_looked_up_once() {
+        let style = |opacity| {
+            let targets = ["margin", "opacity"].map(|name| motion::Target::Named(name.into())).into();
+            let motion =
+                MotionStyle { targets, target_durations: vec![Some(100.0)], ..MotionStyle::default() };
+            Rc::new(ComputedStyle { opacity, motion: Some(motion.into()), ..ComputedStyle::default() })
+        };
+        let mut document = spook_dom::Document::new();
+        let (moved, other) = (document.create_text("a"), document.create_text("b"));
+        let mut animations = Animations::default();
+        for (round, node) in [moved, other].into_iter().enumerate() {
+            animations.restyle(node, Some(&style(0.5)), Some(&style(1.0)), false, &|_| None);
+            assert_eq!(LOOKED_UP.get(), 2 * (round + 1));
+            assert_eq!(animations.styled[&(node, None)].transitions.len(), 1);
+        }
+        animations.forget_all(&[other]);
+        assert_eq!(animations.styled.keys().collect::<Vec<_>>(), [&(moved, None)]);
+        animations.forget_all(&[other, moved]);
+        assert!(animations.styled.is_empty());
     }
 }

@@ -692,16 +692,37 @@ impl Target {
         }
     }
 
-    /// Whether this names a property, or a shorthand for it.
+    /// Whether this names a property, or a shorthand for it. To ask for many of
+    /// them, take [`Self::covered`] once.
+    pub fn covers(&self, property: Longhand) -> bool {
+        self.covered().covers(property)
+    }
+
+    /// The properties that this is for.
+    pub fn covered(&self) -> Covered<'_> {
+        match self {
+            Self::All => Covered::All,
+            Self::Named(name) => {
+                Covered::Named(name, longhands(&name.to_ascii_lowercase()).unwrap_or_default())
+            }
+        }
+    }
+}
+
+/// What a [`Target`] stands for, looked up by its name.
+pub enum Covered<'a> {
+    All,
+    Named(&'a str, Vec<Longhand>),
+}
+
+impl Covered<'_> {
     pub fn covers(&self, property: Longhand) -> bool {
         match self {
             Self::All => true,
-            Self::Named(name) if let Longhand::Named(id) = property => {
-                id.name().is_some_and(|own| own == *name)
+            Self::Named(name, _) if let Longhand::Named(id) = property => {
+                id.name().is_some_and(|own| *own == **name)
             }
-            Self::Named(name) => {
-                longhands(&name.to_ascii_lowercase()).is_some_and(|all| all.contains(&property))
-            }
+            Self::Named(_, all) => all.contains(&property),
         }
     }
 }
