@@ -3393,3 +3393,98 @@ fn elements_from_markup_change_only_when_they_are_made_and_put_somewhere() {
     );
     assert_eq!(page.eval("typeof ran"), "undefined");
 }
+
+#[test]
+fn computed_names_of_platform_objects_are_those_of_now() {
+    let mut page = page(
+        "<div id=box class=a title=t></div><form id=form><input name=field></form><a id=link name=link></a>\
+         <iframe name=frame></iframe>",
+    );
+    page.run(
+        "read = (o, k) => o[k];
+         see = (o, k) => {
+             const all = [read(o, k), read(o, k), Reflect.get(o, k)];
+             if (!Object.is(all[0], all[2]) || !Object.is(all[1], all[2])) throw Error(k + ': ' + all.map(String));
+             return all[0];
+         };",
+    );
+    let cases = [
+        // What an element has of its own, and what it gets from its interface.
+        (
+            "const other = document.createElement('div'), out = [see(box, 'x'), see(box, 'title'), see(other, 'title')];
+             box.x = 1; out.push(see(box, 'x'), see(other, 'x')); delete box.x; out.push(see(box, 'x'));
+             HTMLDivElement.prototype.x = 2; out.push(see(box, 'x'), see(link, 'x'));
+             Node.prototype.x = 3; out.push(see(box, 'x'), see(link, 'x')); delete HTMLDivElement.prototype.x;
+             out.push(see(box, 'x')); delete Node.prototype.x; out.push(see(box, 'x'));
+             box.title = 'u'; out.push(see(box, 'title'));
+             Object.defineProperty(box, 'title', {get: () => 'own', configurable: true});
+             out.push(see(box, 'title'), see(other, 'title')); delete box.title; out.push(see(box, 'title'));
+             Object.setPrototypeOf(box, {title: 'else'}); out.push(see(box, 'title'), see(box, 'id'));
+             Object.setPrototypeOf(box, HTMLDivElement.prototype); out.push(see(box, 'title'), see(box, 'id'))",
+            ",t,,1,,,2,,2,3,3,,u,own,,u,else,,u,box",
+        ),
+        // Names that only some of these know, which come and go with the page.
+        (
+            "const f = form, own = f.elements[0], out = [see(f, 'field') === own, see(f, 'none')];
+             own.name = 'none'; out.push(see(f, 'none') === own); own.remove();
+             out.push(see(f, 'length'), see(f.elements, 'none'), see(f.elements, 'length'));
+             f.append(own); out.push(see(f.elements, 'none') === own, see(f.elements, 'length'));
+             f.id = 'renamed'; out.push(see(document.forms, 'form'), see(document.forms, 'renamed') === f);
+             f.id = 'form'; out.push(see(document.forms, 'form') === f, see(document.forms, 'renamed'));
+             HTMLCollection.prototype.renamed = 1; out.push(see(document.forms, 'renamed')); delete HTMLCollection.prototype.renamed",
+            "true,,true,0,,0,true,1,,true,true,,1",
+        ),
+        (
+            "const all = box.children, nodes = box.childNodes, out = [see(all, 'length'), see(nodes, 'length'), see(all, 'n')];
+             box.innerHTML = '<p id=n></p><p></p>';
+             out.push(see(all, 'length'), see(nodes, 'length'), see(all, 'n') === box.firstChild, see(all, '1') === box.lastChild, see(nodes, 'n'));
+             box.firstChild.id = 'm'; out.push(see(all, 'n'), see(all, 'm') === box.firstChild);
+             nodes.x = 1; out.push(see(nodes, 'x')); delete nodes.x; out.push(see(nodes, 'x')); box.innerHTML = '';
+             out.push(see(all, 'm'), see(nodes, 'length'))",
+            "0,0,,2,2,true,true,,,true,1,,,0",
+        ),
+        (
+            "const data = box.dataset, out = [see(data, 'x')]; data.x = 1; out.push(see(data, 'x'));
+             box.setAttribute('data-x', 2); out.push(see(data, 'x')); box.removeAttribute('data-x'); out.push(see(data, 'x'));
+             DOMStringMap.prototype.x = 3; out.push(see(data, 'x')); data.x = 4; out.push(see(data, 'x'));
+             delete data.x; out.push(see(data, 'x')); delete DOMStringMap.prototype.x; out.push(see(data, 'x'))",
+            ",1,2,,3,4,3,",
+        ),
+        (
+            "const style = box.style, out = [see(style, 'color'), see(style, 'font-size')]; style.color = 'red';
+             style.fontSize = '1px'; out.push(see(style, 'color'), see(style, 'font-size'), see(style, 'length'));
+             box.setAttribute('style', 'color: blue'); out.push(see(style, 'color'), see(style, 'font-size'), see(style, 'length'), see(style, '0'));
+             box.removeAttribute('style'); out.push(see(style, 'color'), see(style, 'length'));
+             const list = box.classList; out.push(see(list, 'length'), see(list, 'value')); box.className = 'b c';
+             out.push(see(list, 'length'), see(list, 'value'), see(list, '1'));
+             const attributes = box.attributes; out.push(see(attributes, 'lang')); box.lang = 'en';
+             out.push(see(attributes, 'lang').value); box.removeAttribute('lang'); out.push(see(attributes, 'lang'))",
+            ",,red,1px,2,blue,,1,color,,0,1,a,2,b c,c,,en,",
+        ),
+        // The window and the document have elements by their names.
+        (
+            "const out = [see(window, 'late'), see(document, 'late'), see(window, 'frame') === frames[0]];
+             const image = document.createElement('img'); image.name = image.id = 'late'; document.body.append(image);
+             out.push(see(window, 'late') === image, see(document, 'late') === image); window.late = 1;
+             out.push(see(window, 'late')); delete window.late; out.push(see(window, 'late') === image); image.remove();
+             out.push(see(window, 'late'), see(document, 'late')); late = 2; out.push(see(window, 'late')); delete window.late;
+             out.push(see(window, 'late')); (0, eval)('var made = 3'); out.push(see(window, 'made'))",
+            ",,true,true,true,1,true,,,2,,3",
+        ),
+        (
+            "const out = []; class Own extends HTMLElement { get x() { return this.y } } customElements.define('x-own', Own);
+             const one = document.createElement('x-own'), two = new Own(); out.push(see(one, 'x')); one.y = 1;
+             out.push(see(one, 'x'), see(two, 'x')); Object.defineProperty(Own.prototype, 'x', {value: 2});
+             out.push(see(one, 'x'), see(two, 'x')); const late = document.createElement('x-late'); out.push(see(late, 'x'));
+             customElements.define('x-late', class extends Own { get x() { return 3 } }); customElements.upgrade(late);
+             out.push(see(late, 'x'))",
+            ",1,,2,2,,3",
+        ),
+    ];
+    for (script, expected) in cases {
+        let found = page.eval(&format!(
+            "(() => {{ try {{ {script}; return out.join() }} catch (e) {{ return e + e.stack }} }})()"
+        ));
+        assert_eq!(found, expected, "{script}");
+    }
+}

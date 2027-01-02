@@ -4,8 +4,11 @@
 //! JSON such as `["click", 10, 20]`, and answers each with a line that says
 //! where the page is, what it wrote to the console and what it could not load.
 
+#[path = "wpt/devices.rs"]
+mod devices;
+
 use serde_json::{Value, json};
-use spook_engine::{Key, Modifiers, Page, Services, parse_address};
+use spook_engine::{Key, Modifiers, Page, Permit, Services, parse_address};
 use spook_net::ports;
 use spook_net::{
     Done, Ended, Error as NetError, Event, EventStream, Limits, Loading, Loads, Place, Request, Response,
@@ -14,6 +17,7 @@ use spook_net::{
 use std::error::Error;
 use std::io::{BufRead, Write};
 use std::path::Path;
+use std::rc::Rc;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -69,6 +73,14 @@ fn take(page: &mut Page, step: &[Value], size: (u32, u32)) -> Result<Value, Box<
     let number = |index: usize| step.get(index).and_then(Value::as_f64).unwrap_or_default() as f32;
     match text(0) {
         "open" => page.navigate(parse_address(text(1)).ok_or("that is not an address")?),
+        // A camera and a microphone that are not there, which every page may use.
+        "devices" => page.set_permits(Some(Rc::new(|_, _| Permit::Granted))),
+        // All of this time, with those devices.
+        "stay" => page.run_until(Duration::from_secs_f32(number(1)), &mut |page| {
+            page.device_lists().into_iter().for_each(|tell| tell(devices::all()));
+            page.openings().into_iter().for_each(devices::open);
+            false
+        }),
         // Until the page rests, but no longer than this.
         "wait" => {
             page.run_until(Duration::from_secs_f32(number(1)), &mut |page| {

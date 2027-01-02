@@ -135,6 +135,7 @@ fn rules(processor: &Processor) -> (usize, CountMode, Interpretation) {
         | Processor::StereoPanner
         | Processor::Compressor(_) => (2, CountMode::ClampedMax, speakers),
         Processor::Destination(most) => (*most, CountMode::Explicit, speakers),
+        Processor::Drain(_) => (2, CountMode::Explicit, speakers),
         _ => (2, CountMode::Max, speakers),
     }
 }

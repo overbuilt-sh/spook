@@ -1,16 +1,15 @@
 //! Files and directories that the user drops, as a tree in which pages look
 //! around: <https://wicg.github.io/entries-api/>
 
-use super::files::ChosenFile;
 use crate::fetch::blob::{self, Blob};
 use crate::jobs;
 use crate::webidl::Member::{Get, Method};
 use crate::webidl::{Cx, Interface, State, interface};
 use spook_js::{Error, JsResult, Value};
+use spook_net::{Inside, in_milliseconds};
 use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
-use std::fs::{self, Metadata};
-use std::path::{Component, Path, PathBuf};
+use std::io;
 use std::sync::Arc;
 
 /// How many entries scripts get at once, as in others.
@@ -62,7 +61,7 @@ impl Place {
     }
 
     fn root(roots: &Arc<[Blob]>, index: usize) -> Self {
-        let is_directory = roots[index].bytes.directory().is_some();
+        let is_directory = roots[index].bytes.is_directory();
         Self { roots: roots.clone(), at: Some((index, Vec::new())), is_directory }
     }
 
@@ -104,39 +103,22 @@ impl Place {
         Some(Self { at, ..self.clone() })
     }
 
-    /// Where it is on the disk, if it is in a directory or one of those that were
-    /// dropped. Links could lead to what the user did not mean to give away.
-    fn on_disk(&self) -> Option<(PathBuf, Metadata)> {
-        let (root, rest) = self.at.as_ref()?;
-        let mut path = self.roots[*root].bytes.directory()?.to_owned();
-        let mut about = fs::metadata(&path).ok()?;
-        for name in rest {
-            let mut parts = Path::new(name).components();
-            if !matches!((parts.next(), parts.next()), (Some(Component::Normal(_)), None)) {
-                return None;
-            }
-            path.push(name);
-            about = fs::symlink_metadata(&path).ok()?;
-            if about.is_symlink() {
-                return None;
-            }
-        }
-        Some((path, about))
-    }
-
     /// What is there now. This waits for the disk.
     fn find(&self) -> Option<Found> {
         let Some((root, rest)) = &self.at else { return Some(Found::Directory) };
         let root = &self.roots[*root];
-        if root.bytes.directory().is_none() {
+        if !root.bytes.is_directory() {
             return rest.is_empty().then(|| Found::File(root.clone()));
         }
-        let (path, about) = self.on_disk()?;
-        if about.is_dir() {
-            return Some(Found::Directory);
+        match root.bytes.look(rest)? {
+            Inside::Directory => Some(Found::Directory),
+            Inside::File(bytes, modified) => {
+                let name = rest.last()?.clone();
+                let kind = spook_net::kind_of_file(&name).to_owned();
+                let modified = in_milliseconds(modified);
+                Some(Found::File(Blob { bytes, kind, name: Some(name), modified }))
+            }
         }
-        let file = about.is_file().then(|| ChosenFile::at(&path))?;
-        Some(Found::File(file.ok()?.into()))
     }
 
     /// What is in this directory. This waits for the disk.
@@ -144,16 +126,10 @@ impl Place {
         let Some((root, rest)) = &self.at else {
             return Ok((0..self.roots.len()).map(|index| Self::root(&self.roots, index)).collect());
         };
-        let (path, _) = self.on_disk().ok_or(NOT_FOUND)?;
-        let mut known = Vec::new();
-        for entry in fs::read_dir(path).map_err(|_| UNREADABLE)? {
-            let entry = entry.map_err(|_| UNREADABLE)?;
-            let (Ok(name), Ok(kind)) = (entry.file_name().into_string(), entry.file_type()) else { continue };
-            if kind.is_dir() || kind.is_file() {
-                known.push((name, kind.is_dir()));
-            }
-        }
-        known.sort();
+        let known = self.roots[*root].bytes.list(rest).map_err(|error| match error.kind() {
+            io::ErrorKind::NotFound => NOT_FOUND,
+            _ => UNREADABLE,
+        })?;
         let place = |(name, is_directory)| {
             let names = rest.iter().cloned().chain([name]).collect();
             Self { roots: self.roots.clone(), at: Some((*root, names)), is_directory }

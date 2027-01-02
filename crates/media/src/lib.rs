@@ -26,7 +26,10 @@ mod whole;
 
 pub use buffer::Buffer;
 pub use clock::RATE;
-pub use codec::LivePictures;
+pub use codec::{
+    Elsewhere, LivePictures, MAX_CHANNELS, MAX_PIXELS, Pictures, Sounds, decode_elsewhere, has_live_h264,
+    system_pictures, system_sounds,
+};
 pub use kinds::{Answer, can_append, can_play, has_no_times};
 pub use live::{Device, DeviceKind, Facing, Feeder, Live, LiveSource, Mode, Opening, Taker};
 pub use mixer::{Mixer, Output, Sound, Source};

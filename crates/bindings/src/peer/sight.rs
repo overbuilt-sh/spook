@@ -139,11 +139,23 @@ impl Drop for Easel {
     }
 }
 
-/// What can be sent.
+/// Whether the system encodes H.264 for this process. Not every Mac does, and nobody
+/// may be promised pictures that then never come.
 #[cfg(target_os = "macos")]
-pub const WRITES: &[Kind] = &[Kind::Vp8, Kind::H264];
+pub fn has_h264() -> bool {
+    static HAS: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    spook_media::has_live_h264() && *HAS.get_or_init(|| spook_media::Press::new([320, 180]).is_some())
+}
+
 #[cfg(not(target_os = "macos"))]
-pub const WRITES: &[Kind] = &[Kind::Vp8];
+pub fn has_h264() -> bool {
+    false
+}
+
+/// What can be sent.
+pub fn writes() -> &'static [Kind] {
+    if has_h264() { &[Kind::Vp8, Kind::H264] } else { &[Kind::Vp8] }
+}
 
 fn brush(kind: Kind) -> Make {
     match kind {

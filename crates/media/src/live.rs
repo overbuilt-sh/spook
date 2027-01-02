@@ -3,6 +3,7 @@
 
 use crate::resample::Moment;
 use crate::{Picture, lock};
+use serde::{Deserialize, Serialize};
 use std::any::Any;
 use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
@@ -150,7 +151,7 @@ impl Feeder {
 }
 
 /// A camera or microphone.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Device {
     /// What the system calls it. Pages must not know this.
     pub id: String,
@@ -161,7 +162,7 @@ pub struct Device {
     pub kind: DeviceKind,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum DeviceKind {
     Camera {
         modes: Vec<Mode>,
@@ -177,14 +178,14 @@ pub enum DeviceKind {
     Speaker,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Facing {
     User,
     Environment,
 }
 
 /// A size of the pictures of a camera, and how many come in a second at most.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Mode {
     pub size: [u32; 2],
     pub rate: f64,
@@ -199,8 +200,8 @@ pub struct Opening {
     /// Without what the loudspeakers play, and without noise.
     pub is_clean: bool,
     pub source: Arc<LiveSource>,
-    /// Says whether it is open, or why not.
-    pub answer: Box<dyn FnOnce(Result<(), String>) + Send>,
+    /// Says how the system calls it for the user once it is open, or why it is not.
+    pub answer: Box<dyn FnOnce(Result<String, String>) + Send>,
 }
 
 #[cfg(test)]

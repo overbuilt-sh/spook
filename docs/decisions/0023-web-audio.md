@@ -80,6 +80,6 @@ What would go beyond them fails with `NotSupportedError`. What only shows while 
 
 ## Missing
 
-The nodes for media streams, as there are no media streams yet, `setSinkId()` and `playbackStats`. None of them is there
-for scripts, so pages can tell. Worklets cannot share memory with the page: there is no `SharedArrayBuffer`, and no
+`setSinkId()`, `playbackStats` and the node for a single track of a media stream. None of them is there for scripts, so
+pages can tell. Worklets cannot share memory with the page: there is no `SharedArrayBuffer`, and no
 shared WebAssembly memory. Sound with more than two channels is mixed down to two for the sound card.

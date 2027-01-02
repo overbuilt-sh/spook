@@ -1293,7 +1293,7 @@ impl Vm {
         // Computed names vary at a single instruction, but can still share
         // the shape-and-name cache used by named reads.
         if let (Value::Object(id), PropertyKey::Atom(name)) = (object, key)
-            && matches!(self.heap[id].kind, Kind::Ordinary)
+            && self.heap[id].has_only_usual_names()
         {
             let site = Site { key: name, cache: Cache::EMPTY.into() };
             if let Some(value) = self.cached_get(object.into(), &site) {

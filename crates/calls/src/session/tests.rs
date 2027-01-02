@@ -164,7 +164,16 @@ fn what_does_not_fit_is_refused() {
     assert!(matches!(one.set_remote(Kind::Answer, ""), Err(Fault::State(_))));
     assert!(matches!(one.set_remote(Kind::Offer, "nonsense"), Err(Fault::Syntax(_))));
     let offer = one.create_offer(false).unwrap();
-    assert_eq!(one.set_local(Kind::Offer, &offer.replace("track", "other")), Err(Fault::Modified));
+    for (old, new) in [
+        ("a=ice-ufrag:name", "a=ice-ufrag:other"),
+        ("a=mid:0", "a=mid:7"),
+        ("a=fingerprint:sha-256 07", "a=fingerprint:sha-256 08"),
+        ("opus/48000", "other/48000"),
+        ("a=rtcp-mux\r\n", ""),
+    ] {
+        assert!(offer.contains(old), "{old}: {offer}");
+        assert_eq!(one.set_local(Kind::Offer, &offer.replace(old, new)), Err(Fault::Modified), "{old}");
+    }
     one.set_local(Kind::Offer, &offer).unwrap();
 
     let without =
@@ -228,4 +237,86 @@ fn an_offer_fits_again_after_that_of_the_other_side_is_taken_back() {
     one.set_remote(Kind::Rollback, "").unwrap();
     one.set_local(Kind::Offer, &own).unwrap();
     other.set_remote(Kind::Offer, &own).unwrap();
+}
+
+#[test]
+fn who_begins_stays_the_same() {
+    let (mut one, mut other) = (side(), side());
+    add_track(&mut one, Media::Audio, "stream");
+    let setup = |it: &Session| it.current_local.as_ref().unwrap().description.sections[0].setup;
+    exchange(&mut one, &mut other);
+    assert_eq!(setup(&other), Some(Setup::Active));
+    for _ in 0..2 {
+        exchange(&mut other, &mut one);
+        assert_eq!(setup(&one), Some(Setup::Passive));
+    }
+    exchange(&mut one, &mut other);
+    assert_eq!(setup(&other), Some(Setup::Active));
+}
+
+/// Pages change the text, as there was no other way for long.
+#[test]
+fn scripts_can_edit_what_this_side_says() {
+    let (mut one, mut other) = (side(), side());
+    add_track(&mut one, Media::Audio, "a");
+    let offer = one.create_offer(false).unwrap();
+    let edited = offer.replace("useinbandfec=1", "useinbandfec=1;stereo=1").replace("sendrecv", "sendonly");
+    assert_ne!(edited, offer);
+    one.set_local(Kind::Offer, &edited).unwrap();
+    assert_eq!(&*one.local().unwrap().text, edited);
+    other.set_remote(Kind::Offer, &edited).unwrap();
+
+    // A first answer that wants nothing yet, and then the last one.
+    let answer = other.create_answer().unwrap();
+    let first = answer.replace("recvonly", "inactive");
+    assert_ne!(first, answer);
+    other.set_local(Kind::Pranswer, &first).unwrap();
+    one.set_remote(Kind::Pranswer, &first).unwrap();
+    assert_eq!(one.transceivers()[0].current, Some(Direction::Neither));
+    let last = other.create_answer().unwrap();
+    other.set_local(Kind::Answer, &last).unwrap();
+    one.set_remote(Kind::Answer, &last).unwrap();
+    assert_eq!(one.transceivers()[0].current, Some(Direction::Send));
+    // It cannot send more than it said.
+    let offer = other.create_offer(false).unwrap().replace("recvonly", "sendrecv");
+    assert_eq!(other.set_local(Kind::Offer, &offer), Err(Fault::Modified));
+}
+
+#[test]
+fn numbers_of_extensions_keep_what_they_mean() {
+    let uris = |side: &Session, at: usize| {
+        let section = &side.local().unwrap().description.sections[at];
+        section.extensions.iter().map(|it| (it.id, it.uri.clone())).collect::<Vec<_>>()
+    };
+    // As Firefox has them.
+    let swapped = |text: &str| {
+        let text = text.replace("a=extmap:3 ", "a=extmap:x ").replace("a=extmap:4 ", "a=extmap:3 ");
+        text.replace("a=extmap:x ", "a=extmap:7 ")
+    };
+    // With data alone, the usual ones count, and others that come later are left out.
+    let (mut one, mut other) = (side(), side());
+    one.want_data();
+    exchange(&mut one, &mut other);
+    other.numbers();
+    add_track(&mut one, Media::Video, "a");
+    let offer = swapped(&one.create_offer(false).unwrap());
+    other.set_remote(Kind::Offer, &offer).unwrap();
+    let answer = other.create_answer().unwrap();
+    other.set_local(Kind::Answer, &answer).unwrap();
+    assert_eq!(uris(&other, 1).iter().map(|it| it.0).collect::<Vec<_>>(), [2]);
+
+    // If they came first, all later sections have them too.
+    let (mut one, mut other) = (side(), side());
+    add_track(&mut one, Media::Video, "a");
+    other.set_remote(Kind::Offer, &swapped(&one.create_offer(false).unwrap())).unwrap();
+    let answer = other.create_answer().unwrap();
+    other.set_local(Kind::Answer, &answer).unwrap();
+    other.numbers();
+    let first = uris(&other, 0);
+    assert_eq!(first.iter().map(|it| it.0).collect::<Vec<_>>(), [2, 7, 3]);
+    add_track(&mut other, Media::Video, "b");
+    add_track(&mut other, Media::Video, "c");
+    let offer = other.create_offer(false).unwrap();
+    other.set_local(Kind::Offer, &offer).unwrap();
+    assert_eq!(uris(&other, 1), first);
 }

@@ -2,6 +2,7 @@
 
 use crate::{Error, MAX_MESSAGE, decode, encode};
 use rustix::io::{FdFlags, fcntl_setfd};
+use rustix::net::sockopt::{set_socket_recv_buffer_size, set_socket_send_buffer_size};
 use rustix::net::{
     RecvAncillaryBuffer, RecvAncillaryMessage, RecvFlags, ReturnFlags, SendAncillaryBuffer,
     SendAncillaryMessage, SendFlags, recvmsg, sendmsg,
@@ -22,6 +23,9 @@ const MAX_HANDLES: usize = 4;
 /// The length of the message, and how many handles come with it.
 const HEADER: usize = 5;
 
+/// How many bytes can be on their way in a [`Channel::wide_pair`].
+const WIDE: usize = 1 << 20;
+
 /// One end. It can be split, so that one thread reads and another one writes.
 pub struct Channel {
     pub sender: Sender,
@@ -39,6 +43,17 @@ impl Channel {
     pub fn pair() -> Result<(Self, Handle), Error> {
         let (own, other) = UnixStream::pair()?;
         Ok((Self::new(own)?, other.into()))
+    }
+
+    /// The same for a lot at once. Without this, macOS passes on 8 KB at a time.
+    pub fn wide_pair() -> Result<(Self, Handle), Error> {
+        let (own, other) = Self::pair()?;
+        for end in [own.sender.0.as_fd(), other.as_fd()] {
+            // It works with less room as well.
+            let _ = set_socket_send_buffer_size(end, WIDE);
+            let _ = set_socket_recv_buffer_size(end, WIDE);
+        }
+        Ok((own, other))
     }
 
     /// The end that this process was given.

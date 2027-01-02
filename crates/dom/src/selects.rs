@@ -13,6 +13,9 @@ pub struct Selects(HashMap<NodeId, Option<NodeId>>);
 impl Selects {
     /// The innermost `<select>` that a node is, or is in.
     pub fn around(&mut self, document: &Document, node: NodeId) -> Option<NodeId> {
+        if !document.has_selects {
+            return None;
+        }
         let mut path = Vec::new();
         let mut found = None;
         for id in std::iter::once(node).chain(document.ancestors(node)) {

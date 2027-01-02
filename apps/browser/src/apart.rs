@@ -385,6 +385,7 @@ impl Apart {
                         Order::ForgetSite(whose, site) if *whose == group.whose => {
                             process.send(Order::ForgetSite(*whose, site.clone()));
                         }
+                        Order::DevicesChanged => process.send(Order::DevicesChanged),
                         Order::Listen(is_heard) => process.send(Order::Listen(*is_heard)),
                         Order::PrefersDark(dark) => process.send(Order::PrefersDark(*dark)),
                         Order::Needs(needs) => process.send(Order::Needs(*needs)),
@@ -436,8 +437,8 @@ impl Apart {
             ((!held.visits.is_empty()).then(|| (held.visits.clone(), held.current)), held.space)
         };
         self.asking.borrow_mut().take_if(|(asking, _)| *asking == tab);
-        // The new process does not know that anything played.
-        self.early.borrow_mut().push_back(News::Plays(tab, None));
+        // The new process does not know that anything played, and the devices closed.
+        self.early.borrow_mut().extend([News::Plays(tab, None), News::Records(tab, [false; 2])]);
         if self.has_process(tab, new) {
             self.pass_on(Order::Open { tab, space, is_private: new.whose == Whose::Private, history });
             panes.iter().for_each(|pane| self.show(*pane, Some(tab)));

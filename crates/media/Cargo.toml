@@ -16,6 +16,7 @@ fabric_vp8.workspace = true
 lewton.workspace = true
 nanomp3-core.workspace = true
 rusty_vp9.workspace = true
+serde.workspace = true
 
 # What macOS has for H.264 and AAC.
 [target.'cfg(target_os = "macos")'.dependencies]

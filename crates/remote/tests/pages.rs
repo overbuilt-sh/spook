@@ -3,11 +3,14 @@
 
 use spook_engine::{Page, Services};
 use spook_ipc::Channel;
-use spook_net::{Error, Place, Request, Response, StreamNews, Url};
-use spook_remote::{Rules, connect, serve};
+use spook_net::policies::Space;
+use spook_net::{
+    Contents, ContentsBuilder, Error, Inside, Mode, Place, Request, Response, StreamNews, Ticket, Url, ports,
+};
+use spook_remote::{Addresses, Lent, Rules, connect, serve};
 use std::collections::HashMap;
 use std::io::{Read, Write};
-use std::net::TcpListener;
+use std::net::{SocketAddr, TcpListener, UdpSocket};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, channel};
@@ -279,4 +282,158 @@ fn pages_do_not_see_cookies_of_redirects() {
         assert!(headers.iter().any(|(name, _)| name == "x-own"));
         assert!(!headers.iter().any(|(name, _)| name == "set-cookie"), "{headers:?}");
     }
+}
+
+fn open_ports(services: &Services) -> (ports::Ports, Receiver<ports::News>) {
+    let (tell, news) = channel();
+    // The browser knows better.
+    let settings = ports::Settings {
+        space: Space::Loopback,
+        shows_addresses: true,
+        is_relayed: false,
+        servers: Vec::new(),
+    };
+    (services.network.open_ports(settings, Box::new(move |it| _ = tell.send(it))), news)
+}
+
+fn own_address(news: &Receiver<ports::News>) -> ports::Own {
+    loop {
+        if let ports::News::Own(own) = news.recv_timeout(Duration::from_secs(10)).expect("an address") {
+            return own;
+        }
+    }
+}
+
+/// Where a page is from, and what it may know, is for the browser to say.
+#[test]
+fn who_lies_about_itself_gets_no_further_with_ports() {
+    let near = UdpSocket::bind("127.0.0.1:0").unwrap();
+    near.set_read_timeout(Some(Duration::from_millis(300))).unwrap();
+    let to = near.local_addr().unwrap();
+    let question = [&[0, 1, 0, 0, 0x21, 0x12, 0xa4, 0x42][..], &[7; 12]].concat();
+    let reaches = |services: &Services| {
+        let (ports, news) = open_ports(services);
+        let own = own_address(&news);
+        ports.follow(ports::Order::Find { number: 3, host: "127.0.0.1".to_owned(), port: to.port() });
+        ports.follow(ports::Order::Send { from: own.address, to, bytes: question.clone() });
+        let was_found = std::iter::from_fn(|| news.recv_timeout(Duration::from_millis(300)).ok())
+            .any(|it| matches!(it, ports::News::Found { number: 3, .. }));
+        (own.shown.ends_with(".local"), was_found, near.recv(&mut [0; 100]).is_ok())
+    };
+    let (services, _end) = remote(Services::default());
+    assert_eq!(reaches(&services), (true, false, false));
+
+    // A page from this computer may, and with a camera it sees its own address.
+    let rules = Rules { addresses: Addresses::new(|| true), ..Rules::default() };
+    let (services, _end) = remote_with(Services::default(), rules);
+    assert_eq!(reaches(&services), (false, false, false));
+    let page = server(&[]);
+    let visit = Request { mode: Mode::Navigate, ..Request::get(page, None) };
+    ask(&services, visit).unwrap();
+    assert_eq!(reaches(&services), (false, true, true));
+}
+
+#[test]
+fn packets_go_from_one_process_to_another() {
+    let browser = Services::default();
+    let ((one, _), (other, _)) = (remote(browser.clone()), remote(browser));
+    let ((here, first), (_there, second)) = (open_ports(&one), open_ports(&other));
+    let (own, far) = (own_address(&first), own_address(&second));
+    here.follow(ports::Order::Find { number: 1, host: far.shown.clone(), port: far.address.port() });
+    let to: SocketAddr = loop {
+        if let ports::News::Found { number: 1, address } =
+            first.recv_timeout(Duration::from_secs(10)).unwrap()
+        {
+            break address;
+        }
+    };
+    let question = [&[0, 1, 0, 0, 0x21, 0x12, 0xa4, 0x42][..], &[9; 12]].concat();
+    here.follow(ports::Order::Send { from: own.address, to, bytes: question.clone() });
+    let packet = loop {
+        if let ports::News::Packet(packet) = second.recv_timeout(Duration::from_secs(10)).unwrap() {
+            break packet;
+        }
+    };
+    assert_eq!((packet.bytes.clone(), packet.to), (question, far.address));
+}
+
+/// More goes through than may be unread, so the browser hears of what was read.
+#[test]
+fn pages_talk_to_each_other_from_afar() {
+    let call = "<title></title><script>
+        const [a, b] = [new RTCPeerConnection, new RTCPeerConnection];
+        a.onicecandidate = e => b.addIceCandidate(e.candidate);
+        b.onicecandidate = e => a.addIceCandidate(e.candidate);
+        const line = a.createDataChannel('x');
+        const part = new Uint8Array(16384);
+        let got = 0, left = 256;
+        const more = () => {
+            while (left && line.bufferedAmount < 262144) { line.send(part); left--; }
+        };
+        line.bufferedAmountLowThreshold = 65536;
+        line.onopen = line.onbufferedamountlow = more;
+        b.ondatachannel = e => {
+            e.channel.binaryType = 'arraybuffer';
+            e.channel.onmessage = ({ data }) => {
+                got += data.byteLength;
+                if (got == 4194304) document.title = 'all of it';
+            };
+        };
+        (async () => {
+            await a.setLocalDescription();
+            await b.setRemoteDescription(a.localDescription);
+            await b.setLocalDescription();
+            await a.setRemoteDescription(b.localDescription);
+        })().catch(e => document.title = e);
+    </script>";
+    let url = server(&[("/", "Content-Type: text/html\r\n", call)]);
+    let (services, _end) = remote(Services::default());
+    let mut page = Page::with_services(200.0, 100.0, services);
+    page.navigate(url);
+    wait_for(&mut page, "all of it");
+}
+
+#[test]
+fn files_of_the_user_are_read_and_sent_from_afar() {
+    const SIZE: usize = 3_000_000;
+    let base = std::env::temp_dir().join(format!("spook-lent-{}", std::process::id()));
+    std::fs::create_dir_all(base.join("folder/sub")).unwrap();
+    std::fs::write(base.join("folder/sub/b"), vec![b'b'; SIZE]).unwrap();
+    std::fs::write(base.join("secret"), "secret").unwrap();
+    std::os::unix::fs::symlink(base.join("secret"), base.join("folder/link")).unwrap();
+    let lent = Lent::default();
+    let (services, end) = remote_with(Services::default(), Rules { lent: lent.clone(), ..Rules::default() });
+    let path = base.join("folder");
+    let folder = Contents::file(path.clone(), &std::fs::metadata(&path).unwrap());
+    let ticket = lent.lend(folder).unwrap();
+    let folder = services.network.borrow(ticket);
+    let names = |names: &[&str]| -> Vec<String> { names.iter().map(|&name| name.to_owned()).collect() };
+    assert_eq!(folder.list(&[]).unwrap(), [("sub".to_owned(), true)]);
+    assert_eq!(folder.look(&names(&["sub"])), Some(Inside::Directory));
+    for wrong in [&["link"][..], &["..", "secret"], &["../secret"], &["sub", "c"]] {
+        assert_eq!(folder.look(&names(wrong)), None, "{wrong:?}");
+    }
+    let Some(Inside::File(file, Some(_))) = folder.look(&names(&["sub", "b"])) else { panic!("no file") };
+    assert_eq!((file.len(), file.read().unwrap()), (SIZE, vec![b'b'; SIZE]));
+    assert!(file.memory().is_none() && folder.read().is_err());
+
+    // It is put together where the file is.
+    let mut body = ContentsBuilder::default();
+    body.bytes().extend(b"<");
+    body.add(&file.slice(1..SIZE));
+    body.bytes().extend(b">");
+    let url = server(&[]).join("/size").unwrap();
+    let post = |body| Request { method: "POST".into(), body: Some(body), ..Request::get(url.clone(), None) };
+    assert_eq!(ask(&services, post(body.finish())).unwrap(), (SIZE + 1).to_string().as_bytes());
+    // Nobody gets what came in its place.
+    std::fs::write(base.join("folder/sub/b"), "other").unwrap();
+    assert!(file.slice(0..1).read().is_err() && ask(&services, post(file.clone())).is_err());
+
+    drop(file);
+    assert!(folder.look(&[]).is_some() && lent.get(ticket.number + 1).is_none());
+    drop(folder);
+    let guess = services.network.borrow(Ticket { number: 77, size: 5, is_directory: false });
+    assert!(guess.read().is_err() && ask(&services, post(guess)).is_err());
+    assert!(end.recv_timeout(Duration::from_secs(20)).unwrap().contains("did not give this"));
+    std::fs::remove_dir_all(base).unwrap();
 }

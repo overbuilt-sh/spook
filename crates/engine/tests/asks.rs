@@ -1492,7 +1492,7 @@ fn film(page: &mut Page) -> Feeder {
     let opening = next(page, Page::openings);
     assert_eq!(opening.device, "one");
     let feeder = opening.source.feeder();
-    (opening.answer)(Ok(()));
+    (opening.answer)(Ok("Front".to_owned()));
     drop(opening.source);
     says(page, "Front");
     feeder
@@ -1559,7 +1559,7 @@ fn cameras_close_when_the_user_changes_their_mind() {
     let feeder = opening.source.feeder();
     permit.set(Permit::Denied);
     page.permits_changed();
-    (opening.answer)(Ok(()));
+    (opening.answer)(Ok("Front".to_owned()));
     drop(opening.source);
     says(&mut page, "NotAllowedError");
     assert!(!feeder.is_wanted());
@@ -1581,7 +1581,7 @@ fn cameras_close_with_their_page() {
     let opening = next(&mut page, Page::openings);
     let feeder = opening.source.feeder();
     drop(page);
-    (opening.answer)(Ok(()));
+    (opening.answer)(Ok("Front".to_owned()));
     drop(opening.source);
     assert!(!feeder.is_wanted());
 }
@@ -1637,7 +1637,7 @@ fn microphones_leave_out_echo_unless_the_page_wants_all() {
     };
     let open = |page: &mut Page| {
         let opening = next(page, Page::openings);
-        (opening.answer)(Ok(()));
+        (opening.answer)(Ok("Front".to_owned()));
         opening.is_clean
     };
     for (wanted, is_clean, settings) in [
@@ -1699,7 +1699,7 @@ fn others_hear_the_microphone_while_it_is_on() {
     let opening = next(&mut page, Page::openings);
     assert_eq!(opening.device, "two");
     let feeder = opening.source.feeder();
-    (opening.answer)(Ok(()));
+    (opening.answer)(Ok("Front".to_owned()));
     drop(opening.source);
     let until = |page: &mut Page, source: &str| {
         for _ in 0..1000 {
@@ -1759,7 +1759,7 @@ fn others_see_the_camera_while_it_is_on() {
     next(&mut page, Page::device_lists)(devices());
     let opening = next(&mut page, Page::openings);
     let feeder = opening.source.feeder();
-    (opening.answer)(Ok(()));
+    (opening.answer)(Ok("Front".to_owned()));
     drop(opening.source);
     let until = |page: &mut Page, source: &str| {
         for _ in 0..600 {
@@ -1793,4 +1793,90 @@ fn others_see_the_camera_while_it_is_on() {
     until(&mut page, "v.videoWidth === 32 && look() > 190");
     page.evaluate("stream.getTracks()[0].stop()").unwrap();
     assert!(!feeder.is_wanted());
+}
+
+#[test]
+fn graphs_hear_the_microphone_and_give_sound_to_calls() {
+    let (mut page, _) = asking_page(Permit::Granted);
+    let listen = "said = ''; context = new AudioContext(); loudest = 0; made = 0;
+        look = analyser => { const all = new Float32Array(analyser.fftSize); analyser.getFloatTimeDomainData(all);
+            return Math.max(...all) };
+        navigator.mediaDevices.getUserMedia({audio: true}).then(s => {
+            stream = s; source = context.createMediaStreamSource(s); analyser = context.createAnalyser();
+            source.connect(analyser);
+            // What the graph makes is a track, which can be heard like any other.
+            out = context.createMediaStreamDestination(); gain = new GainNode(context, {gain: 0.5});
+            source.connect(gain).connect(out); track = out.stream.getTracks()[0];
+            again = context.createAnalyser(); new MediaStreamAudioSourceNode(context, {mediaStream: out.stream}).connect(again);
+            say([source.mediaStream === s, out.numberOfOutputs, track.kind, track.readyState]) })";
+    page.evaluate(listen).unwrap();
+    next(&mut page, Page::device_lists)(devices());
+    let opening = next(&mut page, Page::openings);
+    let feeder = opening.source.feeder();
+    (opening.answer)(Ok("Front".to_owned()));
+    drop(opening.source);
+    says(&mut page, "true,0,audio,live");
+    let until = |page: &mut Page, source: &str| {
+        for _ in 0..1000 {
+            feeder.give(&Live::Sound(vec![[0.5, 0.5]; 480].into()));
+            std::thread::sleep(std::time::Duration::from_millis(10));
+            page.poll();
+            if page.evaluate(source).unwrap() == "true" {
+                return;
+            }
+        }
+        let state = "[context.state, look(analyser), look(again)].join()";
+        panic!("never {source}: {}", page.evaluate(state).unwrap());
+    };
+    until(&mut page, "Math.abs(look(analyser) - 0.5) < 0.05 && Math.abs(look(again) - 0.25) < 0.05");
+    // One of two copies can stop by itself.
+    let copy = "copy = stream.clone(); third = context.createAnalyser();
+        context.createMediaStreamSource(copy).connect(third)";
+    page.evaluate(copy).unwrap();
+    until(&mut page, "Math.abs(look(third) - 0.5) < 0.05");
+    page.evaluate("copy.getTracks()[0].stop()").unwrap();
+    until(&mut page, "look(third) === 0 && Math.abs(look(analyser) - 0.5) < 0.05");
+    page.evaluate("stream.getTracks()[0].enabled = false").unwrap();
+    until(&mut page, "look(analyser) === 0 && look(again) < 0.001");
+    // A graph does not keep the microphone open.
+    page.evaluate("stream.getTracks()[0].stop()").unwrap();
+    assert!(!feeder.is_wanted());
+}
+
+#[test]
+fn canvases_give_pictures_to_calls() {
+    let (mut page, _) = asking_page(Permit::Granted);
+    let start = "said = ''; canvas = document.createElement('canvas'); [canvas.width, canvas.height] = [64, 48];
+        early = canvas.captureStream(); c = canvas.getContext('2d'); fill = color => { c.fillStyle = color; c.fillRect(0, 0, 64, 48) };
+        small = document.createElement('canvas').getContext('2d', {willReadFrequently: true});
+        show = stream => { const v = document.createElement('video'); v.srcObject = stream; v.play(); return v };
+        look = v => { if (!v.videoWidth) return ''; small.drawImage(v, 0, 0, 4, 4);
+            return [...small.getImageData(1, 1, 1, 1).data].slice(0, 3).map(it => Math.round(it / 51)).join('') };
+        [all, slow, asked] = [early, canvas.captureStream(20), canvas.captureStream(0)];
+        films = [all, slow, asked].map(show); track = asked.getTracks()[0];
+        fill('red');
+        say([track instanceof CanvasCaptureMediaStreamTrack, track.canvas === canvas, track.kind, all.getTracks().length])";
+    page.evaluate(start).unwrap();
+    says(&mut page, "true,true,video,1");
+    page.evaluate("blank = document.createElement('canvas'); blank.getContext('2d'); films.push(show(blank.captureStream()))").unwrap();
+    let until = |page: &mut Page, source: &str| {
+        for _ in 0..1000 {
+            page.poll();
+            if page.evaluate(source).unwrap() == "true" {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        panic!("never {source}: {}", page.evaluate("films.map(look).join()").unwrap());
+    };
+    until(&mut page, "films.map(look).join() === '500,500,500,'");
+    // The last one of many comes also to whom only takes some.
+    page.evaluate("fill('lime'); setTimeout(() => fill('blue'), 2)").unwrap();
+    until(&mut page, "films.map(look).join() === '005,005,500,'");
+    page.evaluate("track.requestFrame()").unwrap();
+    until(&mut page, "films.map(look).join() === '005,005,005,'");
+    page.evaluate("canvas.width = 32; fill('white')").unwrap();
+    until(&mut page, "films[0].videoWidth === 32 && look(films[0]) === '555'");
+    let wrong = "try { canvas.captureStream(-1) } catch (e) { e.name }";
+    assert_eq!(page.evaluate(wrong).unwrap(), "NotSupportedError");
 }

@@ -3,7 +3,7 @@
 use super::{Link, News};
 use crate::codecs::{self, parameter, repeated};
 use crate::picture::{self, Frame};
-use crate::sdp::{Codec, Extension, Media};
+use crate::sdp::{Codec, Extension};
 use crate::sound::Spoken;
 use std::time::Instant;
 use str0m::bwe::Bitrate;
@@ -136,11 +136,7 @@ pub(super) fn register_pictures(config: &mut CodecConfig, known: &[Codec]) -> Ve
 /// The same for the extras of packets.
 pub(super) fn meanings(known: &[Extension]) -> ExtensionMap {
     let mut map = ExtensionMap::empty();
-    let mut usual = codecs::extensions(Media::Audio);
-    usual.extend(codecs::extensions(Media::Video));
-    // What both agreed on has the last word.
-    let is_free = |it: &&Extension| known.iter().all(|known| known.id != it.id && known.uri != it.uri);
-    for Extension { id, uri, .. } in usual.iter().filter(is_free).chain(known) {
+    for Extension { id, uri, .. } in codecs::meanings(known) {
         let meaning = match uri.rsplit([':', '/']).next() {
             Some("ssrc-audio-level") => Meaning::AudioLevel,
             Some("draft-holmer-rmcat-transport-wide-cc-extensions-01") => Meaning::TransportSequenceNumber,
@@ -148,7 +144,7 @@ pub(super) fn meanings(known: &[Extension]) -> ExtensionMap {
             Some("mid") => Meaning::RtpMid,
             _ => continue,
         };
-        if let Ok(id) = u8::try_from(*id) {
+        if let Ok(id) = u8::try_from(id) {
             map.set(id, meaning);
         }
     }

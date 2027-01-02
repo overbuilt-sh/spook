@@ -1,0 +1,18 @@
+[package]
+name = "spook-decode"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+description = "Films and sound between processes: decoders in one of their own, and cameras of the browser"
+
+[lints]
+workspace = true
+
+[dependencies]
+serde.workspace = true
+spook-ipc.workspace = true
+spook-media.workspace = true
+
+[dev-dependencies]
+spook-sandbox.workspace = true

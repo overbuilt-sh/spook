@@ -5,10 +5,11 @@ use crate::boxes::BoxNode;
 use crate::generated::Reads;
 use crate::replaced::Natural;
 use crate::{Picture, Pictures};
+use spook_css::hash::FastSet;
 use spook_css::{Changes, ComputedStyle, Display, FontRequest, PARTS, StyleMap, WritingMode};
 use spook_dom::{Document, Namespace, NodeId, Selects};
 use std::cell::RefCell;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::rc::Rc;
 
 /// The boxes of elements that are gone are looked for once in so many times.
@@ -27,7 +28,7 @@ pub struct Boxes {
     pictures: RefCell<HashMap<Asked, Option<Natural>>>,
     /// Elements that need another box, with all around them. Only used while
     /// these are looked for.
-    changed: HashSet<NodeId>,
+    changed: FastSet<NodeId>,
     window: [f32; 2],
     rounds: u32,
     /// Whether letters of several elements could share a glyph so far. Then
@@ -59,7 +60,7 @@ pub struct Pending {
     /// Whether nothing stays as it was.
     pub all: bool,
     /// Elements that need another box.
-    pub nodes: HashSet<NodeId>,
+    pub nodes: FastSet<NodeId>,
     /// Whether boxes may be somewhere else, or only look different.
     pub moves: bool,
     /// Whether pictures loaded, which may give them another size.

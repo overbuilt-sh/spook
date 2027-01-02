@@ -249,7 +249,7 @@ pub fn open(opening: Opening) {
         let (stop, stopped) = channel::<()>();
         let feeder = source.feeder();
         source.keep(stop);
-        answer(Ok(()));
+        answer(Ok(name_of(&device)));
         drop(source);
         // This ends at once when the other side is dropped with the source.
         while stopped.recv_timeout(CHECK) == Err(RecvTimeoutError::Timeout) {
@@ -260,6 +260,16 @@ pub fn open(opening: Opening) {
     };
     // Without a thread, the source is dropped, and nothing opens.
     _ = std::thread::Builder::new().name("device".into()).spawn(run);
+}
+
+/// What the user knows a device as.
+#[allow(unsafe_code)]
+fn name_of(id: &str) -> String {
+    // SAFETY: This only reads what the device is.
+    let name = unsafe {
+        AVCaptureDevice::deviceWithUniqueID(&NSString::from_str(id)).map(|device| device.localizedName())
+    };
+    name.map(|name| name.to_string()).unwrap_or_default()
 }
 
 /// Waits until the user told macOS whether this program may use these.

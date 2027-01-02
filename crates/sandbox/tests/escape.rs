@@ -112,15 +112,22 @@ fn nothing_gets_out() {
         let errors = String::from_utf8_lossy(&output.stderr).into_owned();
         String::from_utf8_lossy(&output.stdout).into_owned() + &errors
     };
-    let output = start(spook_sandbox::command(std::slice::from_ref(&folder)).unwrap());
-    println!("{output}");
-    let lines = |start: &str| output.lines().filter(|line| line.starts_with(start)).count();
-    assert_eq!(lines("DONE"), 1);
-    assert_eq!((lines("WORKS needed"), lines("DENIED needed")), (5, 0));
-    assert_eq!(lines("WORKS"), 5, "it got out");
-    assert!(lines("DENIED") >= 18);
-    assert_eq!(std::fs::read(&secret).unwrap(), b"secret");
-    assert!(!secret.with_extension("new").exists());
+    let check = |command, needed: usize, missing: usize| {
+        let output = start(command);
+        println!("{output}");
+        let lines = |start: &str| output.lines().filter(|line| line.starts_with(start)).count();
+        assert_eq!(lines("DONE"), 1);
+        assert_eq!((lines("WORKS needed"), lines("DENIED needed")), (needed, missing));
+        assert_eq!(lines("WORKS"), needed, "it got out");
+        assert!(lines("DENIED") >= 18);
+        assert_eq!(std::fs::read(&secret).unwrap(), b"secret");
+        assert!(!secret.with_extension("new").exists());
+    };
+    check(spook_sandbox::command(std::slice::from_ref(&folder)).unwrap(), 5, 0);
+    if cfg!(target_os = "macos") {
+        // What decodes films gets more of the system, but not even the folder.
+        check(spook_sandbox::decoders().unwrap(), 3, 2);
+    }
     if cfg!(target_os = "macos") {
         // Whoever was not started in a sandbox notices.
         let output = start(Command::new(std::env::current_exe().unwrap()));
@@ -135,6 +142,36 @@ fn the_environment_stays_outside() {
     let command = spook_sandbox::command(&[]).unwrap();
     let names: Vec<_> = command.get_envs().map(|(name, _)| name.to_owned()).collect();
     assert!(names.iter().all(|name| name == "HOME" || name == "RUST_BACKTRACE"), "{names:?}");
+}
+
+/// Pages reach none of the system's services and drivers, and what decodes films and
+/// sound only those that it needs. They are only asked for in C.
+#[cfg(target_os = "macos")]
+#[test]
+fn services_stay_out_of_reach() {
+    let folder = std::env::temp_dir().join(format!("spook-services-{}", std::process::id()));
+    std::fs::create_dir_all(&folder).unwrap();
+    let program = folder.join("services");
+    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/services.c");
+    let mut compile = Command::new("cc");
+    compile.args(["-framework", "IOKit", "-o"]).arg(&program).arg(source);
+    assert!(compile.status().unwrap().success());
+    let reached = |mut command: Command| {
+        let output = String::from_utf8(command.output().unwrap().stdout).unwrap();
+        let mut lines: Vec<_> = output.lines().map(str::to_owned).collect();
+        assert_eq!(lines.pop().as_deref(), Some("done"));
+        lines
+    };
+    let outside = reached(Command::new(&program));
+    let pages = reached(spook_sandbox::command_of(&program, &[]).unwrap());
+    let decoders = reached(spook_sandbox::decoders_of(&program).unwrap());
+    std::fs::remove_dir_all(folder).unwrap();
+    println!("outside: {outside:?}\ndecoders: {decoders:?}");
+    let needed = ["service com.apple.audio.AudioComponentRegistrar", "driver IOSurfaceRoot"];
+    // Otherwise this would show nothing.
+    assert!(outside.len() > 5 && needed.iter().all(|one| outside.iter().any(|known| known == one)));
+    assert_eq!(pages, [""; 0]);
+    assert_eq!(decoders, needed);
 }
 
 /// The profile denies one way to make code, and the signature of the application

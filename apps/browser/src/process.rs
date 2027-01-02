@@ -19,15 +19,16 @@ use crate::powers::{Agreed, Power, Reply};
 use crate::sound::{self, Remote};
 use crate::trace::{self, Asked};
 use serde::{Deserialize, Serialize};
-use spook_engine::media::{Mixer, Moment, Sound};
+use spook_engine::media::{Device, DeviceKind, Live, LiveSource, Mixer, Mode, Moment, Opening, Sound};
 use spook_engine::{
     Borders, ChosenFile, ClipItem, Dialog, Download, NoPlace, NoticeOrder, Noticed, Page, Permission, Permit,
-    Place, Region, Seeker, Services, SignIn, SiteData, Tell, TellItem, TellPermit, Url, is_file, is_web,
-    wire,
+    Place, Region, Seeker, Services, SignIn, SiteData, Tell, TellDevices, TellItem, TellPermit, Url, is_file,
+    is_web, wire,
 };
 use spook_ipc::{Channel, Error, Handle, Memory, Receiver, Sender, VERSION};
 use spook_remote::flow::{Flow, Inlet, Piece, Taken, arriving};
-use spook_remote::{Challenges, Rules, connect, serve};
+use spook_remote::{Addresses, Challenges, Rules, connect, serve};
+use spook_remote::{Lent, Ticket};
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::io;
 use std::os::fd::AsFd;
@@ -35,7 +36,7 @@ use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError, channel};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
@@ -45,8 +46,14 @@ pub const ARGUMENTS: &[&str] = &["--pages"];
 #[cfg(test)]
 pub const ARGUMENTS: &[&str] = &["process::tests::be_pages", "--exact", "--ignored", "--nocapture"];
 
+/// What makes it the process that decodes films and sound for them.
+#[cfg(not(test))]
+const DECODERS: &[&str] = &["--decoders"];
+#[cfg(test)]
+const DECODERS: &[&str] = &["process::tests::be_decoders", "--exact", "--ignored", "--nocapture"];
+
 /// What has the browser start such processes. Without it, all pages are in its own.
-const SEPARATE: &str = "--separate-pages";
+pub const SEPARATE: &str = "--separate-pages";
 
 /// Whether the user wants pages in processes of their own.
 pub fn is_wanted() -> bool {
@@ -55,6 +62,15 @@ pub fn is_wanted() -> bool {
         return std::env::var_os("SPOOK_APART").is_some();
     }
     std::env::args().skip(1).any(|argument| argument == SEPARATE)
+}
+
+/// Runs what this process was started for, if that is not the browser.
+pub fn run() -> Option<Result<(), Box<dyn std::error::Error>>> {
+    let is_for = |arguments: &[&str]| std::env::args().any(|argument| arguments == [argument.as_str()]);
+    if is_for(ARGUMENTS) {
+        return Some(main());
+    }
+    is_for(DECODERS).then(decode)
 }
 
 /// For developers only, such as those who look at a process with other tools.
@@ -82,6 +98,15 @@ pub struct Group {
     pub whose: Whose,
     pub is_files: bool,
 }
+
+/// How often the process that decodes can start in some time.
+const MAX_STARTS: usize = 10;
+const STARTS: Duration = Duration::from_secs(60);
+
+/// How many cameras and microphones can be open, and how often a process can ask which
+/// there are before it has an answer.
+const MAX_RECORDINGS: usize = 20;
+const MAX_LISTS: usize = 20;
 
 /// How many downloads can go on.
 const MAX_FILES: usize = 200;
@@ -113,6 +138,8 @@ enum ToPages {
         has_sound: bool,
     },
     Order(Order),
+    /// The same with files, which stay with the browser unless they are in memory.
+    Files(Order, Vec<Option<Ticket>>),
     /// When the user did what the next order is about, if someone wants to know.
     Asked(Asked),
     /// Comes with the memory for frames of this size.
@@ -132,6 +159,13 @@ enum ToPages {
     Mix(usize, #[serde(with = "wire::moment")] Instant),
     TookFile(u64, usize),
     StopFile(u64),
+    /// Comes with a channel to the process that decodes, unless there is none.
+    Decoders,
+    /// The cameras and microphones that there are.
+    Devices(u64, Vec<Device>),
+    /// What one is called, along with the channel for what it gives, or why it is not
+    /// open.
+    Opened(u64, Result<String, String>),
     /// Has everything written, which is answered with the same number.
     Save(u64),
 }
@@ -177,6 +211,21 @@ enum FromPages {
     },
     /// Nobody waits for that any more.
     StopsSeeking(u64),
+    /// Films or sound need the decoders of the system, which pages cannot reach.
+    WantsDecoders,
+    /// Wants to know which cameras and microphones there are.
+    ListsDevices {
+        tab: TabId,
+        id: u64,
+    },
+    /// Wants to use one of them, by the name that it has here.
+    OpensDevice {
+        tab: TabId,
+        id: u64,
+        device: String,
+        mode: Option<Mode>,
+        is_clean: bool,
+    },
     /// There is something to hear.
     Plays,
     /// The next moments of it, and whether nothing comes after them.
@@ -209,6 +258,8 @@ struct Waiting {
     keys: HashMap<u64, Answering<ClipItem>>,
     permits: HashMap<u64, TellPermit>,
     seekers: HashMap<u64, Seeker>,
+    lists: HashMap<u64, TellDevices>,
+    openings: HashMap<u64, Opening>,
     files: HashMap<u64, Arc<Flow>>,
 }
 
@@ -240,6 +291,33 @@ pub fn main() -> Result<(), Box<dyn std::error::Error>> {
         Err(Error::Closed) | Ok(()) => std::process::exit(0),
         Err(error) => Err(error.into()),
     }
+}
+
+/// What the program does as the process that decodes. It knows neither the browser nor
+/// whose films these are, only the pages at the other end.
+fn decode() -> Result<(), Box<dyn std::error::Error>> {
+    if has_sandbox() {
+        spook_sandbox::enter(&[])?;
+    }
+    let handle = io::stdin().as_fd().try_clone_to_owned()?;
+    match spook_decode::serve(Channel::from_handle(handle)?, spook_decode::System) {
+        Error::Closed => std::process::exit(0),
+        error => Err(error.into()),
+    }
+}
+
+/// Has films and sound decoded by another process, which the browser starts.
+fn decode_elsewhere(mouth: Mouth) -> mpsc::Sender<Option<Channel>> {
+    let (given, decoders) = mpsc::channel();
+    let decoders = Mutex::new(decoders);
+    let connect = move || {
+        let decoders = lock(&decoders);
+        // One that came too late.
+        while decoders.try_recv().is_ok() {}
+        mouth.say(&FromPages::WantsDecoders).then(|| decoders.recv_timeout(RECENT).ok().flatten()).flatten()
+    };
+    spook_media::decode_elsewhere(Box::new(spook_decode::Decoders::new(Box::new(connect))));
+    given
 }
 
 /// Ends the process along with the thread that has the pages.
@@ -305,11 +383,14 @@ fn host(own: Channel) -> Result<(), Error> {
     wire::set_clock(clock);
     pages::count_from(first_tab);
     let services = services(handles)?;
+    let network = services.network.clone();
     let mouth = Mouth(Arc::new(Mutex::new(sender)));
     let (orders, inbox) = mpsc::channel();
     let (outbox, news) = mpsc::channel();
     let waiting = Arc::<Mutex<Waiting>>::default();
     let canvases = Arc::<Mutex<Canvases>>::default();
+    // Nobody else has decoders that we use.
+    let decoders = cfg!(target_os = "macos").then(|| decode_elsewhere(mouth.clone()));
     let plays = mouth.clone();
     let mixer = Arc::new(Mixer::new(move || _ = plays.say(&FromPages::Plays)));
     let speakers = has_sound.then(|| mixer.clone());
@@ -369,6 +450,14 @@ fn host(own: Channel) -> Result<(), Error> {
         // Sending only fails once the pages are gone, and with them this process.
         match message {
             ToPages::Start { .. } => return Err(Error::Broken("it started already")),
+            ToPages::Files(mut order, tickets) => {
+                for (file, ticket) in files_of(&mut order).iter_mut().zip(tickets) {
+                    if let Some(ticket) = ticket {
+                        file.bytes = network.borrow(ticket);
+                    }
+                }
+                let _ = orders.send(order);
+            }
             ToPages::Order(order) => {
                 if let Order::Wheel(pane, turn, _) = &order {
                     // Whoever draws has to know both at once.
@@ -458,6 +547,27 @@ fn host(own: Channel) -> Result<(), Error> {
             ToPages::StopFile(id) => {
                 if let Some(file) = lock(&waiting).files.get(&id) {
                     file.hear(Taken::Stop);
+                }
+            }
+            ToPages::Devices(id, devices) => {
+                let tell = lock(&waiting).lists.remove(&id);
+                if let Some(tell) = tell {
+                    tell(devices);
+                }
+            }
+            ToPages::Opened(id, result) => {
+                let opening = lock(&waiting).openings.remove(&id);
+                if let Some(Opening { source, answer, .. }) = opening {
+                    if let Some(handle) = handles.into_iter().next() {
+                        spook_decode::receive_live(handle, &source)?;
+                    }
+                    answer(result);
+                }
+            }
+            ToPages::Decoders => {
+                let channel = handles.into_iter().next().map(Channel::from_handle).transpose()?;
+                if let Some(decoders) = &decoders {
+                    let _ = decoders.send(channel);
                 }
             }
             ToPages::Save(id) => {
@@ -553,6 +663,17 @@ impl Teller {
                 let (id, is_exact, after) = (pages::next_id(), seeker.is_exact, seeker.after);
                 lock(&self.waiting).seekers.insert(id, seeker);
                 FromPages::Seeks { tab, id, is_exact, after }
+            }
+            News::ListsDevices(tab, tell) => {
+                let id = pages::next_id();
+                lock(&self.waiting).lists.insert(id, tell);
+                FromPages::ListsDevices { tab, id }
+            }
+            News::OpensDevice(tab, opening) => {
+                let (id, device) = (pages::next_id(), opening.device.clone());
+                let (mode, is_clean) = (opening.mode, opening.is_clean);
+                lock(&self.waiting).openings.insert(id, opening);
+                FromPages::OpensDevice { tab, id, device, mode, is_clean }
             }
             News::Download(tab, file) => {
                 let id = pages::next_id();
@@ -674,6 +795,21 @@ struct Known {
     located: HashSet<(TabId, Url)>,
     /// Who waits for the place of the user, and whether that is still so.
     seekers: HashMap<u64, (TabId, Arc<AtomicBool>)>,
+    /// What the system calls the devices that the process was told of. It only hears
+    /// where in here they are. Cameras and microphones have what they need.
+    devices: Vec<(String, Option<Permission>)>,
+    /// How many of its questions which there are have no answer yet.
+    lists_devices: usize,
+    recordings: Vec<Recording>,
+}
+
+/// A camera or microphone that is open, or about to be.
+struct Recording {
+    tab: TabId,
+    power: Permission,
+    source: Weak<LiveSource>,
+    /// Whether anything can come from it yet.
+    is_open: bool,
 }
 
 pub struct Process {
@@ -713,16 +849,18 @@ impl Process {
             command.stdout(Stdio::null());
         }
         let child = Arc::new(Mutex::new(command.spawn()?));
-        // Known gap: pictures and sound of devices do not get to a process of pages.
-        let mut can = platform::permissions();
-        can.retain(|which| !matches!(which, Permission::Camera | Permission::Microphone));
+        let can = platform::permissions();
         let agreed = Agreed::new(can.clone());
         let known = Arc::new(Mutex::new(Known { agreed, ..Known::default() }));
         let (say, sayings) = channel();
         let voice = Voice(Arc::new(Mutex::new(Some(say))));
         let (hello, has_begun) = channel();
         let challenges = Challenges::default();
-        let rules = Rules { files: group.is_files, challenges: challenges.clone() };
+        let own = known.clone();
+        let addresses = Addresses::new(move || lock(&own).may_record_somewhere());
+        let lent = Lent::default();
+        let rules =
+            Rules { files: group.is_files, challenges: challenges.clone(), addresses, lent: lent.clone() };
         let own = open_services(services.clone(), rules, &child)?;
         let has_sound = speakers.is_some();
         let (begin, begun) = channel();
@@ -731,7 +869,7 @@ impl Process {
                 // Not everybody waits for it.
                 let _ = begin.send(());
                 // Nobody has to know here if this fails.
-                let _ = write(sender, (number, group, can, has_sound), own, &sayings);
+                let _ = write(sender, (number, group, can, has_sound), own, &lent, &sayings);
             }
         };
         std::thread::Builder::new().name("to pages".into()).spawn(write)?;
@@ -747,6 +885,7 @@ impl Process {
             sound: asks_for_sound(&voice),
             speakers,
             files: HashMap::new(),
+            decoders: Decoders::default(),
             challenges,
         };
         let ear =
@@ -782,6 +921,7 @@ impl Process {
     }
 
     pub fn send(&self, order: Order) {
+        let may_end = matches!(order, Order::Permits(..) | Order::Close(_));
         let mut known = lock(&self.known);
         if let Order::Pressed(pane, ..) | Order::KeyPressed(pane, _) | Order::ClipboardKey(pane, ..) = &order
             && let Some(tab) = known.panes.get(pane).copied()
@@ -884,7 +1024,9 @@ impl Process {
             }
             order => order,
         };
+        let over = if may_end { known.may_not_record() } else { Vec::new() };
         drop(known);
+        end(over);
         if let Some(asked) = trace::asked(&order) {
             self.voice.say(ToPages::Asked(asked));
         }
@@ -907,26 +1049,24 @@ fn unnamed(dropped: Dropped) -> Dropped {
     Dropped { paths: dropped.paths.iter().map(|path| files::stand_in(path)).collect(), ..dropped }
 }
 
-/// Reads what the user gave to a page, as its process cannot do that itself. It
-/// does not get to see folders yet.
-fn read_all(files: &mut Vec<ChosenFile>) {
-    files.retain_mut(|file| {
+/// What the user gave to a page with an order.
+fn files_of(order: &mut Order) -> &mut [ChosenFile] {
+    match order {
+        Order::Files(_, files) | Order::Drop(_, _, files) => files,
+        _ => &mut [],
+    }
+}
+
+/// Has the process ask for files on the disk, which it never learns the place of.
+fn lend(files: &mut [ChosenFile], lent: &Lent) -> Vec<Option<Ticket>> {
+    let lend = |file: &mut ChosenFile| {
         if file.bytes.memory().is_some() {
-            return true;
+            return None;
         }
-        let read = match file.bytes.directory() {
-            Some(_) => Err(io::Error::other("pages in another process do not get folders")),
-            None => file.bytes.read(),
-        };
-        match read {
-            Ok(bytes) => file.bytes = bytes.into(),
-            Err(error) => {
-                eprintln!("a page did not get “{}”: {error}", file.name);
-                return false;
-            }
-        }
-        true
-    });
+        // Without a ticket, it is empty.
+        lent.lend(std::mem::take(&mut file.bytes))
+    };
+    files.iter_mut().map(lend).collect()
 }
 
 impl Drop for Process {
@@ -1025,6 +1165,63 @@ impl Known {
         }
     }
 
+    /// Whether a tab uses a camera, and a microphone.
+    fn records(&self, tab: TabId) -> [bool; 2] {
+        [Permission::Camera, Permission::Microphone].map(|power| {
+            let is_open = |own: &Recording| own.is_open && own.is_there();
+            self.recordings.iter().any(|own| own.tab == tab && own.power == power && is_open(own))
+        })
+    }
+
+    /// Whether the site that the user sees in a tab may use a camera or microphone.
+    fn may_record(&self, tab: TabId, power: Permission) -> bool {
+        let (Some(Tab { whose, .. }), Some(url)) = (self.tabs.get(&tab), self.shown.get(&tab)) else {
+            return false;
+        };
+        self.agreed.permit(*whose, power, url) == Permit::Granted
+    }
+
+    fn may_record_somewhere(&self) -> bool {
+        let powers = [Permission::Camera, Permission::Microphone];
+        self.tabs.keys().any(|tab| powers.into_iter().any(|power| self.may_record(*tab, power)))
+    }
+
+    /// The devices that have to be closed, by [`end`] once nobody has this any more.
+    fn may_not_record(&mut self) -> Vec<Arc<LiveSource>> {
+        self.recordings.retain(Recording::is_there);
+        let over = self.recordings.iter().filter(|own| !self.may_record(own.tab, own.power));
+        over.filter_map(|own| own.source.upgrade()).collect()
+    }
+
+    /// What a process may know of devices: their names only if the user lets the site
+    /// use them, and never what the system calls them.
+    fn told(&mut self, tab: TabId, all: Vec<Device>) -> Vec<Device> {
+        let may = [Permission::Camera, Permission::Microphone].map(|power| self.may_record(tab, power));
+        let mut number = |id: String, power| {
+            let at =
+                self.devices.iter().position(|known| *known == (id.clone(), power)).unwrap_or_else(|| {
+                    self.devices.push((id, power));
+                    self.devices.len() - 1
+                });
+            at.to_string()
+        };
+        let tell = |device: Device| {
+            let (power, may_name) = match device.kind {
+                DeviceKind::Camera { .. } => (Some(Permission::Camera), may[0]),
+                DeviceKind::Microphone { .. } => (Some(Permission::Microphone), may[1]),
+                DeviceKind::Speaker => (None, false),
+            };
+            let has_group = !device.group.is_empty();
+            Device {
+                id: number(device.id, power),
+                group: if has_group { number(device.group, None) } else { String::new() },
+                name: if may_name { device.name } else { String::new() },
+                ..device
+            }
+        };
+        all.into_iter().map(tell).collect()
+    }
+
     /// Memory for frames of a new size.
     fn canvas(&mut self, pane: PaneId, area: Area) -> Option<(ToPages, Vec<Handle>)> {
         let size = area.pixels();
@@ -1054,10 +1251,90 @@ impl Known {
     }
 }
 
+impl Recording {
+    fn is_there(&self) -> bool {
+        self.source.upgrade().is_some_and(|source| !source.has_ended())
+    }
+}
+
+/// Closes devices. That tells others, so nobody may have [`Known`] meanwhile.
+fn end(over: Vec<Arc<LiveSource>>) {
+    over.iter().for_each(|source| _ = source.feeder().give(&Live::End));
+}
+
+/// Tells the window which tabs use a camera or microphone, from any thread.
+#[derive(Clone)]
+struct Lamp {
+    number: u64,
+    known: Arc<Mutex<Known>>,
+    events: mpsc::Sender<Event>,
+    wake: Waker,
+}
+
+impl Lamp {
+    fn look(&self, tab: TabId) {
+        // What is told last has to be true, so nobody else tells anything meanwhile.
+        let known = lock(&self.known);
+        let records = known.records(tab);
+        // This only fails once the window is gone.
+        let _ = self.events.send(Event::News(self.number, News::Records(tab, records)));
+        drop(known);
+        (self.wake)();
+    }
+}
+
 /// What the process plays, as it is needed.
 fn asks_for_sound(voice: &Voice) -> Arc<Remote> {
     let voice = voice.clone();
     Arc::new(Remote::new(move |count, heard| voice.say(ToPages::Mix(count, heard))))
+}
+
+/// The process that decodes for that of the pages.
+#[derive(Default)]
+struct Decoders {
+    child: Option<Child>,
+    starts: VecDeque<Instant>,
+}
+
+impl Decoders {
+    /// Starts another one instead of the last, and gives the end for the pages. They
+    /// only ask for it if they lost that.
+    fn start(&mut self) -> Result<Handle, Error> {
+        self.end();
+        self.starts.retain(|start| start.elapsed() < STARTS);
+        if self.starts.len() >= MAX_STARTS {
+            return Err(Error::Broken("what decodes films ends too often"));
+        }
+        self.starts.push_back(Instant::now());
+        let (own, other) = std::os::unix::net::UnixStream::pair()?;
+        let mut command = if has_sandbox() {
+            spook_sandbox::decoders()?
+        } else {
+            let mut command = Command::new(std::env::current_exe()?);
+            command.arg(NO_SANDBOX);
+            command
+        };
+        command.args(DECODERS).stdin(Stdio::from(Handle::from(own)));
+        if cfg!(test) {
+            command.stdout(Stdio::null());
+        }
+        self.child = Some(command.spawn()?);
+        Ok(other.into())
+    }
+
+    fn end(&mut self) {
+        if let Some(mut child) = self.child.take() {
+            // It may have ended by itself.
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+    }
+}
+
+impl Drop for Decoders {
+    fn drop(&mut self) {
+        self.end();
+    }
 }
 
 /// Lets the process ask for things, and gives the other end of that.
@@ -1078,6 +1355,7 @@ fn write(
     mut sender: Sender,
     (number, group, can, has_sound): (u64, Group, Vec<Permission>, bool),
     services: Handle,
+    lent: &Lent,
     sayings: &mpsc::Receiver<(ToPages, Vec<Handle>)>,
 ) -> Result<(), Error> {
     let start = ToPages::Start {
@@ -1089,11 +1367,14 @@ fn write(
         has_sound,
     };
     sender.send(&start, &[services.as_fd()])?;
-    for (mut message, handles) in sayings {
-        // This takes a while, which nobody notices here.
-        if let ToPages::Order(Order::Files(_, files) | Order::Drop(_, _, files)) = &mut message {
-            read_all(files);
-        }
+    for (message, handles) in sayings {
+        let message = match message {
+            ToPages::Order(mut order @ (Order::Files(..) | Order::Drop(..))) => {
+                let tickets = lend(files_of(&mut order), lent);
+                ToPages::Files(order, tickets)
+            }
+            message => message,
+        };
         let handles: Vec<_> = handles.iter().map(AsFd::as_fd).collect();
         sender.send(&message, &handles)?;
     }
@@ -1106,6 +1387,11 @@ struct Due(Voice, Option<ToPages>);
 impl Due {
     fn say(mut self, message: ToPages) {
         self.1 = Some(message);
+    }
+
+    /// Somebody else says it.
+    fn answered(mut self) {
+        self.1 = None;
     }
 }
 
@@ -1132,6 +1418,7 @@ struct Ear {
     speakers: Option<Arc<Mixer>>,
     /// Files that the pages want to save.
     files: HashMap<u64, Inlet>,
+    decoders: Decoders,
     challenges: Challenges,
 }
 
@@ -1200,13 +1487,81 @@ impl Ear {
         lock(&self.known).tabs.contains_key(&tab)
     }
 
+    fn lamp(&self) -> Lamp {
+        let (known, events) = (self.known.clone(), self.events.clone());
+        Lamp { number: self.number, known, events, wake: self.wake.clone() }
+    }
+
+    /// Opens a camera or microphone if the user said yes to the site, and sees the tab.
+    fn open_device(&self, tab: TabId, id: u64, device: &str, mode: Option<Mode>, is_clean: bool) {
+        let refused = || Err("The browser does not open it".to_owned());
+        let due = Due(self.voice.clone(), Some(ToPages::Opened(id, refused())));
+        let power = if mode.is_some() { Permission::Camera } else { Permission::Microphone };
+        let source = LiveSource::new();
+        let device = {
+            let mut known = lock(&self.known);
+            known.recordings.retain(Recording::is_there);
+            // Nobody would know who films them in a tab that is not seen.
+            let is_seen = known.panes.values().any(|shown| *shown == tab);
+            if !is_seen || !known.may_record(tab, power) || known.recordings.len() >= MAX_RECORDINGS {
+                return;
+            }
+            let at = device.parse::<usize>().ok();
+            let Some((device, needs)) = at.and_then(|at| known.devices.get(at)).cloned() else { return };
+            if needs != Some(power) {
+                return;
+            }
+            let source = Arc::downgrade(&source);
+            known.recordings.push(Recording { tab, power, source, is_open: false });
+            device
+        };
+        let lamp = self.lamp();
+        let (own, voice) = (source.clone(), self.voice.clone());
+        let answer = move |result: Result<String, String>| {
+            let name = match result {
+                Ok(name) => name,
+                Err(why) => return due.say(ToPages::Opened(id, Err(why))),
+            };
+            {
+                // The user may have changed their mind while the system asked as well.
+                let mut known = lock(&lamp.known);
+                let may = known.may_record(tab, power);
+                let is_it = |one: &&mut Recording| std::ptr::eq(one.source.as_ptr(), Arc::as_ptr(&own));
+                match known.recordings.iter_mut().find(is_it) {
+                    Some(recording) if may => recording.is_open = true,
+                    _ => return,
+                }
+            }
+            lamp.look(tab);
+            let later = lamp.clone();
+            match spook_decode::send_live(own, move || later.look(tab)) {
+                Ok(handle) => {
+                    due.answered();
+                    voice.say_with(ToPages::Opened(id, Ok(name)), vec![handle]);
+                }
+                // The device closes with its source.
+                Err(_) => lamp.look(tab),
+            }
+        };
+        platform::devices::open(Opening { device, mode, is_clean, source, answer: Box::new(answer) });
+    }
+
     fn hear(&mut self, message: FromPages) -> Result<(), Error> {
         let news = match message {
             FromPages::Hello(_) => return Err(Error::Broken("it started already")),
-            FromPages::News(news) => match self.check(news)? {
-                Some(news) => news,
-                None => return Ok(()),
-            },
+            FromPages::News(news) => {
+                let may_end = matches!(news, News::State(..));
+                let checked = self.check(news)?;
+                if may_end {
+                    // The tab may show another site now.
+                    let over = lock(&self.known).may_not_record();
+                    end(over);
+                }
+                match checked {
+                    Some(news) => news,
+                    None => return Ok(()),
+                }
+            }
             FromPages::Frame { pane, tab, area, id, changed, asked } => {
                 let mut known = lock(&self.known);
                 let is_there = known.tabs.contains_key(&tab);
@@ -1261,6 +1616,43 @@ impl Ear {
                 let reply = Answering::new(move |item| due.say(ToPages::PasteItem(id, Some(item))));
                 News::PasteRequested(PasteRequest { tab, reply })
             }
+            FromPages::ListsDevices { tab, id } => {
+                let due = Due(self.voice.clone(), Some(ToPages::Devices(id, Vec::new())));
+                let mut known = lock(&self.known);
+                if !known.tabs.contains_key(&tab) || known.lists_devices >= MAX_LISTS {
+                    return Ok(());
+                }
+                known.lists_devices += 1;
+                drop(known);
+                let known = self.known.clone();
+                platform::devices::list(Box::new(move |all| {
+                    let mut known = lock(&known);
+                    known.lists_devices -= 1;
+                    let all = known.told(tab, all);
+                    drop(known);
+                    due.say(ToPages::Devices(id, all));
+                }));
+                return Ok(());
+            }
+            FromPages::OpensDevice { tab, id, device, mode, is_clean } => {
+                // Only microphones have echo.
+                self.open_device(tab, id, &device, mode, is_clean && mode.is_none());
+                return Ok(());
+            }
+            FromPages::WantsDecoders if !cfg!(target_os = "macos") => {
+                return Err(Error::Broken("there are no decoders on this system"));
+            }
+            FromPages::WantsDecoders => {
+                let handles = match self.decoders.start() {
+                    Ok(handle) => vec![handle],
+                    Err(error) => {
+                        eprintln!("films cannot be decoded: {error}");
+                        Vec::new()
+                    }
+                };
+                self.voice.say_with(ToPages::Decoders, handles);
+                return Ok(());
+            }
             FromPages::Saved(id) => {
                 self.tell(Event::Saved(self.number, id));
                 return Ok(());
@@ -1276,12 +1668,7 @@ impl Ear {
                         let due = due(ToPages::Paste(id, None));
                         Reply::Paste(Box::new(move |text| due.say(ToPages::Paste(id, text))))
                     }
-                    // No process of pages was told that it can ask for these.
-                    Power::Camera | Power::Microphone => {
-                        self.voice.say(ToPages::Permit(id, Permit::Denied));
-                        return Ok(());
-                    }
-                    Power::Location | Power::Notifications => {
+                    Power::Location | Power::Notifications | Power::Camera | Power::Microphone => {
                         let due = due(ToPages::Permit(id, Permit::Denied));
                         let (known, own) = (self.known.clone(), url.clone());
                         Reply::Permit(Box::new(move |permit| {
@@ -1391,7 +1778,14 @@ impl Ear {
                 return Ok(());
             }
         };
+        let said = if let News::State(tab, state) = &news { Some((*tab, state.records)) } else { None };
         self.tell(Event::News(self.number, news));
+        // A device may have opened or closed since that was written.
+        if let Some((tab, records)) = said
+            && lock(&self.known).records(tab) != records
+        {
+            self.lamp().look(tab);
+        }
         Ok(())
     }
 
@@ -1420,8 +1814,8 @@ impl Ear {
                     Some(url) => known.shown.insert(*tab, url.clone()),
                     None => known.shown.remove(tab),
                 };
-                // They have no devices, whatever they say.
-                state.records = [false; 2];
+                // What the user sees of that is what is open, whatever a page says.
+                state.records = known.records(*tab);
                 let wants = [state.fullscreen, state.pointer_lock];
                 let holds = known.can_hold(*tab, wants);
                 [state.fullscreen, state.pointer_lock] = holds;
@@ -1551,6 +1945,9 @@ pub fn tab_of(news: &News) -> Option<TabId> {
         | News::CopiesItem(tab, _)
         | News::Wants(tab, ..)
         | News::Seeks(tab, _)
+        | News::Records(tab, _)
+        | News::ListsDevices(tab, _)
+        | News::OpensDevice(tab, _)
         | News::Notices(tab, ..)
         | News::Plays(tab, _)
         | News::WantsChoice(tab, _)

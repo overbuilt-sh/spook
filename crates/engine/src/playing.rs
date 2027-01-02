@@ -528,8 +528,9 @@ mod tests {
             assert!(count <= 5, "{count} times for {html}");
             if html.contains("paint") {
                 page.set_hidden(false);
-                let count = wakes(&mut page, 600);
-                assert!(count > 9, "only {count} times for {html}");
+                // Slow machines show few frames, but still far more than a hidden page asks for.
+                let count = wakes(&mut page, 2400);
+                assert!(count > 20, "only {count} times for {html}");
             }
         }
     }

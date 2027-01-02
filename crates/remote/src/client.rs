@@ -2,15 +2,16 @@
 
 use crate::flow::{Inlet, Taken, arriving};
 use crate::lock;
+use crate::messages::{self, FileQuestion, PortNews, SocketNews, StreamNews as StreamTold};
 use crate::messages::{Answer, ArchiveQuestion, Ask, Controlled, Id, MAX_BODY, PIECE, Question, Tell};
-use crate::messages::{SocketNews, StreamNews as StreamTold};
 use spook_engine::{Areas, Browser, Services};
 use spook_ipc::{Channel, Handle, Receiver, Sender, VERSION};
 use spook_net::policies::{Policies, Space};
 use spook_net::{
-    Changed, Control, Controller, Cookie, Done, Ended, Error, Event, EventStream, Limits, Loading, Loads,
-    Message, News, Place, Received, Request, Response, Rest, ScriptCookie, ScriptCookies, Socket,
-    SocketOrder, StreamMessage, StreamNews, Tell as TellLoad, TellSocket, TellStream, Url, ports, relay,
+    Bit, Changed, Contents, Control, Controller, Cookie, Done, Ended, Error, Event, EventStream, Inside,
+    Lender, Limits, Loading, Loads, Message, News, Place, Prefix, Received, Request, Response, Rest,
+    ScriptCookie, ScriptCookies, Socket, SocketOrder, StreamMessage, StreamNews, Tell as TellLoad,
+    TellSocket, TellStream, Ticket, Url, ports, relay,
 };
 use spook_storage::Archive;
 use std::collections::{BTreeMap, HashMap};
@@ -23,6 +24,9 @@ use std::time::Instant;
 
 type Watcher = Box<dyn Fn() -> bool + Send>;
 type Shared<T> = Arc<Mutex<T>>;
+
+/// How much of packets is read before the browser hears of it. It lets much more wait.
+const READ: usize = 64 << 10;
 
 const GONE: &str = "the browser is gone";
 
@@ -109,12 +113,18 @@ struct Open {
     files: HashMap<Id, Inlet>,
     sockets: HashMap<Id, Arc<TellSocket>>,
     streams: HashMap<Id, Shared<(Ended, TellStream)>>,
+    ports: HashMap<Id, OpenPorts>,
     /// Service workers that were asked, by the number of that. Nothing if it is
     /// not known yet how to stop that.
     working: HashMap<Id, Option<Loading>>,
 }
 
+/// Who hears of ports, and how much they have read.
+#[derive(Clone)]
+struct OpenPorts(Arc<ports::Tell>, Arc<dyn Fn(usize) + Send + Sync>);
+
 struct LoadSide {
+    body: Option<Contents>,
     arrived: OnceLock<Arc<AtomicUsize>>,
     tell: Mutex<TellLoad>,
     controller: Option<Arc<dyn Controller>>,
@@ -160,6 +170,31 @@ impl Link {
             }
         }
         let _ = sender.send(ask, &[]);
+    }
+
+    /// The same for what may be partly in files of the user. Those stay where they are.
+    fn say_with_contents(&self, body: &Contents, ask: &Ask) -> Result<(), Error> {
+        let bits = || body.bits();
+        if bits().any(|bit| matches!(bit, Bit::Disk)) {
+            return Err(Error::Network("a file is out of reach".to_owned()));
+        }
+        let mut sender = lock(&self.sender);
+        for bit in bits() {
+            let sent = match bit {
+                Bit::Memory(bytes) => {
+                    bytes.chunks(PIECE).try_for_each(|piece| sender.send(&Ask::Part(piece.to_vec()), &[]))
+                }
+                Bit::Borrowed { number, start, size } => {
+                    sender.send(&Ask::PartOfFile { number, start, size }, &[])
+                }
+                Bit::Disk => Ok(()),
+            };
+            if sent.is_err() {
+                return Ok(());
+            }
+        }
+        let _ = sender.send(ask, &[]);
+        Ok(())
     }
 
     /// Waits for an answer. There is none if the browser is gone.
@@ -247,13 +282,29 @@ impl Link {
                     file.fail(error);
                 }
             }
-            Tell::AskController(id, turn, request) => self.ask_controller(id, turn, *request),
+            Tell::AskController(id, turn, mut request, has_body) => {
+                let load = self.load_side(id).filter(|_| has_body);
+                request.body = load.and_then(|load| load.body.clone());
+                self.ask_controller(id, turn, *request);
+            }
             Tell::LeaveController(turn) => {
                 let working = lock(&self.open).working.remove(&turn);
                 drop(working);
             }
             Tell::Socket(id, news) => self.hear_of_socket(id, news, body),
             Tell::Stream(id, news) => self.hear_of_stream(id, news, body),
+            Tell::Ports(id, news) => {
+                let Some(OpenPorts(tell, read)) = lock(&self.open).ports.get(&id).cloned() else { return };
+                tell(match news {
+                    PortNews::Own(own) => ports::News::Own(own),
+                    PortNews::Problem { url, code, text } => ports::News::Problem { url, code, text },
+                    PortNews::Gathered => ports::News::Gathered,
+                    PortNews::Found { number, address } => ports::News::Found { number, address },
+                    PortNews::Packet { from, to, bytes } => {
+                        ports::News::Packet(ports::Arrived::new([from, to], bytes, read))
+                    }
+                });
+            }
             Tell::StreamEnded(id, load) => {
                 let stream = lock(&self.open).streams.get(&id).cloned();
                 if let Some(stream) = stream {
@@ -394,8 +445,8 @@ fn text(bytes: Vec<u8>) -> String {
 
 struct Network(Arc<Link>);
 
-impl Loads for Network {
-    fn load(&self, request: Request, done: Done) -> Loading {
+impl Network {
+    fn load_observed(&self, request: Request, mut prefix: Option<Prefix>, done: Done) -> Loading {
         let (mut done, mut answer) = (Some(done), None::<Response>);
         let tell = move |event| match event {
             Event::Sent(_) => {}
@@ -403,6 +454,11 @@ impl Loads for Network {
             Event::Data(data) => {
                 if let Some(answer) = &mut answer {
                     answer.body.extend_from_slice(&data);
+                    if prefix.as_ref().is_some_and(|(ready, _)| ready(&answer.body))
+                        && let Some((_, inspect)) = prefix.take()
+                    {
+                        inspect(answer);
+                    }
                 }
             }
             Event::End(result) => {
@@ -415,11 +471,25 @@ impl Loads for Network {
         };
         self.start(request, Box::new(tell))
     }
+}
+
+impl Loads for Network {
+    fn load(&self, request: Request, done: Done) -> Loading {
+        self.load_observed(request, None, done)
+    }
+
+    fn load_with_prefix(&self, request: Request, prefix: Prefix, done: Done) -> Loading {
+        self.load_observed(request, Some(prefix), done)
+    }
 
     fn start(&self, mut request: Request, mut tell: TellLoad) -> Loading {
         let link = &self.0;
         let body = request.body.take();
-        if body.as_ref().is_some_and(|body| body.len() > MAX_BODY) {
+        // Files do not count, as they do not go anywhere.
+        let in_memory = |body: &Contents| -> usize {
+            body.bits().map(|bit| if let Bit::Memory(bytes) = bit { bytes.len() } else { 0 }).sum()
+        };
+        if body.as_ref().is_some_and(|body| in_memory(body) > MAX_BODY) {
             tell(Event::End(Err(Error::TooLarge)));
             return Loading::new(|| ());
         }
@@ -434,6 +504,8 @@ impl Loads for Network {
         let side = Arc::new(LoadSide {
             arrived: OnceLock::new(),
             tell: Mutex::new(tell),
+            // A service worker may want to see it.
+            body: body.clone().filter(|_| controller.is_some()),
             controller,
             policies,
             around,
@@ -447,20 +519,15 @@ impl Loads for Network {
             }
             open.loads.insert(id, side);
         }
-        // Files of the user are in memory here already.
-        let body = match body.map(|body| body.read()).transpose() {
-            Ok(body) => body,
-            Err(error) => {
-                let side = lock(&link.open).loads.remove(&id);
-                if let Some(side) = side {
-                    (lock(&side.tell))(Event::End(Err(Error::Network(error.to_string()))));
-                }
-                return Loading::new(|| ());
-            }
-        };
         let has_body = body.is_some();
         let ask = Ask::Load { id, request: Box::new(request), has_body, controller: controlled };
-        link.say_with(&body.unwrap_or_default(), &ask);
+        if let Err(error) = link.say_with_contents(&body.unwrap_or_default(), &ask) {
+            let side = lock(&link.open).loads.remove(&id);
+            if let Some(side) = side {
+                (lock(&side.tell))(Event::End(Err(error)));
+            }
+            return Loading::new(|| ());
+        }
         if is_kept {
             link.say(&Ask::KeepLoad(id));
         }
@@ -497,6 +564,7 @@ impl Loads for Network {
         // told about these by the number of the socket.
         let (policies, around) = (request.policies.clone(), request.around.clone());
         let noted = LoadSide {
+            body: None,
             arrived: OnceLock::new(),
             tell: Mutex::new(Box::new(|_| ())),
             controller: None,
@@ -525,10 +593,37 @@ impl Loads for Network {
         })
     }
 
-    /// Calls find no addresses from here yet, as only the browser may open ports.
-    fn open_ports(&self, _: ports::Settings, tell: ports::Tell) -> ports::Ports {
-        tell(ports::News::Gathered);
-        ports::Ports::new(|_| ())
+    fn borrow(&self, ticket: Ticket) -> Contents {
+        Contents::borrowed(ticket, Arc::new(Files(self.0.clone())))
+    }
+
+    fn open_ports(&self, settings: ports::Settings, tell: ports::Tell) -> ports::Ports {
+        let (link, id) = (&self.0, self.0.id());
+        let (own, count) = (Arc::downgrade(link), AtomicUsize::new(0));
+        let read = move |length| {
+            // Not each packet is worth a message.
+            if count.fetch_add(length, Ordering::Relaxed) + length >= READ {
+                let length = count.swap(0, Ordering::Relaxed);
+                if let Some(own) = own.upgrade() {
+                    own.say(&Ask::TookPackets(id, length));
+                }
+            }
+        };
+        {
+            let mut open = lock(&link.open);
+            if !open.is_over {
+                open.ports.insert(id, OpenPorts(Arc::new(tell), Arc::new(read)));
+            }
+        }
+        link.say(&Ask::OpenPorts(id, Box::new(settings)));
+        let end = OnPortsDrop(link.clone(), id);
+        ports::Ports::new(move |order| {
+            let OnPortsDrop(link, id) = &end;
+            link.say(&match order {
+                ports::Order::Find { number, host, port } => Ask::FindAddress { id: *id, number, host, port },
+                ports::Order::Send { from, to, bytes } => Ask::SendPacket { id: *id, from, to, bytes },
+            });
+        })
     }
 
     fn listen(&self, mut request: Request, ended: Ended, tell: TellStream) -> EventStream {
@@ -536,6 +631,7 @@ impl Loads for Network {
         request.controller = Control::Nobody;
         let (policies, around) = (request.policies.clone(), request.around.clone());
         let noted = LoadSide {
+            body: None,
             arrived: OnceLock::new(),
             tell: Mutex::new(Box::new(|_| ())),
             controller: None,
@@ -563,6 +659,67 @@ impl Loads for Network {
             Some((Answer::Names(names), ..)) => names,
             _ => Vec::new(),
         }
+    }
+}
+
+/// Files of the user, which the browser reads.
+struct Files(Arc<Link>);
+
+impl Files {
+    fn ask(&self, number: u64, question: FileQuestion) -> io::Result<(Answer, Vec<u8>)> {
+        match self.0.ask(Question::File(number, question)) {
+            Some((Answer::Failed(error), ..)) => Err(error),
+            Some((answer, bytes, _)) => Ok((answer, bytes)),
+            None => Err(io::Error::other(GONE)),
+        }
+    }
+}
+
+impl Lender for Files {
+    fn read(&self, number: u64, start: u64, size: u64) -> io::Result<Vec<u8>> {
+        let mut all = Vec::new();
+        while (all.len() as u64) < size {
+            let done = all.len() as u64;
+            let size = (size - done).min(PIECE as u64);
+            let (_, bytes) = self.ask(number, FileQuestion::Read { start: start + done, size })?;
+            if bytes.len() as u64 != size {
+                return Err(io::ErrorKind::UnexpectedEof.into());
+            }
+            if all.is_empty() { all = bytes } else { all.extend(bytes) }
+        }
+        Ok(all)
+    }
+
+    fn look(&self, number: u64, names: &[String]) -> Option<Inside> {
+        match self.ask(number, FileQuestion::Look(names.to_vec())).ok()?.0 {
+            Answer::Inside(Some(messages::Inside::File(ticket, modified))) => {
+                let lender = Arc::new(Self(self.0.clone()));
+                Some(Inside::File(Contents::borrowed(ticket, lender), modified))
+            }
+            Answer::Inside(Some(messages::Inside::Directory)) => Some(Inside::Directory),
+            _ => None,
+        }
+    }
+
+    fn list(&self, number: u64, names: &[String]) -> io::Result<Vec<(String, bool)>> {
+        match self.ask(number, FileQuestion::List(names.to_vec()))?.0 {
+            Answer::Listed(all) => Ok(all),
+            _ => Err(io::ErrorKind::InvalidData.into()),
+        }
+    }
+
+    fn end(&self, number: u64) {
+        self.0.say(&Ask::EndFile(number));
+    }
+}
+
+struct OnPortsDrop(Arc<Link>, Id);
+
+impl Drop for OnPortsDrop {
+    fn drop(&mut self) {
+        let dropped = lock(&self.0.open).ports.remove(&self.1);
+        drop(dropped);
+        self.0.say(&Ask::ClosePorts(self.1));
     }
 }
 

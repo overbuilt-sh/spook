@@ -5,6 +5,7 @@
 //! with colors of their own are drawn as sRGB, whatever the canvas has.
 
 mod bitmap;
+mod capture;
 mod context;
 mod ink;
 mod offscreen;
@@ -16,6 +17,7 @@ pub mod webgl;
 pub use bitmap::{
     BITMAP_CONTEXT, Bitmap, Holder, IMAGE_BITMAP, create as create_bitmap, object as bitmap_object,
 };
+pub use capture::{CANVAS_TRACK, capture_stream};
 pub use context::{CONTEXT, OFFSCREEN_CONTEXT, TEXT_METRICS};
 pub use ink::{CANVAS_GRADIENT, CANVAS_PATTERN};
 pub use offscreen::{OFFSCREEN_CANVAS, Offscreen, open as open_canvas, take_control};
@@ -60,6 +62,8 @@ pub struct Backing {
     is_shown: bool,
     /// What that element had when it gave control away.
     inherited: Option<Arc<Inherited>>,
+    /// Who wants to know of each picture.
+    watch: Arc<capture::Watch>,
 }
 
 /// What text has from the element that a canvas was made from, whatever happens
@@ -74,7 +78,18 @@ impl Backing {
     fn new(cx: &Cx, size: [u32; 2], is_shown: bool) -> Self {
         let surface = Arc::new(Mutex::new(blank(cx, size)));
         cx.world.surfaces.borrow_mut().push(Arc::downgrade(&surface));
-        Self { surface, is_clean: Arc::new(AtomicBool::new(true)), is_shown, inherited: None }
+        Self {
+            surface,
+            is_clean: Arc::new(AtomicBool::new(true)),
+            is_shown,
+            inherited: None,
+            watch: Arc::default(),
+        }
+    }
+
+    /// One that an element shows.
+    fn shown(cx: &Cx, canvas: Value, size: [u32; 2]) -> Self {
+        Self { watch: capture::early(cx, canvas), ..Self::new(cx, size, true) }
     }
 
     pub fn surface(&self) -> MutexGuard<'_, Surface> {
@@ -94,6 +109,7 @@ impl Backing {
         if self.is_shown {
             cx.world.embedder.surface_changed();
         }
+        self.watch.changed(cx, self);
     }
 
     /// Starts over with another size, or the same one.
@@ -106,6 +122,7 @@ impl Backing {
         if self.is_shown {
             cx.world.embedder.surface_resized();
         }
+        self.watch.changed(cx, self);
     }
 
     fn size(&self) -> [u32; 2] {
@@ -273,7 +290,7 @@ pub fn get_context(cx: &mut Cx) -> JsResult {
         return Ok(if is_kind(cx, context, &kind) { context } else { Value::Null });
     }
     let context = make_context(cx, &kind, "CanvasRenderingContext2D", attributes, |cx| {
-        let backing = Backing::new(cx, size(cx, node), true);
+        let backing = Backing::shown(cx, cx.this, size(cx, node));
         cx.view_of(node).show_surface(node, &backing.surface);
         backing
     })?;

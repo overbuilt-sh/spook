@@ -600,7 +600,7 @@ pub fn drop_files(cx: &mut Cx, mouse: Mouse, mut files: Vec<Blob>) -> Landing {
     let is_there = cx.world.document.borrow().is_connected(over);
     let Some(node) = is_there.then(|| file_control(cx, over)).flatten() else { return Landing::Unwanted };
     // They have no way to show what is in a directory.
-    files.retain(|file| file.bytes.directory().is_none());
+    files.retain(|file| !file.bytes.is_directory());
     if files.is_empty() {
         return Landing::Refused;
     }

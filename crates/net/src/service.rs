@@ -8,7 +8,7 @@ use crate::cookies::{Access, Cookies};
 use crate::events::{EventStream, StreamNews};
 use crate::ports::{self, Ports};
 use crate::socket::{Limits, News, Socket};
-use crate::{Error, Load, Place, Request, Response, Url};
+use crate::{Contents, Error, Load, Place, Request, Response, Ticket, Url};
 use serde::{Deserialize, Serialize};
 use spook_policy::Space;
 
@@ -56,6 +56,12 @@ pub trait Loads: Send + Sync {
 
     /// See [`EventStream::open`].
     fn listen(&self, request: Request, ended: Ended, tell: TellStream) -> EventStream;
+
+    /// A file or directory of the user that only the browser can read, for pages in
+    /// another process. There is nothing in it if this is the browser.
+    fn borrow(&self, _: Ticket) -> Contents {
+        Contents::default()
+    }
 
     /// The storage keys that servers asked to clear, each once. Those of an
     /// answer are there before the answer.

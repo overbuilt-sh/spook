@@ -8,11 +8,10 @@
 //! [`Painter::note_odd`]: crate::paint::Painter
 
 use spook_css::Viewport;
-use spook_css::hash::FastMap;
+use spook_css::hash::{FastMap, FastSet};
 use spook_dom::{Document, Namespace, NodeId};
 use spook_layout::Fragments;
 use spook_svg::outermost;
-use std::collections::HashSet;
 use std::ops::Range;
 
 /// What is painted of some boxes at once.
@@ -72,7 +71,7 @@ pub struct Touched {
     /// Whether it can be anything.
     pub all: bool,
     /// The outermost `<svg>` elements with something else in them.
-    drawings: HashSet<NodeId>,
+    drawings: FastSet<NodeId>,
     /// The address of the document back then.
     address: Option<String>,
 }

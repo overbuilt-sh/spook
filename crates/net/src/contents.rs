@@ -1,6 +1,7 @@
 //! What is sent or read, of which not all has to be in memory.
 //! <https://w3c.github.io/FileAPI/#blob-section>
 
+use crate::lent::{Borrowed, Lender, Ticket};
 use hyper::body::Bytes;
 use serde::ser::Error as _;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
@@ -8,9 +9,9 @@ use std::collections::VecDeque;
 use std::fs::{File, Metadata};
 use std::io::{self, Read, Seek, SeekFrom};
 use std::ops::Range;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
-use std::time::SystemTime;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 /// More than this is not read into memory at once.
 const MOST: usize = 512 << 20;
@@ -22,12 +23,12 @@ const MOST: usize = 512 << 20;
 /// they were chosen, that fails, as the standard wants.
 ///
 /// Only bytes go to other processes and come from there. Whoever could send the
-/// name of a file could name any.
+/// name of a file could name any. Files have to be lent, see [`crate::Lent`].
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Contents(Inside);
+pub struct Contents(Form);
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-enum Inside {
+enum Form {
     Memory(Arc<[u8]>),
     /// Some of it is on the disk.
     Mixed(Arc<[Piece]>),
@@ -50,11 +51,37 @@ struct Part {
 /// A file as it was when the user chose it.
 #[derive(Debug, PartialEq, Eq)]
 struct Known {
-    path: PathBuf,
+    home: Home,
     size: u64,
     modified: Option<SystemTime>,
     /// Then nobody can read it, but look into it.
     is_directory: bool,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum Home {
+    Disk(PathBuf),
+    /// The disk, for another process.
+    Elsewhere(Borrowed),
+}
+
+/// What is at a place in a directory.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Inside {
+    Directory,
+    File(Contents, Option<SystemTime>),
+}
+
+/// A piece of contents, for those who pass them on to where the files are.
+pub enum Bit<'a> {
+    Memory(&'a [u8]),
+    Borrowed {
+        number: u64,
+        start: u64,
+        size: u64,
+    },
+    /// On the disk of this process.
+    Disk,
 }
 
 impl Known {
@@ -67,8 +94,9 @@ impl Known {
 
     fn open(&self) -> io::Result<File> {
         // Something else could be there by now, and opening a pipe takes forever.
-        self.check(&std::fs::metadata(&self.path)?)?;
-        let file = File::open(&self.path)?;
+        let Home::Disk(path) = &self.home else { return Err(io::ErrorKind::Unsupported.into()) };
+        self.check(&std::fs::metadata(path)?)?;
+        let file = File::open(path)?;
         self.check(&file.metadata()?)?;
         Ok(file)
     }
@@ -91,31 +119,31 @@ impl<'de> Deserialize<'de> for Contents {
 
 impl Default for Contents {
     fn default() -> Self {
-        Self(Inside::Memory(Arc::default()))
+        Self(Form::Memory(Arc::default()))
     }
 }
 
 impl From<Arc<[u8]>> for Contents {
     fn from(bytes: Arc<[u8]>) -> Self {
-        Self(Inside::Memory(bytes))
+        Self(Form::Memory(bytes))
     }
 }
 
 impl From<Vec<u8>> for Contents {
     fn from(bytes: Vec<u8>) -> Self {
-        Self(Inside::Memory(bytes.into()))
+        Self(Form::Memory(bytes.into()))
     }
 }
 
 impl From<&[u8]> for Contents {
     fn from(bytes: &[u8]) -> Self {
-        Self(Inside::Memory(bytes.into()))
+        Self(Form::Memory(bytes.into()))
     }
 }
 
 impl<const N: usize> From<[u8; N]> for Contents {
     fn from(bytes: [u8; N]) -> Self {
-        Self(Inside::Memory(Arc::new(bytes)))
+        Self(Form::Memory(Arc::new(bytes)))
     }
 }
 
@@ -124,26 +152,88 @@ impl Contents {
     /// readable, see [`Self::directory`].
     pub fn file(path: PathBuf, about: &Metadata) -> Self {
         let (size, modified) = (about.len(), about.modified().ok());
-        let known = Known { path, size, modified, is_directory: about.is_dir() };
+        let known = Known { home: Home::Disk(path), size, modified, is_directory: about.is_dir() };
         let part = Part { start: 0, size: known.size, of: Arc::new(known) };
-        Self(Inside::Mixed([Piece::File(part)].into()))
+        Self(Form::Mixed([Piece::File(part)].into()))
     }
 
-    /// Where the directory is that this stands for, if it is one.
-    pub fn directory(&self) -> Option<&Path> {
+    /// A whole file or directory that another process has.
+    pub fn borrowed(ticket: Ticket, lender: Arc<dyn Lender>) -> Self {
+        let Ticket { number, size, is_directory } = ticket;
+        let home = Home::Elsewhere(Borrowed { number, lender });
+        let of = Arc::new(Known { home, size, modified: None, is_directory });
+        Self(Form::Mixed([Piece::File(Part { start: 0, size, of })].into()))
+    }
+
+    fn folder(&self) -> Option<&Home> {
         match &self.0 {
-            Inside::Mixed(pieces) => match &**pieces {
-                [Piece::File(part)] if part.of.is_directory => Some(&part.of.path),
+            Form::Mixed(pieces) => match &**pieces {
+                [Piece::File(part)] if part.of.is_directory => Some(&part.of.home),
                 _ => None,
             },
-            Inside::Memory(_) => None,
+            Form::Memory(_) => None,
         }
+    }
+
+    pub fn is_directory(&self) -> bool {
+        self.folder().is_some()
+    }
+
+    /// What is in this directory under these names, one in the other, if it is
+    /// anything. This waits for the disk.
+    pub fn look(&self, names: &[String]) -> Option<Inside> {
+        let root = match self.folder()? {
+            Home::Disk(root) => root,
+            Home::Elsewhere(it) => return it.lender.look(it.number, names),
+        };
+        let (path, about) = find(root, names)?;
+        if about.is_dir() {
+            return Some(Inside::Directory);
+        }
+        about.is_file().then(|| Inside::File(Self::file(path, &about), about.modified().ok()))
+    }
+
+    /// The names in such a directory, and whether they are directories too.
+    pub fn list(&self, names: &[String]) -> io::Result<Vec<(String, bool)>> {
+        let root = match self.folder().ok_or(io::ErrorKind::NotFound)? {
+            Home::Disk(root) => root,
+            Home::Elsewhere(it) => return it.lender.list(it.number, names),
+        };
+        let (path, _) = find(root, names).ok_or(io::ErrorKind::NotFound)?;
+        let mut known = Vec::new();
+        for entry in std::fs::read_dir(path)? {
+            let entry = entry?;
+            let (Ok(name), Ok(kind)) = (entry.file_name().into_string(), entry.file_type()) else { continue };
+            if kind.is_dir() || kind.is_file() {
+                known.push((name, kind.is_dir()));
+            }
+        }
+        known.sort();
+        Ok(known)
+    }
+
+    /// All of it in order.
+    pub fn bits(&self) -> impl Iterator<Item = Bit<'_>> {
+        let (memory, pieces) = match &self.0 {
+            Form::Memory(bytes) => (Some(Bit::Memory(bytes)), &[][..]),
+            Form::Mixed(pieces) => (None, &**pieces),
+        };
+        fn bit(piece: &Piece) -> Bit<'_> {
+            match piece {
+                Piece::Memory(bytes) => Bit::Memory(bytes),
+                Piece::File(Part { of, start, size }) => match &of.home {
+                    Home::Elsewhere(it) => Bit::Borrowed { number: it.number, start: *start, size: *size },
+                    Home::Disk(_) => Bit::Disk,
+                },
+            }
+        }
+        memory.into_iter().chain(pieces.iter().map(bit))
     }
 
     pub fn len(&self) -> usize {
         match &self.0 {
-            Inside::Memory(bytes) => bytes.len(),
-            Inside::Mixed(pieces) => pieces.iter().map(Piece::len).sum(),
+            Form::Memory(bytes) => bytes.len(),
+            Form::Mixed(pieces) => pieces.iter().map(Piece::len).sum(),
         }
     }
 
@@ -154,8 +244,8 @@ impl Contents {
     /// All of it, if none is on the disk.
     pub fn memory(&self) -> Option<&Arc<[u8]>> {
         match &self.0 {
-            Inside::Memory(bytes) => Some(bytes),
-            Inside::Mixed(_) => None,
+            Form::Memory(bytes) => Some(bytes),
+            Form::Mixed(_) => None,
         }
     }
 
@@ -165,8 +255,8 @@ impl Contents {
             return self.clone();
         }
         let pieces = match &self.0 {
-            Inside::Memory(bytes) => return bytes[range].into(),
-            Inside::Mixed(pieces) => pieces,
+            Form::Memory(bytes) => return bytes[range].into(),
+            Form::Mixed(pieces) => pieces,
         };
         let mut builder = Builder::default();
         let mut start = 0;
@@ -212,8 +302,8 @@ impl Contents {
             Piece::File(part) => Rest::File(part.clone(), None),
         };
         ContentsReader(match &self.0 {
-            Inside::Memory(bytes) => [Rest::Memory(Bytes::from_owner(bytes.clone()))].into(),
-            Inside::Mixed(pieces) => pieces.iter().map(rest).collect(),
+            Form::Memory(bytes) => [Rest::Memory(Bytes::from_owner(bytes.clone()))].into(),
+            Form::Mixed(pieces) => pieces.iter().map(rest).collect(),
         })
     }
 }
@@ -225,6 +315,31 @@ impl Piece {
             Self::File(part) => usize::try_from(part.size).unwrap_or(usize::MAX),
         }
     }
+}
+
+/// Where something in a directory is. Links could lead to what the user did not mean
+/// to give away.
+fn find(root: &Path, names: &[String]) -> Option<(PathBuf, Metadata)> {
+    let mut path = root.to_owned();
+    let mut about = std::fs::metadata(&path).ok()?;
+    for name in names {
+        let mut parts = Path::new(name).components();
+        if !matches!((parts.next(), parts.next()), (Some(Component::Normal(_)), None)) {
+            return None;
+        }
+        path.push(name);
+        about = std::fs::symlink_metadata(&path).ok()?;
+        if about.is_symlink() {
+            return None;
+        }
+    }
+    Some((path, about))
+}
+
+/// In milliseconds since 1970, as scripts want it.
+pub fn in_milliseconds(modified: Option<SystemTime>) -> f64 {
+    let since = modified.and_then(|time| time.duration_since(UNIX_EPOCH).ok());
+    since.map_or(0.0, |time| time.as_millis() as f64)
 }
 
 /// Puts contents together, without reading any of them.
@@ -243,8 +358,8 @@ impl Builder {
 
     pub fn add(&mut self, contents: &Contents) {
         match &contents.0 {
-            Inside::Memory(bytes) => self.last.extend_from_slice(bytes),
-            Inside::Mixed(pieces) => pieces.iter().for_each(|piece| self.piece(piece.clone())),
+            Form::Memory(bytes) => self.last.extend_from_slice(bytes),
+            Form::Mixed(pieces) => pieces.iter().for_each(|piece| self.piece(piece.clone())),
         }
     }
 
@@ -269,7 +384,7 @@ impl Builder {
             return self.last.into();
         }
         self.end_bytes();
-        Contents(Inside::Mixed(self.pieces.into()))
+        Contents(Form::Mixed(self.pieces.into()))
     }
 }
 
@@ -304,6 +419,16 @@ impl ContentsReader {
 impl Part {
     /// Goes on with this part, of which `file` is open once something was read.
     fn next_piece(&mut self, file: &mut Option<File>, most: usize) -> io::Result<Bytes> {
+        let size = self.size.min(most as u64);
+        if let Home::Elsewhere(it) = &self.of.home {
+            // Nobody asks for nothing, and others check what was changed.
+            let bytes = if size == 0 { Vec::new() } else { it.lender.read(it.number, self.start, size)? };
+            if bytes.len() as u64 != size {
+                return Err(io::ErrorKind::UnexpectedEof.into());
+            }
+            (self.start, self.size) = (self.start + size, self.size - size);
+            return Ok(bytes.into());
+        }
         let file = match file {
             Some(file) => file,
             None => {
@@ -312,7 +437,7 @@ impl Part {
                 file.insert(new)
             }
         };
-        let mut bytes = vec![0; self.size.min(most as u64) as usize];
+        let mut bytes = vec![0; size as usize];
         file.read_exact(&mut bytes)?;
         self.start += bytes.len() as u64;
         self.size -= bytes.len() as u64;
