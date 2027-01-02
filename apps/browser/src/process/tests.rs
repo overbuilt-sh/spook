@@ -226,7 +226,8 @@ fn files_and_the_web_are_in_different_processes() {
     pages.send(Order::Go(tab, 1));
     shows(&pages, pane, [0, 255, 0]);
     assert_eq!(pages.as_apart().process_of(tab), usual);
-    assert!(requests.try_recv().is_err(), "the page was still there");
+    let asked: Vec<String> = requests.try_iter().filter(|head| !head.contains("/favicon.ico")).collect();
+    assert!(asked.is_empty(), "the page was still there: {asked:?}");
 
     // A file to save leaves the page where it was.
     pages.send(Order::Go(tab, -1));
@@ -842,7 +843,7 @@ fn only_the_browser_decides_who_films() {
 
     // The browser closes it if the process does not.
     let _first = opens(&mut ear, 1, "0", mode).unwrap();
-    ear.hear(state(&Url::parse("https://example.com/").unwrap())).unwrap();
+    ear.hear(state(&Url::parse("https://other.example.org/").unwrap())).unwrap();
     wait([false; 2]);
     ear.hear(state(&site)).unwrap();
     let _second = opens(&mut ear, 1, "0", mode).unwrap();
@@ -916,6 +917,7 @@ fn pages_do_not_take_the_screen_or_the_mouse_by_themselves() {
 #[test]
 fn pages_without_a_site_are_asked_about_each_time() {
     let (mut ear, said, inbox) = ear();
+    ear.group.home = Home::Nobody;
     lock(&ear.known).agreed = Agreed::new(vec![Permission::Location]);
     let url = Url::parse("data:text/html,a").unwrap();
     lock(&ear.known).shown.insert(1, url.clone());

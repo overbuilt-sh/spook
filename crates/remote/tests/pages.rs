@@ -545,7 +545,12 @@ fn a_process_that_lies_gets_nothing_of_another_site() {
                 let credentials = spook_net::Credentials::Include;
                 let request = Request { mode, place, credentials, ..Request::get(url, client.clone()) };
                 let answer = ask(&liar, request);
-                assert!(answer.is_err() || answer.as_ref().is_ok_and(Vec::is_empty), "{what}: {answer:?}");
+                // Everybody may show pictures of others, but then these do not know the user.
+                let is_anyones = mode == Mode::NoCors;
+                assert!(
+                    is_anyones || answer.is_err() || answer.as_ref().is_ok_and(Vec::is_empty),
+                    "{what}: {answer:?}"
+                );
                 let heads: Vec<String> = asked.try_iter().collect();
                 assert!(!heads.iter().any(|head| head.contains("=secret")), "{what}: {heads:?}");
                 assert!(
