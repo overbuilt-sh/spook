@@ -3694,7 +3694,7 @@ const red = { r: 255, g: 0, b: 0 };
         }
     });
     await use('region', async () => navigator.languages.length > 0 && !!new Intl.DateTimeFormat().resolvedOptions().timeZone);
-    window.all = Object.entries(all).map(([name, text]) => name + ': ' + text).join('\n');
+    window.found = Object.entries(all).map(([name, text]) => name + ': ' + text).join('\n');
     document.title = 'used';
 })();
 onclick = () => {
@@ -3759,7 +3759,7 @@ fn pages_can_use_everything() {
         database: kept\ncaches: stored\nown files: written\nstorage: b,c,d=e\nevents: news\nwebgl: 255,0,0,255\n\
         pictures: 255,0,0,255\nsound: 1\nsecrets: 227 36\nassembly: 42\ndevices: videoinput,audioinput\n\
         permissions: prompt\ngamepad: Gamepad\nregion: true";
-    assert_eq!(look(&mut browser, "all"), expected);
+    assert_eq!(look(&mut browser, "found"), expected);
 
     // A page that it opens knows it, and can be closed by it.
     click_page(&mut browser);
