@@ -59,7 +59,7 @@ fn pages_sleep_and_come_back_as_they_were() {
         "data:text/html,<title>one</title><script>onclick=()=>document.title='changed'</script>",
     ));
     wait(&mut page, |page| page.title() == "one" && !page.is_loading());
-    page.evaluate("document.title = 'changed'");
+    page.evaluate("document.title = 'changed'").unwrap();
     let (mut visits, _) = page.visits();
     page.sleep();
     assert!(page.is_blank() && !page.is_loading());
