@@ -1,5 +1,6 @@
 //! Tracks that belong together: <https://w3c.github.io/mediacapture-main/#mediastream>
 
+use super::recorder;
 use super::track::{self, Track};
 use crate::crypto::random_uuid;
 use crate::dom::events;
@@ -66,8 +67,9 @@ pub fn change_remotely(cx: &mut Cx, target: Value, value: Value, is_there: bool)
     events::dispatch(cx, target, event);
 }
 
-/// Whoever plays a stream with this track may be done.
+/// Whoever plays or records a stream with this track may be done.
 pub fn track_ended(cx: &mut Cx, track: ObjectId) {
+    recorder::track_ended(cx);
     media::streams_changed(cx, |stream| stream.has(track));
 }
 
@@ -123,6 +125,7 @@ fn set(cx: &mut Cx, stream: &Stream, track: ObjectId, is_there: bool) -> bool {
         stream.tracks.borrow_mut().retain(|known| *known != track);
     }
     media::streams_changed(cx, |changed| std::ptr::eq(changed, stream));
+    recorder::stream_changed(cx, stream);
     true
 }
 

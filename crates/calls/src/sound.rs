@@ -5,7 +5,7 @@
 //! are 48 000 in a second.
 
 use fabric_opus::Decoder;
-use opus_pure::{Application, OpusEncoder};
+use opus_pure::{Application, OpusEncoder, RateControl};
 use std::collections::{BTreeMap, VecDeque};
 use std::time::{Duration, Instant};
 
@@ -47,6 +47,21 @@ impl Speaker {
         encoder.use_inband_fec = true;
         encoder.packet_loss_perc = 10;
         Some(Self { encoder, channels, rest: Vec::new(), time: 0 })
+    }
+
+    /// One for what is kept and not sent, with sound for both ears.
+    pub fn for_files(rate: u32, is_constant: bool) -> Option<Self> {
+        let mut encoder = OpusEncoder::new(RATE as i32, 2, Application::Audio).ok()?;
+        encoder.bitrate_bps = i32::try_from(rate).unwrap_or(i32::MAX).clamp(6000, 510_000);
+        if is_constant {
+            encoder.rate_control = RateControl::Cbr;
+        }
+        Some(Self { encoder, channels: 2, rest: Vec::new(), time: 0 })
+    }
+
+    /// How many moments of the first packet are from before the sound began.
+    pub fn delay(&self) -> usize {
+        self.encoder.lookahead()
     }
 
     /// How many bits a second it takes, if that is to be something else.

@@ -7,11 +7,14 @@
 
 mod constraints;
 mod devices;
+pub mod recorder;
 mod screen;
 pub mod stream;
+mod tape;
 pub mod track;
 
 pub use devices::{DEVICE_INFO, INPUT_INFO, MEDIA_DEVICES, OF_NAVIGATOR, devices_changed};
+pub use recorder::{BLOB_EVENT, RECORDER, Recorders};
 pub use stream::{STREAM, Stream};
 pub use track::{OVERCONSTRAINED, TRACK, TRACK_EVENT, Track, Tracks, permits_changed};
 

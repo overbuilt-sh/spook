@@ -23,6 +23,7 @@ mod system;
 mod wav;
 mod webm;
 mod whole;
+mod writer;
 
 pub use buffer::Buffer;
 pub use clock::RATE;
@@ -45,6 +46,7 @@ pub use resample::{Moment, Resampler};
 pub use system::{picture_in, press::Press, sound_in};
 pub use webm::{Event, Start};
 pub use whole::decode_whole;
+pub use writer::Writer;
 
 use std::fmt;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
