@@ -41,6 +41,10 @@ pub struct Recorder {
     stream: Value,
     realm: u32,
     kind: RefCell<String>,
+    /// What that becomes once it starts, if it does not say all.
+    full: Cell<Option<&'static str>>,
+    /// The last of its recordings.
+    run: Cell<u64>,
     status: Cell<Status>,
     /// How many bits a second, for sound and for pictures.
     rates: Cell<[u32; 2]>,
@@ -96,8 +100,13 @@ impl Recorders {
         self.0.borrow().values().map(rest).min().unwrap_or(Rest::Forever)
     }
 
-    fn all(&self) -> Vec<(ObjectId, Rc<Recorder>)> {
-        self.0.borrow().values().map(|known| (known.object, known.recorder.clone())).collect()
+    /// Those that were not stopped yet.
+    fn running(&self) -> Vec<(u64, Rc<Recorder>)> {
+        let all = self.0.borrow();
+        let running = all.iter().filter(|(id, known)| {
+            known.recorder.run.get() == **id && known.recorder.status.get() != Status::Inactive
+        });
+        running.map(|(id, known)| (*id, known.recorder.clone())).collect()
     }
 }
 
@@ -174,6 +183,8 @@ fn construct(cx: &mut Cx) -> JsResult {
         stream,
         realm,
         kind: RefCell::new(kind),
+        full: Cell::default(),
+        run: Cell::default(),
         status: Cell::new(Status::Inactive),
         rates: Cell::new(rates),
         total,
@@ -192,9 +203,9 @@ fn start(cx: &mut Cx) -> JsResult {
     if recorder.status.get() != Status::Inactive {
         return cx.throw("InvalidStateError", "It records already");
     }
-    let Some(window) = cx.world.window_in(recorder.realm) else {
+    if cx.world.window_in(recorder.realm).is_none() {
         return cx.throw("NotSupportedError", "The page of this is gone");
-    };
+    }
     let tracks = cx.state_of::<Stream>(recorder.stream).map(|it| it.tracks(cx)).unwrap_or_default();
     let tracks: Vec<_> = tracks.into_iter().map(|it| it.1).filter(|track| track.is_live()).collect();
     let films = tracks.iter().filter(|track| track.is_video).count();
@@ -218,6 +229,14 @@ fn start(cx: &mut Cx) -> JsResult {
             _ => {}
         }
     }
+    let codecs = match (films > 0, has_sound) {
+        (true, true) => "video/webm;codecs=vp8,opus",
+        (true, false) => "video/webm;codecs=vp8",
+        (false, _) => "audio/webm;codecs=opus",
+    };
+    let given = recorder.kind.borrow().to_ascii_lowercase();
+    let is_told = (films == 0 || given.contains("vp8")) && (!has_sound || given.contains("opus"));
+    recorder.full.set((!is_told).then_some(codecs));
     let order = Order {
         rates: recorder.rates.get(),
         is_constant: recorder.is_constant,
@@ -229,25 +248,11 @@ fn start(cx: &mut Cx) -> JsResult {
     let tell = move |told| post.send(move |world, _| hear(world, id, told));
     let tape = Tape::start(&tracks, order, Box::new(tell));
     recorder.tape.replace(Some(tape));
+    recorder.run.set(id);
     recorder.tracks.replace(tracks);
     recorder.status.set(Status::Recording);
     let known = Known { object, realm: recorder.realm, recorder: recorder.clone() };
     cx.world.recorders.0.borrow_mut().insert(id, known);
-    cx.world.clone().queue_for(Some(&window), vec![cx.this], move |cx, values| {
-        let codecs = match (films > 0, has_sound) {
-            (true, true) => "video/webm;codecs=vp8,opus",
-            (true, false) => "video/webm;codecs=vp8",
-            (false, _) => "audio/webm;codecs=opus",
-        };
-        let is_told = |kind: &str| {
-            let kind = kind.to_ascii_lowercase();
-            (films == 0 || kind.contains("vp8")) && (!has_sound || kind.contains("opus"))
-        };
-        if !is_told(&recorder.kind.borrow()) {
-            recorder.kind.replace(codecs.to_owned());
-        }
-        events::fire(cx, values[0], "start", false, false);
-    });
     Ok(Value::Undefined)
 }
 
@@ -260,6 +265,18 @@ fn hear(world: &World, id: u64, told: Told) {
         let found = cx.world.recorders.0.borrow().get(&id).map(|known| known.recorder.clone());
         let Some(recorder) = found else { return };
         match told {
+            Told::Started => {
+                if let Some(full) = recorder.full.take() {
+                    recorder.kind.replace(full.to_owned());
+                }
+                events::fire(cx, values[0], "start", false, false);
+            }
+            Told::Paused(is_paused) => {
+                events::fire(cx, values[0], if is_paused { "pause" } else { "resume" }, false, false);
+            }
+            Told::Changed => {
+                fail(cx, values[0], "InvalidModificationError", "The stream has other tracks now");
+            }
             Told::Data(bytes, time) => {
                 let kind = recorder.kind.borrow().clone();
                 let blob = Blob { bytes: bytes.into(), kind, name: None, modified: 0.0 };
@@ -272,8 +289,7 @@ fn hear(world: &World, id: u64, told: Told) {
             Told::Over { has_failed } => {
                 cx.world.recorders.0.borrow_mut().remove(&id);
                 // It may have started again since.
-                let is_this = !cx.world.recorders.all().iter().any(|(other, _)| *other == object);
-                if is_this && has_failed {
+                if has_failed && recorder.run.get() == id {
                     recorder.status.set(Status::Inactive);
                     recorder.tape.take();
                     fail(cx, values[0], "UnknownError", "The recording is too long, or cannot go on");
@@ -293,44 +309,47 @@ fn fail(cx: &mut Cx, object: Value, name: &str, message: &str) {
 }
 
 /// Ends it. What there is still comes, and then the event.
-fn end(recorder: &Recorder) {
+fn end(recorder: &Recorder, has_changed: bool) {
     recorder.status.set(Status::Inactive);
     recorder.tracks.take();
     if let Some(tape) = recorder.tape.take() {
-        tape.stop();
+        tape.stop(has_changed);
     }
 }
 
+/// Ends a recording soon, unless it ends before that. Scripts that
+/// stop it right now do so first.
+fn end_soon(cx: &Cx, id: u64, recorder: Rc<Recorder>, has_changed: bool) {
+    let window = cx.world.window_of(recorder.realm);
+    cx.world.queue_for(Some(&window), Vec::new(), move |_, _| {
+        if recorder.run.get() == id && recorder.status.get() != Status::Inactive {
+            end(&recorder, has_changed);
+        }
+    });
+}
+
 /// Ends the recordings whose tracks have all ended.
-pub fn track_ended(cx: &mut Cx) {
-    for (_, recorder) in cx.world.recorders.all() {
-        if recorder.status.get() != Status::Inactive
-            && !recorder.tracks.borrow().iter().any(|track| track.is_live())
-        {
-            end(&recorder);
+pub fn track_ended(cx: &Cx) {
+    for (id, recorder) in cx.world.recorders.running() {
+        if !recorder.tracks.borrow().iter().any(|track| track.is_live()) {
+            end_soon(cx, id, recorder, false);
         }
     }
 }
 
 /// Recordings end if their stream gets other tracks.
-pub fn stream_changed(cx: &mut Cx, stream: &Stream) {
-    for (object, recorder) in cx.world.recorders.all() {
-        let is_its =
-            cx.state_of::<Stream>(recorder.stream).is_some_and(|own| std::ptr::eq(&raw const *own, stream));
-        if !is_its || recorder.status.get() == Status::Inactive {
-            continue;
+pub fn stream_changed(cx: &Cx, stream: &Stream) {
+    for (id, recorder) in cx.world.recorders.running() {
+        let own = cx.state_of::<Stream>(recorder.stream);
+        if own.is_some_and(|own| std::ptr::eq(&raw const *own, stream)) {
+            end_soon(cx, id, recorder, true);
         }
-        let window = cx.world.window_of(recorder.realm);
-        cx.world.clone().queue_for(Some(&window), vec![object.into()], |cx, values| {
-            fail(cx, values[0], "InvalidModificationError", "The stream has other tracks now");
-        });
-        end(&recorder);
     }
 }
 
 fn pause(cx: &mut Cx, is_paused: bool) -> JsResult {
     let recorder = cx.state::<Recorder>()?;
-    let (status, kind) = if is_paused { (Status::Paused, "pause") } else { (Status::Recording, "resume") };
+    let status = if is_paused { Status::Paused } else { Status::Recording };
     match recorder.status.get() {
         Status::Inactive => return cx.throw("InvalidStateError", "It does not record"),
         before if before == status => return Ok(Value::Undefined),
@@ -340,10 +359,6 @@ fn pause(cx: &mut Cx, is_paused: bool) -> JsResult {
     if let Some(tape) = &*recorder.tape.borrow() {
         tape.pause(is_paused);
     }
-    let window = cx.world.window_of(recorder.realm);
-    cx.world.clone().queue_for(Some(&window), vec![cx.this], move |cx, values| {
-        events::fire(cx, values[0], kind, false, false);
-    });
     Ok(Value::Undefined)
 }
 
@@ -378,7 +393,7 @@ pub const RECORDER: Interface =
         Method("stop", 0, |cx| {
             let recorder = cx.state::<Recorder>()?;
             if recorder.status.get() != Status::Inactive {
-                end(&recorder);
+                end(&recorder, false);
             }
             Ok(Value::Undefined)
         }),

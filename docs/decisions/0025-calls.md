@@ -237,7 +237,8 @@ those for calls, and we write WebM ourselves. Each recording has a thread that e
   could.
 - New STUN and TURN servers do not count for a connection that has looked for candidates once.
 - Canvases can give their pictures to a call, and audio graphs their sound, but `<video>` and `<audio>` cannot.
-- What is shared cannot be changed while it is, and `CaptureController` is not there.
+- What is shared cannot be changed while it is, and `CaptureController` is not there. What a page would rather have, a
+  window or a screen, is not passed on to the picker.
 - Simulcast and DTMF come after plain calls.
 - Empty messages are not sent. `sctp-proto` counts them without sending them, and all that follow would be stuck.
 - Messages to others are 64 KB at most, even if they take more: the direct interface of `str0m` cannot be told so.
@@ -248,5 +249,5 @@ those for calls, and we write WebM ourselves. Each recording has a thread that e
 Offer and answer, then ICE with STUN and TURN, DTLS and data channels, then sound, then pictures, then echo. About 7000
 lines of ours with tests. Each step is useful by itself, and the web platform tests in `webrtc/` measure it: 27 of 2355
 before the first, 1049 with data, 1792 of 2430 with sound, 1867 with pictures, and 1917 after calls with Chrome and
-Firefox. Many of the others want DTMF, several qualities at once, candidates for TCP, or sections that do not share a
+Firefox. `screen-capture/` has 114 of 191, where 51 of the others want `CaptureController`. Many of the others want DTMF, several qualities at once, candidates for TCP, or sections that do not share a
 transport.

@@ -45,10 +45,17 @@ pub struct Order {
 }
 
 pub enum Told {
+    /// The first of it is there.
+    Started,
+    Paused(bool),
+    /// It ends because the stream has other tracks.
+    Changed,
     /// What came since the last time, and when that began, in milliseconds.
     Data(Vec<u8>, f64),
     /// Nothing more comes, and maybe not because somebody wanted that.
-    Over { has_failed: bool },
+    Over {
+        has_failed: bool,
+    },
 }
 
 type Tell = dyn Fn(Told) + Send;
@@ -59,7 +66,8 @@ enum Step {
     Sound(usize, Arc<[Moment]>),
     Pause(bool),
     Cut,
-    Stop,
+    /// Also says whether it ends because of other tracks.
+    Stop(bool),
 }
 
 type Seen = Arc<Mutex<Option<Arc<Picture>>>>;
@@ -138,8 +146,8 @@ impl Tape {
     }
 
     /// Passes on the rest, and ends.
-    pub fn stop(self) {
-        self.step(Step::Stop);
+    pub fn stop(self, has_changed: bool) {
+        self.step(Step::Stop(has_changed));
     }
 }
 
@@ -308,6 +316,7 @@ struct Head {
     packets: VecDeque<(u64, Vec<u8>)>,
     /// When what is not passed on yet began.
     began: Duration,
+    has_started: bool,
     teller: Teller,
 }
 
@@ -341,6 +350,7 @@ impl Head {
             pictures: VecDeque::new(),
             packets: VecDeque::new(),
             began: Duration::ZERO,
+            has_started: false,
             teller,
         }
     }
@@ -356,7 +366,12 @@ impl Head {
                 Err(RecvTimeoutError::Timeout) => (Instant::now(), None),
                 Err(RecvTimeoutError::Disconnected) => return,
             };
-            let (is_last, is_cut) = (matches!(step, Some(Step::Stop)), matches!(step, Some(Step::Cut)));
+            let (is_last, is_cut) = (matches!(step, Some(Step::Stop(_))), matches!(step, Some(Step::Cut)));
+            let changes = match step {
+                Some(Step::Pause(is_paused)) => Some(Told::Paused(is_paused)),
+                Some(Step::Stop(true)) => Some(Told::Changed),
+                _ => None,
+            };
             match step {
                 Some(Step::Picture) => {
                     if let Some(film) = &mut self.film {
@@ -370,10 +385,19 @@ impl Head {
                     }
                 }
                 Some(Step::Pause(is_paused)) => self.clock.pause(now, is_paused),
-                Some(Step::Cut | Step::Stop) | None => {}
+                Some(Step::Cut | Step::Stop(_)) | None => {}
             }
             let at = self.clock.at(now);
             self.go_on(at, is_last);
+            let is_late =
+                self.writer.is_some() || now.saturating_duration_since(self.clock.start) > BEFORE_PICTURE;
+            if !self.has_started && (is_late || is_last || changes.is_some()) {
+                self.has_started = true;
+                (self.teller.tell)(Told::Started);
+            }
+            if let Some(told) = changes {
+                (self.teller.tell)(told);
+            }
             let length = self.writer.as_ref().map_or(0, Writer::len);
             let is_due = self.slice.is_some_and(|slice| length > 0 && at >= self.began + slice);
             let is_full = length > MOST;
@@ -399,7 +423,8 @@ impl Head {
             self.packets.extend(mix.packets(moments(at), is_last));
         }
         let size = self.film.as_ref().map(|film| film.brush.as_ref().map(|it| it.0));
-        if self.writer.is_none() && size == Some(None) && at < BEFORE_PICTURE && !is_last {
+        let (waits, has_none) = (size == Some(None), self.pictures.is_empty() && self.packets.is_empty());
+        if self.writer.is_none() && (waits || has_none) && at < BEFORE_PICTURE && !is_last {
             return;
         }
         let delay = self.mix.as_ref().map(|mix| mix.speaker.delay());
