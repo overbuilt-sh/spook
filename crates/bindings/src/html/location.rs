@@ -277,7 +277,12 @@ pub fn is_same_document(a: &Url, b: &Url) -> bool {
 pub fn go_to_fragment(cx: &mut Cx, mut url: Url, trip: Trip, is_own: bool) {
     let Trip { kind, own, .. } = trip.clone();
     let window = cx.window();
-    let text = take_directives(&mut url).filter(|_| {
+    let text = take_directives(&mut url);
+    if text.is_some() && url.fragment().is_none() {
+        // It is empty, which is another one than none at all.
+        url.set_fragment(Some(""));
+    }
+    let text = text.filter(|_| {
         let info = cx.world.info(window.document.get());
         let kind = info.content_type.borrow();
         is_own && matches!(kind.split(';').next().map(str::trim), Some("text/html" | "text/plain"))

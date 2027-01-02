@@ -235,7 +235,9 @@ pub fn update(
                     }
                     return;
                 }
-                Sight::Missing if entry.url.fragment().is_none() || current().is_none() => return,
+                Sight::Missing if entry.url.fragment().is_none_or(str::is_empty) || current().is_none() => {
+                    return;
+                }
                 Sight::Missing => {}
             }
         }

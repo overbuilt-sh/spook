@@ -4620,3 +4620,14 @@ fn view_transitions_go_from_one_document_to_the_next_in_frames() {
     let width = "f.contentWindow.eval('document.getAnimations().forEach(a => { a.pause(); a.currentTime = 0 }); old()')";
     assert_eq!(page.evaluate(width).as_deref(), Ok("80px"));
 }
+
+#[test]
+fn text_directives_without_an_anchor_still_change_the_fragment() {
+    let mut page = load("/start");
+    page.evaluate(
+        "onhashchange = e => log.push(e.newURL.split('/start')[1]); location.hash = ':~:text=a'; 0",
+    )
+    .unwrap();
+    expect(&mut page, "log.join()", "#");
+    assert_eq!(page.evaluate("location.hash").unwrap(), "");
+}
