@@ -2504,12 +2504,12 @@ fn first_lines_are_around_what_is_on_them() {
 }
 
 #[test]
-fn what_does_not_apply_to_first_lines_is_inherited_past_them() {
+fn first_lines_only_pass_on_what_is_usually_inherited() {
     let css = "p { border: 1px solid green; background: green } p::first-line { color: red; background: red }
         #t { border-color: inherit; background: inherit }";
     let style = style_of(css, "<p><span id=t>a</span>");
     let line = style.first_lines().unwrap().of(1).unwrap();
-    assert_eq!((line.color, line.border_color.left, line.background_color), (RED, GREEN, RED));
+    assert_eq!((line.color, line.border_color.left, line.background_color), (RED, GREEN, GREEN));
     let css = "p::first-line { color: red } #t::before { content: 'a' } #t::first-letter { font-size: 2em }";
     let style = style_of(css, "<p id=t>a");
     let parts = style.parts.as_ref().unwrap();

@@ -2293,13 +2293,13 @@ fn effects_that_apply(effects: &[Effect], part: PseudoElement) -> Vec<Effect> {
     effects
 }
 
-/// What does not apply to `::first-line` is inherited from the element around,
-/// where that is asked for: <https://drafts.csswg.org/css-pseudo-4/#first-line-inheritance>
+/// Only what is usually inherited comes from `::first-line`. The rest is inherited
+/// from the element around, where that is asked for: <https://drafts.csswg.org/css-pseudo-4/#first-line-inheritance>
 fn inherit_past_line(line: &mut ComputedStyle, matched: &[(Key, &Declaration)], style: &ComputedStyle) {
     for (at, (_, declaration)) in matched.iter().enumerate() {
         let property = declaration.property;
         if matches!(declaration.value, Value::Inherit)
-            && !is_for_first_line(property)
+            && !(property.is_inherited() && is_for_first_line(property))
             && !matches!(property, Longhand::Display | Longhand::Position | Longhand::Float)
             && !matched[at + 1..].iter().any(|(_, later)| later.property == property)
         {
