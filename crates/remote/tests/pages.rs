@@ -7,7 +7,7 @@ use spook_net::policies::Space;
 use spook_net::{
     Contents, ContentsBuilder, Error, Inside, Mode, Place, Request, Response, StreamNews, Ticket, Url, ports,
 };
-use spook_remote::{Addresses, Lent, Rules, connect, serve};
+use spook_remote::{Addresses, Handover, Home, Lent, Rules, connect, serve};
 use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpListener, UdpSocket};
@@ -61,7 +61,12 @@ fn server(answers: &[(&str, &str, &str)]) -> Url {
 
 /// Services through a channel, and what the browser says once that ends.
 fn remote(services: Services) -> (Services, Receiver<String>) {
-    remote_with(services, Rules::default())
+    remote_with(services, local())
+}
+
+/// The rules for pages of the servers in here.
+fn local() -> Rules {
+    Rules::of(Home::Site("http://127.0.0.1".to_owned()))
 }
 
 fn remote_with(services: Services, rules: Rules) -> (Services, Receiver<String>) {
@@ -115,7 +120,7 @@ fn files_of_the_user_stay_out_of_reach() {
         assert_eq!(news.recv_timeout(Duration::from_secs(20)), Ok(true));
     }
     // Only processes for files get them.
-    let (files, _end) = remote_with(Services::default(), Rules { files: true, ..Rules::default() });
+    let (files, _end) = remote_with(Services::default(), Rules::of(Home::Files));
     assert_eq!(ask(&files, Request::get(file, None)).unwrap(), b"secret");
     std::fs::remove_file(path).unwrap();
 }
@@ -198,7 +203,8 @@ fn pages_work_from_afar() {
 /// Service workers may still have something to do then, so a page is not done.
 #[test]
 fn who_changes_a_cookie_knows_that_there_is_news() {
-    let (far, _gone) = remote(Services::default());
+    let rules = Rules::of(Home::Site("https://example.org".to_owned()));
+    let (far, _gone) = remote_with(Services::default(), rules);
     let url = Url::parse("https://example.org/").unwrap();
     let count = Arc::new(AtomicUsize::new(0));
     let counted = count.clone();
@@ -235,8 +241,8 @@ fn files_have_nothing_of_the_web() {
     let url = Url::parse("https://example.org/").unwrap();
     let (own, frame) = (Place::top(&url), Place::top(&Url::parse("file:///a").unwrap()).inside(&url));
     assert!(services.cookies.set(&url, &own, "a=1; SameSite=Lax"));
-    let (files, _gone) = remote_with(services.clone(), Rules { files: true, ..Rules::default() });
-    let (web, _gone) = remote(services);
+    let (files, _gone) = remote_with(services.clone(), Rules::of(Home::Files));
+    let (web, _gone) = remote_with(services, Rules::of(Home::Site("https://example.org".to_owned())));
     assert_eq!(web.cookies.text(&url, &own), "a=1");
     for place in [&own, &frame, &Place::default()] {
         assert_eq!(files.cookies.text(&url, place), "");
@@ -324,12 +330,17 @@ fn who_lies_about_itself_gets_no_further_with_ports() {
     assert_eq!(reaches(&services), (true, false, false));
 
     // A page from this computer may, and with a camera it sees its own address.
-    let rules = Rules { addresses: Addresses::new(|| true), ..Rules::default() };
+    let rules = Rules { addresses: Addresses::new(|| true), ..local() };
     let (services, _end) = remote_with(Services::default(), rules);
     assert_eq!(reaches(&services), (false, false, false));
     let page = server(&[]);
-    let visit = Request { mode: Mode::Navigate, ..Request::get(page, None) };
-    ask(&services, visit).unwrap();
+    let visit = |page: &Url| Request { mode: Mode::Navigate, ..Request::get(page.clone(), None) };
+    // One of another site does not count.
+    let mut other = page.clone();
+    other.set_host(Some("localhost")).unwrap();
+    ask(&services, visit(&other)).unwrap_err();
+    assert_eq!(reaches(&services), (false, false, false));
+    ask(&services, visit(&page)).unwrap();
     assert_eq!(reaches(&services), (false, true, true));
 }
 
@@ -402,7 +413,7 @@ fn files_of_the_user_are_read_and_sent_from_afar() {
     std::fs::write(base.join("secret"), "secret").unwrap();
     std::os::unix::fs::symlink(base.join("secret"), base.join("folder/link")).unwrap();
     let lent = Lent::default();
-    let (services, end) = remote_with(Services::default(), Rules { lent: lent.clone(), ..Rules::default() });
+    let (services, end) = remote_with(Services::default(), Rules { lent: lent.clone(), ..local() });
     let path = base.join("folder");
     let folder = Contents::file(path.clone(), &std::fs::metadata(&path).unwrap());
     let ticket = lent.lend(folder).unwrap();
@@ -436,4 +447,136 @@ fn files_of_the_user_are_read_and_sent_from_afar() {
     assert!(guess.read().is_err() && ask(&services, post(guess)).is_err());
     assert!(end.recv_timeout(Duration::from_secs(20)).unwrap().contains("did not give this"));
     std::fs::remove_dir_all(base).unwrap();
+}
+
+/// Answers with what it was asked, and notes that. `/away` leads to the same server by
+/// its other name, and `/closed` may not be in frames.
+fn mirror() -> (Url, Url, Receiver<String>) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let [own, bank] =
+        ["127.0.0.1", "localhost"].map(|host| Url::parse(&format!("http://{host}:{port}/")).unwrap());
+    let (note, asked) = channel();
+    let away = bank.clone();
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let (mut stream, mut head) = (stream.unwrap(), Vec::new());
+            while !head.ends_with(b"\r\n\r\n") {
+                let mut byte = [0];
+                if stream.read(&mut byte).unwrap_or(0) == 0 {
+                    break;
+                }
+                head.push(byte[0]);
+            }
+            let head = String::from_utf8(head).unwrap();
+            let start = match head.split(' ').nth(1).unwrap_or_default() {
+                "/away" => format!("302 Found\r\nLocation: {away}secret"),
+                "/closed" => "200 OK\r\nX-Frame-Options: DENY".to_owned(),
+                _ => "200 OK".to_owned(),
+            };
+            let length = head.len();
+            let answer = format!(
+                "HTTP/1.1 {start}\r\nConnection: close\r\nContent-Type: text/html\r\n\
+                 Access-Control-Allow-Origin: http://localhost:{port}\r\n\
+                 Access-Control-Allow-Credentials: true\r\nContent-Length: {length}\r\n\r\n{head}"
+            );
+            let _ = stream.write_all(answer.as_bytes());
+            let _ = note.send(head);
+        }
+    });
+    (own, bank, asked)
+}
+
+/// Every lie that a process can tell about where it is and who asks.
+#[test]
+fn a_process_that_lies_gets_nothing_of_another_site() {
+    let (own, bank, asked) = mirror();
+    let profile = std::env::temp_dir().join(format!("spook-liar-{}", std::process::id()));
+    let services = Services::with_profile(&profile).unwrap();
+    let there = Place::top(&bank);
+    for cookie in ["lax=secret", "strict=secret; SameSite=Strict"] {
+        assert!(services.cookies.set(&bank, &there, cookie));
+    }
+    let key = bank.origin().ascii_serialization();
+    services.areas.write(&key, "secret".to_owned());
+    let archives = services.archives.as_ref().unwrap();
+    archives.iter().for_each(|archive| drop(archive.open(&key, Some("1")).unwrap()));
+
+    let handover = Handover::default();
+    let (liar, _end) = remote_with(services.clone(), Rules { handover: handover.of(1), ..local() });
+    let inside = Place::top(&own).inside(&bank);
+    let places = [there.clone(), inside.clone(), Place::top(&own), Place::default()];
+
+    // Cookies.
+    for place in &places {
+        assert_eq!(liar.cookies.text(&bank, place), "", "{place:?}");
+        assert!(liar.cookies.list(&bank, place).is_empty());
+        assert!(!liar.cookies.set(&bank, place, "planted=1"));
+        assert!(liar.cookies.changes(&[(bank.clone(), place.clone())], &mut 0).is_empty());
+    }
+    assert!(liar.cookies.set(&own, &Place::top(&own), "own=1"), "it still has its own");
+
+    // Stored data.
+    assert_eq!(liar.areas.read(&key), "");
+    liar.areas.write(&key, "planted".to_owned());
+    liar.areas.forget(&key);
+    assert!(!liar.areas.sizes().contains_key(&key));
+    for archive in liar.archives.as_ref().unwrap() {
+        assert!(archive.open(&key, Some("1")).is_err() && archive.remove(&key, None).is_err());
+        assert!(archive.size(&key).is_none() && !archive.sizes().contains_key(&key));
+        assert!(archive.parts(&key).map_or(true, |parts| parts.is_empty()));
+    }
+    assert_eq!(services.areas.read(&key), "secret");
+
+    // Answers, also of pages. Nobody is even asked with the cookies.
+    asked.try_iter().for_each(drop);
+    let secret = bank.join("secret").unwrap();
+    for client in [None, Some(bank.clone()), Some(own.clone()), Some(secret.clone())] {
+        for mode in [Mode::Cors, Mode::NoCors, Mode::SameOrigin, Mode::Navigate] {
+            for place in places.iter().cloned().map(Some).chain([None]) {
+                let what = format!("{client:?} {mode:?} {place:?}");
+                let is_frame = mode == Mode::Navigate && place.is_some();
+                let url = if is_frame { bank.join("closed").unwrap() } else { secret.clone() };
+                let credentials = spook_net::Credentials::Include;
+                let request = Request { mode, place, credentials, ..Request::get(url, client.clone()) };
+                let answer = ask(&liar, request);
+                assert!(answer.is_err() || answer.as_ref().is_ok_and(Vec::is_empty), "{what}: {answer:?}");
+                let heads: Vec<String> = asked.try_iter().collect();
+                assert!(!heads.iter().any(|head| head.contains("=secret")), "{what}: {heads:?}");
+                assert!(
+                    !heads.iter().any(|head| head.contains("Origin: http://localhost")),
+                    "{what}: {heads:?}"
+                );
+            }
+        }
+    }
+
+    // A page that leads there goes to the process of that site, and only once.
+    let visit = |url: Url| Request { mode: Mode::Navigate, ..Request::get(url, None) };
+    let (done, answer) = channel();
+    let done = move |result: Result<Response, Error>| _ = done.send(result);
+    let _loading = liar.network.load(visit(own.join("away").unwrap()), Box::new(done));
+    let Err(Error::Elsewhere(number)) = answer.recv_timeout(Duration::from_secs(20)).unwrap() else {
+        panic!("the process got the page of another site")
+    };
+    assert_eq!(handover.of(1).url(number), Some(secret.clone()));
+    assert_eq!(handover.of(2).url(number), None);
+    let take = Request { answer: Some(number), ..visit(own.clone()) };
+    ask(&liar, take.clone()).unwrap_err();
+    let rules = Rules { handover: handover.of(2), ..Rules::of(Home::of(&bank).unwrap()) };
+    let (honest, _end) = remote_with(services.clone(), rules);
+    let page = String::from_utf8(ask(&honest, take.clone()).unwrap()).unwrap();
+    assert!(page.starts_with("GET /secret") && page.contains("lax=secret"), "{page}");
+    ask(&honest, take).unwrap_err();
+    assert_eq!(asked.try_iter().filter(|head| head.starts_with("GET /secret")).count(), 1);
+
+    // That site has all of its own, and can be in a frame if it wants.
+    assert_eq!(honest.cookies.text(&bank, &there), "lax=secret; strict=secret");
+    assert_eq!(honest.areas.read(&key), "secret");
+    ask(&liar, visit(own.clone())).unwrap();
+    let frame = Request { place: Some(inside), ..Request::get(bank.clone(), own.clone()) };
+    let frame = ask(&liar, Request { mode: Mode::Navigate, ..frame }).unwrap();
+    assert!(!frame.is_empty() && !String::from_utf8(frame).unwrap().contains("secret"));
+    drop((liar, honest, services));
+    std::fs::remove_dir_all(profile).unwrap();
 }

@@ -72,6 +72,8 @@ pub enum Found {
     File(Download),
     /// The server has nothing to show, so the old page stays.
     Nothing,
+    /// It is for another process, which gets the answer by asking for this.
+    Elsewhere(Box<Request>),
 }
 
 pub enum Content {
@@ -117,6 +119,10 @@ pub fn load(
                     false => String::from_utf8_lossy(&response.body).into_owned(),
                 };
                 parse(source::html(&page, &text), Some(url.clone()), Encoding::Utf8, network)
+            }
+            Err(Error::Elsewhere(number)) => {
+                find(elsewhere(&Request { url: url.clone(), ..request }, number));
+                return;
             }
             Err(error) => failed(&page, &error, network),
         });
@@ -171,6 +177,10 @@ pub fn load(
             return stream(*response, navigated, arriving, &network, show, wake);
         }
         Ok(Event::Start(response)) => complete(*response, &arriving.events),
+        Ok(Event::End(Err(Error::Elsewhere(number)))) => {
+            find(elsewhere(request, number));
+            return;
+        }
         Ok(Event::End(Err(error))) => Err(error),
         _ => Err(Error::Network("loading failed".to_owned())),
     };
@@ -197,6 +207,11 @@ pub(crate) fn take_directives(url: &mut Url) -> Option<String> {
     let (anchor, directives) = (anchor.to_owned(), directives.to_owned());
     url.set_fragment(Some(anchor.as_str()).filter(|anchor| !anchor.is_empty()));
     Some(directives)
+}
+
+fn elsewhere(request: &Request, number: u64) -> Found {
+    // What it sent was sent.
+    Found::Elsewhere(Box::new(Request { body: None, answer: Some(number), ..request.clone() }))
 }
 
 fn is_html(response: &Response) -> bool {

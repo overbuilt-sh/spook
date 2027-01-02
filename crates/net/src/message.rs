@@ -185,6 +185,9 @@ pub struct Request {
     /// Which answers are files to save. Their body is left in
     /// [`Response::rest`], as it can be of any size.
     pub files: Files,
+    /// The number of an answer that is there already, as another process asked for
+    /// it, see [`Error::Elsewhere`](crate::Error::Elsewhere).
+    pub answer: Option<u64>,
 }
 
 impl Request {
@@ -228,6 +231,7 @@ impl Request {
             events: None,
             version: None,
             files: Files::Never,
+            answer: None,
             client,
         }
     }

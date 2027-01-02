@@ -12,7 +12,7 @@ mod tabs;
 pub use accessible::ReadFrom;
 pub use asks::{Arrivals, Asker, NoticeOrder, Permits, SignIn, TellDevices, realm};
 use borders::Way;
-pub use borders::{Borders, Departure, is_file, is_web};
+pub use borders::{Borders, Departure, ELSEWHERE, about, is_file, is_web};
 pub use find::Finding;
 pub use host::{Context, Failure, FailureKind, Picture, Visit};
 use kept::{Remains, Shelf};
@@ -487,7 +487,7 @@ impl Page {
         self.set_has_caret(other.has_caret);
         self.set_needs(other.viewport.needs);
         self.keys_glide = other.keys_glide;
-        self.borders = other.borders;
+        self.borders = other.borders.clone();
         self.is_awaited = other.is_awaited.clone();
         self.signal.set_host(other.signal.host());
         self.set_asker(other.tabs.asks.asker.borrow().clone());
@@ -793,7 +793,7 @@ impl Page {
         if way == Way::Out {
             // Nobody waits for where it went before.
             self.loading = None;
-            self.departure = Some(Departure::new(request, kind));
+            self.departure = Some(Departure::new(request, kind, text));
             self.signal.wake();
             return true;
         }
@@ -849,6 +849,11 @@ impl Page {
                             self.add_download(download);
                         }
                         Found::Nothing => self.loading = None,
+                        Found::Elsewhere(request) => {
+                            if let Some(Navigation { kind, text, .. }) = self.loading.take() {
+                                self.departure = Some(Departure::new(*request, kind, text));
+                            }
+                        }
                     }
                 }
                 Err(TryRecvError::Empty) => {}

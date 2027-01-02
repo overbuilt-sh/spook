@@ -44,7 +44,7 @@ impl Loads for Nowhere {
         EventStream::new(Loading::new(|| ()))
     }
 
-    fn storage_to_clear(&self) -> Vec<String> {
+    fn storage_to_clear(&self, _: &dyn Fn(&str) -> bool) -> Vec<String> {
         Vec::new()
     }
 }
@@ -61,7 +61,11 @@ fn services() -> Services {
 fn server() -> (Server, spook_ipc::Receiver) {
     let (own, other) = Channel::pair().unwrap();
     let Channel { sender: _keep, receiver } = Channel::from_handle(other).unwrap();
-    (Server::start(own.sender, services(), Rules::default()).unwrap(), receiver)
+    (Server::start(own.sender, services(), rules()).unwrap(), receiver)
+}
+
+fn rules() -> Rules {
+    Rules::of(Home::Site("https://example.org".to_owned()))
 }
 
 fn settings() -> ports::Settings {
@@ -158,6 +162,31 @@ fn service_workers_answer_in_turn() {
     );
 }
 
+/// Otherwise a page could make up another site, which then gets the rights of that.
+#[test]
+fn nobody_answers_for_another_site() {
+    let (own, other) = Channel::pair().unwrap();
+    let Channel { sender: _keep, mut receiver } = Channel::from_handle(other).unwrap();
+    let network = Arc::new(Nowhere::default());
+    let services = Services { network: network.clone(), ..services() };
+    let mut server = Server::start(own.sender, services, rules()).unwrap();
+    let request = Request { mode: Mode::Navigate, ..Request::get(url("https://example.org/"), None) };
+    let ask = Ask::Load { id: 7, request: request.into(), has_body: false, controller: Controlled::Here };
+    server.follow(ask).unwrap();
+    let mut turn = None;
+    while turn.is_none() {
+        if let Tell::AskController(7, number, ..) = receiver.receive().unwrap().0 {
+            turn = Some(number);
+        }
+    }
+    server.follow(Ask::Said(turn.unwrap(), Said::Answer(Box::new(empty())))).unwrap();
+    let mut tell = lock(&network.0).pop().unwrap();
+    let made_up = Response::found(url("https://bank.example/"), "text/html", b"made up".to_vec());
+    tell(Event::Start(Box::new(made_up)));
+    let answer = receiver.receive().unwrap().0;
+    assert!(matches!(answer, Tell::End(7, Err(Error::Blocked(_)), None)), "{answer:?}");
+}
+
 #[test]
 fn local_files_are_refused() {
     let (mut server, mut receiver) = server();
@@ -172,13 +201,13 @@ fn encoded_size_is_final_before_the_load_ends() {
     let network = Arc::new(Nowhere::default());
     let services = Services { network: network.clone(), ..services() };
     let (own, other) = Channel::pair().unwrap();
-    std::thread::spawn(move || serve(own, services, Rules::default()));
+    std::thread::spawn(move || serve(own, services, rules()));
     let far = crate::connect(Channel::from_handle(other).unwrap(), |_| ()).unwrap();
     let (send, events) = channel();
     let _loading =
         far.network.start(*request("https://example.org/"), Box::new(move |event| send.send(event).unwrap()));
     // A round trip on the same channel ensures the server has started the load.
-    let _ = far.network.storage_to_clear();
+    let _ = far.network.storage_to_clear(&|_| true);
     let mut tell = lock(&network.0).pop().unwrap();
     let mut response = empty();
     let count = Arc::new(std::sync::atomic::AtomicUsize::new(1));

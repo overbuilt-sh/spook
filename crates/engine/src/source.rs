@@ -4,7 +4,7 @@
 use spook_net::Url;
 use std::fmt::Write;
 
-const SCHEME: &str = "view-source:";
+pub const SCHEME: &str = "view-source:";
 
 /// Longer ones are shown without colors.
 const MOST: usize = 1 << 20;

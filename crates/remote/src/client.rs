@@ -654,7 +654,7 @@ impl Loads for Network {
         }))
     }
 
-    fn storage_to_clear(&self) -> Vec<String> {
+    fn storage_to_clear(&self, _: &dyn Fn(&str) -> bool) -> Vec<String> {
         match self.0.ask(Question::StorageToClear) {
             Some((Answer::Names(names), ..)) => names,
             _ => Vec::new(),

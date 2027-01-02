@@ -73,7 +73,7 @@ impl Loads for StandIn {
         EventStream::new(Loading::new(|| ()))
     }
 
-    fn storage_to_clear(&self) -> Vec<String> {
+    fn storage_to_clear(&self, _: &dyn Fn(&str) -> bool) -> Vec<String> {
         Vec::new()
     }
 }

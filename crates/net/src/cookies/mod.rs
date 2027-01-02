@@ -286,8 +286,9 @@ impl Cookies {
 
     /// The origins that asked to clear what they stored besides cookies, for
     /// whoever keeps that. Each is only returned once.
-    pub fn storage_to_clear(&self) -> Vec<String> {
-        std::mem::take(&mut *self.cleared.lock().unwrap_or_else(PoisonError::into_inner))
+    pub fn storage_to_clear(&self, is_wanted: &dyn Fn(&str) -> bool) -> Vec<String> {
+        let mut all = self.cleared.lock().unwrap_or_else(PoisonError::into_inner);
+        all.extract_if(.., |key| is_wanted(key)).collect()
     }
 
     /// Calls something after every change, on any thread, until it returns

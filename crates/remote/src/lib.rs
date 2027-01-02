@@ -13,11 +13,15 @@
 
 mod client;
 pub mod flow;
+mod handover;
 mod messages;
+mod rules;
 mod server;
 
 pub use client::connect;
-pub use server::{Addresses, Challenges, Rules, serve};
+pub use handover::Handover;
+pub use rules::{Addresses, Challenges, Home, Rules};
+pub use server::serve;
 pub use spook_net::{Lent, Ticket};
 
 use std::sync::{Mutex, MutexGuard, PoisonError};

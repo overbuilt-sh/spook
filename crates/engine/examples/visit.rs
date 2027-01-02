@@ -211,7 +211,7 @@ impl Loads for Watched {
         self.network.listen(request, ended, tell)
     }
 
-    fn storage_to_clear(&self) -> Vec<String> {
-        self.network.storage_to_clear()
+    fn storage_to_clear(&self, is_wanted: &dyn Fn(&str) -> bool) -> Vec<String> {
+        self.network.storage_to_clear(is_wanted)
     }
 }

@@ -2,12 +2,14 @@
 //! has taken over.
 
 use crate::flow::{Flow, Piece, Taken};
+use crate::handover::Passage;
 use crate::lock;
 use crate::messages::{
     self, Answer, ArchiveQuestion, Ask, Controlled, FileQuestion, Id, MAX_BODY, PIECE, PortNews, Question,
     SocketNews, StreamNews, Tell,
 };
-use spook_engine::{Services, realm};
+use crate::rules::{Home, Rules};
+use spook_engine::Services;
 use spook_ipc::{Channel, Error as Failure, Handle, Sender, VERSION};
 use spook_net::policies::{Policies, Space};
 use spook_net::{
@@ -21,7 +23,7 @@ use std::io;
 use std::os::fd::AsFd;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, channel};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 
 /// How many things of one kind a process can have going on. Pages with more than
 /// this would not work anyway.
@@ -40,88 +42,6 @@ const MAX_PACKET: usize = 1 << 16;
 const MAX_NAMES: usize = 16 << 20;
 
 type Shared<T> = Arc<Mutex<T>>;
-
-/// What the pages of a process may do.
-#[derive(Clone, Debug, Default)]
-pub struct Rules {
-    /// Whether they are files of the user, and may load others. What they have
-    /// of the web is always inside of a file.
-    pub files: bool,
-    /// Which servers asked who the user is.
-    pub challenges: Challenges,
-    /// Whether they may know addresses in the network of the user.
-    pub addresses: Addresses,
-    /// The files and directories that the user gave to them.
-    pub lent: Lent,
-}
-
-/// Says whether some page of a process may use a camera or microphone. Whoever wants to
-/// be seen may know where the user is in the network. Nobody may by default.
-#[derive(Clone, Default)]
-pub struct Addresses(Option<Arc<dyn Fn() -> bool + Send + Sync>>);
-
-impl Addresses {
-    pub fn new(may_know: impl Fn() -> bool + Send + Sync + 'static) -> Self {
-        Self(Some(Arc::new(may_know)))
-    }
-
-    fn may_know(&self) -> bool {
-        self.0.as_ref().is_some_and(|may_know| may_know())
-    }
-}
-
-impl fmt::Debug for Addresses {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("Addresses")
-    }
-}
-
-impl Rules {
-    /// Where a page is that says it is at `place`.
-    fn place(&self, place: Option<Place>) -> Option<Place> {
-        let is_there = |place: &Place| place.top.as_deref() == Some(FILES);
-        if !self.files || place.as_ref().is_some_and(is_there) {
-            return place;
-        }
-        Some(Place { top: Some(FILES.to_owned()), is_foreign: true })
-    }
-
-    /// Whether what is stored with this key is for these pages. Those of the web
-    /// also tidy up for others.
-    fn has_key(&self, key: &str) -> bool {
-        !self.files || key.split_once(' ').is_some_and(|(_, top)| top == FILES)
-    }
-}
-
-/// The site at the top of files, see [`Place::top`].
-const FILES: &str = "file://";
-
-/// The servers that asked lately who the user is, with the name of what that is
-/// about.
-#[derive(Clone, Debug, Default)]
-pub struct Challenges(Shared<VecDeque<(String, String)>>);
-
-impl Challenges {
-    /// More than anyone has open at once.
-    const MAX: usize = 200;
-
-    fn note(&self, response: &Response) {
-        let Some(realm) = realm(response) else { return };
-        let new = (response.url.origin().ascii_serialization(), realm);
-        let mut all = lock(&self.0);
-        all.retain(|known| *known != new);
-        if all.len() == Self::MAX {
-            all.pop_front();
-        }
-        all.push_back(new);
-    }
-
-    /// Whether the server of an address asked, and with this name if there is one.
-    pub fn has(&self, url: &Url, name: Option<&str>) -> bool {
-        let origin = url.origin().ascii_serialization();
-        lock(&self.0).iter().any(|(own, realm)| *own == origin && name.is_none_or(|name| name == realm))
-    }
-}
 
 /// Answers what the process at the other end asks for, until it is gone or breaks
 /// the rules. In that case it has to be ended. This blocks, and what goes on
@@ -363,10 +283,10 @@ impl Server {
             Ask::Said(turn, said) => self.hear(turn, said)?,
             Ask::Preconnect { url, place, with_credentials, reach } => {
                 let place = self.rules.place(place);
-                self.services.network.preconnect(&url, place.as_ref(), with_credentials, reach);
+                self.services.network.preconnect(&url, Some(&place), with_credentials, reach);
             }
             Ask::PrepareName { url, place } => {
-                self.services.network.prepare_name(&url, self.rules.place(place).as_ref());
+                self.services.network.prepare_name(&url, Some(&self.rules.place(place)));
             }
             Ask::OpenSocket { id, request, origin, protocols, mut limits } => {
                 is_full(&self.sockets, id)?;
@@ -377,6 +297,12 @@ impl Server {
                 let (out, received, noted) = (self.out.clone(), self.received.clone(), Noted::of(&request));
                 let tell = move |news| hear_of_socket(id, news, &out, &received, &noted);
                 let request = self.placed(Request { controller: Control::Nobody, ..*request });
+                let asks = request.client.as_ref().map(|client| client.origin().ascii_serialization());
+                let origin = if asks.as_ref() == Some(&origin) || self.rules.has_files() {
+                    origin
+                } else {
+                    "null".into()
+                };
                 let network = &self.services.network;
                 let socket = network.open_socket(request, origin, protocols, limits, Box::new(tell));
                 self.sockets.insert(id, socket);
@@ -509,21 +435,30 @@ impl Server {
 
     fn answer(&self, id: Id, question: Question) -> Result<(), Failure> {
         let cookies = &self.services.cookies;
-        let at = |place| self.rules.place(Some(place)).unwrap_or_default();
+        let at = |place| self.rules.place(Some(place));
+        // Nobody has cookies there.
+        let known = |url: Url| if self.rules.knows(&url) { Some(url) } else { Url::parse("data:,").ok() };
         self.out.answer(
             id,
             match question {
-                Question::CookieText(url, place) => Answer::Text(cookies.text(&url, &at(place))),
-                Question::Cookies(url, place) => Answer::Cookies(cookies.list(&url, &at(place))),
-                Question::SetCookie(url, place, text) => Answer::Flag(cookies.set(&url, &at(place), &text)),
+                Question::CookieText(url, place) => {
+                    Answer::Text(known(url).map_or_else(String::new, |url| cookies.text(&url, &at(place))))
+                }
+                Question::Cookies(url, place) => {
+                    Answer::Cookies(known(url).map_or_else(Vec::new, |url| cookies.list(&url, &at(place))))
+                }
+                Question::SetCookie(url, place, text) => {
+                    Answer::Flag(known(url).is_some_and(|url| cookies.set(&url, &at(place), &text)))
+                }
                 Question::CookieChanges(whose, mut seen) => {
-                    let whose: Vec<_> = whose.into_iter().map(|(url, place)| (url, at(place))).collect();
+                    let whose: Vec<_> =
+                        whose.into_iter().filter_map(|(url, place)| Some((known(url)?, at(place)))).collect();
                     let changes = cookies.changes(&whose, &mut seen);
                     Answer::Changes(changes, seen)
                 }
-                // Those of the web do that for all.
-                Question::StorageToClear if self.rules.files => Answer::Names(Vec::new()),
-                Question::StorageToClear => Answer::Names(self.services.network.storage_to_clear()),
+                Question::StorageToClear => {
+                    Answer::Names(self.services.network.storage_to_clear(&|key| self.rules.has_key(key)))
+                }
                 Question::NoteChallenge(url) => {
                     let has_asked = self.rules.challenges.has(&url, None);
                     Answer::Flag(has_asked && self.services.browser.note_challenge(&url))
@@ -548,7 +483,7 @@ impl Server {
             self.out.say(Tell::Ports(id, PortNews::Gathered));
             return Ok(());
         }
-        let nearest = if self.rules.files { Space::Loopback } else { *lock(&self.nearest) };
+        let nearest = if self.rules.has_files() { Space::Loopback } else { *lock(&self.nearest) };
         let settings = ports::Settings {
             space: settings.space.min(nearest),
             shows_addresses: settings.shows_addresses && self.rules.addresses.may_know(),
@@ -577,13 +512,23 @@ impl Server {
     }
 
     fn may_load(&self, request: &Request) -> bool {
-        request.url.scheme() != "file" || self.rules.files
+        request.url.scheme() != "file" || self.rules.has_files()
+    }
+
+    /// Whether this asks for a whole page.
+    fn is_page(&self, request: &Request) -> bool {
+        request.mode == Mode::Navigate && request.place.is_none() && !self.rules.has_files()
     }
 
     /// The same request from where these pages can be.
     fn placed(&self, mut request: Request) -> Request {
-        if request.url.scheme() != "file" {
-            request.place = self.rules.place(request.place);
+        request.client = match (self.is_page(&request), request.client) {
+            // The user went there, which only sends what this site has anyway.
+            (true, None) => None,
+            (_, client) => self.rules.client(client, &request.url),
+        };
+        if !self.is_page(&request) && request.url.scheme() != "file" {
+            request.place = Some(self.rules.place(request.place));
         }
         request
     }
@@ -602,10 +547,20 @@ impl Server {
         controlled: Controlled,
     ) -> Result<(), Failure> {
         is_full(&lock(&self.loads), id)?;
+        let is_page = self.is_page(&request);
+        if !is_page && matches!(controlled, Controlled::Here) {
+            self.look_inside(&request.url);
+        }
         let mut request = self.placed(request);
         request.body = has_body.then(|| self.take_contents());
         if !self.may_load(&request) {
             self.out.say(Tell::End(id, Err(Error::LocalFileBlocked), None));
+            return Ok(());
+        }
+        let answer = request.answer.take();
+        if is_page && answer.is_none() && !self.rules.home.has(&request.url) {
+            let error = Error::Blocked("pages of another site are for another process".into());
+            self.out.say(Tell::End(id, Err(error), None));
             return Ok(());
         }
         request.controller = match controlled {
@@ -621,18 +576,55 @@ impl Server {
         lock(&self.loads).insert(id, Load::default());
         let (out, loads) = (self.out.clone(), self.loads.clone());
         let (files, noted) = (self.files.clone(), Noted::of(&request));
-        let is_page = request.mode == Mode::Navigate && request.place.is_none();
-        let challenges = self.rules.challenges.clone();
+        let is_frame = request.mode == Mode::Navigate && !is_page;
+        let rules = self.rules.clone();
+        let passage = Arc::<OnceLock<Arc<Passage>>>::default();
+        let handed = passage.clone();
         let nearest = self.nearest.clone();
+        let address = request.url.clone();
         let mut arrived = None;
         let tell = move |event| {
+            if let Some(passage) = handed.get() {
+                passage.push(event);
+                return;
+            }
             // Nobody has to wait for what is found out while loading.
             noted.tell(id, &out);
             match event {
+                Event::Start(response) if is_page && !rules.home.has(&response.url) => {
+                    // What a service worker here makes up is not from there.
+                    if lock(&loads).get(&id).is_some_and(|load| load.is_made) {
+                        let error = Error::Blocked("a service worker cannot answer for another site".into());
+                        out.say(Tell::End(id, Err(error), None));
+                        let load = lock(&loads).remove(&id);
+                        if let Some(loading) = load.and_then(|load| load.loading) {
+                            loading.detach();
+                        }
+                        return;
+                    }
+                    let passage = Arc::<Passage>::default();
+                    let number = rules.handover.keep(response.url.clone(), passage.clone());
+                    passage.push(Event::Start(response));
+                    // Whoever starts this either finds the load or this.
+                    let _ = handed.set(passage.clone());
+                    let load = lock(&loads).remove(&id);
+                    if let Some(loading) = load.and_then(|load| load.loading) {
+                        passage.set_loading(loading);
+                    }
+                    out.say(Tell::End(id, Err(Error::Elsewhere(number)), None));
+                }
                 Event::Start(mut response) => {
+                    let is_made = lock(&loads).get(&id).is_some_and(|load| load.is_made);
+                    if is_page {
+                        // What others said on the way is not for this site.
+                        response.before.retain(|(url, _)| rules.home.has(url));
+                        rules.note_page(&response.url);
+                    } else if is_frame && !is_made && !rules.lets_in(&response) {
+                        *response = refused(&response, &address);
+                    }
                     // Only servers can ask that, and service workers say what they like.
-                    if is_page && !lock(&loads).get(&id).is_some_and(|load| load.is_made) {
-                        challenges.note(&response);
+                    if is_page && !is_made {
+                        rules.challenges.note(&response);
                         let mut nearest = lock(&nearest);
                         *nearest = response.space.max(*nearest);
                     }
@@ -658,14 +650,45 @@ impl Server {
                 }
             }
         };
-        let loading = self.services.network.start(request, Box::new(tell));
-        // It may be over already.
-        let over = match lock(&self.loads).get_mut(&id) {
-            Some(load) => load.loading.replace(loading),
-            None => Some(loading),
+        let loading = match answer {
+            None => self.services.network.start(request, Box::new(tell)),
+            Some(number) => match self.rules.handover.take(number, &self.rules.home, Box::new(tell)) {
+                Ok(loading) => loading,
+                Err(mut tell) => {
+                    tell(Event::End(Err(Error::Network("the answer is not there anymore".into()))));
+                    return Ok(());
+                }
+            },
+        };
+        // It may be over already, or for another process.
+        let over = match (lock(&self.loads).get_mut(&id), passage.get()) {
+            (Some(load), _) => load.loading.replace(loading),
+            (None, Some(passage)) => {
+                passage.set_loading(loading);
+                None
+            }
+            (None, None) => Some(loading),
         };
         drop(over);
         Ok(())
+    }
+
+    /// A service worker here answers for a document inside of a page. It can only be of a
+    /// site that was here before.
+    fn look_inside(&self, url: &Url) {
+        if self.rules.knows(url) {
+            return;
+        }
+        let origin = url.origin().ascii_serialization();
+        let is_its = |key: &String| {
+            self.rules.has_key(key) && key.split_once(' ').is_some_and(|(own, _)| own == origin)
+        };
+        let mut archives = self.services.archives.iter().flatten();
+        if archives.any(|archive| archive.sizes().keys().any(is_its))
+            || self.services.areas.sizes().keys().any(is_its)
+        {
+            self.rules.note_inside(&url.origin());
+        }
     }
 
     /// Passes on what a service worker says.
@@ -682,8 +705,10 @@ impl Server {
             (Turn::Waiting(load, reply), Said::Routed(routed)) => Turn::Waiting(load, reply.routed(routed)),
             (Turn::Waiting(load, reply), Said::Race) => Turn::Waiting(load, reply.race()),
             (Turn::Waiting(load, reply), Said::Answer(response)) => {
+                // Where that leads, a server answers.
+                let leads_on = matches!(response.status, 301 | 302 | 303 | 307 | 308);
                 if let Some(load) = lock(&self.loads).get_mut(&load) {
-                    load.is_made = true;
+                    load.is_made = !leads_on;
                 }
                 Turn::Writing(reply.answer(*response))
             }
@@ -713,6 +738,16 @@ impl Server {
         drop(unwanted);
         Ok(())
     }
+}
+
+/// What a page gets to know of a document that does not want to be in there.
+fn refused(response: &Response, address: &Url) -> Response {
+    let mut left = Response::found(address.clone(), "text/html", Vec::new());
+    let says_so = |name: &str| {
+        ["content-security-policy", "x-frame-options"].iter().any(|known| name.eq_ignore_ascii_case(known))
+    };
+    left.headers.extend(response.headers.iter().filter(|(name, _)| says_so(name)).cloned());
+    left
 }
 
 fn text(body: Vec<u8>) -> Result<String, Failure> {

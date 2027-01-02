@@ -86,9 +86,9 @@ mod tests {
         assert_eq!(jar.all().len(), 3);
         clear(&jar, &url, Some(&inside), ["\"storage\", cookies", "\"cookies\""].into_iter());
         assert_eq!(jar.all().len(), 2);
-        assert_eq!(jar.storage_to_clear(), ["https://a.example.org https://other.org"]);
+        assert_eq!(jar.storage_to_clear(&|_| true), ["https://a.example.org https://other.org"]);
         clear(&jar, &url, None, ["\"*\""].into_iter());
         assert!(jar.all().is_empty());
-        assert_eq!(jar.storage_to_clear(), ["https://a.example.org"]);
+        assert_eq!(jar.storage_to_clear(&|_| true), ["https://a.example.org"]);
     }
 }

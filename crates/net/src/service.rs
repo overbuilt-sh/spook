@@ -63,9 +63,9 @@ pub trait Loads: Send + Sync {
         Contents::default()
     }
 
-    /// The storage keys that servers asked to clear, each once. Those of an
-    /// answer are there before the answer.
-    fn storage_to_clear(&self) -> Vec<String>;
+    /// The storage keys that servers asked to clear, each once, of those that are
+    /// wanted. Those of an answer are there before the answer.
+    fn storage_to_clear(&self, is_wanted: &dyn Fn(&str) -> bool) -> Vec<String>;
 }
 
 impl Loads for Client {
@@ -108,8 +108,8 @@ impl Loads for Client {
         EventStream::open(self, request, ended, tell)
     }
 
-    fn storage_to_clear(&self) -> Vec<String> {
-        self.cookies.storage_to_clear()
+    fn storage_to_clear(&self, is_wanted: &dyn Fn(&str) -> bool) -> Vec<String> {
+        self.cookies.storage_to_clear(is_wanted)
     }
 }
 

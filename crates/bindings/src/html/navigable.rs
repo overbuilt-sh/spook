@@ -1803,24 +1803,7 @@ fn may_be_inside(navigable: &Navigable, response: &Response, policies: &Policies
     }
     let around: Vec<url::Origin> =
         navigable.around().filter_map(|n| Some(n.window()?.origin.clone())).collect();
-    if let Some(is_allowed) = policies.allows_ancestors(&response.url, &around) {
-        return is_allowed;
-    }
-    let headers = response.headers.iter().filter(|(name, _)| name.eq_ignore_ascii_case("x-frame-options"));
-    let mut options: Vec<String> = headers
-        .flat_map(|(_, value)| value.split(','))
-        .map(|option| option.trim().to_ascii_lowercase())
-        .collect();
-    options.sort();
-    options.dedup();
-    let origin = response.url.origin();
-    match options.as_slice() {
-        [one] if one == "deny" => false,
-        [one] if one == "sameorigin" => around.iter().all(|around| *around == origin),
-        [_] | [] => true,
-        // Who contradicts themselves means at least one of them.
-        many => !many.iter().any(|option| matches!(option.as_str(), "deny" | "allowall" | "sameorigin")),
-    }
+    spook_net::allows_around(response, policies, &around)
 }
 
 /// <https://html.spec.whatwg.org/multipage/browsing-the-web.html#the-javascript:-url-special-case>

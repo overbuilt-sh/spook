@@ -18,6 +18,7 @@ mod dictionaries;
 mod events;
 mod file;
 pub mod files;
+mod framing;
 mod http;
 mod lent;
 mod message;
@@ -49,6 +50,7 @@ pub use data::{base64 as from_base64, fetch as read_data};
 pub use events::{EventStream, StreamMessage, StreamNews};
 pub use file::{FILE_KINDS, kind_of, kind_of_file};
 pub use files::Files;
+pub use framing::allows_around;
 pub use lent::{Lender, Lent, Ticket};
 pub use message::{
     CacheMode, Credentials, KeptBlob, Load, Mode, Priority, Redirect, Request, Response, ResponseKind, Rest,
@@ -119,6 +121,9 @@ pub enum Error {
     Network(String),
     /// The server may be another one than it should be, so it was told nothing.
     Insecure(Distrust, String),
+    /// The answer is a page of another site, which another process has to show. It
+    /// gets the answer with this number, see [`Request::answer`].
+    Elsewhere(u64),
 }
 
 /// Why a server is not trusted.
@@ -148,6 +153,7 @@ impl fmt::Display for Error {
             Self::TooLarge => f.write_str("the response is too large"),
             Self::File(error) => error.fmt(f),
             Self::Network(message) | Self::Insecure(_, message) => f.write_str(message),
+            Self::Elsewhere(_) => f.write_str("this is for another process"),
         }
     }
 }
