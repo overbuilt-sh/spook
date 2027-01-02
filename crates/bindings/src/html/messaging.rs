@@ -20,6 +20,20 @@ pub struct Message {
     moved: Vec<Moved>,
 }
 
+impl Message {
+    /// For another process, or nothing if it cannot go there. What moves with it stays
+    /// behind, and so do files on the disk.
+    pub fn to_bytes(mut self) -> Vec<u8> {
+        let can_go = self.moved.is_empty() && self.stored.files().next().is_none();
+        if can_go { self.stored.to_bytes() } else { Vec::new() }
+    }
+
+    /// Reads that. What cannot be read throws once somebody wants to have it.
+    pub fn from_bytes(bytes: &[u8]) -> Self {
+        Self { stored: Stored::from_bytes(bytes).unwrap_or_else(Stored::unreadable), moved: Vec::new() }
+    }
+}
+
 /// <https://html.spec.whatwg.org/multipage/structured-data.html#transferable-objects>
 pub enum Moved {
     Port(End),

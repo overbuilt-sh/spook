@@ -27,6 +27,7 @@ use spook_engine::{
     SignIn, SiteData, TellDevices, TellPermit, Url, Visit, Wish, wire,
 };
 use spook_engine::{Assist, BlockKey};
+use spook_engine::{Carrier, Mail, Parcel, Tab as Known, TabFrame};
 use std::cell::{Cell, Ref, RefCell};
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -274,6 +275,13 @@ pub enum Order {
     /// The tab is shown here again. Comes with its history, where in there it is, and how
     /// many entries are still the same.
     Rouse(TabId, Vec<Visit>, usize, usize),
+    /// Says which window opened a tab, if the two know each other, by its tab and the
+    /// frames there, and whether a script did. Comes before anything is there.
+    Related(TabId, Option<(TabId, Vec<u64>)>, bool),
+    /// A page in another process sent a message to this one.
+    Mail(TabId, Mail),
+    /// The page of this tab does not want to be known to others any more, or is gone.
+    Cut(TabId),
     /// What the user chose for the control that asked last, such as a date. More
     /// can follow unless this is final.
     Give(TabId, String, bool),
@@ -449,6 +457,12 @@ pub enum News {
     Leaves(TabId, Departure),
     /// A page that left goes nowhere after all, or one that arrived has nothing to show.
     Stays(TabId),
+    /// Says the same as [`Order::Related`] of a tab that was just opened here.
+    Related(TabId, Option<(TabId, Vec<u64>)>, bool),
+    /// A page wants something of a tab that is in another process.
+    Sends(TabId, Parcel),
+    /// The page does not want to be known to the tabs that knew the one before.
+    Cuts(TabId),
     // These are said in another way between processes, see [`crate::process`]. They
     // have to come last, as the others would be counted wrong.
     #[serde(skip)]
@@ -761,6 +775,8 @@ pub struct Host {
     /// The same for private tabs, for as long as there are any.
     private: Option<Page>,
     tabs: HashMap<TabId, Tab>,
+    /// Tabs of other processes that pages here know.
+    strangers: HashMap<TabId, Arc<Known>>,
     panes: HashMap<PaneId, Pane>,
     own: Sender<Order>,
     jobs: Sender<Job>,
@@ -963,6 +979,7 @@ impl Host {
             spaces: HashMap::new(),
             private: None,
             tabs: HashMap::new(),
+            strangers: HashMap::new(),
             panes: HashMap::new(),
             own,
             jobs,
@@ -1421,6 +1438,23 @@ impl Host {
                     (tab.has_arrived, tab.leaves_for, tab.told) = (false, None, None);
                     tab.page.sleep();
                 });
+                // What others want of it is for the process that shows it.
+                let carrier = self.carrier();
+                self.with(tab, |tab| tab.page.set_carrier(Some(carrier)));
+            }
+            Order::Related(tab, opener, is_from_script) => {
+                let opener = opener.map(|(opener, frames)| TabFrame::far(self.known(opener), frames));
+                self.with(tab, |tab| tab.page.set_opener(opener, is_from_script));
+            }
+            Order::Mail(tab, mail) => {
+                let source = self.known(mail.source);
+                self.with(tab, |tab| tab.page.take_in(mail, source));
+            }
+            Order::Cut(tab) => {
+                if let Some(stranger) = self.strangers.remove(&tab) {
+                    stranger.set_closed();
+                }
+                self.with(tab, |tab| tab.page.cut());
             }
             Order::Rouse(tab, visits, current, same) => {
                 self.with(tab, |tab| {
@@ -1489,6 +1523,25 @@ impl Host {
             }
             Order::Quit => {}
         }
+    }
+
+    /// Takes what pages here want of tabs in other processes.
+    fn carrier(&self) -> Carrier {
+        let (outbox, wake) = (Mutex::new(self.outbox.clone()), self.wake.clone());
+        Arc::new(move |tab, parcel| {
+            // This only fails once the browser is gone.
+            let _ = outbox.lock().unwrap_or_else(PoisonError::into_inner).send(News::Sends(tab, parcel));
+            wake();
+        })
+    }
+
+    /// What pages here know of a tab, wherever that is.
+    fn known(&mut self, tab: TabId) -> Arc<Known> {
+        if let Some(tab) = self.tabs.get(&tab) {
+            return tab.page.tab();
+        }
+        let carrier = self.carrier();
+        self.strangers.entry(tab).or_insert_with(|| Known::far(tab, carrier)).clone()
     }
 
     /// A page with this data, if there is any.
@@ -1669,12 +1722,22 @@ impl Host {
                         platform::devices::open(opening);
                     }
                 }
+                if tab.page.was_cut() {
+                    asks.push(News::Cuts(opener));
+                }
                 let (wanted, blocked): (Vec<_>, Vec<_>) =
                     tab.page.new_tabs().into_iter().partition(|new| new.is_wanted);
                 let open = |new| {
                     let (mut page, id) = (tab.page.open(&new), next_id());
                     let asked = links.prepare(&mut page, id);
-                    (id, new.is_in_front, Tab { is_waiting: true, ..Tab::new(id, page, tab.whose, asked) })
+                    let frames = new.opener.as_ref().map(|spot| (opener, spot.frames().to_vec()));
+                    let relation = News::Related(id, frames, new.tab.is_from_script());
+                    (
+                        relation,
+                        id,
+                        new.is_in_front,
+                        Tab { is_waiting: true, ..Tab::new(id, page, tab.whose, asked) },
+                    )
                 };
                 let opened: Vec<_> = wanted.into_iter().map(open).collect();
                 let request = tab.page.file_request();
@@ -1730,6 +1793,9 @@ impl Host {
                 {
                     tab.has_arrived = false;
                     stays = tab.page.is_blank();
+                    if !stays {
+                        tab.page.set_carrier(None);
+                    }
                 }
                 // It changed its mind.
                 stays |= tab.page.is_loading() && tab.leaves_for.take().is_some();
@@ -1748,11 +1814,11 @@ impl Host {
             news.extend(choices.map(|request| News::WantsChoice(opener, request)));
             news.extend(request.map(|request| News::WantsFiles(opener, request)));
             news.extend(files);
-            for (tab, is_in_front, held) in opened {
+            for (relation, tab, is_in_front, held) in opened {
                 self.add(tab, held);
                 self.watch();
                 self.follow(Order::Wake(tab));
-                news.push(News::Opened { opener, tab, is_in_front });
+                news.extend([News::Opened { opener, tab, is_in_front }, relation]);
             }
             let urls = blocked.into_iter().filter_map(|new| new.url);
             news.extend(urls.map(|url| News::Blocked(opener, url)));
@@ -2049,6 +2115,7 @@ impl Links {
         let own = self.own.clone();
         // This only fails once the thread is gone.
         page.set_waker(Arc::new(move || _ = own.send(Order::Wake(id))));
+        page.set_tab_number(id);
         page.set_wants_icons(true);
         page.set_saves_files(true);
         page.set_has_clip_items(platform::HAS_CLIP_ITEMS);

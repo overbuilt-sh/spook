@@ -125,7 +125,7 @@ impl Rules {
     }
 
     /// Whether a document of this address can be here, at the top or inside.
-    pub(crate) fn knows(&self, url: &Url) -> bool {
+    pub fn knows(&self, url: &Url) -> bool {
         match (&self.home, site(url)) {
             (Home::Files, _) => true,
             (_, None) => url.scheme() != "file",

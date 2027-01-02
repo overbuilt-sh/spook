@@ -352,6 +352,79 @@ fn redirects_lead_to_the_process_of_the_site() {
     assert_eq!(asked, ["/there", "/back", "/end", "/away", "/end"]);
 }
 
+/// As pages to sign in with need it, which are of another site than who opens them.
+#[test]
+fn windows_of_different_sites_talk() {
+    let (web, _requests) = web();
+    let (web, other) = (web.trim_end_matches('/').to_owned(), elsewhere_of(web.trim_end_matches('/')));
+    let pages = Pages::apart(Arc::new(|| {}), None, None).unwrap();
+    let (tab, pane) = (open(&pages, "first"), pages::next_id());
+    pages.send(Order::Area(pane, Area { width: 40.0, height: 40.0, scale: 1.0 }));
+    pages.send(Order::Show(pane, Some(tab)));
+    go(&pages, tab, &format!("{web}/opener"), 2);
+    arrives(&pages, tab, &format!("{web}/opener"));
+    shows(&pages, pane, [0, 255, 0]);
+    evaluate(&pages, tab, &format!(
+        "window.heard = []; onmessage = e => heard.push([JSON.stringify(e.data), e.origin, e.source === popup].join(' '));
+         onmessageerror = e => heard.push('error');
+         onclick = () => window.popup = window.open('{other}/popup', 'named'); 0"
+    ));
+    click(&pages, pane, Modifiers::default());
+    let popup = wait_for(&pages, |news| if let News::Opened { tab, .. } = news { Some(tab) } else { None });
+    arrives(&pages, popup, &format!("{other}/popup"));
+    assert_ne!(pages.as_apart().process_of(popup), pages.as_apart().process_of(tab));
+    assert_eq!(
+        evaluate(&pages, popup, "[name, opener.closed, opener === window].join()"),
+        "named,false,false"
+    );
+    let until = |tab, script: &str, wanted: &str| {
+        let end = Instant::now() + LIMIT;
+        loop {
+            let found = evaluate(&pages, tab, script);
+            if found == wanted {
+                return;
+            }
+            assert!(Instant::now() < end, "{script} is {found}");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    };
+    // Only the right one gets what is for one site.
+    evaluate(&pages, popup, &format!(
+        "window.heard = []; onmessage = e => {{ heard.push(e.data + ' ' + e.origin); e.source.postMessage('back', e.origin) }};
+         opener.postMessage('wrong', '{other}'); opener.postMessage(new MessageChannel().port1 && 'plain', '{web}');
+         const channel = new MessageChannel(); opener.postMessage('port', '*', [channel.port1]);
+         opener.postMessage({{a: [1, new Date(5)]}}, '*'); 0"
+    ));
+    until(
+        tab,
+        "heard.join('|')",
+        &format!("\"plain\" {other} true|error|{{\"a\":[1,\"1970-01-01T00:00:00.005Z\"]}} {other} true"),
+    );
+    evaluate(
+        &pages,
+        tab,
+        &format!("heard = []; popup.postMessage('no', '{web}'); popup.postMessage('yes', '{other}'); 0"),
+    );
+    until(popup, "heard.join()", &format!("yes {web}"));
+    until(tab, "heard.join()", &format!("\"back\" {other} true"));
+    // It is still the same window once it is somewhere else.
+    evaluate(&pages, tab, &format!("heard = []; popup.location = '{web}/back'; 0"));
+    arrives(&pages, popup, &format!("{web}/back"));
+    assert_eq!(pages.as_apart().process_of(popup), pages.as_apart().process_of(tab));
+    evaluate(&pages, popup, "opener.postMessage('home', '*'); 0");
+    until(tab, "heard.join()", &format!("\"home\" {web} true"));
+    evaluate(&pages, popup, &format!("location = '{other}/again'; 0"));
+    arrives(&pages, popup, &format!("{other}/again"));
+    evaluate(&pages, popup, "opener.postMessage('again', '*'); 0");
+    until(tab, "heard[1]", &format!("\"again\" {other} true"));
+    // It can close itself, and who opened it sees that.
+    evaluate(&pages, popup, "close(); 0");
+    wait_for(&pages, |news| matches!(news, News::Closes(id) if id == popup).then_some(()));
+    assert_eq!(evaluate(&pages, tab, "String(popup.closed)"), "false");
+    pages.send(Order::Close(popup));
+    until(tab, "String(popup.closed)", "true");
+}
+
 /// A server that does not answer leaves the page where it is, and the user can stop.
 #[test]
 fn the_last_page_stays_until_the_next_one_is_there() {

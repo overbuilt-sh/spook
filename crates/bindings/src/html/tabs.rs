@@ -33,6 +33,39 @@ struct Inside {
     name: String,
     /// The frames in it that other tabs may know, by [`Navigable::serial`].
     frames: HashSet<u64>,
+    /// Takes what is for the page there, while that is in another process.
+    carrier: Option<Carrier>,
+    /// What the host calls it.
+    number: u64,
+}
+
+/// Something for a page in another process. Comes with the number of its tab.
+pub type Carrier = Arc<dyn Fn(u64, Parcel) + Send + Sync>;
+
+/// What a page wants of a tab in another process. Whoever carries it has to check all of
+/// this, as the process may be up to something.
+#[derive(Debug, serde::Serialize, serde::Deserialize)]
+pub enum Parcel {
+    Message(Mail),
+    Navigate { request: Box<Request>, replace: bool, directives: Option<String> },
+    Close,
+    Focus,
+}
+
+/// A message between windows.
+#[derive(Debug, serde::Serialize, serde::Deserialize)]
+pub struct Mail {
+    /// Empty if it cannot go to other processes. The page there hears of an error then.
+    data: Vec<u8>,
+    /// The origin of who sent it.
+    pub from: String,
+    /// The tab of that window, and the frames there as in [`TabFrame`].
+    pub source: u64,
+    source_frames: Vec<u64>,
+    /// The frames of the window that gets it.
+    to: Vec<u64>,
+    /// Which origin may get it, if not every one.
+    pub target: Option<String>,
 }
 
 /// What pages know of a tab.
@@ -88,8 +121,48 @@ impl Tab {
         lock(&self.inside).post = post;
     }
 
+    /// Says what the host calls it.
+    pub fn set_number(&self, number: u64) {
+        lock(&self.inside).number = number;
+    }
+
+    /// Says who takes what is for its page, if that is in another process.
+    pub fn set_carrier(&self, carrier: Option<Carrier>) {
+        lock(&self.inside).carrier = carrier;
+    }
+
+    /// A tab with its page in another process.
+    pub fn far(number: u64, carrier: Carrier) -> Arc<Self> {
+        let inside = Inside { number, carrier: Some(carrier), ..Inside::default() };
+        Arc::new(Self { inside: Mutex::new(inside), ..Self::default() })
+    }
+
+    /// Gives something to who carries it to another process, if it has to go there.
+    fn carry(&self, parcel: impl FnOnce() -> Parcel) -> bool {
+        let (carrier, number) = {
+            let inside = lock(&self.inside);
+            (inside.carrier.clone(), inside.number)
+        };
+        let Some(carrier) = carrier else { return false };
+        carrier(number, parcel());
+        true
+    }
+
     pub fn send(&self, errand: Errand) {
         if self.is_closed() {
+            return;
+        }
+        let is_far = lock(&self.inside).carrier.is_some();
+        if is_far {
+            self.carry(|| match errand {
+                Errand::Navigate { mut request, replace, text } => {
+                    // Nobody else can read those files.
+                    request.body.take_if(|body| body.memory().is_none());
+                    Parcel::Navigate { request: request.into(), replace, directives: text.directives }
+                }
+                Errand::Close => Parcel::Close,
+                Errand::Focus => Parcel::Focus,
+            });
             return;
         }
         let wake = {
@@ -130,6 +203,17 @@ impl PartialEq for TabFrame {
 impl TabFrame {
     pub fn page(tab: Arc<Tab>) -> Self {
         Self { tab, frames: Arc::default() }
+    }
+
+    /// A window of a page in another process.
+    pub fn far(tab: Arc<Tab>, frames: Vec<u64>) -> Self {
+        lock(&tab.inside).frames.extend(&frames);
+        Self { tab, frames: frames.into() }
+    }
+
+    /// The frames around this window, from the outside, and itself.
+    pub fn frames(&self) -> &[u64] {
+        &self.frames
     }
 
     /// Where a window of this page is, for others to know it by.
@@ -191,9 +275,54 @@ pub fn navigable(vm: &mut Vm, world: &World, spot: &TabFrame) -> Rc<Navigable> {
 /// `postMessage` to a window in a tab. `target` is the origin that may get it,
 /// or `None` for any.
 pub fn post(cx: &Cx, spot: &TabFrame, from: &Window, message: Message, target: Option<url::Origin>) {
-    let Some(post) = lock(&spot.tab.inside).post.clone() else { return };
-    let (spot, origin) = (spot.clone(), from.origin.clone());
     let source = TabFrame::of(&cx.world, &from.navigable);
+    let (spot, origin) = (spot.clone(), from.origin.clone());
+    let is_far = lock(&spot.tab.inside).carrier.is_some();
+    if is_far && !spot.is_gone() {
+        let Some(source) = source else { return };
+        let number = lock(&source.tab.inside).number;
+        let mail = Mail {
+            data: message.to_bytes(),
+            from: origin.ascii_serialization(),
+            source: number,
+            source_frames: source.frames.to_vec(),
+            to: spot.frames.to_vec(),
+            target: target.map(|target| target.ascii_serialization()),
+        };
+        spot.tab.carry(|| Parcel::Message(mail));
+        return;
+    }
+    let Some(post) = lock(&spot.tab.inside).post.clone() else { return };
+    hand_over(&post, spot, message, origin, source, target);
+}
+
+/// Gives a message from another process to the page of a tab. `source` is the tab that it
+/// is from.
+pub fn take_in(tab: &Arc<Tab>, mail: Mail, source: Arc<Tab>) {
+    let Some(post) = lock(&tab.inside).post.clone() else { return };
+    let read =
+        |origin: &str| url::Url::parse(origin).map_or_else(|_| url::Origin::new_opaque(), |url| url.origin());
+    let Mail { data, from, source_frames, to, target, .. } = mail;
+    let spot = TabFrame { tab: tab.clone(), frames: to.into() };
+    let source = TabFrame::far(source, source_frames);
+    hand_over(
+        &post,
+        spot,
+        Message::from_bytes(&data),
+        read(&from),
+        Some(source),
+        target.as_deref().map(read),
+    );
+}
+
+fn hand_over(
+    post: &Post,
+    spot: TabFrame,
+    message: Message,
+    origin: url::Origin,
+    source: Option<TabFrame>,
+    target: Option<url::Origin>,
+) {
     post.send(move |world, _| {
         let window = spot.window(world);
         let Some(window) = window.filter(|w| target.is_none_or(|target| target == w.origin)) else { return };

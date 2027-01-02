@@ -15,7 +15,7 @@ use crate::process::{self, Event, Group, Outside, Process, Spare, tab_of};
 use crate::spaces::FIRST;
 use spook_engine::media::Mixer;
 use spook_engine::{
-    Departure, Modifiers, Needs, Permit, Services, SiteData, Url, Visit, about, elsewhere, is_web,
+    Departure, Modifiers, Needs, Parcel, Permit, Services, SiteData, Url, Visit, about, elsewhere, is_web,
     number_elsewhere,
 };
 use spook_remote::{Handover, Home};
@@ -64,6 +64,9 @@ fn target(order: &Order) -> For {
         | Order::Arrive(tab, ..)
         | Order::Sleep(tab)
         | Order::Rouse(tab, ..)
+        | Order::Related(tab, ..)
+        | Order::Mail(tab, _)
+        | Order::Cut(tab)
         | Order::Download(tab, _)
         | Order::Print(tab, ..)
         | Order::SignIn(tab, ..)
@@ -130,8 +133,12 @@ struct Held {
     /// Where pages for going back are, with the numbers of what was in the history then.
     /// The last one was left last.
     asleep: Vec<(Group, Vec<u64>)>,
-    /// Who opened it may still talk to it, so it stays there.
+    /// The window that opened it, by its tab and the frames there, as long as the two
+    /// know each other. That is in the process that the tab began in, so it stays there.
+    opener: Option<(TabId, Vec<u64>)>,
     opened_in: Option<Group>,
+    /// Whether a script opened it, and so may close it.
+    is_from_script: bool,
     /// The history, with a number for each entry. Processes only know the addresses
     /// that they can show, and these numbers for all others.
     visits: Vec<(Visit, u64)>,
@@ -154,7 +161,9 @@ impl Held {
             shown: None,
             coming: None,
             asleep: Vec::new(),
+            opener: None,
             opened_in: None,
+            is_from_script: false,
             visits: Vec::new(),
             current: 0,
             state: State::default(),
@@ -520,6 +529,7 @@ impl Apart {
             Order::Close(tab) => {
                 let Some(held) = self.tabs.borrow_mut().remove(&tab) else { return };
                 held.groups().for_each(|group| self.tell(group, Order::Close(tab)));
+                self.cut(tab, held.opener.is_some(), held.whose);
                 self.end_processes();
             }
             Order::Navigate(tab, url, number) => self.navigate(tab, url, number),
@@ -729,6 +739,7 @@ impl Apart {
     fn lose(&self, tab: TabId) {
         let Some(held) = self.tabs.borrow_mut().remove(&tab) else { return };
         held.groups().for_each(|group| self.tell(group, Order::Close(tab)));
+        self.cut(tab, held.opener.is_some(), held.whose);
         self.asking.borrow_mut().take_if(|(asking, _)| *asking == tab);
         self.say(News::Broken(tab));
         self.end_processes();
@@ -736,11 +747,12 @@ impl Apart {
 
     /// Tells a process that it has a tab, and its history.
     fn enter(&self, tab: TabId, group: &Group) {
-        let order = {
+        let (order, relation) = {
             let tabs = self.tabs.borrow();
             let Some(held) = tabs.get(&tab) else { return };
+            let relation = Order::Related(tab, held.opener.clone(), held.is_from_script);
             let visits = held.history_for(group);
-            match held.asleep.iter().find(|(own, _)| own == group) {
+            let order = match held.asleep.iter().find(|(own, _)| own == group) {
                 Some((_, numbers)) => {
                     let pairs = numbers.iter().zip(&held.visits);
                     let same = pairs.take_while(|(number, (_, now))| *number == now).count();
@@ -751,9 +763,11 @@ impl Apart {
                     let is_private = held.whose == Whose::Private;
                     Order::Open { tab, space: held.space, is_private, history }
                 }
-            }
+            };
+            (order, relation)
         };
         self.tell(group, order);
+        self.tell(group, relation);
     }
 
     /// The panes that show a tab.
@@ -1072,6 +1086,18 @@ impl Apart {
     fn take_news(&self, number: u64, news: News) {
         let news = match news {
             News::SiteData(_, all) => return self.take_list(number, all),
+            News::Sends(tab, parcel) => return self.carry(number, tab, parcel),
+            News::Related(tab, opener, is_from_script) => {
+                let Some(group) = self.group_of(number) else { return };
+                if let Some(held) = self.tabs.borrow_mut().get_mut(&tab)
+                    && held.shown.as_ref() == Some(&group)
+                    && held.visits.is_empty()
+                {
+                    held.opened_in = opener.is_some().then_some(group);
+                    (held.opener, held.is_from_script) = (opener, is_from_script);
+                }
+                return;
+            }
             news => news,
         };
         let Some(tab) = tab_of(&news) else {
@@ -1093,6 +1119,7 @@ impl Apart {
                 | News::Frame(..)
                 | News::Asks(..)
                 | News::Wants(..)
+                | News::Cuts(_)
                 | News::Opened { .. } => {
                     self.arrive(tab);
                 }
@@ -1112,9 +1139,17 @@ impl Apart {
                 let mut tabs = self.tabs.borrow_mut();
                 let from = tabs.get(&opener).map(|held| (held.whose, held.space));
                 let Some((whose, space)) = from.filter(|_| !tabs.contains_key(&tab)) else { return };
-                let (shown, opened_in) = (Some(group.clone()), Some(group));
-                tabs.insert(tab, Held { shown, opened_in, ..Held::new(whose, space) });
+                tabs.insert(tab, Held { shown: Some(group), ..Held::new(whose, space) });
                 self.early.borrow_mut().push_back(News::Opened { opener, tab, is_in_front });
+            }
+            News::Cuts(tab) => {
+                let (had_opener, whose) = {
+                    let mut tabs = self.tabs.borrow_mut();
+                    let Some(held) = tabs.get_mut(&tab) else { return };
+                    held.opened_in = None;
+                    (held.opener.take().is_some(), held.whose)
+                };
+                self.cut(tab, had_opener, whose);
             }
             News::Broken(tab) if is_coming => self.stay(tab),
             News::Broken(tab) => self.lose(tab),
@@ -1125,6 +1160,70 @@ impl Apart {
             // The page has something else to do.
             News::Stays(tab) => self.stop_coming(tab),
             news => self.early.borrow_mut().push_back(news),
+        }
+    }
+
+    /// Others do not know the page of a tab any more, which may be gone.
+    fn cut(&self, tab: TabId, had_opener: bool, whose: Whose) {
+        let (mut has_opened, mut shown) = (false, None);
+        for (own, held) in self.tabs.borrow_mut().iter_mut() {
+            if *own == tab {
+                shown = held.shown.clone();
+            }
+            if held.opener.take_if(|(opener, _)| *opener == tab).is_some() {
+                (held.opened_in, has_opened) = (None, true);
+            }
+        }
+        if !had_opener && !has_opened {
+            return;
+        }
+        for (group, process) in &*self.processes.borrow() {
+            // Its own process knows.
+            if group.whose == whose && Some(group) != shown.as_ref() {
+                process.send(Order::Cut(tab));
+            }
+        }
+    }
+
+    /// Does what a page wants of a tab in another process, if they know each other.
+    fn carry(&self, number: u64, to: TabId, parcel: Parcel) {
+        let Some(from) = self.group_of(number) else { return };
+        let (group, is_child) = {
+            let tabs = self.tabs.borrow();
+            let Some(held) = tabs.get(&to) else { return };
+            let opener = held.opener.as_ref().map(|(opener, _)| *opener);
+            // Only who is shown there can want something.
+            let can_want = |(tab, other): &(&TabId, &Held)| {
+                let has_opened = other.opener.as_ref().is_some_and(|(opener, _)| *opener == to);
+                let is_source = match &parcel {
+                    Parcel::Message(mail) => mail.source == **tab,
+                    _ => true,
+                };
+                other.shown.as_ref() == Some(&from) && is_source && (has_opened || opener == Some(**tab))
+            };
+            let Some((sender, _)) = tabs.iter().find(can_want) else { return };
+            (held.shown.clone(), held.is_from_script && opener == Some(*sender))
+        };
+        match parcel {
+            Parcel::Message(mail) => {
+                let processes = self.processes.borrow();
+                if let Some(process) = group.and_then(|group| processes.get(&group))
+                    && process.may_read(mail.target.as_deref())
+                {
+                    process.send(Order::Mail(to, mail));
+                }
+            }
+            Parcel::Navigate { request, replace, directives } => {
+                if let Some(group) = group
+                    && !self.is_led(to)
+                {
+                    self.leave(to, &group, Departure::sent(request, replace, directives));
+                }
+            }
+            Parcel::Close if is_child => self.say(News::Closes(to)),
+            // Nobody closes who opened them.
+            Parcel::Close => {}
+            Parcel::Focus => self.say(News::Focuses(to)),
         }
     }
 

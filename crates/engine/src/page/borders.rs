@@ -1,6 +1,7 @@
 //! Pages that the host keeps apart from others in processes of their own: none
 //! goes where another one is, and the host takes the tab there.
 
+use super::tabs::Traits;
 use super::{Coming, Entry, NavigationKind, Page, Place, Shown, Visit};
 use crate::loader::take_directives;
 use crate::network::Network;
@@ -100,6 +101,7 @@ pub struct Departure {
     directives: Option<String>,
     is_by_user: bool,
     has_asker: bool,
+    traits: Traits,
 }
 
 // Script state belongs to the originating document and stays in its process.
@@ -111,21 +113,27 @@ enum Crossing {
 }
 
 impl Departure {
-    pub(super) fn new(request: Request, kind: NavigationKind, text: TextRequest) -> Self {
+    pub(super) fn new(request: Request, kind: NavigationKind, text: TextRequest, traits: Traits) -> Self {
         let kind = match kind {
             NavigationKind::New(_) => Crossing::New,
             NavigationKind::Replace(_) => Crossing::Replace,
             NavigationKind::Traverse(index) => Crossing::Traverse(index),
         };
         let TextRequest { directives, is_by_user, asker } = text;
-        Self { request: Box::new(request), kind, directives, is_by_user, has_asker: asker.is_some() }
+        Self { request: Box::new(request), kind, directives, is_by_user, has_asker: asker.is_some(), traits }
     }
 
     /// For where the user goes.
     pub fn to(mut url: Url) -> Self {
         let directives = take_directives(&mut url);
         let text = TextRequest { directives, is_by_user: true, asker: None };
-        Self::new(super::navigation_to(url), NavigationKind::New(None), text)
+        Self::new(super::navigation_to(url), NavigationKind::New(None), text, Traits::default())
+    }
+
+    /// For where the page of another tab sends this one.
+    pub fn sent(request: Box<Request>, replace: bool, directives: Option<String>) -> Self {
+        let kind = if replace { Crossing::Replace } else { Crossing::New };
+        Self { request, kind, directives, is_by_user: false, has_asker: true, traits: Traits::default() }
     }
 
     /// Says what the entry of the history is that it goes to, and where that is.
@@ -169,7 +177,10 @@ impl Page {
     /// Goes on with what another page began. This one should have its history,
     /// see [`Page::restore`].
     pub fn arrive(&mut self, departure: Departure) {
-        let Departure { request, kind, directives, is_by_user, has_asker } = departure;
+        let Departure { request, kind, directives, is_by_user, has_asker, traits } = departure;
+        if self.is_blank() {
+            self.tabs.take_on(traits);
+        }
         let kind = match kind {
             Crossing::New => NavigationKind::New(None),
             Crossing::Replace => NavigationKind::Replace(None),

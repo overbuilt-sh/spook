@@ -21,9 +21,9 @@ use crate::trace::{self, Asked};
 use serde::{Deserialize, Serialize};
 use spook_engine::media::{Device, DeviceKind, Live, LiveSource, Mixer, Mode, Moment, Opening, Sound};
 use spook_engine::{
-    Borders, ChosenFile, ClipItem, Dialog, Download, NoPlace, NoticeOrder, Noticed, Page, Permission, Permit,
-    Place, Region, Seeker, Services, SignIn, Tell, TellDevices, TellItem, TellPermit, Url, about, is_file,
-    is_web, number_elsewhere, wire,
+    Borders, ChosenFile, ClipItem, Dialog, Download, NoPlace, NoticeOrder, Noticed, Page, Parcel, Permission,
+    Permit, Place, Region, Seeker, Services, SignIn, Tell, TellDevices, TellItem, TellPermit, Url, about,
+    is_file, is_web, number_elsewhere, wire,
 };
 use spook_ipc::{Channel, Error, Handle, Memory, Receiver, Sender, VERSION};
 use spook_remote::flow::{Flow, Inlet, Piece, Taken, arriving};
@@ -829,6 +829,7 @@ pub struct Process {
     /// How many files it saves that are not complete.
     saves: Arc<AtomicUsize>,
     whose: Whose,
+    rules: Rules,
 }
 
 /// A process that is in its sandbox, or soon will be, and has no pages yet. It does not
@@ -947,6 +948,7 @@ impl Process {
             }
         };
         std::thread::Builder::new().name("to pages".into()).spawn(write)?;
+        let own_rules = rules.clone();
         let (saves, whose) = (Arc::<AtomicUsize>::default(), group.whose);
         let ear = Ear {
             number,
@@ -966,7 +968,12 @@ impl Process {
         };
         let ear =
             std::thread::Builder::new().name("from pages".into()).spawn(move || ear.run(hello, &begin))?;
-        Ok(Self { number, services, voice, child, known, ear: Some(ear), saves, whose })
+        Ok(Self { number, services, voice, child, known, ear: Some(ear), saves, whose, rules: own_rules })
+    }
+
+    /// Whether a message for this origin may go to its pages, which see all of it.
+    pub fn may_read(&self, target: Option<&str>) -> bool {
+        target.is_none_or(|target| Url::parse(target).is_ok_and(|target| self.rules.knows(&target)))
     }
 
     /// Whether files from it are still on their way.
@@ -1886,6 +1893,28 @@ impl Ear {
                 let new = Tab { whose: *whose };
                 known.tabs.insert(*tab, new);
             }
+            News::Related(tab, opener, _) => {
+                let is_here = |tab: &TabId| known.tabs.contains_key(tab);
+                let is_fine = is_here(tab) && opener.as_ref().is_none_or(|(opener, _)| is_here(opener));
+                return Ok(is_fine.then_some(news));
+            }
+            // Whether the two may talk is checked by who knows all tabs.
+            News::Sends(_, parcel) => match parcel {
+                Parcel::Message(mail) => {
+                    // Nobody can speak for a site whose documents are not here.
+                    let is_known = |origin: Url| self.rules.knows(&origin);
+                    if mail.from != "null" && !Url::parse(&mail.from).is_ok_and(is_known) {
+                        return Ok(None);
+                    }
+                }
+                Parcel::Navigate { request, .. } => {
+                    self.rules.check_departing(request);
+                    if !is_web(&request.url) {
+                        return Ok(None);
+                    }
+                }
+                Parcel::Close | Parcel::Focus => {}
+            },
             News::State(tab, state) if known.tabs.contains_key(tab) => {
                 let visits = state.visits.iter().map(|visit| &visit.url);
                 let mut urls = visits.filter(|url| number_elsewhere(url).is_none()).chain(&state.url);
@@ -2042,6 +2071,7 @@ pub fn tab_of(news: &News) -> Option<TabId> {
         | News::Found(tab, _)
         | News::Leaves(tab, _)
         | News::Stays(tab)
+        | News::Cuts(tab)
         | News::Accessible(tab, _)
         | News::Objects(tab, _) => Some(*tab),
         News::Frame(_, frame) => Some(frame.tab),
@@ -2052,6 +2082,8 @@ pub fn tab_of(news: &News) -> Option<TabId> {
         | News::Link(..)
         | News::Menu(..)
         | News::SiteData(..)
+        | News::Related(..)
+        | News::Sends(..)
         | News::SpaceClosed(_)
         | News::SpaceForgets(..) => None,
     }

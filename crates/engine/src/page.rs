@@ -796,7 +796,7 @@ impl Page {
             if let Some(body) = request.body.take_if(|body| body.memory().is_none()) {
                 request.left_body = self.session.services.network.leave_body(body, &request.url);
             }
-            self.departure = Some(Departure::new(request, kind, text));
+            self.departure = Some(Departure::new(request, kind, text, self.tabs.traits()));
             self.signal.wake();
             return true;
         }
@@ -854,7 +854,8 @@ impl Page {
                         Found::Nothing => self.loading = None,
                         Found::Elsewhere(request) => {
                             if let Some(Navigation { kind, text, .. }) = self.loading.take() {
-                                self.departure = Some(Departure::new(*request, kind, text));
+                                self.departure =
+                                    Some(Departure::new(*request, kind, text, self.tabs.traits()));
                             }
                         }
                     }

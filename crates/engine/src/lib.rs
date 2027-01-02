@@ -94,6 +94,8 @@ pub use spook_bindings::{
     NoPlace, Notice, Noticed, NowPlaying, Offer, Permission, Permit, Picker, PickerKind, PickerRequest,
     Place, Problem, Region, Seeker, Tell, TellItem, TellPermit,
 };
+/// How pages in different tabs talk.
+pub use spook_bindings::{Carrier, Mail, Parcel, Tab, TabFrame};
 pub use spook_css::{MouseCursor, Needs};
 pub use spook_dom::NodeId;
 pub use spook_dom::forms::moments;

@@ -3,7 +3,7 @@
 use super::asks::Asks;
 use super::{NavigationKind, Page};
 use crate::network::Signal;
-use spook_bindings::{Errand, NewTab, Post, Tab, TabFrame};
+use spook_bindings::{Carrier, Errand, Mail, NewTab, Post, Tab, TabFrame, take_in};
 use spook_net::policies::isolation::{Opener, separates};
 use spook_net::policies::{Policies, Sandbox};
 use spook_net::{Origin, Url};
@@ -21,6 +21,10 @@ pub struct Tabs {
     /// The page that is shown, or at first the one that opened this.
     last: RefCell<Option<(Opener, Origin)>>,
     is_used: Cell<bool>,
+    /// What the host calls the tab.
+    number: Cell<u64>,
+    /// Whether those that knew the page do not any more, see [`Page::was_cut`].
+    was_cut: Cell<bool>,
     signal: RefCell<Option<Arc<Signal>>>,
     opened: RefCell<Vec<Arc<Tab>>>,
     /// Those of them that know this one too.
@@ -93,15 +97,47 @@ impl Tabs {
         if !separates((old.0, &old.1), (new.0, &new.1), is_initial) {
             return;
         }
-        self.own.replace(Arc::default()).set_closed();
+        self.was_cut.set(true);
+        self.renew();
         self.opener.take();
         self.opened.take();
         self.knowing.take();
+    }
+
+    /// Has the page be unknown to those that knew it.
+    fn renew(&self) {
+        self.own.replace(Arc::default()).set_closed();
+        self.own.borrow().set_number(self.number.get());
         let signal = self.signal.borrow().clone();
         if let Some(signal) = signal {
             self.listen(signal);
         }
     }
+
+    /// What the next process has to know of the page that is left.
+    pub(super) fn traits(&self) -> Traits {
+        let last = self.last.borrow();
+        let last = last.as_ref().map(|(opener, origin)| (*opener, origin.ascii_serialization()));
+        let is_known = self.opener.borrow().is_some();
+        let name = if is_known { self.own.borrow().name() } else { String::new() };
+        Traits { last, is_used: self.is_used.get(), name }
+    }
+
+    pub(super) fn take_on(&self, traits: Traits) {
+        let read =
+            |origin: String| Url::parse(&origin).map_or_else(|_| Origin::new_opaque(), |url| url.origin());
+        self.last.replace(traits.last.map(|(opener, origin)| (opener, read(origin))));
+        self.is_used.set(traits.is_used);
+        self.own.borrow().set_name(&traits.name);
+    }
+}
+
+/// What a page that leaves for another process says about its tab.
+#[derive(Debug, Default, serde::Serialize, serde::Deserialize)]
+pub(super) struct Traits {
+    last: Option<(Opener, String)>,
+    is_used: bool,
+    name: String,
 }
 
 impl Drop for Tabs {
@@ -142,6 +178,8 @@ impl Page {
             last: RefCell::new(self.tabs.last.borrow().clone().filter(|_| opener.is_some())),
             opener: RefCell::new(opener),
             is_used: Cell::default(),
+            number: Cell::default(),
+            was_cut: Cell::default(),
             signal: RefCell::default(),
             opened: RefCell::default(),
             knowing: RefCell::default(),
@@ -163,6 +201,52 @@ impl Page {
         page.inherit(self);
         page.set_opens_tabs(true);
         page
+    }
+
+    /// Says what the host calls the tab. Others get to know it by that.
+    pub fn set_tab_number(&mut self, number: u64) {
+        self.tabs.number.set(number);
+        self.tabs.own.borrow().set_number(number);
+    }
+
+    /// What others know of the tab.
+    pub fn tab(&self) -> Arc<Tab> {
+        self.tabs.own.borrow().clone()
+    }
+
+    /// Says who takes what others want of the page, while another process shows the tab.
+    pub fn set_carrier(&mut self, carrier: Option<Carrier>) {
+        self.tabs.own.borrow().set_carrier(carrier);
+    }
+
+    /// Says who opened the tab, before anything is there.
+    pub fn set_opener(&mut self, opener: Option<TabFrame>, is_from_script: bool) {
+        self.tabs.opener.replace(opener);
+        if is_from_script && !self.tabs.own.borrow().is_from_script() {
+            let name = self.tabs.own.borrow().name();
+            self.tabs.own.replace(Tab::from_script(name));
+            self.tabs.own.borrow().set_number(self.tabs.number.get());
+            self.tabs.listen(self.signal.clone());
+        }
+    }
+
+    /// Gives a message of a page in another process to this one.
+    pub fn take_in(&mut self, mail: Mail, source: Arc<Tab>) {
+        take_in(&self.tabs.own.borrow(), mail, source);
+    }
+
+    /// Whether the page does not want to be known to who knew the one before, since the
+    /// last call.
+    pub fn was_cut(&mut self) -> bool {
+        self.tabs.was_cut.take()
+    }
+
+    /// The page that another process shows now does not want to be known.
+    pub fn cut(&mut self) {
+        self.tabs.renew();
+        self.tabs.opener.take();
+        self.tabs.opened.take();
+        self.tabs.knowing.take();
     }
 
     /// Does what other pages want of this one, and returns what is left to the

@@ -79,7 +79,7 @@ pub use html::reveal::{is_covered, show as reveal};
 pub use html::script::ReadyState;
 pub use html::session::{Coming, MAX_STEPS, next_serial};
 pub use html::storage::{SessionAreas, StorageArea};
-pub use html::tabs::{Errand, Tab, TabFrame};
+pub use html::tabs::{Carrier, Errand, Mail, Parcel, Tab, TabFrame, take_in};
 pub use html::{access_keys, gamepad, input, pointer_lock, speculation, user_activation};
 pub use post::{Post, Rest};
 pub use region::Region;

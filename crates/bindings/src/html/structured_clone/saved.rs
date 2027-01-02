@@ -419,6 +419,11 @@ impl Stored {
         blobs.filter(|blob| blob.bytes.memory().is_none())
     }
 
+    /// What nobody can read, so that they hear of an error.
+    pub fn unreadable() -> Self {
+        Self { root: Part::Object(0), objects: vec![Object::Open] }
+    }
+
     pub fn to_bytes(&self) -> Vec<u8> {
         let mut out = Writer(vec![FORMAT]);
         out.part(&self.root);
