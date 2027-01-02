@@ -3726,7 +3726,7 @@ onpageshow = event => { if (event.persisted) document.title = 'kept'; };
             "/other" => answer(
                 "200 OK",
                 "<title>other</title><script>onerror = text => document.title = text;
-                onload = () => opener.postMessage('hello', '*')</script>",
+                onload = () => opener?.postMessage('hello', '*')</script>",
             ),
             "/worker.js" => script("onmessage = event => postMessage(event.data + 1)"),
             "/shared.js" => script("onconnect = event => event.ports[0].postMessage('shared')"),
