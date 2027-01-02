@@ -223,12 +223,13 @@ class Call:
 
     def remove(self):
         """One side stops its camera for good, and adds it again."""
+        # Not by `mute`: Chrome sometimes keeps a track muted that it plays.
+        comes = "peer.getTransceivers().some(it => it.receiver.track.kind === 'video' && it.currentDirection?.includes('recv'))"
         for side, other in (SIDES, SIDES[::-1]):
-            self.run(other, "log.length = 0")
             self.run(side, "globalThis.sender = peer.getSenders().find(it => it.track?.kind === 'video'); globalThis.film = sender.track; peer.removeTrack(sender)")
-            self.run(other, "await until('the camera is gone', () => log.some(it => it.endsWith('video mute')))")
+            self.run(other, f"await until('the camera is gone', () => !{comes})")
             self.run(side, "peer.addTrack(film, stream)")
-            self.run(other, "await until('the camera is back', () => log.some(it => it.endsWith('video unmute')));"
+            self.run(other, f"await until('the camera is back', () => {comes});"
                             "const { sees } = await numbers(); await until('more pictures', async () =>"
                             "(await numbers()).sees.framesDecoded > sees.framesDecoded + 5)")
 
