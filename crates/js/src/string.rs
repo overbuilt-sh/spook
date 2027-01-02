@@ -1,5 +1,6 @@
 use std::fmt;
 use std::hash::{Hash, Hasher};
+use std::ops::Range;
 use std::rc::Rc;
 
 /// An immutable sequence of UTF-16 code units.
@@ -11,6 +12,14 @@ use std::rc::Rc;
 pub enum JsString {
     Latin1(Rc<[u8]>),
     Utf16(Rc<[u16]>),
+}
+
+/// Where the first unit is that fits. This looks at many of them at once.
+fn position<T: Copy>(units: &[T], fits: impl Fn(T) -> bool) -> Option<usize> {
+    let chunks = units.chunks_exact(16);
+    let clear = chunks.take_while(|chunk| !chunk.iter().fold(false, |any, unit| any | fits(*unit))).count();
+    let start = 16 * clear;
+    units[start..].iter().position(|unit| fits(*unit)).map(|offset| start + offset)
 }
 
 impl JsString {
@@ -156,10 +165,22 @@ impl JsString {
     /// a control character, a quote or a backslash. Its length if there is none.
     pub fn next_escaped(&self, start: usize) -> usize {
         let next = match self {
-            Self::Latin1(s) => s[start..].iter().position(|b| matches!(b, 0..0x20 | b'"' | b'\\')),
-            Self::Utf16(s) => s[start..].iter().position(|u| matches!(u, 0..0x20 | 0x22 | 0x5C)),
+            Self::Latin1(s) => position(&s[start..], |b| b < 0x20 || b == b'"' || b == b'\\'),
+            Self::Utf16(s) => position(&s[start..], |u| u < 0x20 || u == 0x22 || u == 0x5C),
         };
         next.map_or(self.len(), |offset| start + offset)
+    }
+
+    /// Whether `other` is what is in a range of this.
+    pub fn is_at(&self, range: Range<usize>, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Latin1(all), Self::Latin1(other)) => all.get(range) == Some(&**other),
+            (Self::Utf16(all), Self::Utf16(other)) => all.get(range) == Some(&**other),
+            (Self::Utf16(all), Self::Latin1(other)) => all.get(range).is_some_and(|part| {
+                part.len() == other.len() && part.iter().zip(&**other).all(|(a, b)| *a == u16::from(*b))
+            }),
+            (Self::Latin1(_), Self::Utf16(_)) => false,
+        }
     }
 
     /// Compares against ASCII text without allocating.

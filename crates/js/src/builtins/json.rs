@@ -58,20 +58,22 @@ impl<'a> Parser<'a> {
         let start = self.at + 1;
         let mut place = None;
         if self.peek() == Some(b'"')
-            && let JsString::Latin1(text) = self.text
             && let end = self.text.next_escaped(start)
-            && text.get(end) == Some(&b'"')
-            && let [first, .., last] = &text[start..end]
+            && end > start + 1
+            && self.text.at(end) == Some(0x22)
+            && let Some((first, last)) = self.text.at(start).zip(self.text.at(end - 1))
         {
-            let hash = usize::from(*first) ^ usize::from(*last) << 2 ^ (end - start) << 1;
+            let hash = usize::from(first) ^ usize::from(last) << 2 ^ (end - start) << 1;
             place = Some(hash % KNOWN);
             if let Some(atom) = self.known[hash % KNOWN]
-                && matches!(&self.vm.heap[atom].text, JsString::Latin1(known) if **known == text[start..end])
+                && self.text.is_at(start..end, &self.vm.heap[atom].text)
             {
                 self.at = end + 1;
                 return Ok(atom.into());
             }
         }
+        #[cfg(test)]
+        tests::NAMED.set(tests::NAMED.get() + 1);
         let name = self.string()?;
         if let Some(index) = name.as_index() {
             return Ok(PropertyKey::Index(index));
@@ -750,4 +752,51 @@ fn quote(out: &mut StringBuilder, text: &JsString) {
     }
     out.push_range(text, start, text.len());
     out.push_str("\"");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{Limits, NoHooks};
+    use std::cell::Cell;
+
+    thread_local! {
+        /// How many names of properties were not known from before.
+        pub static NAMED: Cell<usize> = const { Cell::new(0) };
+    }
+
+    #[test]
+    fn names_are_known_in_any_text() {
+        for title in ["plain", "\u{fc}ber", "\u{65e5}\u{672c}\u{8a9e} \u{1f600}"] {
+            let item = |n: usize| format!(r#"{{"title":"{title}{n}","id":{n},"{title}":[true]}}"#);
+            let text = format!("[{}]", (0..50).map(item).collect::<Vec<_>>().join(","));
+            let mut vm = Vm::new(Box::new(NoHooks), Limits::default());
+            NAMED.set(0);
+            let value = vm.parse_json(&JsString::from(&*text)).ok().unwrap();
+            assert_eq!(NAMED.get(), 3, "{title}");
+            let Value::Object(list) = value else { panic!() };
+            let Value::Object(last) = vm.get_position(list, 49.0).ok().unwrap() else { panic!() };
+            let keys = vm.own_keys(last).ok().unwrap();
+            let names: Vec<_> = keys.iter().map(|key| vm.heap.key_text(*key).to_string()).collect();
+            assert_eq!(names, ["title", "id", title]);
+            let value = vm.get(last, keys[0]).ok().unwrap();
+            assert_eq!(vm.to_js_string(value).ok().unwrap().to_string(), format!("{title}49"));
+        }
+    }
+
+    #[test]
+    fn escapes_are_found_at_every_place() {
+        for filler in ["a", "\u{e9}", "\u{3042}"] {
+            for length in 0..70 {
+                for end in ["\"", "\\", "\u{1f}", "\0"] {
+                    let text =
+                        JsString::from(&*format!("{}{end}{}", filler.repeat(length), filler.repeat(20)));
+                    for start in [0, length / 2, length] {
+                        assert_eq!(text.next_escaped(start), length, "{filler} {length} {start}");
+                    }
+                    assert_eq!(text.next_escaped(length + 1), length + 21);
+                }
+            }
+        }
+    }
 }
