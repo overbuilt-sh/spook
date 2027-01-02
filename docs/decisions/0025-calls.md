@@ -188,7 +188,7 @@ and `echoCancellation` says `false` otherwise. Linux and Windows have nothing fo
 ## Sharing the screen
 
 `getDisplayMedia()` shows the picker of macOS (`SCContentSharingPicker` of ScreenCaptureKit), so people choose a
-screen, an application or a window outside of anything that a page or we draw. It is there from **macOS 14**. Before
+screen or a window outside of anything that a page or we draw. It is there from **macOS 14**. Before
 that, and on other systems, pages get `NotSupportedError`.
 
 - **What the system asks for.** The picker hands over only what was chosen, and that choice is the permission. Without
@@ -208,6 +208,20 @@ that, and on other systems, pages get `NotSupportedError`.
 - There is no sound with it, as the picker does not say that sound would be shared. The page hears nothing about what
   was chosen but whether it is a screen or a window, and its size.
 
+## Recording
+
+`MediaRecorder` keeps what a camera, microphone, screen, canvas or call gives. It needed no new crate: the encoders are
+those for calls, and we write WebM ourselves. Each recording has a thread that encodes, and ends with the page.
+
+- **Only WebM with VP8 and Opus**, as that is what we encode everywhere. Pages that ask for VP9, H.264 or MP4 first
+  hear that there is none, and most then take this. Chrome writes it too, Safari prefers MP4.
+- **At most 1280 × 720 and 30 pictures a second.** That takes most of a core. If the computer is slower, pictures are
+  left out, and sound stays whole.
+- All sound is mixed into one track. A second track with pictures is refused, and so is a change of the tracks.
+- Parts that nobody asked for stay in memory. At 512 MB, half an hour with what is usual, the page gets an error and
+  what there is.
+- Files do not say how long they are, as they are passed on while they are written. Chrome's do not either.
+
 ## Known gaps
 
 - Names of local addresses are only known inside this browser at first. Two computers in one network then meet through
@@ -222,8 +236,7 @@ that, and on other systems, pages get `NotSupportedError`.
   then offers pictures with other numbers, as Firefox does, those are left out. It then sends smaller pictures than it
   could.
 - New STUN and TURN servers do not count for a connection that has looked for candidates once.
-- Canvases can give their pictures to a call, and audio graphs their sound, but `<video>` and `<audio>` cannot. There
-  is no `MediaRecorder`.
+- Canvases can give their pictures to a call, and audio graphs their sound, but `<video>` and `<audio>` cannot.
 - What is shared cannot be changed while it is, and `CaptureController` is not there.
 - Simulcast and DTMF come after plain calls.
 - Empty messages are not sent. `sctp-proto` counts them without sending them, and all that follow would be stuck.
