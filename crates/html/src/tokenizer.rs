@@ -6,6 +6,7 @@
 
 use crate::character_references::decode;
 use spook_dom::Attribute;
+use std::borrow::Cow;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Doctype {
@@ -226,7 +227,7 @@ impl Tokenizer {
             let token = match model {
                 ContentModel::Data => self.data(),
                 ContentModel::PlainText => {
-                    let text = replace_nul(self.rest());
+                    let text = replace_nul(self.rest()).into_owned();
                     self.position = self.limit;
                     self.starved = false;
                     Some(Token::Text(text))
@@ -285,7 +286,11 @@ impl Tokenizer {
         };
         let text = &rest[..end];
         let token = (end > 0).then(|| {
-            Token::Text(if references { decode(&replace_nul(text), false) } else { replace_nul(text) })
+            Token::Text(if references {
+                decode(&replace_nul(text), false)
+            } else {
+                replace_nul(text).into_owned()
+            })
         });
         self.position += end;
         if !more {
@@ -406,14 +411,13 @@ impl Tokenizer {
         let value = match self.peek()? {
             quote @ (b'"' | b'\'') => {
                 self.position += 1;
-                let value = replace_nul(self.take_until(|b| b == quote));
+                let value = attribute_value(self.take_until(|b| b == quote));
                 self.peek()?;
                 self.position += 1;
                 value
             }
-            _ => replace_nul(self.take_until(|b| is_space(b) || b == b'>')),
+            _ => attribute_value(self.take_until(|b| is_space(b) || b == b'>')),
         };
-        let value = if value.contains('&') { decode(&value, true) } else { value };
         Some(Attribute::new(name, value))
     }
 
@@ -446,7 +450,7 @@ impl Tokenizer {
                     (unfinished.unwrap_or(body), body.len())
                 }
             };
-            let text = replace_nul(text);
+            let text = replace_nul(text).into_owned();
             self.position += 2 + length;
             return Token::Comment(text);
         }
@@ -484,7 +488,7 @@ impl Tokenizer {
                 match self.peek() {
                     Some(quote @ (b'"' | b'\'')) => {
                         self.position += 1;
-                        let id = replace_nul(self.take_until(|b| b == quote || b == b'>'));
+                        let id = replace_nul(self.take_until(|b| b == quote || b == b'>')).into_owned();
                         ids[index] = Some(id);
                         if self.peek() == Some(quote) {
                             self.position += 1;
@@ -539,13 +543,13 @@ impl Tokenizer {
         };
         let text = data[..end].trim_start_matches(|c: char| c.is_ascii() && is_space(c as u8));
         let text = text.strip_suffix('?').unwrap_or(text);
-        let token = Token::ProcessingInstruction(target.to_owned(), replace_nul(text));
+        let token = Token::ProcessingInstruction(target.to_owned(), replace_nul(text).into_owned());
         self.position += 1 + length + end + 1;
         Some(token)
     }
 
     fn bogus_comment(&mut self) -> Token {
-        let text = replace_nul(self.take_until(|b| b == b'>'));
+        let text = replace_nul(self.take_until(|b| b == b'>')).into_owned();
         self.position = (self.position + 1).min(self.limit);
         Token::Comment(text)
     }
@@ -567,13 +571,19 @@ fn is_space(byte: u8) -> bool {
 }
 
 fn lower_name(name: &str) -> String {
-    let mut name = replace_nul(name);
+    let mut name = replace_nul(name).into_owned();
     name.make_ascii_lowercase();
     name
 }
 
-fn replace_nul(text: &str) -> String {
-    if text.contains('\0') { text.replace('\0', "\u{fffd}") } else { text.to_owned() }
+/// The value of an attribute, given how it is written.
+fn attribute_value(text: &str) -> String {
+    let text = replace_nul(text);
+    if text.contains('&') { decode(&text, true) } else { text.into_owned() }
+}
+
+fn replace_nul(text: &str) -> Cow<'_, str> {
+    if text.contains('\0') { text.replace('\0', "\u{fffd}").into() } else { text.into() }
 }
 
 /// Whether `</name` or `<name`, followed by whitespace, `/` or `>`, is at a position.

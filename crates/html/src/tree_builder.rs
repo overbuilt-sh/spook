@@ -839,7 +839,7 @@ impl TreeBuilder {
         self.insert_data(document, parent, None, note(token));
     }
 
-    fn insert_text(&mut self, document: &mut Document, text: &str) {
+    fn insert_text(&mut self, document: &mut Document, text: String) {
         if text.is_empty() {
             return;
         }
@@ -856,10 +856,10 @@ impl TreeBuilder {
             && let Some(NodeData::Text(existing)) = document.data_mut(previous)
         {
             self.mutations.append_text(previous, existing.len());
-            existing.push_str(text);
+            existing.push_str(&text);
             return;
         }
-        self.insert_data(document, parent, before, NodeData::Text(text.to_owned()));
+        self.insert_data(document, parent, before, NodeData::Text(text));
     }
 
     fn merge_attributes(&mut self, document: &mut Document, id: NodeId, attributes: Vec<Attribute>) {
@@ -1246,7 +1246,7 @@ impl TreeBuilder {
 
     fn in_head(&mut self, document: &mut Document, token: Token) {
         match token {
-            Token::Text(text) if is_blank(&text) => self.insert_text(document, &text),
+            Token::Text(text) if is_blank(&text) => self.insert_text(document, text),
             Token::Comment(_) | Token::ProcessingInstruction(..) => self.insert_note(document, token),
             Token::Doctype(_) => {}
             Token::StartTag { name, attributes, self_closing } => match name.as_str() {
@@ -1387,7 +1387,7 @@ impl TreeBuilder {
 
     fn after_head(&mut self, document: &mut Document, token: Token) {
         match token {
-            Token::Text(text) if is_blank(&text) => self.insert_text(document, &text),
+            Token::Text(text) if is_blank(&text) => self.insert_text(document, text),
             Token::Comment(_) | Token::ProcessingInstruction(..) => self.insert_note(document, token),
             Token::Doctype(_) => {}
             Token::StartTag { name, attributes, self_closing } => match name.as_str() {
@@ -1435,8 +1435,8 @@ impl TreeBuilder {
                     return;
                 }
                 self.reconstruct_formatting(document);
-                self.insert_text(document, &text);
                 self.frameset_ok &= is_blank(&text);
+                self.insert_text(document, text);
             }
             Token::Comment(_) | Token::ProcessingInstruction(..) => self.insert_note(document, token),
             Token::Doctype(_) => {}
@@ -1754,7 +1754,7 @@ impl TreeBuilder {
 
     fn text(&mut self, document: &mut Document, token: Token) {
         match token {
-            Token::Text(text) => self.insert_text(document, &text),
+            Token::Text(text) => self.insert_text(document, text),
             Token::Eof => {
                 if self.current_name(document) == "script"
                     && let Some(script) = document.element_mut(self.current())
@@ -1877,7 +1877,7 @@ impl TreeBuilder {
         }
         let text = std::mem::take(&mut self.pending_table_text);
         if is_blank(&text) {
-            self.insert_text(document, &text);
+            self.insert_text(document, text);
         } else {
             self.in_table_other(document, Token::Text(text));
         }
@@ -1924,7 +1924,7 @@ impl TreeBuilder {
 
     fn in_column_group(&mut self, document: &mut Document, token: Token) {
         match token {
-            Token::Text(text) if is_blank(&text) => return self.insert_text(document, &text),
+            Token::Text(text) if is_blank(&text) => return self.insert_text(document, text),
             Token::Comment(_) | Token::ProcessingInstruction(..) => return self.insert_note(document, token),
             Token::Doctype(_) => return,
             Token::Eof => return self.in_body(document, Token::Eof),
@@ -2155,7 +2155,7 @@ impl TreeBuilder {
     fn in_frameset(&mut self, document: &mut Document, token: Token) {
         match token {
             Token::Text(text) => {
-                self.insert_text(document, &text.chars().filter(|c| is_whitespace(*c)).collect::<String>());
+                self.insert_text(document, text.chars().filter(|c| is_whitespace(*c)).collect::<String>());
             }
             Token::Comment(_) | Token::ProcessingInstruction(..) => self.insert_note(document, token),
             Token::StartTag { ref name, ref attributes, .. } => match name.as_str() {
@@ -2184,7 +2184,7 @@ impl TreeBuilder {
     fn after_frameset(&mut self, document: &mut Document, token: Token) {
         match token {
             Token::Text(text) => {
-                self.insert_text(document, &text.chars().filter(|c| is_whitespace(*c)).collect::<String>());
+                self.insert_text(document, text.chars().filter(|c| is_whitespace(*c)).collect::<String>());
             }
             Token::Comment(_) | Token::ProcessingInstruction(..) => self.insert_note(document, token),
             Token::StartTag { ref name, .. } if name == "html" => self.in_body(document, token),
@@ -2229,7 +2229,7 @@ impl TreeBuilder {
         match token {
             Token::Text(text) => {
                 self.frameset_ok &= text.chars().all(|c| is_whitespace(c) || c == '\0');
-                self.insert_text(document, &text.replace('\0', "\u{fffd}"));
+                self.insert_text(document, text.replace('\0', "\u{fffd}"));
             }
             Token::Comment(_) | Token::ProcessingInstruction(..) => self.insert_note(document, token),
             Token::StartTag { name, attributes, self_closing } => {
