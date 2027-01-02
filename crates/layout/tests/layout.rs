@@ -4050,7 +4050,7 @@ fn spaces_between_notes_go_with_those_between_bases() {
 #[test]
 fn tabs_in_ruby_count_from_the_start_of_the_line() {
     let css = "p{white-space:pre;tab-size:100px} #t{width:max-content}";
-    let last = |html: &str| *texts(css, html).iter().filter(|text| text[3] > 10.0).last().unwrap();
+    let last = |html: &str| *texts(css, html).iter().rfind(|text| text[3] > 10.0).unwrap();
     assert_eq!(last("<p>a<ruby>\tb<rt>c</rt></ruby>")[0], 100.0);
     assert_eq!(last("<p>a<ruby>b<ruby>\tc<rt>d</rt></ruby><rt>e</rt></ruby>")[0], 100.0);
     assert_eq!(last("<p>a<ruby>b<ruby>\tc<rt>d</rt></ruby>\te<rt>f</rt></ruby>")[0], 200.0);
