@@ -3488,3 +3488,50 @@ fn computed_names_of_platform_objects_are_those_of_now() {
         assert_eq!(found, expected, "{script}");
     }
 }
+
+/// Scripts look for the same attribute again and again, and the page changes in
+/// between. What is found is the same as what `matches` says of every element.
+#[test]
+fn attributes_are_found_by_their_values_as_they_are_now() {
+    let mut page = page("<div id=box></div><svg id=svg></svg>");
+    let script = "(() => {
+        const all = scope => [...scope.querySelectorAll('*')], out = [];
+        const look = (scope, selector) => {
+            const found = [...scope.querySelectorAll(selector)], wanted = all(scope).filter(e => e.matches(selector));
+            if (found.length !== wanted.length || found.some((e, i) => e !== wanted[i])) throw Error(selector);
+            if (scope.querySelector(selector) !== (wanted[0] ?? null)) throw Error('first ' + selector);
+            return found.length;
+        };
+        const add = (around, name, n) => {
+            const e = document.createElementNS(around.namespaceURI, name);
+            e.setAttribute('data-id', n);
+            around.append(e);
+            return e;
+        };
+        for (let n = 0; n < 60; n++) add(box, n % 2 ? 'li' : 'p', n % 30);
+        const g = add(svg, 'g', 7), loose = document.createElement('div');
+        for (let round = 0; round < 12; round++) {
+            out.push(look(document, '[data-id=\"7\"]'), look(box, 'li[data-id=\"7\"]'), look(loose, '[data-id=\"7\"]'),
+                     look(document, '[DATA-ID=\"7\"]'), look(document, '[data-id=\"A\"]'), look(document, '[data-id=\"a\"]'),
+                     look(document, '[data-id=\"a\" i]'), look(document, '[*|data-id=\"9\"]'),
+                     look(document, '[type=\"RADIO\"]'), look(document, '[data-id=\"\"]'));
+            const first = box.querySelector('[data-id=\"7\"]');
+            if (round === 1) first.dataset.id = 'A';
+            if (round === 2) first.removeAttribute('data-id');
+            if (round === 3) loose.append(first);
+            if (round === 4) box.prepend(box.lastChild);
+            if (round === 5) box.innerHTML = '<b data-id=7><i data-id=7></i></b><input type=radio>';
+            if (round === 6) loose.append(box.cloneNode(true));
+            if (round === 7) g.setAttributeNS('urn:x', 'data-id', '9');
+            if (round === 8) box.firstChild.attributes[0].value = '';
+            if (round === 9) { const o = new DOMParser().parseFromString('<u data-id=7>', 'text/html'); box.append(o.body.firstChild) }
+            if (round === 10) box.textContent = '';
+        }
+        return out.join();
+    })()";
+    let found =
+        page.eval(&format!("(() => {{ try {{ return {script} }} catch (e) {{ return String(e) }} }})()"));
+    let counts: Vec<&str> = found.split(',').collect();
+    assert_eq!(counts.len(), 120, "{found}");
+    assert_eq!(counts[..10], ["3", "2", "0", "2", "0", "0", "0", "2", "0", "0"]);
+}

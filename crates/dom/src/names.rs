@@ -2,13 +2,19 @@
 //! without going through the whole tree.
 
 use crate::{Document, Element, NodeId};
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::PoisonError;
 
 /// How many elements may change before anything looks at them.
 const MANY: usize = 1024;
 /// How many elements are put in order by comparing them.
 const FEW: usize = 8;
+/// How often scripts look for an attribute before it is worth knowing where all
+/// of its values are, and how many attributes that can be.
+const OFTEN: u32 = 8;
+const MOST_ATTRIBUTES: usize = 8;
+/// With more elements than this, going through the tree is as good.
+const MOST_FOUND: usize = 32;
 
 /// Elements by what they are or were called. Those that are found have to be
 /// checked, as this only learns of new names, and only once someone asks.
@@ -23,8 +29,33 @@ pub struct Names {
     by_parser: HashMap<NodeId, BTreeSet<NodeId>>,
     checked_radios: BTreeSet<NodeId>,
     references: usize,
+    /// How often scripts looked for an attribute by its value.
+    asked: BTreeMap<Box<str>, u32>,
+    /// Elements by the values that these attributes have or had.
+    by_value: BTreeMap<Box<str>, HashMap<Box<str>, BTreeSet<NodeId>>>,
+    /// How many elements there are in all of these.
+    values: usize,
     /// New elements, and those whose attributes may have changed.
     changed: Vec<NodeId>,
+}
+
+/// The value of an attribute without a namespace.
+fn plain_value<'a>(element: &'a Element, name: &str) -> Option<&'a str> {
+    let mut all = element.attributes.iter();
+    all.find(|own| own.namespace.is_none() && own.name == name).map(|own| &*own.value)
+}
+
+impl Names {
+    fn add_values(&mut self, id: NodeId, element: &Element) {
+        for (name, known) in &mut self.by_value {
+            let Some(value) = plain_value(element, name) else { continue };
+            let elements = match known.get_mut(value) {
+                Some(elements) => elements,
+                None => known.entry(value.into()).or_default(),
+            };
+            self.values += usize::from(elements.insert(id));
+        }
+    }
 }
 
 fn has_name(element: &Element, name: &str) -> bool {
@@ -66,6 +97,7 @@ impl Document {
                 let inserted = names.by_parser.entry(form).or_default().insert(id);
                 names.references += usize::from(inserted);
             }
+            names.add_values(id, element);
             for name in ["id", "name"].iter().filter_map(|attribute| element.attr(attribute)) {
                 let elements = match names.known.get_mut(name) {
                     Some(elements) => elements,
@@ -74,6 +106,19 @@ impl Document {
                 let inserted = elements.insert(id);
                 names.entries += usize::from(inserted);
             }
+        }
+        if names.values > names.by_value.len() * self.len() + MANY {
+            let mut count = 0;
+            for (name, known) in &mut names.by_value {
+                known.retain(|value, elements| {
+                    elements.retain(|id| {
+                        self.element(*id).and_then(|e| plain_value(e, name)) == Some(value.as_ref())
+                    });
+                    count += elements.len();
+                    !elements.is_empty()
+                });
+            }
+            names.values = count;
         }
         // Few names can have many elements, most of them gone.
         if names.entries > 2 * self.len() + MANY {
@@ -213,6 +258,46 @@ impl Document {
             names.entries -= before - elements.len();
             elements.iter().copied().filter(|id| self.ancestors(*id).any(|outer| outer == scope)).collect()
         })
+    }
+
+    /// The elements below a node with exactly this value of an attribute without
+    /// a namespace, in tree order. Nothing if that is not known, as scripts did
+    /// not look for it often or there are many.
+    pub fn elements_with(&self, scope: NodeId, attribute: &str, value: &str) -> Option<Vec<NodeId>> {
+        let found = self.with_names(|names| {
+            if !names.by_value.contains_key(attribute) {
+                if names.by_value.len() >= MOST_ATTRIBUTES {
+                    return None;
+                }
+                if names.asked.len() >= MANY {
+                    names.asked.clear();
+                }
+                let asked = match names.asked.get_mut(attribute) {
+                    Some(asked) => asked,
+                    None => names.asked.entry(attribute.into()).or_default(),
+                };
+                *asked += 1;
+                if *asked < OFTEN {
+                    return None;
+                }
+                let mut all: HashMap<Box<str>, BTreeSet<NodeId>> = HashMap::new();
+                for id in self.created_since(0).0 {
+                    if let Some(value) = self.element(id).and_then(|e| plain_value(e, attribute)) {
+                        names.values += usize::from(all.entry(value.into()).or_default().insert(id));
+                    }
+                }
+                names.by_value.insert(attribute.into(), all);
+            }
+            let Some(elements) = names.by_value.get_mut(attribute)?.get_mut(value) else {
+                return Some(Vec::new());
+            };
+            let before = elements.len();
+            elements.retain(|id| self.element(*id).and_then(|e| plain_value(e, attribute)) == Some(value));
+            names.values -= before - elements.len();
+            (elements.len() <= MOST_FOUND).then(|| elements.iter().copied().collect())
+        })?;
+        let is_inside = |id: &NodeId| self.ancestors(*id).any(|outer| outer == scope);
+        Some(self.in_order(scope, found.into_iter().filter(is_inside).collect()))
     }
 
     /// Nodes below `scope` in tree order, each once.
@@ -468,6 +553,73 @@ mod tests {
         document.remove(second);
         assert_eq!(document.base(root), Some("first"));
         assert_eq!(document.bases, [empty, first]);
+    }
+
+    /// Any changes, and always what going through the whole tree finds.
+    #[test]
+    fn values_are_known_through_all_changes() {
+        let mut document = Document::new();
+        let root = document.root();
+        let mut steps = 11_u32;
+        let mut nodes = vec![root];
+        let mut known = 0;
+        for round in 0..3000 {
+            steps = steps.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+            let [at, kind, value] = [steps >> 8, steps >> 20, steps >> 13].map(|n| n as usize);
+            let around = nodes[at % nodes.len()];
+            let value = format!("v{}", value % 40);
+            match kind % 8 {
+                0 if around != root => document.detach(around),
+                1 if around != root && round % 3 == 0 => document.remove(around),
+                2 if around != root => {
+                    let element = document.element_mut(around).unwrap();
+                    element.attributes = vec![Attribute::new("data-id", value)];
+                }
+                3 if around != root => document.content_mut(around).unwrap().attributes.clear(),
+                _ => {
+                    let node = document.create_element("p", vec![Attribute::new("data-id", value)]);
+                    document.append(around, node);
+                    nodes.push(node);
+                }
+            }
+            nodes.retain(|node| document.contains(*node));
+            let wanted = format!("v{}", round % 41);
+            let scope = nodes[steps as usize % nodes.len()];
+            for scope in [root, scope] {
+                let has = |id: &NodeId| {
+                    document.element(*id).is_some_and(|e| e.attr("data-id") == Some(wanted.as_str()))
+                };
+                let all: Vec<_> = document.descendants(scope).filter(has).collect();
+                if let Some(found) = document.elements_with(scope, "data-id", &wanted) {
+                    known += 1;
+                    assert_eq!(found, all, "round {round}");
+                }
+            }
+        }
+        assert!(known > 5000, "{known}");
+        let values = document.with_names(|names| names.values);
+        assert!(values <= document.len() + MANY, "{values}");
+    }
+
+    #[test]
+    fn only_some_values_are_known() {
+        let mut document = Document::new();
+        let root = document.root();
+        for n in 0..100 {
+            let attributes = vec![Attribute::new("data-n", n.to_string()), Attribute::new("class", "all")];
+            let node = document.create_element("p", attributes);
+            document.append(root, node);
+        }
+        // Not for a few questions, nor where the answer is nearly everything.
+        let mut answers = (1..=OFTEN).map(|_| document.elements_with(root, "data-n", "7"));
+        assert!(answers.by_ref().take(OFTEN as usize - 1).all(|answer| answer.is_none()));
+        assert_eq!(answers.next().flatten().map(|all| all.len()), Some(1));
+        assert!((0..20).all(|_| document.elements_with(root, "class", "all").is_none()));
+        assert_eq!(document.elements_with(root, "class", "none"), Some(vec![]));
+        for n in 0..100 {
+            (0..20).for_each(|_| _ = document.elements_with(root, &format!("data-{n}"), "7"));
+        }
+        assert_eq!(document.with_names(|names| names.by_value.len()), MOST_ATTRIBUTES);
     }
 
     #[test]

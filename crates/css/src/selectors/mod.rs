@@ -347,6 +347,19 @@ pub struct Plain<'a> {
 }
 
 impl Plain<'_> {
+    /// An attribute without a namespace and the exact value that it has to have,
+    /// if there is one.
+    pub fn wanted_value(&self) -> Option<(&str, &str)> {
+        let is_exact = |wanted: &&AttributeSelector| {
+            wanted.operator == AttributeMatch::Equals
+                && wanted.namespace == Some(Namespace::None)
+                && !(wanted.ignore_case || wanted.ignore_case_in_html)
+                // HTML ignores the case of names, and other elements do not.
+                && !wanted.name.bytes().any(|b| b.is_ascii_uppercase())
+        };
+        self.attributes.iter().find(is_exact).map(|wanted| (&*wanted.name, &*wanted.value))
+    }
+
     pub fn matches(&self, element: &Element) -> bool {
         let tag = if element.namespace == Namespace::Html { self.lower.as_deref() } else { self.tag };
         tag.is_none_or(|tag| tag == element.name)

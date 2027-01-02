@@ -36,6 +36,12 @@ pub fn selectors(cx: &mut Cx) -> JsResult<Rc<SelectorList>> {
 /// The elements below `scope` that match, at most `most` of them, in tree order.
 pub fn find(document: &Document, scope: NodeId, list: &SelectorList, most: usize) -> Vec<NodeId> {
     if let Some(plain) = list.plain() {
+        if let Some((name, value)) = plain.wanted_value()
+            && let Some(all) = document.elements_with(scope, name, value)
+        {
+            let fits = |id: &NodeId| document.element(*id).is_some_and(|element| plain.matches(element));
+            return all.into_iter().filter(fits).take(most).collect();
+        }
         let elements = document.descendants(scope).elements();
         return elements.filter(|(_, e)| plain.matches(e)).map(|(id, _)| id).take(most).collect();
     }
