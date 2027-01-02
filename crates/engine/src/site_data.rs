@@ -33,11 +33,12 @@ impl Services {
         self.browser.count_cookies().into_keys().chain(sites).collect()
     }
 
-    /// What sites stored, as far as it is written.
-    pub fn site_data(&self) -> Vec<SiteData> {
+    /// What sites stored. Pages that run say themselves what they have, so `has_owner` says
+    /// what not to count here.
+    pub fn site_data(&self, has_owner: impl Fn(&str) -> bool) -> Vec<SiteData> {
         let archives = self.archives.iter().flatten().flat_map(|archive| archive.sizes());
         let areas = self.areas.sizes();
-        listed(self, areas.into_iter().chain(archives))
+        listed(self, areas.into_iter().chain(archives).filter(|(key, _)| !has_owner(key)))
     }
 
     /// Removes what a site stored, and what others stored inside of it. Pages may have

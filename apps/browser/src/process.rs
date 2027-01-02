@@ -1953,10 +1953,12 @@ impl Ear {
                 }
             }
             // The browser knows the rest.
-            News::SiteData(pane, _) => {
+            News::SiteData(pane, all) => {
                 if known.lists.pop_front() != Some(*pane) {
                     return Ok(None);
                 }
+                // Pages do not know of cookies.
+                all.iter_mut().for_each(|data| data.cookies = 0);
             }
             _ => {
                 if tab_of(&news).is_some_and(|tab| !known.tabs.contains_key(&tab))

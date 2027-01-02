@@ -595,7 +595,7 @@ impl Server {
         let handed = passage.clone();
         let nearest = self.nearest.clone();
         let address = request.url.clone();
-        let mut arrived = None;
+        let (mut arrived, mut is_refused) = (None, false);
         let tell = move |event| {
             if let Some(passage) = handed.get() {
                 passage.push(event);
@@ -633,7 +633,7 @@ impl Server {
                         response.before.retain(|(url, _)| rules.home.has(url));
                         rules.note_page(&response.url);
                     } else if is_frame && !is_made && !rules.lets_in(&response) {
-                        *response = refused(&response, &address);
+                        (*response, is_refused) = (refused(&response, &address), true);
                     }
                     // Only servers can ask that, and service workers say what they like.
                     if is_page && !is_made {
@@ -649,6 +649,8 @@ impl Server {
                     }
                 }
                 Event::Sent(bytes) => _ = out.say(Tell::Uploaded(id, bytes)),
+                // Headers alone would not keep it from the process.
+                Event::Data(_) if is_refused => {}
                 Event::Data(data) => {
                     data.chunks(PIECE).for_each(|piece| _ = out.say(Tell::Data(id, piece.to_vec())));
                 }

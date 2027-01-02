@@ -3,6 +3,7 @@ use crate::apart::services;
 use crate::pages::{Pages, State};
 use crate::spaces::FIRST;
 use spook_engine::{Can, Context, Departure, Modifiers, Notice, NowPlaying, Visit, elsewhere};
+use std::cell::Cell;
 use std::collections::BTreeMap;
 
 const LIMIT: Duration = Duration::from_secs(20);
@@ -233,9 +234,14 @@ fn files_and_the_web_are_in_different_processes() {
     pages.send(Order::Go(tab, -1));
     shows(&pages, pane, [255, 0, 0]);
     click(&pages, pane, Modifiers { shift: true, ..Modifiers::default() });
-    wait_for(&pages, |news| matches!(news, News::Download(id, Ok(_)) if id == tab).then_some(()));
+    let (has_file, is_done) = (Cell::new(false), Cell::new(false));
     wait_for(&pages, |news| {
-        matches!(news, News::State(id, state) if id == tab && !state.is_loading).then_some(())
+        match news {
+            News::Download(id, file) if id == tab => has_file.set(file.is_ok()),
+            News::State(id, state) if id == tab => is_done.set(!state.is_loading),
+            _ => {}
+        }
+        (has_file.get() && is_done.get()).then_some(())
     });
     assert_eq!(pages.as_apart().process_of(tab), Some(files));
     assert_eq!(evaluate(&pages, tab, "document.title"), "file");

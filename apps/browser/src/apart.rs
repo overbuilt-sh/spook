@@ -15,11 +15,12 @@ use crate::process::{self, Event, Group, Outside, Process, Spare, tab_of};
 use crate::spaces::FIRST;
 use spook_engine::media::Mixer;
 use spook_engine::{
-    Departure, Needs, Permit, Services, Url, Visit, about, elsewhere, is_web, number_elsewhere,
+    Departure, Modifiers, Needs, Permit, Services, SiteData, Url, Visit, about, elsewhere, is_web,
+    number_elsewhere,
 };
 use spook_remote::{Handover, Home};
 use std::cell::{Cell, RefCell};
-use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::io;
 use std::path::Path;
 use std::sync::Arc;
@@ -242,6 +243,10 @@ pub struct Apart {
     outbox: Sender<Event>,
     /// What came while waiting for something else.
     early: RefCell<VecDeque<News>>,
+    /// What the window wants to know of stored data.
+    listing: RefCell<Option<Listing>>,
+    /// How many times each process was asked for that without an answer.
+    asked: RefCell<HashMap<u64, usize>>,
     settings: RefCell<Settings>,
     speakers: Option<Arc<Mixer>>,
     /// Whether anything will be there after a restart.
@@ -254,12 +259,25 @@ pub struct Apart {
     saving: RefCell<(u64, Vec<u64>)>,
 }
 
+/// What sites stored, as far as it is known.
+struct Listing {
+    pane: PaneId,
+    whose: Whose,
+    /// The processes that did not answer yet.
+    waiting: HashSet<u64>,
+    /// Whose data those say themselves.
+    homes: Vec<Home>,
+    found: Vec<SiteData>,
+}
+
 /// What a new process has to know.
 #[derive(Default)]
 struct Settings {
     areas: HashMap<PaneId, Area>,
     /// Whether the window of each has the focus.
     focus: HashMap<PaneId, bool>,
+    /// Where the mouse is in each, as it may never move again.
+    mice: HashMap<PaneId, (f32, f32, Modifiers)>,
     zooms: HashMap<Whose, BTreeMap<String, f32>>,
     permits: HashMap<Whose, Said>,
     prefers_dark: Option<bool>,
@@ -273,7 +291,12 @@ impl Settings {
         match order {
             Order::Area(pane, area) => _ = self.areas.insert(*pane, *area),
             Order::Focused(pane, has_focus) => _ = self.focus.insert(*pane, *has_focus),
+            Order::Moved(pane, x, y, modifiers, _) => {
+                self.mice.insert(*pane, (*x, *y, *modifiers));
+            }
+            Order::Left(pane) => _ = self.mice.remove(pane),
             Order::PaneClosed(pane) => {
+                self.mice.remove(pane);
                 self.areas.remove(pane);
                 self.focus.remove(pane);
             }
@@ -389,6 +412,8 @@ impl Apart {
             events,
             outbox,
             early: RefCell::default(),
+            listing: RefCell::default(),
+            asked: RefCell::default(),
             settings: RefCell::default(),
             speakers,
             keeps_data,
@@ -531,11 +556,58 @@ impl Apart {
             }
             Order::ForgetSite(whose, site) => self.forget_site(whose, site),
             Order::SiteData(pane, whose) => {
-                let all = self.services.borrow().get(&whose).map(Services::site_data).unwrap_or_default();
-                self.say(News::SiteData(pane, all));
+                let mut listing =
+                    Listing { pane, whose, waiting: HashSet::new(), homes: Vec::new(), found: Vec::new() };
+                let mut asked = self.asked.borrow_mut();
+                for (group, process) in &*self.processes.borrow() {
+                    if group.whose == whose {
+                        process.send(Order::SiteData(pane, whose));
+                        *asked.entry(process.number).or_default() += 1;
+                        listing.waiting.insert(process.number);
+                        listing.homes.push(group.home.clone());
+                    }
+                }
+                drop(asked);
+                self.listing.replace(Some(listing));
+                self.list();
             }
             order => self.pass_on(order),
         }
+    }
+
+    /// Takes in what a process says that its site stored.
+    fn take_list(&self, number: u64, all: Vec<SiteData>) {
+        // Only the last answer is from after the last question.
+        let is_last = self.asked.borrow_mut().get_mut(&number).is_some_and(|count| {
+            *count = count.saturating_sub(1);
+            *count == 0
+        });
+        if is_last
+            && let Some(listing) = &mut *self.listing.borrow_mut()
+            && listing.waiting.remove(&number)
+        {
+            listing.found.extend(all);
+        }
+        self.list();
+    }
+
+    /// Tells what sites stored, once everybody who knows something of it said so.
+    fn list(&self) {
+        let is_whole = |listing: &mut Listing| listing.waiting.is_empty();
+        let Some(listing) = self.listing.borrow_mut().take_if(is_whole) else { return };
+        let Listing { pane, whose, homes, found, .. } = listing;
+        let has_owner = |key: &str| homes.iter().any(|home| home.has_key(key));
+        let services = self.services.borrow();
+        let own = services.get(&whose).map(|services| services.site_data(has_owner)).unwrap_or_default();
+        let mut sites: BTreeMap<String, SiteData> = BTreeMap::new();
+        for data in own.into_iter().chain(found) {
+            let none = SiteData { site: data.site.clone(), cookies: 0, bytes: 0 };
+            let site = sites.entry(data.site).or_insert(none);
+            site.cookies += data.cookies;
+            site.bytes = site.bytes.saturating_add(data.bytes);
+        }
+        let is_something = |data: &SiteData| data.cookies > 0 || data.bytes > 0;
+        self.say(News::SiteData(pane, sites.into_values().filter(is_something).collect()));
     }
 
     /// Tells the window something that it does not wait for.
@@ -693,9 +765,10 @@ impl Apart {
     /// Has a process show a tab wherever that is shown.
     fn show_in(&self, tab: TabId, group: &Group) {
         for pane in self.panes_of(tab) {
-            let (area, has_focus) = {
+            let (area, has_focus, mouse) = {
                 let settings = self.settings.borrow();
-                (settings.areas.get(&pane).copied(), settings.focus.get(&pane).copied())
+                let mouse = settings.mice.get(&pane).copied();
+                (settings.areas.get(&pane).copied(), settings.focus.get(&pane).copied(), mouse)
             };
             if let Some(area) = area {
                 self.tell(group, Order::Area(pane, area));
@@ -704,6 +777,9 @@ impl Apart {
                 self.tell(group, Order::Focused(pane, has_focus));
             }
             self.tell(group, Order::Show(pane, Some(tab)));
+            if let Some((x, y, modifiers)) = mouse {
+                self.tell(group, Order::Moved(pane, x, y, modifiers, Instant::now()));
+            }
         }
     }
 
@@ -961,6 +1037,7 @@ impl Apart {
             }
             Event::Gone(number) => {
                 self.saving.borrow_mut().1.retain(|own| *own != number);
+                self.forget_lister(number);
                 let Some(group) = self.group_of(number) else { return };
                 self.processes.borrow_mut().remove(&group);
                 let (mut broken, mut stays) = (Vec::new(), Vec::new());
@@ -978,12 +1055,25 @@ impl Apart {
         }
     }
 
+    /// A process that ended says nothing more.
+    fn forget_lister(&self, number: u64) {
+        self.asked.borrow_mut().remove(&number);
+        if let Some(listing) = &mut *self.listing.borrow_mut() {
+            listing.waiting.remove(&number);
+        }
+        self.list();
+    }
+
     fn group_of(&self, number: u64) -> Option<Group> {
         let processes = self.processes.borrow();
         processes.iter().find(|(_, process)| process.number == number).map(|(group, _)| group.clone())
     }
 
     fn take_news(&self, number: u64, news: News) {
+        let news = match news {
+            News::SiteData(_, all) => return self.take_list(number, all),
+            news => news,
+        };
         let Some(tab) = tab_of(&news) else {
             return self.early.borrow_mut().push_back(news);
         };
