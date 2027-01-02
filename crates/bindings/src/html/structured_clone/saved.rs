@@ -232,7 +232,7 @@ impl Writer {
                 file.path.iter().for_each(|name| self.bytes(name.as_bytes()));
             }
             // These cannot be stored.
-            Object::Shared(..) | Object::Module(..) | Object::Open => self.0.push(u8::MAX),
+            Object::Shared(..) | Object::Module(..) | Object::Lost | Object::Open => self.0.push(u8::MAX),
             // Only in messages.
             Object::Moved(index) => {
                 self.0.push(20);
@@ -427,7 +427,7 @@ impl Stored {
 
     /// What nobody can read, so that they hear of an error.
     pub fn unreadable() -> Self {
-        Self { root: Part::Object(0), objects: vec![Object::Open] }
+        Self { root: Part::Object(0), objects: vec![Object::Lost] }
     }
 
     pub fn to_bytes(&self) -> Vec<u8> {

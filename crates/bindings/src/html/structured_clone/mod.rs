@@ -96,6 +96,8 @@ enum Object {
     Module(ModuleState, String),
     /// An object that moves to the other side: its place in the list of those.
     Moved(usize),
+    /// Came from another process, but could not go that far.
+    Lost,
     /// Not filled in yet.
     Open,
 }
@@ -467,6 +469,7 @@ pub fn load_with(cx: &mut Cx, stored: &Stored, moved: &[Value]) -> JsResult {
                 }
                 cx.create("Module", module.clone())?
             }
+            Object::Lost => return cx.throw("DataCloneError", "This cannot go to another site"),
             Object::Moved(index) => moved.get(*index).copied().unwrap_or(Value::Null),
         };
         cx.hold(&[value]);

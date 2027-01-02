@@ -470,7 +470,7 @@ fn tabs_that_nobody_looks_at_go_beyond_the_limit() {
     let (web, _requests) = web();
     let web = web.trim_end_matches('/');
     let pages = Pages::apart(Arc::new(|| {}), None, None).unwrap();
-    pages.as_apart().set_limits(5, Duration::ZERO);
+    pages.as_apart().set_limits(6, Duration::ZERO);
     let visit = |site: &str, script: &str| {
         let tab = open(&pages, site);
         // It is not to go before it is what it should be.
@@ -492,7 +492,7 @@ fn tabs_that_nobody_looks_at_go_beyond_the_limit() {
     assert!([plain, typed, objects, pinned].into_iter().all(is_there));
     let (last, _) = visit("last", "onbeforeunload = () => 'no'; 0");
     assert!(is_there(plain));
-    // One more than there may be, so the only one that can goes.
+    // With the page that it opened with, this is one more than there may be.
     let (more, _) = visit("more", "onbeforeunload = () => 'no'; 0");
     let end = Instant::now() + LIMIT;
     while is_there(plain) {
