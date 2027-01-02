@@ -1154,11 +1154,11 @@ impl View {
             containers: self.container_changes.get(),
         };
         let before = self.basis.replace(Some(basis));
-        // That was about the styles from before.
-        self.confirmed.take();
         if before == Some(basis) {
             return;
         }
+        // That was about the styles from before.
+        self.confirmed.take();
         let mut styles = self.styles.borrow_mut();
         if before.is_none_or(|before| before.sheets != basis.sheets) {
             styles.release();
