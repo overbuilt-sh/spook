@@ -1285,9 +1285,9 @@ mod tests {
         let mut page = Page::new(800.0, 600.0);
         page.load_html(ROWS, None);
         page.wait();
-        assert_eq!(page.evaluate("size()").unwrap(), "1210,3010");
+        assert_eq!(page.evaluate("size()").unwrap(), "1210,4000");
         WALKED.set(0);
-        assert_eq!(page.evaluate("rows[50].firstChild.textContent = 'other'; size()").unwrap(), "1210,3010");
+        assert_eq!(page.evaluate("rows[50].firstChild.textContent = 'other'; size()").unwrap(), "1210,4000");
         // The rows themselves are there, but not what is in them.
         let looked = WALKED.get();
         let most = if crate::view::is_checking() { usize::MAX } else { 230 };

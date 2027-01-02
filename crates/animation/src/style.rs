@@ -529,7 +529,9 @@ mod tests {
             let targets = ["margin", "opacity"].map(|name| motion::Target::Named(name.into())).into();
             let motion =
                 MotionStyle { targets, target_durations: vec![Some(100.0)], ..MotionStyle::default() };
-            Rc::new(ComputedStyle { opacity, motion: Some(motion.into()), ..ComputedStyle::default() })
+            let mut style = ComputedStyle::default();
+            (style.opacity, style.motion) = (opacity, Some(motion.into()));
+            Rc::new(style)
         };
         let mut document = spook_dom::Document::new();
         let (moved, other) = (document.create_text("a"), document.create_text("b"));
