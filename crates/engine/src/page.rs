@@ -392,7 +392,6 @@ impl Page {
         let network = Network::new(&session);
         let setup = Setup {
             tabs: tabs.clone(),
-            typed_in: None,
             fonts: fonts.clone(),
             session: session.clone(),
             storage: Rc::clone(&storage),
@@ -403,6 +402,7 @@ impl Page {
         };
         let view = View::new(setup, spook_html::parse(""), Vec::new(), None, network);
         Self {
+            typed_in: None,
             rasterizer: Rasterizer::new(fonts.glyphs()),
             fonts,
             session,

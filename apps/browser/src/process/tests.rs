@@ -473,10 +473,13 @@ fn tabs_that_nobody_looks_at_go_beyond_the_limit() {
     pages.as_apart().set_limits(5, Duration::ZERO);
     let visit = |site: &str, script: &str| {
         let tab = open(&pages, site);
+        // It is not to go before it is what it should be.
+        pages.send(Order::Keep(tab, true));
         let url = format!("{}/page", web.replace("127.0.0.1", &format!("{site}.localhost")));
         go(&pages, tab, &url, 2);
         arrives(&pages, tab, &url);
         evaluate(&pages, tab, script);
+        pages.send(Order::Keep(tab, false));
         (tab, url)
     };
     let (plain, address) = visit("plain", "sessionStorage.kept = 'yes'; 0");
