@@ -70,14 +70,14 @@ impl Grip {
     }
 
     /// Two lines across the corner of a box that is at a place.
-    pub fn drawing(&self, style: &ComputedStyle, [left, top]: [f32; 2]) -> DisplayItem {
+    pub fn drawing(&self, [left, top]: [f32; 2]) -> DisplayItem {
         use spook_text::OutlineCommand::{Line, Move};
 
         let path = [Move([-12.0, -3.0]), Line([-3.0, -12.0]), Move([-7.0, -3.0]), Line([-3.0, -7.0])];
         let scale = self.size / GRIP;
         let across = if self.is_left { -scale } else { scale };
-        let mut color = style.color;
-        color.a /= 2;
+        // Seen on light and dark boxes, whatever the color of the text is.
+        let color = spook_css::Color::rgb(127, 127, 127);
         DisplayItem::Path {
             path: path.into_iter().collect(),
             transform: [across, 0.0, 0.0, scale, left + self.corner[0], top + self.corner[1]],

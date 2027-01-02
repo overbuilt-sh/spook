@@ -305,3 +305,14 @@ fn sizes_that_cannot_change_stay_as_they_were_written() {
     page.mouse_released(28.0, 48.0, 0, NONE);
     assert_eq!(size(&mut page, "a"), "30px,50px,30,50");
 }
+
+#[test]
+fn the_color_of_text_does_not_change_the_corner() {
+    let draw = |color: &str| {
+        let mut page = page(&format!("<textarea style='color: {color}'></textarea>"));
+        let mut pixels = vec![0; 400 * 300 * 4];
+        assert!(page.render(&mut pixels, 400, 300, 1.0));
+        pixels
+    };
+    assert!(draw("black") == draw("red"));
+}

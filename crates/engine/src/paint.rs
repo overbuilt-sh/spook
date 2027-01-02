@@ -1279,7 +1279,7 @@ impl<'a> Painter<'a, '_> {
         let (Some(node), Some(grip)) = (fragment.node, Grip::of(self.document, fragment)) else { return };
         let (rect, style) = (fragment.rect.translate(x, y), &fragment.style);
         self.use_link(around.flow);
-        self.list.items.push(grip.drawing(style, [rect.x, rect.y]));
+        self.list.items.push(grip.drawing([rect.x, rect.y]));
         if !style.is_inert() && style.pointer_events != PointerEvents::None {
             let [left, top, width, height] = grip.area;
             let area = [rect.x + left, rect.y + top, width, height];
