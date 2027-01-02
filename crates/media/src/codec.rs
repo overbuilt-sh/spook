@@ -44,6 +44,26 @@ pub fn pictures(track: &Track) -> Result<Box<dyn Pictures>, Broken> {
     }
 }
 
+/// Decodes pictures that come one by one, without a file around them. Those of H.264
+/// are in units, each after its length in 4 bytes, and say themselves what they are
+/// like.
+pub struct LivePictures(Box<dyn Pictures>);
+
+impl LivePictures {
+    pub fn new(codec: Codec) -> Result<Self, Broken> {
+        match codec {
+            Codec::Vp8 => Ok(Self(Box::new(Vp8 { decoder: Default::default(), look: Look::default() }))),
+            #[cfg(target_os = "macos")]
+            Codec::H264 => Ok(Self(Box::new(H264 { splitter: Splitter::open(), film: None, lost: 0 }))),
+            _ => Err(Broken("no decoder knows these pictures")),
+        }
+    }
+
+    pub fn decode(&mut self, data: &[u8]) -> Result<Vec<Arc<Picture>>, Broken> {
+        self.0.decode(data)
+    }
+}
+
 pub fn sounds(track: &Track) -> Result<Box<dyn Sounds>, Broken> {
     let Use::Sound { channels, .. } = track.kind else { return Err(Broken("it has no sound")) };
     match track.codec {

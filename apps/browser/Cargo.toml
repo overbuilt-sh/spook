@@ -49,7 +49,11 @@ zbus = { version = "6.12", default-features = false, features = ["default-rt"] }
 gilrs = { version = "0.11.2", default-features = false, features = ["wgi"] }
 block2 = { version = "0.6", default-features = false, features = ["alloc"] }
 dispatch2 = { version = "0.3", default-features = false, features = ["std", "alloc", "objc2"] }
+# For microphones without echo. It comes with cpal.
+coreaudio-rs = "0.14"
 objc2 = "0.6"
+objc2-audio-toolbox = { version = "0.3", default-features = false, features = ["std", "bitflags", "AUComponent", "AudioUnitProperties"] }
+objc2-core-audio = { version = "0.3", default-features = false, features = ["std", "AudioHardware"] }
 objc2-av-foundation = { version = "0.3", default-features = false, features = [
   "std", "AVCaptureAudioDataOutput", "AVCaptureDevice", "AVCaptureInput", "AVCaptureOutputBase", "AVCaptureSession",
   "AVCaptureVideoDataOutput", "AVMediaFormat", "bitflags", "block2", "dispatch2", "objc2-core-media",

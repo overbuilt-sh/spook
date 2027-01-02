@@ -2,6 +2,7 @@
 
 use super::track::{self, Track};
 use crate::crypto::random_uuid;
+use crate::dom::events;
 use crate::html::media;
 use crate::webidl::Member::{Get, Handler, Method};
 use crate::webidl::{Cx, Interface, State, interface};
@@ -25,6 +26,10 @@ impl Stream {
         Self { id: random_uuid().unwrap_or_default(), tracks: RefCell::new(tracks) }
     }
 
+    pub fn id(&self) -> &str {
+        &self.id
+    }
+
     /// Its tracks, in the order in which they were added.
     pub fn tracks(&self, cx: &Cx) -> Vec<(ObjectId, Rc<Track>)> {
         let all = self.tracks.borrow();
@@ -42,6 +47,23 @@ impl Stream {
 
 pub fn make(cx: &mut Cx, tracks: Vec<ObjectId>) -> JsResult {
     cx.create("MediaStream", Stream::new(tracks))
+}
+
+/// An empty one for what another browser sends.
+pub fn make_named(cx: &mut Cx, name: &str) -> JsResult {
+    cx.create("MediaStream", Stream { id: name.to_owned(), tracks: RefCell::default() })
+}
+
+/// Puts a track in or takes it out because the other side of a call did, and tells
+/// scripts: <https://w3c.github.io/webrtc-pc/#mediastreamtrack-network-use>
+pub fn change_remotely(cx: &mut Cx, target: Value, value: Value, is_there: bool) {
+    let (Some(stream), Value::Object(track)) = (cx.state_of::<Stream>(target), value) else { return };
+    if !set(cx, &stream, track, is_there) {
+        return;
+    }
+    let kind = if is_there { "addtrack" } else { "removetrack" };
+    let event = events::create(cx, "MediaStreamTrackEvent", kind, [false; 3], &[("track", value)]);
+    events::dispatch(cx, target, event);
 }
 
 /// Whoever plays a stream with this track may be done.
@@ -85,15 +107,23 @@ fn list(cx: &mut Cx, is_wanted: fn(&Track) -> bool) -> JsResult {
 fn change(cx: &mut Cx, is_there: bool) -> JsResult {
     let track = track_argument(cx, cx.arg(0))?;
     let stream = cx.state::<Stream>()?;
-    if stream.has(track) != is_there {
-        if is_there {
-            stream.tracks.borrow_mut().push(track);
-        } else {
-            stream.tracks.borrow_mut().retain(|known| *known != track);
-        }
-        media::streams_changed(cx, |changed| std::ptr::eq(changed, &*stream));
-    }
+    set(cx, &stream, track, is_there);
     Ok(Value::Undefined)
+}
+
+/// Returns whether that changed anything.
+fn set(cx: &mut Cx, stream: &Stream, track: ObjectId, is_there: bool) -> bool {
+    if stream.has(track) == is_there {
+        return false;
+    }
+    if is_there {
+        cx.world.hold_new(track.into());
+        stream.tracks.borrow_mut().push(track);
+    } else {
+        stream.tracks.borrow_mut().retain(|known| *known != track);
+    }
+    media::streams_changed(cx, |changed| std::ptr::eq(changed, stream));
+    true
 }
 
 pub const STREAM: Interface =

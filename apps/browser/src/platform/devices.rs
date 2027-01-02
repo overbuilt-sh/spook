@@ -50,7 +50,7 @@ mod tests {
         };
         tell(vec![
             device("camera", DeviceKind::Camera { modes, facing: None }),
-            device("microphone", DeviceKind::Microphone { rate: RATE, channels: 1 }),
+            device("microphone", DeviceKind::Microphone { rate: RATE, channels: 1, can_clean: false }),
         ]);
     }
 

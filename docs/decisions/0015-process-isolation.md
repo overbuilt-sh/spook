@@ -181,6 +181,8 @@ channel.
 - Folders that the user gives to a page.
 - Cameras and microphones. Only the browser can open them, and what they give does not cross the border yet. Until
   then, pages in processes of their own hear that there are none, and the browser refuses those that ask anyway.
+- Calls between pages. Only the browser may open ports, and `Loads::open_ports` does not cross the border yet, so such
+  pages find no address of their own. [Calls](0025-calls.md) says how it should.
 - The application signed for the hardened runtime, see above. `bundle.sh` signs it as before for now.
 - Everything that pages ask the system for has to go through the browser, as with sound.
 

@@ -370,7 +370,7 @@ pub fn connect(
 }
 
 /// The `BufferSource` member of the `send()` union: <https://webidl.spec.whatwg.org/#es-union>
-fn send_bytes(cx: &mut Cx, data: Value) -> JsResult<Option<Vec<u8>>> {
+pub fn send_bytes(cx: &mut Cx, data: Value) -> JsResult<Option<Vec<u8>>> {
     let Value::Object(object) = data else { return Ok(None) };
     // Asking for the shape of other objects can copy their contents.
     if cx.vm.buffer_source_range(data).is_none() {
