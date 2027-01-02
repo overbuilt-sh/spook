@@ -1154,6 +1154,8 @@ impl View {
             containers: self.container_changes.get(),
         };
         let before = self.basis.replace(Some(basis));
+        // That was about the styles from before.
+        self.confirmed.take();
         if before == Some(basis) {
             return;
         }
@@ -1842,6 +1844,7 @@ impl View {
         // What animations did shows in the styles.
         let is_same =
             self.basis.get().is_some_and(|now| Basis { motion: aside.basis.motion, ..now } == aside.basis);
+        self.confirmed.take();
         if !is_same || !self.styles.borrow_mut().go_back(aside.styles) {
             return;
         }
@@ -6096,6 +6099,25 @@ mod tests {
         let script = "last.style.transition = 'opacity 9s'; color(last); next.style.width = '1px';
             color(field); last.style.opacity = 0; +getComputedStyle(last).opacity > 0.5";
         assert_eq!(page.evaluate(script).unwrap(), "true");
+    }
+
+    #[test]
+    fn what_was_right_before_the_focus_came_is_asked_again_after_it_left() {
+        let mut page = Page::new(300.0, 200.0);
+        let html = "<!doctype html><style>p { color: red } p:focus { color: lime }</style>
+            <section><b id=next>b</b><p id=it tabindex=1>a</p></section>";
+        page.load_html(html, None);
+        page.wait();
+        page.scene(1.0);
+        // The document is the same all the time after the first line.
+        let script = "const color = () => getComputedStyle(it).color; next.style.width = '1px';
+            const all = [color()];
+            for (let count = 0; count < 2; count++) {
+                it.focus(); all.push(color()); it.blur(); all.push(color());
+            }
+            all.join('|')";
+        let (off, on) = ("rgb(255, 0, 0)", "rgb(0, 255, 0)");
+        assert_eq!(page.evaluate(script).unwrap(), [off, on, off, on, off].join("|"));
     }
 
     #[test]
