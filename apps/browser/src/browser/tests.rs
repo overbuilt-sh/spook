@@ -3655,6 +3655,8 @@ const red = { r: 255, g: 0, b: 0 };
     });
     await use('webgl', async () => {
         const gl = document.createElement('canvas').getContext('webgl'), pixel = new Uint8Array(4);
+        // Programs only have it if they were built with that feature.
+        if (!gl) return 'none';
         gl.clearColor(1, 0, 0, 1);
         gl.clear(gl.COLOR_BUFFER_BIT);
         gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, pixel);
@@ -3684,7 +3686,7 @@ const red = { r: 255, g: 0, b: 0 };
             10, 6, 1, 4, 0, 65, 42, 11]);
         return (await WebAssembly.instantiate(code)).instance.exports.a();
     });
-    await use('devices', async () => (await navigator.mediaDevices.enumerateDevices()).map(one => one.kind));
+    await use('devices', async () => (await navigator.mediaDevices.enumerateDevices()).map(one => one.kind).sort());
     await use('permissions', async () => (await navigator.permissions.query({ name: 'geolocation' })).state);
     await use('gamepad', async () => {
         for (;;) {
@@ -3739,7 +3741,8 @@ fn pages_can_use_everything() {
     let url = demanding_server();
     browser.navigate(url.clone());
     let is_titled = |title: &'static str| move |b: &Browser| b.tabs.active().title() == title;
-    until(&mut browser, |b| b.tabs.active().title() == "uses" || b.tabs.active().title() == "used");
+    // Only pages that ask for them hear of gamepads.
+    until(&mut browser, |b| b.tabs.active().state.gamepads);
     let tab = browser.tabs.active().id;
     let pad = spook_engine::Gamepad { buttons: vec![1.0; 17], axes: vec![0.0; 4], standard: true };
     browser.send(Order::Gamepad(tab, 0, Some(pad)));
@@ -3756,8 +3759,8 @@ fn pages_can_use_everything() {
         }
     };
     let expected = "worker: 21\nshared worker: shared\nservice worker: made up\nchannel: from a frame\n\
-        database: kept\ncaches: stored\nown files: written\nstorage: b,c,d=e\nevents: news\nwebgl: 255,0,0,255\n\
-        pictures: 255,0,0,255\nsound: 1\nsecrets: 227 36\nassembly: 42\ndevices: videoinput,audioinput\n\
+        database: kept\ncaches: stored\nown files: written\nstorage: b,c,d=e\nevents: news\nwebgl: none\n\
+        pictures: 255,0,0,255\nsound: 1\nsecrets: 227 36\nassembly: 42\ndevices: audioinput,videoinput\n\
         permissions: prompt\ngamepad: Gamepad\nregion: true";
     assert_eq!(look(&mut browser, "found"), expected);
 

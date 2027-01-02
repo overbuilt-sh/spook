@@ -243,7 +243,8 @@ Everything that differs with `--separate-pages`, by what was read in the code an
 | Names and passwords for servers | Work | `servers_get_a_name_and_a_password` |
 | Keeping passwords, filling in forms | Exist neither way | |
 | Permissions and notifications | Work | `sites_ask_one_thing_after_the_other` |
-| Workers of all three kinds, stored data, WebGL, sockets | Work | `pages_can_use_everything` |
+| Workers of all three kinds, stored data, WebAssembly, gamepads | Work | `pages_can_use_everything` |
+| WebGL | In no normal build yet. It draws in software in the process of the page, so nothing about it has to cross | |
 | Windows that pages open, `opener` | Work | `pop_ups_wait_to_be_allowed`, `pages_can_use_everything` |
 | Going back to a page as it was | Works, but not between the web and files | `pages_can_use_everything` |
 | End of a process | Each of its tabs says so, and loads again when the user wants | `tabs_say_that_their_process_ended_and_can_be_loaded_again` |
