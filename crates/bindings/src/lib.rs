@@ -255,6 +255,7 @@ const MAIN: &[&Interface] = &[
     &capture::INPUT_INFO,
     &capture::STREAM,
     &capture::TRACK,
+    &html::canvas::CANVAS_TRACK,
     &capture::TRACK_EVENT,
     &capture::OVERCONSTRAINED,
     &peer::CONNECTION,

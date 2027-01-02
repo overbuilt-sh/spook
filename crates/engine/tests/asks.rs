@@ -1835,3 +1835,40 @@ fn graphs_hear_the_microphone_and_give_sound_to_calls() {
     page.evaluate("stream.getTracks()[0].stop()").unwrap();
     assert!(!feeder.is_wanted());
 }
+
+#[test]
+fn canvases_give_pictures_to_calls() {
+    let (mut page, _) = asking_page(Permit::Granted);
+    let start = "said = ''; canvas = document.createElement('canvas'); [canvas.width, canvas.height] = [64, 48];
+        early = canvas.captureStream(); c = canvas.getContext('2d'); fill = color => { c.fillStyle = color; c.fillRect(0, 0, 64, 48) };
+        small = document.createElement('canvas').getContext('2d', {willReadFrequently: true});
+        show = stream => { const v = document.createElement('video'); v.srcObject = stream; v.play(); return v };
+        look = v => { if (!v.videoWidth) return ''; small.drawImage(v, 0, 0, 4, 4);
+            return [...small.getImageData(1, 1, 1, 1).data].slice(0, 3).map(it => Math.round(it / 51)).join('') };
+        [all, slow, asked] = [early, canvas.captureStream(20), canvas.captureStream(0)];
+        films = [all, slow, asked].map(show); track = asked.getTracks()[0];
+        fill('red');
+        say([track instanceof CanvasCaptureMediaStreamTrack, track.canvas === canvas, track.kind, all.getTracks().length])";
+    page.evaluate(start).unwrap();
+    says(&mut page, "true,true,video,1");
+    let until = |page: &mut Page, source: &str| {
+        for _ in 0..1000 {
+            page.poll();
+            if page.evaluate(source).unwrap() == "true" {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        panic!("never {source}: {}", page.evaluate("films.map(look).join()").unwrap());
+    };
+    until(&mut page, "films.map(look).join() === '500,500,500'");
+    // The last one of many comes also to whom only takes some.
+    page.evaluate("fill('lime'); setTimeout(() => fill('blue'), 2)").unwrap();
+    until(&mut page, "films.map(look).join() === '005,005,500'");
+    page.evaluate("track.requestFrame()").unwrap();
+    until(&mut page, "films.map(look).join() === '005,005,005'");
+    page.evaluate("canvas.width = 32; fill('white')").unwrap();
+    until(&mut page, "films[0].videoWidth === 32 && look(films[0]) === '555'");
+    let wrong = "try { canvas.captureStream(-1) } catch (e) { e.name }";
+    assert_eq!(page.evaluate(wrong).unwrap(), "NotSupportedError");
+}

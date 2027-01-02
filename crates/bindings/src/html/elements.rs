@@ -953,6 +953,7 @@ pub const CANVAS: Interface = html(
         Method("getContext", 1, super::canvas::get_context),
         Method("toDataURL", 0, super::canvas::to_data_url),
         Method("toBlob", 1, super::canvas::to_blob),
+        Method("captureStream", 0, super::canvas::capture_stream),
         Method("transferControlToOffscreen", 0, super::canvas::take_control),
     ],
 );
