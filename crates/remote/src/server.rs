@@ -312,8 +312,9 @@ impl Server {
                 | Ask::SendToSocket { .. }
                 | Ask::WriteArea(_)
         );
-        let is_for_files = matches!(ask, Ask::Part(_) | Ask::PartOfFile { .. } | Ask::Load { .. });
-        if !has_use_for_body && !self.body.is_empty() || self.contents.1 > 0 && !is_for_files {
+        let can_be_files =
+            matches!(ask, Ask::Part(_) | Ask::PartOfFile { .. } | Ask::Load { has_body: true, .. });
+        if !has_use_for_body && !self.body.is_empty() || !can_be_files && self.contents.1 > 0 {
             return Err(Failure::Broken("nothing belongs to a body"));
         }
         match ask {

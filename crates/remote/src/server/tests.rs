@@ -118,6 +118,14 @@ fn who_breaks_the_rules_is_found_out() {
     assert_eq!(broken(vec![ports(), packet]), "a packet is too long");
     let of_file = || Ask::PartOfFile { number: 1, start: 0, size: 0 };
     assert_eq!(broken(vec![of_file()]), "the user did not give this to a page");
+    let (mut server, _receiver) = server();
+    let path = std::env::current_exe().unwrap();
+    let file = Contents::file(path.clone(), &std::fs::metadata(&path).unwrap());
+    assert_eq!(server.rules.lent.lend(file).unwrap().number, 1);
+    server.follow(of_file()).unwrap();
+    for other in [load(1, "https://example.org/", Controlled::Unknown), Ask::WatchCookies] {
+        assert!(matches!(server.follow(other), Err(Failure::Broken("nothing belongs to a body"))));
+    }
     let read = FileQuestion::Read { start: 0, size: PIECE as u64 + 1 };
     assert_eq!(broken(vec![Ask::Question(1, Question::File(1, read))]), "this is too much of a file at once");
     let part = |size| Ask::Part(vec![0xff; size]);
