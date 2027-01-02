@@ -94,10 +94,12 @@ fn contains(fragment: &Fragment) -> [bool; 2] {
 
 impl Hiding {
     /// Takes note of a box if it may not show.
-    pub fn watch(&mut self, fragment: &Fragment, mover: Option<u32>) {
-        let Some(anchored) = fragment.anchored() else { return };
+    /// Returns whether this is such a box.
+    pub fn watch(&mut self, fragment: &Fragment, mover: Option<u32>) -> bool {
+        let Some(anchored) = fragment.anchored() else { return false };
         let room = anchored.room.filter(|_| anchored.needs_room).map(|room| (room, mover));
-        if anchored.is_lost || anchored.needs.is_some() || room.is_some() {
+        let may_hide = anchored.is_lost || anchored.needs.is_some() || room.is_some();
+        if may_hide {
             self.boxes.push(Watched {
                 address: address(fragment),
                 is_lost: anchored.is_lost,
@@ -106,6 +108,7 @@ impl Hiding {
                 outside: Vec::new(),
             });
         }
+        may_hide
     }
 
     pub fn is_empty(&self) -> bool {

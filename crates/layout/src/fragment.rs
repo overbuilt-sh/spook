@@ -12,7 +12,7 @@ use spook_css::{
 };
 use spook_dom::NodeId;
 use spook_text::ShapedText;
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -167,6 +167,25 @@ struct Inside {
     reading: Option<Rc<Vec<spook_dom::NodeId>>>,
     lines: Option<PlacedLines>,
     settled: Settled,
+    reached: Reached,
+}
+
+/// How far what is inside reaches, from the corner of the box, as far as that
+/// does not depend on anything around it. The layouts after this one share it.
+#[derive(Default)]
+struct Reached(Cell<Option<Box<(u8, [[f32; 4]; 3])>>>);
+
+/// It only is about the fragments that it was made from.
+impl Clone for Reached {
+    fn clone(&self) -> Self {
+        Self::default()
+    }
+}
+
+impl std::fmt::Debug for Reached {
+    fn fmt(&self, _: &mut std::fmt::Formatter) -> std::fmt::Result {
+        Ok(())
+    }
 }
 
 /// What became of placeholders in fragments that a layout kept, so that the next
@@ -288,7 +307,8 @@ impl Fragments {
             return list.into();
         }
         let summary = Summary::of(&list);
-        Self(Some(Rc::new(Inside { list, summary, grid, reading, lines, settled: Settled::default() })))
+        let (settled, reached) = Default::default();
+        Self(Some(Rc::new(Inside { list, summary, grid, reading, lines, settled, reached })))
     }
 
     /// Used sizes, implicit tracks before the template, and auto-repeat count.
@@ -316,7 +336,7 @@ impl Fragments {
             return result;
         };
         let inside = Rc::make_mut(inside);
-        inside.settled = Settled::default();
+        (inside.settled, inside.reached) = Default::default();
         let result = edit(&mut inside.list);
         if inside.list.is_empty() && inside.grid.is_none() {
             self.0 = None;
@@ -338,6 +358,21 @@ impl Fragments {
     pub(crate) fn keep_settled(&self, holder: Holder, result: Self, count: usize) {
         if let Some(inside) = &self.0 {
             inside.settled.0.replace(Some(Box::new((holder, result, count))));
+        }
+    }
+
+    /// What [`Self::keep_reached`] got last, if it was for the same case.
+    pub fn reached(&self, case: u8) -> Option<[[f32; 4]; 3]> {
+        let inside = self.0.as_ref()?;
+        let known = inside.reached.0.take();
+        let result = known.as_deref().filter(|(of, _)| *of == case).map(|(_, reach)| *reach);
+        inside.reached.0.set(known);
+        result
+    }
+
+    pub fn keep_reached(&self, case: u8, reach: [[f32; 4]; 3]) {
+        if let Some(inside) = &self.0 {
+            inside.reached.0.set(Some(Box::new((case, reach))));
         }
     }
 
@@ -386,8 +421,16 @@ impl From<Vec<Fragment>> for Fragments {
         // has room for four.
         list.shrink_to_fit();
         let summary = Summary::of(&list);
-        let settled = Settled::default();
-        Self(Some(Rc::new(Inside { list, summary, grid: None, reading: None, lines: None, settled })))
+        let (settled, reached) = Default::default();
+        Self(Some(Rc::new(Inside {
+            list,
+            summary,
+            grid: None,
+            reading: None,
+            lines: None,
+            settled,
+            reached,
+        })))
     }
 }
 

@@ -10,6 +10,7 @@
 
 use crate::hiding::Hiding;
 use crate::snaps::{Area, Snaps};
+use crate::view::is_checking;
 use spook_css::hash::FastMap;
 use spook_css::scroll::Overscroll;
 use spook_css::{
@@ -42,6 +43,10 @@ const NOTHING: Bounds = [f32::INFINITY, f32::INFINITY, f32::NEG_INFINITY, f32::N
 
 pub fn join(a: Bounds, b: Bounds) -> Bounds {
     [a[0].min(b[0]), a[1].min(b[1]), a[2].max(b[2]), a[3].max(b[3])]
+}
+
+pub fn shifted([left, top, right, bottom]: Bounds, [x, y]: [f32; 2]) -> Bounds {
+    [left + x, top + y, right + x, bottom + y]
 }
 
 pub fn bounds(rect: Rect) -> Bounds {
@@ -349,18 +354,22 @@ pub struct Tree {
     hiding: Hiding,
     /// How far what is on top of the page reaches.
     top: Option<Bounds>,
+    /// How often something was found that depends on where it is, or that others
+    /// have to know of.
+    notes: u32,
 }
 
 pub fn address(fragment: &Fragment) -> usize {
     std::ptr::from_ref(fragment).addr()
 }
 
-/// The parts of a document that a box can reach, by how they are positioned.
+/// The parts of a document that a box can reach, by how they are positioned, from
+/// the corner of the one around it.
 struct Reach {
     flow: Bounds,
     absolute: Bounds,
     fixed: Bounds,
-    /// Where scrolling should end, in the same order.
+    /// Where scrolling should end, in the same order, on the page.
     snaps: [Vec<Area>; 3],
 }
 
@@ -378,7 +387,7 @@ struct Around {
     /// [`Fragment::is_empty_line`].
     hollow: bool,
     /// What positioned boxes scroll with, if that is all that contains them, and
-    /// where it starts.
+    /// where it starts from the corner of the box around.
     port: Option<(Bounds, [bool; 2])>,
 }
 
@@ -490,7 +499,7 @@ impl Tree {
         if style.is_on_top {
             around.linear = [1.0, 0.0, 0.0, 1.0];
         }
-        self.hiding.watch(fragment, self.single(fragment));
+        self.notes += u32::from(self.hiding.watch(fragment, self.single(fragment)));
         let own = links.of(self, fragment);
         self.note_anchor(fragment, own);
         let transform = fragment.transform();
@@ -548,23 +557,45 @@ impl Tree {
         let mut areas = Vec::new();
         let (absolute, fixed) = (style.contains_absolute(), style.contains_fixed());
         let is_box = fragment.is_box();
-        let own_port = scroller.map(|_| (bounds(port), ends(style)));
+        let own_port = scroller.map(|_| (bounds(port.translate(-rect.x, -rect.y)), ends(style)));
         // Each box counts by itself, before it is joined with others.
         let port_around = around.port;
+        let corner = [fragment.rect.x, fragment.rect.y];
         if is_box && absolute {
             around.port = own_port;
+        } else if let Some((port, _)) = &mut around.port {
+            *port = shifted(*port, corner.map(|v| -v));
         }
         let summary = fragment.children.summary();
         let is_simple =
             summary.is_simple && !summary.has_hollow && !around.hollow && fragment.legend().is_none();
         if is_simple {
-            let [left, top, right, bottom] = summary.reach;
-            content = [rect.x + left, rect.y + top, rect.x + right, rect.y + bottom];
+            content = summary.reach;
             if !self.anchors.is_empty() {
                 self.note_anchors(fragment, inside.flow);
             }
         }
-        for child in fragment.children.iter().filter(|_| !is_simple) {
+        // What did not change since the last layout is as large as it was there.
+        let can_know = !is_simple
+            && scroller.is_none()
+            && self.anchors.is_empty()
+            && fragment.legend().is_none()
+            && !fragment.children.is_empty();
+        let case =
+            u8::from(is_box && absolute) | u8::from(is_box && fixed) << 1 | u8::from(around.hollow) << 2;
+        let known = can_know.then(|| fragment.children.reached(case)).flatten();
+        if let Some(known) = known {
+            [content, reach.absolute, reach.fixed] = known;
+        }
+        let notes = self.notes;
+        let is_known = is_simple || known.is_some() && !is_checking();
+        if !is_known {
+            // All of it is found again below.
+            [content, reach.absolute, reach.fixed] = [NOTHING; 3];
+        }
+        for child in fragment.children.iter().filter(|_| !is_known) {
+            #[cfg(test)]
+            tests::WALKED.set(tests::WALKED.get() + 1);
             let own_links = inside.of_child(links, fragment, own, child);
             let inner = self.walk(document, child, [rect.x, rect.y], own_links, around);
             if fragment.is_legend(child) {
@@ -586,11 +617,27 @@ impl Tree {
             }
         }
 
+        if can_know && !is_known {
+            let found = [content, reach.absolute, reach.fixed];
+            let is_alone = notes == self.notes && areas.is_empty() && reach.snaps.iter().all(Vec::is_empty);
+            if let Some(known) = known {
+                let is_same = format!("{known:?}") == format!("{found:?}");
+                assert!(is_alone && is_same, "{:?} reaches {found:?}, not {known:?}", fragment.node);
+            } else if is_alone {
+                fragment.children.keep_reached(case, found);
+            }
+        }
+        // From here on, this is from the corner of the box around.
+        let inner = content;
+        for bounds in [&mut content, &mut legend, &mut reach.absolute, &mut reach.fixed] {
+            *bounds = shifted(*bounds, corner);
+        }
+
         // Pieces of inline boxes only stand for the blocks in them.
         let is_nothing = around.hollow || fragment.is_piece() || fragment.is_empty_place();
-        let mut shown = if is_nothing { NOTHING } else { bounds(rect) };
+        let mut shown = if is_nothing { NOTHING } else { bounds(fragment.rect) };
         if let Some(index) = scroller {
-            let mut range = range(fragment, port, rect, content);
+            let mut range = range(fragment, port, rect, shifted(inner, [rect.x, rect.y]));
             let beyond = range.map(|[least, most]| most - least);
             let scrolls = [style.overflow_x, style.overflow_y].map(Overflow::scrolls);
             if scrolls[0] != scrolls[1] {
@@ -607,7 +654,7 @@ impl Tree {
                 scroller.snaps = Snaps::new(style, port, range, std::mem::take(&mut areas));
             }
         } else if let Some(clip) = fragment.clip() {
-            let [left, top, right, bottom] = bounds(clip.rect.translate(x, y));
+            let [left, top, right, bottom] = bounds(clip.rect);
             let seen =
                 [content[0].max(left), content[1].max(top), content[2].min(right), content[3].min(bottom)];
             if seen[0] < seen[2] && seen[1] < seen[3] {
@@ -621,13 +668,14 @@ impl Tree {
         }
         areas.extend(Area::new(fragment.node, &style.scroll, bounds(rect)));
         if let Some([a, b, c, d, e, f]) = transform {
-            let turned = |bounds| turned(bounds, [rect.x, rect.y], [a, b, c, d, e, f]);
-            shown = turned(shown);
-            areas.iter_mut().for_each(|area| area.bounds = turned(area.bounds));
+            let turned = |bounds, corner| turned(bounds, corner, [a, b, c, d, e, f]);
+            shown = turned(shown, corner);
+            areas.iter_mut().for_each(|area| area.bounds = turned(area.bounds, [rect.x, rect.y]));
         }
         if style.is_on_top {
+            self.notes += 1;
             if style.position == Position::Absolute {
-                self.top = Some(join(self.top.unwrap_or(NOTHING), shown));
+                self.top = Some(join(self.top.unwrap_or(NOTHING), shifted(shown, [x, y])));
             }
             return Reach { flow: NOTHING, absolute: NOTHING, fixed: NOTHING, snaps: Default::default() };
         }
@@ -636,6 +684,7 @@ impl Tree {
             Position::Fixed => (&mut reach.fixed, 2),
             _ => (&mut reach.flow, 0),
         };
+        self.notes += u32::from(kind == 1 && port_around.is_some());
         let shown = if kind == 1 { reachable(shown, port_around) } else { shown };
         *target = join(*target, shown);
         reach.snaps[kind].append(&mut areas);
@@ -657,6 +706,7 @@ impl Tree {
     }
 
     fn add(&mut self, fragment: &Fragment, around: Link, linear: [f32; 4], kind: Kind) {
+        self.notes += 1;
         let index = self.movers.len() as u32;
         let node = fragment.node.filter(|_| !fragment.style.generated.is_marker_group);
         if let (Some(node), Kind::Scroller(_)) = (node, &kind) {
@@ -1208,4 +1258,75 @@ fn range(fragment: &Fragment, port: Rect, rect: Rect, mut content: Bounds) -> [[
         along(from_right, content[0] - port.x, content[2] - port_right),
         along(from_bottom, content[1] - port.y, content[3] - port_bottom),
     ]
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::Page;
+    use std::cell::Cell;
+
+    thread_local! {
+        /// How many boxes were looked at to see how far they reach.
+        pub static WALKED: Cell<usize> = const { Cell::new(0) };
+    }
+
+    const ROWS: &str = "<!doctype html><style>
+        body { margin: 0 } .row { position: relative; height: 20px; overflow: hidden }
+        .row i { position: absolute; left: 10px; top: 5px } .wide { overflow: visible }
+        .row b { display: block; transform: translate(30px, 2px) }
+        #last { position: absolute; top: 3000px; left: 1200px; width: 10px; height: 10px }
+        </style><div id=all></div><div id=last></div><script>
+        all.innerHTML = '<div class=row><i>x</i><b>y</b></div>'.repeat(200);
+        rows = all.children; size = () => [document.scrollingElement.scrollWidth, document.scrollingElement.scrollHeight].join();
+        </script>";
+
+    #[test]
+    fn only_what_changed_is_measured_again() {
+        let mut page = Page::new(800.0, 600.0);
+        page.load_html(ROWS, None);
+        page.wait();
+        assert_eq!(page.evaluate("size()").unwrap(), "1210,3010");
+        WALKED.set(0);
+        assert_eq!(page.evaluate("rows[50].firstChild.textContent = 'other'; size()").unwrap(), "1210,3010");
+        // The rows themselves are there, but not what is in them.
+        let looked = WALKED.get();
+        let most = if crate::view::is_checking() { usize::MAX } else { 230 };
+        assert!((1..most).contains(&looked), "{looked}");
+    }
+
+    #[test]
+    fn what_moved_as_a_whole_reaches_elsewhere() {
+        let steps = [
+            "0",
+            "rows[3].className += ' wide'; rows[3].firstChild.style.left = '5000px'",
+            "rows[0].style.marginTop = '33.3px'",
+            "all.style.paddingLeft = '77.7px'",
+            "rows[3].firstChild.style.top = '9000px'",
+            "all.style.position = 'relative'; rows[3].style.position = 'static'",
+            "all.style.top = '100px'",
+            "rows[3].firstChild.style.left = '-9000px'",
+            "rows[3].firstChild.style.left = '7000px'; all.style.left = '-7500px'",
+            "all.style.left = ''; all.style.overflow = 'auto'; all.style.height = '100px'",
+            "all.style.overflow = ''",
+            "rows[3].lastChild.style.transform = 'scale(400)'",
+            "rows[0].remove()",
+            "all.style.transform = 'rotate(10deg)'",
+            "last.remove()",
+            "rows[2].className = 'row'",
+        ];
+        let mut page = Page::new(800.0, 600.0);
+        page.load_html(ROWS, None);
+        page.wait();
+        for count in 1..=steps.len() {
+            let now = page.evaluate(&format!("{}; size()", steps[count - 1])).unwrap();
+            let mut fresh = Page::new(800.0, 600.0);
+            fresh.load_html(ROWS, None);
+            fresh.wait();
+            assert_eq!(
+                now,
+                fresh.evaluate(&format!("{}; size()", steps[..count].join(";"))).unwrap(),
+                "{count}"
+            );
+        }
+    }
 }
