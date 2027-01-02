@@ -537,6 +537,23 @@ fn margins_and_root_bounds_stay_from_frames_of_other_origins() {
 }
 
 #[test]
+fn targets_smaller_than_layout_can_tell_are_seen_in_part() {
+    let mut page = Page::new(200.0, 200.0);
+    let html =
+        "<!doctype html><svg id=box width=1 height=1 viewBox='0 0 1000 1000'
+             style='position:absolute;top:0;left:0'><rect id=tile y=-3 width=4 height=4 /></svg>
+         <script>const ratios = [];
+             new IntersectionObserver(entries => entries.forEach(e => ratios.push(e.intersectionRatio.toFixed(2))),
+                 { root: box, threshold: [0, .25, .5, .7, 1] }).observe(tile)</script>";
+    page.load_html(html, None);
+    wait_for(&mut page, "ratios.join()", "0.25");
+    for (at, heard) in [(-2, "0.50"), (-1, "0.75"), (-4, "0.00"), (0, "1.00")] {
+        page.evaluate(&format!("ratios.length = 0; tile.setAttribute('y', {at})")).unwrap();
+        wait_for(&mut page, "ratios.join()", heard);
+    }
+}
+
+#[test]
 fn targets_count_from_the_first_threshold_and_until_they_are_removed() {
     let mut page = Page::new(200.0, 200.0);
     let html = format!(

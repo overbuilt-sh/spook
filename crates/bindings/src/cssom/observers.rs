@@ -832,11 +832,12 @@ impl Intersection {
 }
 
 /// How much of a box is seen. Layout rounds, so that boxes can end a little
-/// outside of what they fill.
+/// outside of what they fill. That is no excuse for what is smaller itself.
 fn ratio_of(target: Rect, seen: Rect) -> f64 {
     const ROUNDING: f64 = 1.0 / 64.0;
     let area = target.width * target.height;
-    let is_whole = seen.width + ROUNDING >= target.width && seen.height + ROUNDING >= target.height;
+    let fills = |seen: f64, whole: f64| seen + ROUNDING.min(whole / 16.0) >= whole;
+    let is_whole = fills(seen.width, target.width) && fills(seen.height, target.height);
     let shown = seen.width * seen.height;
     if area <= 0.0 || is_whole && shown > 0.0 { 1.0 } else { (shown / area).min(1.0) }
 }
