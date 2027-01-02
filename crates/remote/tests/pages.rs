@@ -4,8 +4,10 @@
 use spook_engine::{Page, Services};
 use spook_ipc::Channel;
 use spook_net::policies::Space;
-use spook_net::{Error, Mode, Place, Request, Response, StreamNews, Url, ports};
-use spook_remote::{Addresses, Rules, connect, serve};
+use spook_net::{
+    Contents, ContentsBuilder, Error, Inside, Mode, Place, Request, Response, StreamNews, Ticket, Url, ports,
+};
+use spook_remote::{Addresses, Lent, Rules, connect, serve};
 use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpListener, UdpSocket};
@@ -389,4 +391,49 @@ fn pages_talk_to_each_other_from_afar() {
     let mut page = Page::with_services(200.0, 100.0, services);
     page.navigate(url);
     wait_for(&mut page, "all of it");
+}
+
+#[test]
+fn files_of_the_user_are_read_and_sent_from_afar() {
+    const SIZE: usize = 3_000_000;
+    let base = std::env::temp_dir().join(format!("spook-lent-{}", std::process::id()));
+    std::fs::create_dir_all(base.join("folder/sub")).unwrap();
+    std::fs::write(base.join("folder/sub/b"), vec![b'b'; SIZE]).unwrap();
+    std::fs::write(base.join("secret"), "secret").unwrap();
+    std::os::unix::fs::symlink(base.join("secret"), base.join("folder/link")).unwrap();
+    let lent = Lent::default();
+    let (services, end) = remote_with(Services::default(), Rules { lent: lent.clone(), ..Rules::default() });
+    let path = base.join("folder");
+    let folder = Contents::file(path.clone(), &std::fs::metadata(&path).unwrap());
+    let ticket = lent.lend(folder).unwrap();
+    let folder = services.network.borrow(ticket);
+    let names = |names: &[&str]| -> Vec<String> { names.iter().map(|&name| name.to_owned()).collect() };
+    assert_eq!(folder.list(&[]).unwrap(), [("sub".to_owned(), true)]);
+    assert_eq!(folder.look(&names(&["sub"])), Some(Inside::Directory));
+    for wrong in [&["link"][..], &["..", "secret"], &["../secret"], &["sub", "c"]] {
+        assert_eq!(folder.look(&names(wrong)), None, "{wrong:?}");
+    }
+    let Some(Inside::File(file, Some(_))) = folder.look(&names(&["sub", "b"])) else { panic!("no file") };
+    assert_eq!((file.len(), file.read().unwrap()), (SIZE, vec![b'b'; SIZE]));
+    assert!(file.memory().is_none() && folder.read().is_err());
+
+    // It is put together where the file is.
+    let mut body = ContentsBuilder::default();
+    body.bytes().extend(b"<");
+    body.add(&file.slice(1..SIZE));
+    body.bytes().extend(b">");
+    let url = server(&[]).join("/size").unwrap();
+    let post = |body| Request { method: "POST".into(), body: Some(body), ..Request::get(url.clone(), None) };
+    assert_eq!(ask(&services, post(body.finish())).unwrap(), (SIZE + 1).to_string().as_bytes());
+    // Nobody gets what came in its place.
+    std::fs::write(base.join("folder/sub/b"), "other").unwrap();
+    assert!(file.slice(0..1).read().is_err() && ask(&services, post(file.clone())).is_err());
+
+    drop(file);
+    assert!(folder.look(&[]).is_some() && lent.get(ticket.number + 1).is_none());
+    drop(folder);
+    let guess = services.network.borrow(Ticket { number: 77, size: 5, is_directory: false });
+    assert!(guess.read().is_err() && ask(&services, post(guess)).is_err());
+    assert!(end.recv_timeout(Duration::from_secs(20)).unwrap().contains("did not give this"));
+    std::fs::remove_dir_all(base).unwrap();
 }

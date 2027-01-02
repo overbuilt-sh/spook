@@ -28,6 +28,7 @@ use spook_engine::{
 use spook_ipc::{Channel, Error, Handle, Memory, Receiver, Sender, VERSION};
 use spook_remote::flow::{Flow, Inlet, Piece, Taken, arriving};
 use spook_remote::{Addresses, Challenges, Rules, connect, serve};
+use spook_remote::{Lent, Ticket};
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::io;
 use std::os::fd::AsFd;
@@ -137,6 +138,8 @@ enum ToPages {
         has_sound: bool,
     },
     Order(Order),
+    /// The same with files, which stay with the browser unless they are in memory.
+    Files(Order, Vec<Option<Ticket>>),
     /// When the user did what the next order is about, if someone wants to know.
     Asked(Asked),
     /// Comes with the memory for frames of this size.
@@ -380,6 +383,7 @@ fn host(own: Channel) -> Result<(), Error> {
     wire::set_clock(clock);
     pages::count_from(first_tab);
     let services = services(handles)?;
+    let network = services.network.clone();
     let mouth = Mouth(Arc::new(Mutex::new(sender)));
     let (orders, inbox) = mpsc::channel();
     let (outbox, news) = mpsc::channel();
@@ -446,6 +450,14 @@ fn host(own: Channel) -> Result<(), Error> {
         // Sending only fails once the pages are gone, and with them this process.
         match message {
             ToPages::Start { .. } => return Err(Error::Broken("it started already")),
+            ToPages::Files(mut order, tickets) => {
+                for (file, ticket) in files_of(&mut order).iter_mut().zip(tickets) {
+                    if let Some(ticket) = ticket {
+                        file.bytes = network.borrow(ticket);
+                    }
+                }
+                let _ = orders.send(order);
+            }
             ToPages::Order(order) => {
                 if let Order::Wheel(pane, turn, _) = &order {
                     // Whoever draws has to know both at once.
@@ -846,7 +858,9 @@ impl Process {
         let challenges = Challenges::default();
         let own = known.clone();
         let addresses = Addresses::new(move || lock(&own).may_record_somewhere());
-        let rules = Rules { files: group.is_files, challenges: challenges.clone(), addresses };
+        let lent = Lent::default();
+        let rules =
+            Rules { files: group.is_files, challenges: challenges.clone(), addresses, lent: lent.clone() };
         let own = open_services(services.clone(), rules, &child)?;
         let has_sound = speakers.is_some();
         let (begin, begun) = channel();
@@ -855,7 +869,7 @@ impl Process {
                 // Not everybody waits for it.
                 let _ = begin.send(());
                 // Nobody has to know here if this fails.
-                let _ = write(sender, (number, group, can, has_sound), own, &sayings);
+                let _ = write(sender, (number, group, can, has_sound), own, &lent, &sayings);
             }
         };
         std::thread::Builder::new().name("to pages".into()).spawn(write)?;
@@ -1035,26 +1049,24 @@ fn unnamed(dropped: Dropped) -> Dropped {
     Dropped { paths: dropped.paths.iter().map(|path| files::stand_in(path)).collect(), ..dropped }
 }
 
-/// Reads what the user gave to a page, as its process cannot do that itself. It
-/// does not get to see folders yet.
-fn read_all(files: &mut Vec<ChosenFile>) {
-    files.retain_mut(|file| {
+/// What the user gave to a page with an order.
+fn files_of(order: &mut Order) -> &mut [ChosenFile] {
+    match order {
+        Order::Files(_, files) | Order::Drop(_, _, files) => files,
+        _ => &mut [],
+    }
+}
+
+/// Has the process ask for files on the disk, which it never learns the place of.
+fn lend(files: &mut [ChosenFile], lent: &Lent) -> Vec<Option<Ticket>> {
+    let lend = |file: &mut ChosenFile| {
         if file.bytes.memory().is_some() {
-            return true;
+            return None;
         }
-        let read = match file.bytes.directory() {
-            Some(_) => Err(io::Error::other("pages in another process do not get folders")),
-            None => file.bytes.read(),
-        };
-        match read {
-            Ok(bytes) => file.bytes = bytes.into(),
-            Err(error) => {
-                eprintln!("a page did not get “{}”: {error}", file.name);
-                return false;
-            }
-        }
-        true
-    });
+        // Without a ticket, it is empty.
+        lent.lend(std::mem::take(&mut file.bytes))
+    };
+    files.iter_mut().map(lend).collect()
 }
 
 impl Drop for Process {
@@ -1343,6 +1355,7 @@ fn write(
     mut sender: Sender,
     (number, group, can, has_sound): (u64, Group, Vec<Permission>, bool),
     services: Handle,
+    lent: &Lent,
     sayings: &mpsc::Receiver<(ToPages, Vec<Handle>)>,
 ) -> Result<(), Error> {
     let start = ToPages::Start {
@@ -1354,11 +1367,14 @@ fn write(
         has_sound,
     };
     sender.send(&start, &[services.as_fd()])?;
-    for (mut message, handles) in sayings {
-        // This takes a while, which nobody notices here.
-        if let ToPages::Order(Order::Files(_, files) | Order::Drop(_, _, files)) = &mut message {
-            read_all(files);
-        }
+    for (message, handles) in sayings {
+        let message = match message {
+            ToPages::Order(mut order @ (Order::Files(..) | Order::Drop(..))) => {
+                let tickets = lend(files_of(&mut order), &lent);
+                ToPages::Files(order, tickets)
+            }
+            message => message,
+        };
         let handles: Vec<_> = handles.iter().map(AsFd::as_fd).collect();
         sender.send(&message, &handles)?;
     }

@@ -19,6 +19,7 @@ mod events;
 mod file;
 pub mod files;
 mod http;
+mod lent;
 mod message;
 mod metadata;
 mod mime;
@@ -40,7 +41,7 @@ mod upload;
 pub mod wire;
 
 pub use client::{Client, Event, Loading};
-pub use contents::{Builder as ContentsBuilder, Contents, ContentsReader};
+pub use contents::{Bit, Builder as ContentsBuilder, Contents, ContentsReader, Inside, in_milliseconds};
 pub use control::{Control, Controller, Reply, Said, Writer, relay};
 pub use cookies::{Access, Change, Cookie, Cookies, SameSite, default_path, registrable};
 pub use cors::is_simple;
@@ -48,6 +49,7 @@ pub use data::{base64 as from_base64, fetch as read_data};
 pub use events::{EventStream, StreamMessage, StreamNews};
 pub use file::{FILE_KINDS, kind_of, kind_of_file};
 pub use files::Files;
+pub use lent::{Lender, Lent, Ticket};
 pub use message::{
     CacheMode, Credentials, KeptBlob, Load, Mode, Priority, Redirect, Request, Response, ResponseKind, Rest,
     Revisit, Routed, Times, Way,

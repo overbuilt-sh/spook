@@ -4,15 +4,16 @@
 use crate::flow::{Flow, Piece, Taken};
 use crate::lock;
 use crate::messages::{
-    Answer, ArchiveQuestion, Ask, Controlled, Id, MAX_BODY, PIECE, PortNews, Question, SocketNews,
-    StreamNews, Tell,
+    self, Answer, ArchiveQuestion, Ask, Controlled, FileQuestion, Id, MAX_BODY, PIECE, PortNews, Question,
+    SocketNews, StreamNews, Tell,
 };
 use spook_engine::{Services, realm};
 use spook_ipc::{Channel, Error as Failure, Handle, Sender, VERSION};
 use spook_net::policies::{Policies, Space};
 use spook_net::{
-    Control, Controller, Error, Event, EventStream, Loading, Message, Mode, News, Place, Received, Reply,
-    Request, Response, Rest, Said, Socket, StreamMessage, StreamNews as StreamEvent, Url, Writer, ports,
+    Contents, ContentsBuilder, Control, Controller, Error, Event, EventStream, Inside, Lent, Loading,
+    Message, Mode, News, Place, Received, Reply, Request, Response, Rest, Said, Socket, StreamMessage,
+    StreamNews as StreamEvent, Url, Writer, ports,
 };
 use std::collections::{HashMap, VecDeque};
 use std::fmt;
@@ -35,6 +36,8 @@ const MAX_UNREAD: usize = 16 << 20;
 const MAX_CALLS: usize = 1024;
 /// No packet can be longer.
 const MAX_PACKET: usize = 1 << 16;
+/// How long all names in a directory can be together, as they go in one message.
+const MAX_NAMES: usize = 16 << 20;
 
 type Shared<T> = Arc<Mutex<T>>;
 
@@ -48,6 +51,8 @@ pub struct Rules {
     pub challenges: Challenges,
     /// Whether they may know addresses in the network of the user.
     pub addresses: Addresses,
+    /// The files and directories that the user gave to them.
+    pub lent: Lent,
 }
 
 /// Says whether some page of a process may use a camera or microphone. Whoever wants to
@@ -184,8 +189,13 @@ struct Server {
     out: Outbox,
     /// What has to do with the disk is done one after the other elsewhere.
     disk: mpsc::Sender<DiskJob>,
+    /// The same for files of the user, which may be far away. Nothing until there are some.
+    lent: Option<mpsc::Sender<(Id, u64, FileQuestion)>>,
     /// The parts of the next message.
     body: Vec<u8>,
+    /// What comes before that, if it is partly in files, and of how many
+    /// parts it is, and how much is in memory.
+    contents: (ContentsBuilder, usize, usize),
     is_watching: bool,
     loads: Shared<HashMap<Id, Load>>,
     files: Shared<HashMap<Id, Arc<Flow>>>,
@@ -261,7 +271,9 @@ impl Server {
             rules,
             out,
             disk,
+            lent: None,
             body: Vec::new(),
+            contents: Default::default(),
             is_watching: false,
             loads: Arc::default(),
             files: Arc::default(),
@@ -294,18 +306,37 @@ impl Server {
     fn follow(&mut self, ask: Ask) -> Result<(), Failure> {
         let has_use_for_body = matches!(
             ask,
-            Ask::Part(_) | Ask::Load { has_body: true, .. } | Ask::SendToSocket { .. } | Ask::WriteArea(_)
+            Ask::Part(_)
+                | Ask::PartOfFile { .. }
+                | Ask::Load { has_body: true, .. }
+                | Ask::SendToSocket { .. }
+                | Ask::WriteArea(_)
         );
-        if !has_use_for_body && !self.body.is_empty() {
+        let is_for_files = matches!(ask, Ask::Part(_) | Ask::PartOfFile { .. } | Ask::Load { .. });
+        if !has_use_for_body && !self.body.is_empty() || self.contents.1 > 0 && !is_for_files {
             return Err(Failure::Broken("nothing belongs to a body"));
         }
         match ask {
             Ask::Part(part) => {
-                if part.len() > PIECE || self.body.len() + part.len() > MAX_BODY {
+                if part.len() > PIECE || self.contents.2 + self.body.len() + part.len() > MAX_BODY {
                     return Err(Failure::Broken("a body is too long"));
                 }
                 self.body.extend(part);
             }
+            Ask::PartOfFile { number, start, size } => {
+                if self.contents.1 >= MAX_OPEN {
+                    return Err(Failure::Broken("a body has too many parts"));
+                }
+                let Some(part) = self.rules.lent.part(number, start, size) else {
+                    return Err(Failure::Broken("the user did not give this to a page"));
+                };
+                let (contents, count, size) = &mut self.contents;
+                *size += self.body.len();
+                contents.bytes().append(&mut self.body);
+                contents.add(&part);
+                *count += 1;
+            }
+            Ask::EndFile(number) => self.rules.lent.end(number),
             Ask::Load { id, request, has_body, controller } => {
                 return self.load(id, *request, has_body, controller);
             }
@@ -442,6 +473,7 @@ impl Server {
                 self.on_disk(DiskJob::Write(key, text(body)?))?;
             }
             Ask::ForgetArea(key) => self.on_disk(DiskJob::Forget(key))?,
+            Ask::Question(id, Question::File(number, question)) => self.ask_for_file(id, number, question)?,
             Ask::Question(id, question) => return self.answer(id, question),
         }
         Ok(())
@@ -450,6 +482,28 @@ impl Server {
     fn on_disk(&self, job: DiskJob) -> Result<(), Failure> {
         // It only ends before this if it broke.
         self.disk.send(job).map_err(|_| Failure::System(io::Error::other("storage does not work")))
+    }
+
+    fn ask_for_file(&mut self, id: Id, number: u64, question: FileQuestion) -> Result<(), Failure> {
+        if matches!(question, FileQuestion::Read { size, .. } if size > PIECE as u64) {
+            return Err(Failure::Broken("this is too much of a file at once"));
+        }
+        let jobs = match &self.lent {
+            Some(jobs) => jobs,
+            None => {
+                let (jobs, inbox) = channel();
+                let (lent, out) = (self.rules.lent.clone(), self.out.clone());
+                let work = move || {
+                    for (id, number, question) in inbox {
+                        let (bytes, answer) = read_lent(&lent, number, question);
+                        out.say_with(bytes, Tell::Answer(id, answer));
+                    }
+                };
+                std::thread::Builder::new().name("files for pages".into()).spawn(work)?;
+                self.lent.insert(jobs)
+            }
+        };
+        jobs.send((id, number, question)).map_err(|_| io::Error::other("files cannot be read").into())
     }
 
     fn answer(&self, id: Id, question: Question) -> Result<(), Failure> {
@@ -476,6 +530,7 @@ impl Server {
                 question @ (Question::Area(_)
                 | Question::AreaSizes
                 | Question::Finish
+                | Question::File(..)
                 | Question::Archive(..)) => {
                     return self.on_disk(DiskJob::Question(id, question));
                 }
@@ -532,6 +587,12 @@ impl Server {
         request
     }
 
+    fn take_contents(&mut self) -> Contents {
+        let (mut contents, ..) = std::mem::take(&mut self.contents);
+        contents.bytes().append(&mut self.body);
+        contents.finish()
+    }
+
     fn load(
         &mut self,
         id: Id,
@@ -541,7 +602,7 @@ impl Server {
     ) -> Result<(), Failure> {
         is_full(&lock(&self.loads), id)?;
         let mut request = self.placed(request);
-        request.body = has_body.then(|| std::mem::take(&mut self.body).into());
+        request.body = has_body.then(|| self.take_contents());
         if !self.may_load(&request) {
             self.out.say(Tell::End(id, Err(Error::LocalFileBlocked), None));
             return Ok(());
@@ -781,8 +842,46 @@ impl Controller for Elsewhere {
         });
         lock(&self.turns).insert(turn, Turn::Waiting(self.id, reply));
         // If nobody hears this, whoever serves drops the reply, which is a no.
-        self.out.say(Tell::AskController(self.id, turn, Box::new(request.clone())));
+        let has_body = request.body.is_some();
+        let request = Request { body: None, ..request.clone() };
+        self.out.say(Tell::AskController(self.id, turn, Box::new(request), has_body));
     }
+}
+
+/// Reads what the user gave to a page.
+fn read_lent(lent: &Lent, number: u64, question: FileQuestion) -> (Vec<u8>, Answer) {
+    let answer = || -> io::Result<(Vec<u8>, Answer)> {
+        let missing = || io::Error::from(io::ErrorKind::NotFound);
+        let answer = match question {
+            FileQuestion::Read { start, size } => {
+                let part = lent.part(number, start, size).ok_or_else(missing)?;
+                return Ok((part.read()?, Answer::Bytes));
+            }
+            FileQuestion::Look(names) => {
+                let inside = lent.get(number).and_then(|folder| folder.look(&names));
+                Answer::Inside(match inside {
+                    None => None,
+                    Some(Inside::Directory) => Some(messages::Inside::Directory),
+                    Some(Inside::File(file, modified)) => {
+                        lent.lend(file).map(|ticket| messages::Inside::File(ticket, modified))
+                    }
+                })
+            }
+            FileQuestion::List(names) => {
+                let mut all = lent.get(number).ok_or_else(missing)?.list(&names)?;
+                let mut left = MAX_NAMES;
+                let fits = |(name, _): &(String, bool)| {
+                    left = left.saturating_sub(name.len() + 8);
+                    left > 0
+                };
+                let count = all.iter().take_while(fits).count();
+                all.truncate(count);
+                Answer::Listed(all)
+            }
+        };
+        Ok((Vec::new(), answer))
+    };
+    answer().unwrap_or_else(|error| (Vec::new(), Answer::Failed(error)))
 }
 
 fn follow_on_disk(job: DiskJob, services: &Services, rules: &Rules, out: &Outbox) {

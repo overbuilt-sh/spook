@@ -50,6 +50,13 @@ pub fn decode_elsewhere(there: Box<dyn Elsewhere>) {
     let _ = ELSEWHERE.set(there);
 }
 
+/// Whether calls can have H.264 in this process.
+///
+/// Known gap: they do not get to processes that cannot decode or encode it themselves.
+pub fn has_live_h264() -> bool {
+    cfg!(target_os = "macos") && ELSEWHERE.get().is_none()
+}
+
 /// Decodes H.264 with what the system has. Whoever goes on in the middle of a film
 /// gets no pictures before one that decoding can start with.
 pub fn system_pictures(config: &[u8], goes_on: bool) -> Result<Box<dyn Pictures>, Broken> {
@@ -96,9 +103,8 @@ impl LivePictures {
     pub fn new(codec: Codec) -> Result<Self, Broken> {
         match codec {
             Codec::Vp8 => Ok(Self(Box::new(Vp8 { decoder: Default::default(), look: Look::default() }))),
-            // Known gap: calls do not get to processes that cannot decode it themselves.
             #[cfg(target_os = "macos")]
-            Codec::H264 if ELSEWHERE.get().is_none() => {
+            Codec::H264 if has_live_h264() => {
                 Ok(Self(Box::new(H264 { splitter: Splitter::open(), film: None, lost: 0 })))
             }
             _ => Err(Broken("no decoder knows these pictures")),

@@ -116,6 +116,10 @@ fn who_breaks_the_rules_is_found_out() {
     let port = "192.0.2.1:9".parse().unwrap();
     let packet = Ask::SendPacket { id: 1, from: port, to: port, bytes: vec![0; MAX_PACKET + 1] };
     assert_eq!(broken(vec![ports(), packet]), "a packet is too long");
+    let of_file = || Ask::PartOfFile { number: 1, start: 0, size: 0 };
+    assert_eq!(broken(vec![of_file()]), "the user did not give this to a page");
+    let read = FileQuestion::Read { start: 0, size: PIECE as u64 + 1 };
+    assert_eq!(broken(vec![Ask::Question(1, Question::File(1, read))]), "this is too much of a file at once");
     let part = |size| Ask::Part(vec![0xff; size]);
     assert_eq!(broken(vec![part(1), Ask::StopLoad(1)]), "nothing belongs to a body");
     assert_eq!(broken(vec![part(PIECE + 1)]), "a body is too long");
@@ -131,7 +135,7 @@ fn service_workers_answer_in_turn() {
     server.follow(load(7, "https://example.org/", Controlled::Here)).unwrap();
     let turn = loop {
         match receiver.receive::<Tell>().unwrap().0 {
-            Tell::AskController(7, turn, _) => break turn,
+            Tell::AskController(7, turn, ..) => break turn,
             tell => assert!(matches!(tell, Tell::Hello { .. })),
         }
     };
@@ -259,6 +263,11 @@ fn anything_can_be_said() {
         },
         Ask::TookPackets(5, 6),
         Ask::ClosePorts(5),
+        Ask::PartOfFile { number: 1, start: 0, size: 1 },
+        Ask::EndFile(1),
+        Ask::Question(11, Question::File(1, FileQuestion::Read { start: 0, size: 1 })),
+        Ask::Question(12, Question::File(1, FileQuestion::Look(vec!["a".into()]))),
+        Ask::Question(13, Question::File(1, FileQuestion::List(Vec::new()))),
         Ask::WatchCookies,
         Ask::WriteArea("https://example.org".into()),
         Ask::ForgetArea("https://example.org".into()),

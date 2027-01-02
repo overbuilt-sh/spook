@@ -889,14 +889,23 @@ fn pages_do_not_say_which_files_were_dropped() {
     assert!(inbox.try_recv().is_err());
 }
 
-/// Pages cannot read them, so the browser does.
+/// Pages cannot read them, and never hear where they are.
 #[test]
-fn files_of_the_user_are_sent_with_what_is_in_them() {
+fn files_of_the_user_stay_with_the_browser() {
     let path = std::env::temp_dir().join(format!("spook-sent-{}.txt", std::process::id()));
     std::fs::write(&path, "hello").unwrap();
-    let mut files = vec![ChosenFile::at(&path).unwrap(), ChosenFile::at(&std::env::temp_dir()).unwrap()];
-    read_all(&mut files);
-    assert_eq!(files.len(), 1);
-    assert_eq!(files[0].bytes.memory().unwrap()[..], b"hello"[..]);
+    let in_memory = ChosenFile { bytes: b"here".as_slice().into(), ..ChosenFile::at(&path).unwrap() };
+    let mut files =
+        [ChosenFile::at(&path).unwrap(), ChosenFile::at(&std::env::temp_dir()).unwrap(), in_memory];
+    let lent = Lent::default();
+    let tickets = lend(&mut files, &lent);
+    let [Some(file), Some(folder), None] = tickets[..] else { panic!("{tickets:?}") };
+    assert_eq!((file.size, file.is_directory, folder.is_directory), (5, false, true));
+    assert_eq!(files.each_ref().map(|file| file.bytes.len()), [0, 0, 4]);
+    assert_eq!(lent.part(file.number, 1, 3).unwrap().read().unwrap(), b"ell");
+    assert!(lent.part(file.number, 1, 5).is_none() && lent.part(file.number, u64::MAX, 2).is_none());
+    assert!(lent.part(folder.number, 0, 0).is_none());
+    lent.end(file.number);
+    assert!(lent.get(file.number).is_none());
     std::fs::remove_file(path).unwrap();
 }

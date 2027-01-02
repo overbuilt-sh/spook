@@ -1584,6 +1584,42 @@ fn files_go_to_the_page_they_are_dropped_on() {
     until(&mut browser, |browser| browser.tabs.active().title() == "from a file");
 }
 
+/// Pages look into folders themselves, and large files are never in memory.
+#[test]
+fn folders_and_large_files_go_to_pages() {
+    let mut browser = browser();
+    let html = "<body style='margin:0;height:100vh'><script>
+        document.ondragover = event => event.preventDefault();
+        document.ondrop = async event => {
+            event.preventDefault();
+            const [folder, large] = [...event.dataTransfer.items].map(item => item.webkitGetAsEntry());
+            const list = of => new Promise((done, fail) => of.createReader().readEntries(done, fail));
+            const file = of => new Promise((done, fail) => of.file(done, fail));
+            const [inner] = await list(folder);
+            const [leaf] = await list(inner);
+            const [small, film] = [await file(leaf), await file(large)];
+            document.title = [leaf.fullPath, small.type, await small.text(), film.size,
+                await film.slice(-3).text()].join();
+        };
+        </script>";
+    open_page(&mut browser, "folders.html", html);
+    page("given/inner/leaf.txt", "from a folder");
+    let large = PathBuf::from(page("film.bin", ""));
+    let folder = large.with_file_name("given");
+    let file = std::fs::OpenOptions::new().write(true).open(&large).unwrap();
+    std::os::unix::fs::FileExt::write_all_at(&file, b"end", (600 << 20) - 3).unwrap();
+    let [x, y, ..] = browser.page_rect();
+    browser.files_dropped(vec![folder, large.clone()], (x + 30.0, y + 30.0), Modifiers::default());
+    let is_it = |effect: &Effect| matches!(effect, Effect::ReadDropped(..));
+    until(&mut browser, |browser| browser.effects.iter().any(is_it));
+    let Some(Effect::ReadDropped(tab, wanted)) = browser.effects.pop() else { panic!("it is wanted") };
+    let files = crate::files::read(&wanted.paths).unwrap();
+    browser.send(Order::Drop(tab, wanted, files));
+    let title = "/given/inner/leaf.txt,text/plain,from a folder,629145600,end";
+    until(&mut browser, |browser| browser.tabs.active().title() == title);
+    std::fs::remove_file(large).unwrap();
+}
+
 #[test]
 fn files_do_not_go_to_a_page_that_came_after_they_were_dropped() {
     let mut browser = browser();

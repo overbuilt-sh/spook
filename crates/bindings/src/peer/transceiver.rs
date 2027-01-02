@@ -815,7 +815,7 @@ fn replace_track(cx: &mut Cx) -> JsResult {
 // Capabilities.
 
 fn abilities() -> Abilities {
-    Abilities::new(cfg!(target_os = "macos"))
+    Abilities::new(spook_media::has_live_h264())
 }
 
 fn is_repeats(codec: &Codec) -> bool {

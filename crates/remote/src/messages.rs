@@ -3,11 +3,12 @@
 use serde::{Deserialize, Serialize};
 use spook_net::policies::{Report, Space, Violation};
 use spook_net::{
-    Changed, End, Error, Limits, Load, Place, Request, Response, Said, ScriptCookie, Url, ports, wire,
+    Changed, End, Error, Limits, Load, Place, Request, Response, Said, ScriptCookie, Ticket, Url, ports, wire,
 };
 use std::collections::{BTreeMap, HashMap};
 use std::io;
 use std::net::SocketAddr;
+use std::time::SystemTime;
 
 /// Larger bodies go in several messages.
 pub const PIECE: usize = 1 << 20;
@@ -73,6 +74,14 @@ pub enum Ask {
     /// The oldest message of a stream was read.
     TookFromStream(Id),
     DropStream(Id),
+    /// The next part of a body, like [`Self::Part`], from a file of the user.
+    PartOfFile {
+        number: u64,
+        start: u64,
+        size: u64,
+    },
+    /// Such a file is not needed any more.
+    EndFile(u64),
     /// Opens ports for a call.
     OpenPorts(Id, Box<ports::Settings>),
     FindAddress {
@@ -123,6 +132,16 @@ pub enum Question {
     AreaSizes,
     /// One of [`spook_storage::DIRECTORIES`], by its index.
     Archive(u8, ArchiveQuestion),
+    /// About a file or directory that the user gave to the page.
+    File(u64, FileQuestion),
+}
+
+/// See [`spook_net::Lender`].
+#[derive(Debug, Serialize, Deserialize)]
+pub enum FileQuestion {
+    Read { start: u64, size: u64 },
+    Look(Vec<String>),
+    List(Vec<String>),
 }
 
 /// See [`spook_storage::Archive`].
@@ -188,7 +207,8 @@ pub enum Tell {
     EndFile(Id, Result<(), String>),
     /// Asks whoever answers instead of a server. The first number is that of
     /// the load, the second that of this question.
-    AskController(Id, Id, Box<Request>),
+    /// Without the body, but says whether there is one. The page has it.
+    AskController(Id, Id, Box<Request>, bool),
     /// The answer to that is of no use any more.
     LeaveController(Id),
     Socket(Id, SocketNews),
@@ -251,6 +271,13 @@ pub enum PortNews {
     },
 }
 
+/// See [`spook_net::Inside`].
+#[derive(Debug, Serialize, Deserialize)]
+pub enum Inside {
+    Directory,
+    File(Ticket, Option<SystemTime>),
+}
+
 #[derive(Debug, Serialize, Deserialize)]
 pub enum Answer {
     Text(String),
@@ -267,6 +294,10 @@ pub enum Answer {
     Parts(Vec<(String, u64)>),
     /// Comes with an open file.
     File,
+    /// The parts before are what was read.
+    Bytes,
+    Inside(Option<Inside>),
+    Listed(Vec<(String, bool)>),
     Done,
     Failed(#[serde(with = "wire::io_error")] io::Error),
 }
