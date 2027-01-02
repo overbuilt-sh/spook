@@ -4643,3 +4643,12 @@ fn saving_a_file_ends_as_a_navigation_that_was_given_up() {
     .unwrap();
     expect(&mut page, "log.join()", "navigate,navigateerror");
 }
+
+#[test]
+fn a_page_is_loaded_before_the_timers_that_its_last_frame_starts() {
+    let frame = "<iframe src=/a onload=\"log.push('frame'); setTimeout(() => log.push('timer'))\"></iframe>\
+        <script>onload = () => log.push('page')</script>";
+    let mut page =
+        at(serve(move |path| html(path, if path == "/a" { "" } else { frame })).join("/").unwrap());
+    expect(&mut page, "log.join()", "frame,page,timer");
+}

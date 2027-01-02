@@ -174,6 +174,8 @@ pub struct World {
     /// How many windows are being told that they go away, or may do so:
     /// <https://html.spec.whatwg.org/multipage/document-lifecycle.html#termination-nesting-level>
     pub leaving: Cell<u32>,
+    /// Whether an element just heard that what is in it is loaded.
+    pub told: Cell<bool>,
     /// The timer whose callback runs, or 0.
     pub running_timer: Cell<u32>,
     pub idle: Idle,
@@ -418,6 +420,7 @@ impl World {
             next_timer: Cell::new(1),
             timer_nesting: Cell::new(0),
             leaving: Cell::new(0),
+            told: Cell::default(),
             running_timer: Cell::new(0),
             frames: RefCell::default(),
             running_frames: RefCell::default(),
@@ -1431,6 +1434,16 @@ impl World {
 
     /// Lets the parser and waiting scripts go on.
     pub fn scripts_progress(self: &Rc<Self>, vm: &mut Vm) {
+        self.told.set(false);
+        self.each_progresses(vm);
+        // The page around a frame may have waited only for that. It is loaded
+        // before any timer that the frame's `load` event started.
+        if self.told.take() {
+            self.each_progresses(vm);
+        }
+    }
+
+    fn each_progresses(self: &Rc<Self>, vm: &mut Vm) {
         for window in self.open_windows().into_iter().filter(|window| !window.is_stopped()) {
             if window.timeline.has_news(&window) {
                 self.run_for(vm, Some(&Rc::downgrade(&window)), &[], crate::performance::collect);

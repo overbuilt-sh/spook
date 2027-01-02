@@ -1274,6 +1274,7 @@ fn tell(cx: &mut Cx, navigable: &Rc<Navigable>) {
             window.iter().for_each(|window| window.scripts.is_announced.set(is_announced));
         };
         announce(true);
+        cx.world.told.set(true);
         cx.in_realm(around.realm, |cx| events::fire_at(cx, container, "load", false, false));
         announce(false);
         cx.world.embedder.wake_after(std::time::Duration::ZERO);
