@@ -146,6 +146,36 @@ impl Picture {
         Self { width, height, planes, halved: [true; 2], ..Self::default() }
     }
 
+    /// From four bytes for each pixel, of which the last one does not count.
+    pub fn from_rgba(width: usize, height: usize, bytes: &[u8]) -> Self {
+        let mut made = Self::black(width, height);
+        let [light, blue, red] = &mut made.planes;
+        let (pixels, _) = bytes.as_chunks::<4>();
+        // See <https://www.itu.int/rec/R-REC-BT.601>, with 16 bits after the point.
+        for (light, [r, g, b, _]) in light.data.iter_mut().zip(pixels) {
+            let sum = 16_829 * u32::from(*r) + 33_039 * u32::from(*g) + 6_416 * u32::from(*b);
+            *light = (((sum + 32_768) >> 16) + 16) as u8;
+        }
+        let pairs = pixels
+            .chunks(width.max(1) * 2)
+            .zip(blue.data.chunks_mut(blue.stride.max(1)).zip(red.data.chunks_mut(red.stride.max(1))));
+        for (rows, (blue, red)) in pairs {
+            let (upper, lower) = rows.split_at(width);
+            // The last row may be alone.
+            let lower = if lower.len() == width { lower } else { upper };
+            let squares = upper.chunks(2).zip(lower.chunks(2));
+            for ((upper, lower), (blue, red)) in squares.zip(blue.iter_mut().zip(red)) {
+                let four = [upper.first(), upper.last(), lower.first(), lower.last()];
+                let sum = |at: usize| four.iter().flatten().map(|it| i32::from(it[at])).sum::<i32>();
+                let [r, g, b] = [sum(0), sum(1), sum(2)];
+                let part = |sum: i32| (((sum + (1 << 17)) >> 18) + 128).clamp(16, 240) as u8;
+                *blue = part(-9_714 * r - 19_071 * g + 28_784 * b);
+                *red = part(28_784 * r - 24_103 * g - 4_681 * b);
+            }
+        }
+        made
+    }
+
     /// How much memory it takes.
     pub fn bytes(&self) -> usize {
         self.planes.iter().map(|plane| plane.data.len()).sum()
@@ -225,6 +255,24 @@ mod tests {
         near(plain([63, 102, 240], Colors::Bt709, false), [255, 0, 0]);
         near(plain([76, 85, 255], Colors::Bt601, true), [255, 0, 0]);
         near(plain([10, 20, 30], Colors::Rgb, true), [30, 10, 20]);
+    }
+
+    #[test]
+    fn pixels_become_a_picture_and_come_back() {
+        for (width, height) in [(6, 4), (5, 3), (1, 1)] {
+            for color in [[0, 0, 0], [255, 255, 255], [255, 0, 0], [0, 255, 0], [0, 0, 255], [90, 140, 30]] {
+                let bytes = [color[0], color[1], color[2], 255].repeat(width * height);
+                let picture = Picture::from_rgba(width, height, &bytes);
+                let shown = picture.rgba();
+                assert_eq!(shown.len(), bytes.len());
+                assert!(shown.iter().zip(&bytes).all(|(a, b)| a.abs_diff(*b) <= 3), "{shown:?} {color:?}");
+            }
+        }
+        // Each color stays where it is.
+        let bytes: Vec<_> = (0..16).flat_map(|at| [if at % 4 < 2 { 255 } else { 0 }, 0, 0, 255]).collect();
+        let shown = Picture::from_rgba(4, 4, &bytes).rgba();
+        assert!(shown[0] > 240 && shown[12] < 15);
+        assert_eq!(Picture::from_rgba(0, 0, &[]).rgba(), []);
     }
 
     #[test]

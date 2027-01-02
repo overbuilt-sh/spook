@@ -67,6 +67,10 @@ first on macOS too, unless the other side prefers H.264. Nobody has tried the en
   TLS.
 - **Names for local addresses** (mDNS).
 
+**Scripts can edit own descriptions** before they set them, which the standard refuses with `InvalidModificationError`.
+Other browsers take that, and pages choose codecs, stereo and qualities this way. It must still be the same connection
+with the same sections, and only name codecs and directions that were there before.
+
 All sound, pictures and data of a connection share one transport (`BUNDLE`, `rtcp-mux`). Who cannot do that cannot
 talk to us. All browsers can.
 
@@ -192,6 +196,8 @@ and `echoCancellation` says `false` otherwise. Linux and Windows have nothing fo
 - Sound and pictures of one call are each played when they come, and not held back for each other.
 - `getStats()` does not say what the other side reports, nor how long packets take to come back.
 - New STUN and TURN servers do not count for a connection that has looked for candidates once.
+- Canvases can give their pictures to a call, and audio graphs their sound, but `<video>` and `<audio>` cannot. There
+  is no sharing of screens and no `MediaRecorder`.
 - Simulcast and DTMF come after plain calls.
 - Empty messages are not sent. `sctp-proto` counts them without sending them, and all that follow would be stuck.
 - Messages to others are 64 KB at most, even if they take more: the direct interface of `str0m` cannot be told so.

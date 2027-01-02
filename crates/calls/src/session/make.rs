@@ -1,6 +1,6 @@
 //! Makes offers and answers.
 
-use super::{Credentials, Fault, Made, Session, Signaling, Transceiver, section, told};
+use super::{Agreed, Credentials, Fault, Kind, Made, Session, Signaling, Transceiver, section, told};
 use crate::codecs::{common, extensions, renumbered, repeated};
 use crate::sdp::{Codec, Description, Direction, Media, Section, Setup};
 
@@ -71,12 +71,17 @@ impl Session {
         let is_restarted = old.is_some() && name(&offer) != old && self.pending_local.is_none();
         let credentials = if is_restarted { (self.fresh)() } else { self.credentials.clone() };
 
+        let usual = self.settled().unwrap_or(Setup::Active);
         let (mut sections, mut keys) = (Vec::new(), Vec::new());
         for theirs in &offer.sections {
             let mid = theirs.mid.clone().unwrap_or_default();
             let transceiver = self.transceivers.iter().find(|it| it.mid.as_ref() == Some(&mid));
             keys.push(transceiver.map(|it| it.key));
-            let setup = if theirs.setup == Some(Setup::Active) { Setup::Passive } else { Setup::Active };
+            let setup = match theirs.setup {
+                Some(Setup::Active) => Setup::Passive,
+                Some(Setup::Passive) => Setup::Active,
+                _ => usual,
+            };
             let is_shared = offer.bundles.first().is_none_or(|it| it.contains(&mid))
                 || offer.sections.iter().filter(|it| !it.is_rejected).count() == 1;
             sections.push(match transceiver {
@@ -95,6 +100,19 @@ impl Session {
         let text = made.text.clone();
         self.last_answer = Some(made);
         Ok(text)
+    }
+
+    /// What this side is in the connection that there is. It stays that, whoever makes
+    /// the next offer: <https://www.rfc-editor.org/rfc/rfc8842#section-5.3>
+    fn settled(&self) -> Option<Setup> {
+        let setup = |it: &Agreed| {
+            it.description.sections.iter().find(|it| !it.is_rejected).and_then(|section| section.setup)
+        };
+        let (local, remote) = (self.current_local.as_ref()?, self.current_remote.as_ref()?);
+        if local.kind != Kind::Offer {
+            return setup(local);
+        }
+        Some(if setup(remote)? == Setup::Active { Setup::Passive } else { Setup::Active })
     }
 
     fn finish(&self, sections: Vec<Section>, keys: Vec<Option<u32>>, bundles: Vec<Vec<String>>) -> Made {

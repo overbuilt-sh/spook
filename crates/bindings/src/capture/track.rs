@@ -36,6 +36,8 @@ pub struct Track {
     taker: RefCell<Option<Taker>>,
     pub constraints: RefCell<Constraints>,
     input: Option<Rc<Input>>,
+    /// Set to ask a canvas for a picture.
+    pub asks: Option<Arc<AtomicBool>>,
 }
 
 impl State for Track {}
@@ -146,6 +148,7 @@ pub fn make(
             taker: RefCell::default(),
             constraints: RefCell::new(constraints),
             input,
+            asks: None,
         },
     )
 }
@@ -165,8 +168,27 @@ pub fn make_remote(cx: &mut Cx, is_video: bool, source: Arc<LiveSource>, id: Opt
             taker: RefCell::default(),
             constraints: RefCell::default(),
             input: None,
+            asks: None,
         },
     )
+}
+
+/// One with pictures of a canvas. Setting `asks` asks for one.
+pub fn make_of_canvas(cx: &mut Cx, source: Arc<LiveSource>, asks: Arc<AtomicBool>) -> JsResult {
+    let track = Track {
+        number: Cell::default(),
+        is_video: true,
+        id: random_uuid().unwrap_or_default(),
+        label: String::new(),
+        is_enabled: Arc::new(AtomicBool::new(true)),
+        is_muted: Cell::new(false),
+        source: RefCell::new(Some(source)),
+        taker: RefCell::default(),
+        constraints: RefCell::default(),
+        input: None,
+        asks: Some(asks),
+    };
+    make_as(cx, "CanvasCaptureMediaStreamTrack", track)
 }
 
 /// Says at once whether something comes from another browser.
@@ -178,8 +200,12 @@ pub fn mute(cx: &mut Cx, object: Value, is_quiet: bool) {
 }
 
 fn make_with(cx: &mut Cx, track: Track) -> JsResult {
+    make_as(cx, "MediaStreamTrack", track)
+}
+
+fn make_as(cx: &mut Cx, interface: &str, track: Track) -> JsResult {
     let source = track.source();
-    let value = cx.create("MediaStreamTrack", track)?;
+    let value = cx.create(interface, track)?;
     let (Value::Object(object), Some(source), Some(track)) = (value, source, cx.state_of::<Track>(value))
     else {
         return Ok(value);
@@ -244,6 +270,7 @@ pub fn copy(cx: &mut Cx, track: &Track) -> JsResult {
             taker: RefCell::default(),
             constraints: track.constraints.clone(),
             input: track.input.clone(),
+            asks: None,
         },
     )
 }

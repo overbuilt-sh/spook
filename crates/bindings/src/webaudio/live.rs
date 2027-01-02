@@ -6,7 +6,7 @@ use super::offline::QUANTUM;
 use super::worklet::Stages;
 use super::{
     CLOSED, Context, Driver, RUNNING, SUSPENDED, answer_requests, check, check_window, float_option, later,
-    open, set_state, size_hint, tell_ended,
+    open, set_state, size_hint, tell_ended, tracks,
 };
 use crate::html::media;
 use crate::post::Rest;
@@ -127,6 +127,7 @@ impl Contexts {
                 live.waiting.take();
                 context.sources.take();
                 context.scripts.take();
+                context.ties.take();
                 move_to(&context, live, Goal::Closed);
             }
         }
@@ -376,6 +377,7 @@ fn close(cx: &mut Cx) -> JsResult {
         move_to(&context, live, Goal::Closed);
         context.sources.take();
         context.scripts.take();
+        context.ties.take();
         let waiting = live.waiting.take();
         cx.hold(&waiting);
         set_state(cx, &context, CLOSED);
@@ -414,6 +416,8 @@ pub const AUDIO_CONTEXT: Interface =
         }),
         Method("getOutputTimestamp", 0, output_timestamp),
         Method("createMediaElementSource", 1, |cx| nodes::create(cx, kinds::element_source)),
+        Method("createMediaStreamDestination", 0, |cx| nodes::create(cx, tracks::stream_destination)),
+        Method("createMediaStreamSource", 1, |cx| nodes::create(cx, tracks::stream_source)),
         Async("resume", 0, resume),
         Async("suspend", 0, suspend),
         Async("close", 0, close),
