@@ -268,9 +268,24 @@ browser. Pictures, canvases and streams that move to another site are not in the
 `messageerror`.
 
 **Limits.** Sites never share a process because there are many, as the promise would then depend on how many tabs are
-open. Beyond a number that goes by the memory of the computer, processes that only have sleeping pages end first, then
-pages of hidden tabs that play nothing, record nothing and have nothing typed in. They load again when they are shown. If
-that is not enough, there are more processes. One process costs about 23 MB more than none on Linux. If each costs that, 30
+open. Beyond a number that goes by the memory of the computer, now four for each GB and at least twelve, processes that
+only have sleeping pages end first, then pages of hidden tabs. They load again when they are shown. If that is not
+enough, there are more processes. When the system says that memory is short, all sleeping pages go, and then one hidden
+tab at a time for as long as it says so.
+
+A hidden tab only goes if nobody saw it for 30 minutes. It stays if it is pinned, was the last one seen in a window,
+knows a window that it opened or that opened it, saves a file, or its page
+
+- has a control that is not as the page made it, or the user typed or pasted anything into it,
+- listens to `beforeunload`,
+- has a `WebSocket`, an `EventSource`, a request on its way, a call or a worker,
+- plays or can go on playing, or has ever used a camera or microphone.
+
+The process of the page looks at this and lets go of the page at once, so nothing can begin in between. What is in
+`sessionStorage` goes to the browser with that, as it does when a page falls asleep, and is there again in the next
+process.
+
+One process costs about 23 MB more than none on Linux. If each costs that, 30
 sites take about 700 MB more than now. This is a guess from one number, and has to be measured.
 
 ### What a process may ask for
