@@ -225,6 +225,97 @@ A process never serves two logins, and never both files of the user and the web:
 `SPOOK_APART=1 sh tests/wpt/run.sh` runs Web Platform Tests with the network and stored data at the other end of such a
 channel.
 
+## A process for each site: the design
+
+This is step 5 above, planned and not built yet. The compiler for scripts waits for it, see
+[0016](0016-script-compiler.md).
+
+**What a site is.** What `spook_net::site` says: the scheme and the registrable domain by the public suffix list, without
+the port. `http` and `https` are two sites, and so are two addresses or names without a suffix.
+
+| Page at the top | Process |
+|---|---|
+| `http:`, `https:` | That of the site |
+| `file:` | The one for files of the space, as now |
+| `blob:`, `view-source:` | That of the address inside |
+| `about:blank`, `about:srcdoc` | That of the page that made it. A new tab has none until it goes somewhere |
+| `data:`, which only the user can open | One for that tab alone |
+| A page of a site with an opaque origin, by a `sandbox` policy | That of the site in this step. Its requests say so, but its memory is not apart |
+
+**One process for each site in each space, not for each tab.** All private tabs count as one space, as now. Every storage
+key has the site at the top in it. So everything that goes by these keys stays within one process and works as it
+does: `localStorage`, databases, locks, channels, shared workers and service workers. Workers stay with whoever
+started them.
+
+**Going to another site.** The page that is shown stays until the next one is there, as the answer may be a file to save
+or nothing at all.
+
+1. The page says that it leaves, as with files now. The browser opens the tab a second time, unseen, in the process of
+   the other site, and that one sends the request. Its service workers can answer.
+2. The browser follows redirects. If the last address is of yet another site, the process does not get the answer.
+   The browser keeps it, opens the tab in the right process, and gives it the same answer. Nothing is sent twice, which
+   matters for forms.
+3. Once the new page is there, the tab is that one. If it was a file or nothing, the old page was never gone.
+
+**Going back.** The process that a tab left keeps its pages asleep, with what was typed and the state of scripts, within
+the limits that there are for this now. Going back wakes them. If they are gone, the page loads again. The browser has
+the whole history of a tab, and a process only hears of the entries of its own site, and how many others there are.
+
+**Windows that know each other.** Scripts cannot look into other tabs even now, only send messages, lead them elsewhere,
+close and focus them. All of this can go through the browser, so an opener of another site needs no exception. Signing
+in with a window of another site depends on it. The browser says which origin a message is from, as far as it knows, see
+frames below. Copied values have a form as bytes already, for databases. Ports that move along need a relay in the
+browser. Pictures, canvases and streams that move to another site are not in the first version, and lead to
+`messageerror`.
+
+**Limits.** Sites never share a process because there are many, as the promise would then depend on how many tabs are
+open. Beyond a number that goes by the memory of the computer, processes that only have sleeping pages end first, then
+pages of hidden tabs that play nothing, record nothing and have nothing typed in. They load again when they are shown. If
+that is not enough, there are more processes. One process costs about 23 MB more than none on Linux. If each costs that, 30
+sites take about 700 MB more than now. This is a guess from one number, and has to be measured.
+
+### What a process may ask for
+
+The browser notes the site when it starts the process, and compares everything with that. What a process says of itself
+can only make it get less.
+
+| | Rule |
+|---|---|
+| Where a document is | The site at the top is always that of the process. Whoever is of another site is a frame, whatever it says |
+| Cookies | Those of the site. For frames of others, only what they get inside of this site: `SameSite=None` |
+| Stored data | Only keys with this site at the top. Lists, sizes and clearing for the user are done by the browser |
+| Going to a page | The answer only goes to the process of its site. Who sent the user there is the site of the process or nobody |
+| Frames | Whether an answer may be in a frame here (`frame-ancestors`, `X-Frame-Options`) is checked before the process gets it |
+| Local addresses, ports | By where the browser loaded pages of this site from, as with calls now |
+| What the address bar shows | An address of the site, or the page is ended |
+| Permissions, zoom, history | It only hears of its own |
+| Files | Those that the user gave to this process |
+
+### What stays exposed
+
+**Frames of other sites stay in the process of the page around them in this step.** A page that takes over its process, or
+reads its memory through the processor, can then:
+
+- read what is in frames of other sites, and put any site there that allows it, with the `SameSite=None` cookies of the
+  user and what that site stored inside of this one,
+- read answers that a page may use but not see, such as pictures, until all of Opaque Response Blocking is there.
+
+It can **not** get the other cookies of another site, what that stores as a page of its own, its pages in other tabs, or
+pages that refuse to be in frames. Pages of one site are not apart from each other.
+
+So this is not yet all that the compiler needs. Frames in their own processes are possible, as they can be windows that
+nobody looks into, like those in other tabs. But drawing, clicks, focus, sizes and the order of `load` have to cross the
+border too, which is more work than all of this step. Until then, the compiler could stay off in processes that have a
+frame of another site.
+
+### How it is built
+
+1. The rules above in `spook-remote`, with the site as a part of `Rules`, and tests with a process that lies.
+2. `Group` gets the site, and tabs can be in two processes at once: shown in one, loading or asleep in others.
+3. Answers that go on to another process.
+4. Messages between tabs, and ports.
+5. Limits, then measuring again.
+
 ## Before it can be the default
 
 Everything that differs with `--separate-pages`, by what was read in the code and run. Tests without a file are in
