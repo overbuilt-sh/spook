@@ -46,7 +46,10 @@ fn draw(browser: &mut Browser) {
 fn until(browser: &mut Browser, is_done: impl Fn(&Browser) -> bool) {
     let end = Instant::now() + LIMIT;
     while !is_done(browser) {
-        assert!(Instant::now() < end, "this never happened");
+        if Instant::now() >= end {
+            let titles: Vec<_> = browser.tabs.iter().map(|tab| (tab.id, tab.title().to_owned())).collect();
+            panic!("this never happened, and the tabs are {titles:?}");
+        }
         let shared = browser.shared.clone();
         let news = shared.next_news().or_else(|| shared.pages.wait(Duration::from_millis(20)));
         if let Some(news) = news {
@@ -3706,6 +3709,7 @@ onclick = () => {
         other.close();
         document.title = both;
     };
+    if (!other) document.title = 'nothing opened';
 };
 onpageshow = event => { if (event.persisted) document.title = 'kept'; };
 </script>"##;
