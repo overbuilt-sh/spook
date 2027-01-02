@@ -185,6 +185,29 @@ ways to open, with all three or with none, and pages that do not say what they w
 Nobody tried this on a real Mac yet, as that turns on a microphone. Until then it is only there with `SPOOK_VOICE=1`,
 and `echoCancellation` says `false` otherwise. Linux and Windows have nothing for it yet.
 
+## Sharing the screen
+
+`getDisplayMedia()` shows the picker of macOS (`SCContentSharingPicker` of ScreenCaptureKit), so people choose a
+screen, an application or a window outside of anything that a page or we draw. It is there from **macOS 14**. Before
+that, and on other systems, pages get `NotSupportedError`.
+
+- **What the system asks for.** The picker hands over only what was chosen, and that choice is the permission. Without
+  it, a program needs the permission to record the screen, and we never ask for that list of all windows. Chromium uses
+  the picker from macOS 15 and skips the permission there. Whether macOS 14 still asks for it once is not tried yet. No
+  entitlement is needed.
+- **Nothing is remembered.** Each time needs a click of its own in a tab that is seen and has the keys, and the picker
+  asks each time. The policy `display-capture` counts for frames.
+- **The browser checks that itself**, as for cameras: the click, that the tab is seen, and which site it shows. The
+  tab has a sign for as long as anything is shared. It ends with the page, when the tab shows another site, with
+  the menu of macOS, or when the page stops it.
+- **Loaded when needed.** Spook starts on macOS 11, which has no ScreenCaptureKit. So nothing links to it: it is loaded
+  before the first use and called by name, and there is no crate for it.
+- **Still pictures are repeated.** macOS only gives a picture when something changes. Four times a second the last one
+  comes again, as calls get sharper over time and somebody who joins later needs one too.
+- Pictures have at most 2560 × 1600 pixels. Smaller ones that a page wants are made in its own process.
+- There is no sound with it, as the picker does not say that sound would be shared. The page hears nothing about what
+  was chosen but whether it is a screen or a window, and its size.
+
 ## Known gaps
 
 - Names of local addresses are only known inside this browser at first. Two computers in one network then meet through
@@ -200,7 +223,8 @@ and `echoCancellation` says `false` otherwise. Linux and Windows have nothing fo
   could.
 - New STUN and TURN servers do not count for a connection that has looked for candidates once.
 - Canvases can give their pictures to a call, and audio graphs their sound, but `<video>` and `<audio>` cannot. There
-  is no sharing of screens and no `MediaRecorder`.
+  is no `MediaRecorder`.
+- What is shared cannot be changed while it is, and `CaptureController` is not there.
 - Simulcast and DTMF come after plain calls.
 - Empty messages are not sent. `sctp-proto` counts them without sending them, and all that follow would be stuck.
 - Messages to others are 64 KB at most, even if they take more: the direct interface of `str0m` cannot be told so.

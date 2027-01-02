@@ -33,21 +33,26 @@ enum Kind {
 
 /// All that can be asked for, in the order in which dictionaries are read, and
 /// whether cameras and microphones know it.
-const KNOWN: [(&str, Kind, [bool; 2]); 15] = [
+const KNOWN: [(&str, Kind, [bool; 2]); 20] = [
     ("aspectRatio", Kind::Number, [true, false]),
     ("autoGainControl", Kind::Flag, [false, true]),
     ("channelCount", Kind::Whole, [false, true]),
+    ("cursor", Kind::Text, [true, false]),
     ("deviceId", Kind::Text, [true, true]),
+    ("displaySurface", Kind::Text, [true, false]),
     ("echoCancellation", Kind::FlagOrText, [false, true]),
     ("facingMode", Kind::Text, [true, false]),
     ("frameRate", Kind::Number, [true, false]),
     ("groupId", Kind::Text, [true, true]),
     ("height", Kind::Whole, [true, false]),
     ("latency", Kind::Number, [false, true]),
+    ("logicalSurface", Kind::Flag, [true, false]),
     ("noiseSuppression", Kind::Flag, [false, true]),
     ("resizeMode", Kind::Text, [true, false]),
+    ("restrictOwnAudio", Kind::Flag, [false, true]),
     ("sampleRate", Kind::Whole, [false, true]),
     ("sampleSize", Kind::Whole, [false, true]),
+    ("suppressLocalAudioPlayback", Kind::Flag, [false, true]),
     ("width", Kind::Whole, [true, false]),
 ];
 
@@ -273,6 +278,12 @@ impl Constraints {
             numbers.chain(wish.min).chain(wish.max).collect::<Vec<_>>()
         });
         numbers.collect()
+    }
+
+    /// Whether this could find out what the user has before they chose something.
+    pub fn is_strict(&self) -> bool {
+        let is_needed = |wish: &Wish| wish.min.is_some() || wish.exact.is_some();
+        self.advanced.is_some() || self.basic.0.iter().any(|(_, wish)| is_needed(wish))
     }
 
     /// The length of the longest text for something.

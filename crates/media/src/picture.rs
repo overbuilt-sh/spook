@@ -181,6 +181,30 @@ impl Picture {
         self.planes.iter().map(|plane| plane.data.len()).sum()
     }
 
+    /// The same with another size.
+    pub fn scaled(&self, size: [usize; 2]) -> Self {
+        let part = |index: usize| {
+            let halved = self.halved.map(|halved| halved && index > 0);
+            let length = |length: usize, halved: bool| if halved { length.div_ceil(2) } else { length };
+            let (from, to) = ([self.width, self.height], [0, 1].map(|at| length(size[at], halved[at])));
+            let [width, height] = [0, 1].map(|at| length(from[at], halved[at]));
+            let mut scaler = Scaler {
+                plane: &self.planes[index],
+                width,
+                columns: mixes(width, to[0], 0..to[0]),
+                rows: mixes(height, to[1], 0..to[1]),
+                is_exact: width == to[0],
+                mixed: Vec::new(),
+                out: Vec::with_capacity(to[0]),
+            };
+            let mut data = Vec::with_capacity(to[0] * to[1]);
+            (0..to[1]).for_each(|at| data.extend_from_slice(scaler.row(at)));
+            Plane { data, stride: to[0] }
+        };
+        let planes = [part(0), part(1), part(2)];
+        Self { width: size[0], height: size[1], planes, ..*self }
+    }
+
     /// Writes a part of it, as it is if it is shown with some size. Each pixel is
     /// red, green, blue and 255.
     pub fn draw(&self, shown: [usize; 2], [across, down]: [Range<usize>; 2], out: &mut [u8]) {

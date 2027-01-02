@@ -79,6 +79,7 @@ fn take(page: &mut Page, step: &[Value], size: (u32, u32)) -> Result<Value, Box<
         "stay" => page.run_until(Duration::from_secs_f32(number(1)), &mut |page| {
             page.device_lists().into_iter().for_each(|tell| tell(devices::all()));
             page.openings().into_iter().for_each(devices::open);
+            page.sharings().into_iter().for_each(devices::share);
             false
         }),
         // Until the page rests, but no longer than this.

@@ -19,6 +19,8 @@ mod needs;
 mod notices;
 #[cfg(target_os = "macos")]
 mod print;
+#[cfg(all(target_os = "macos", not(test)))]
+mod screen;
 #[cfg(target_os = "macos")]
 pub mod surfaces;
 pub mod title_bar;

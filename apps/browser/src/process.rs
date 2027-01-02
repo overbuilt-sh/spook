@@ -19,7 +19,9 @@ use crate::powers::{Agreed, Power, Reply};
 use crate::sound::{self, Remote};
 use crate::trace::{self, Asked};
 use serde::{Deserialize, Serialize};
-use spook_engine::media::{Device, DeviceKind, Live, LiveSource, Mixer, Mode, Moment, Opening, Sound};
+use spook_engine::media::{
+    Device, DeviceKind, Live, LiveSource, Mixer, Mode, Moment, Opening, Shared, Sharing, Sound, Unshared,
+};
 use spook_engine::{
     Borders, ChosenFile, ClipItem, Dialog, Download, NoPlace, NoticeOrder, Noticed, Page, Permission, Permit,
     Place, Region, Seeker, Services, SignIn, SiteData, Tell, TellDevices, TellItem, TellPermit, Url, is_file,
@@ -163,6 +165,8 @@ enum ToPages {
     /// What one is called, along with the channel for what it gives, or why it is not
     /// open.
     Opened(u64, Result<String, String>),
+    /// What the user shares of the screen, along with the channel for its pictures.
+    Shared(u64, Result<Shared, Unshared>),
     /// Has everything written, which is answered with the same number.
     Save(u64),
 }
@@ -223,6 +227,11 @@ enum FromPages {
         mode: Option<Mode>,
         is_clean: bool,
     },
+    /// Wants the user to share something of the screen.
+    SharesScreen {
+        tab: TabId,
+        id: u64,
+    },
     /// There is something to hear.
     Plays,
     /// The next moments of it, and whether nothing comes after them.
@@ -257,6 +266,7 @@ struct Waiting {
     seekers: HashMap<u64, Seeker>,
     lists: HashMap<u64, TellDevices>,
     openings: HashMap<u64, Opening>,
+    sharings: HashMap<u64, Sharing>,
     files: HashMap<u64, Arc<Flow>>,
 }
 
@@ -552,6 +562,15 @@ fn host(own: Channel) -> Result<(), Error> {
                     answer(result);
                 }
             }
+            ToPages::Shared(id, result) => {
+                let sharing = lock(&waiting).sharings.remove(&id);
+                if let Some(Sharing { source, answer }) = sharing {
+                    if let Some(handle) = handles.into_iter().next() {
+                        spook_decode::receive_live(handle, &source)?;
+                    }
+                    answer(result);
+                }
+            }
             ToPages::Decoders => {
                 let channel = handles.into_iter().next().map(Channel::from_handle).transpose()?;
                 if let Some(decoders) = &decoders {
@@ -662,6 +681,11 @@ impl Teller {
                 let (mode, is_clean) = (opening.mode, opening.is_clean);
                 lock(&self.waiting).openings.insert(id, opening);
                 FromPages::OpensDevice { tab, id, device, mode, is_clean }
+            }
+            News::SharesScreen(tab, sharing) => {
+                let id = pages::next_id();
+                lock(&self.waiting).sharings.insert(id, sharing);
+                FromPages::SharesScreen { tab, id }
             }
             News::Download(tab, file) => {
                 let id = pages::next_id();
@@ -791,10 +815,19 @@ struct Known {
     recordings: Vec<Recording>,
 }
 
-/// A camera or microphone that is open, or about to be.
+/// What may be open for a tab.
+#[derive(Clone, Debug, PartialEq)]
+enum Use {
+    /// A camera or microphone, which the user allows for a site.
+    Device(Permission),
+    /// The screen, which the user shares once with the page that shows this.
+    Screen(Url),
+}
+
+/// A camera, microphone or screen that is open, or about to be.
 struct Recording {
     tab: TabId,
-    power: Permission,
+    what: Use,
     source: Weak<LiveSource>,
     /// Whether anything can come from it yet.
     is_open: bool,
@@ -1151,12 +1184,20 @@ impl Known {
         }
     }
 
-    /// Whether a tab uses a camera, and a microphone.
-    fn records(&self, tab: TabId) -> [bool; 2] {
-        [Permission::Camera, Permission::Microphone].map(|power| {
-            let is_open = |own: &Recording| own.is_open && own.is_there();
-            self.recordings.iter().any(|own| own.tab == tab && own.power == power && is_open(own))
-        })
+    /// Whether a tab uses a camera, a microphone, and the screen.
+    fn records(&self, tab: TabId) -> [bool; 3] {
+        let is_open = |own: &&Recording| own.tab == tab && own.is_open && own.is_there();
+        let open: Vec<&Use> = self.recordings.iter().filter(is_open).map(|own| &own.what).collect();
+        let has = |power| open.contains(&&Use::Device(power));
+        let has_screen = open.iter().any(|what| matches!(what, Use::Screen(_)));
+        [has(Permission::Camera), has(Permission::Microphone), has_screen]
+    }
+
+    fn may_use(&self, tab: TabId, what: &Use) -> bool {
+        match what {
+            Use::Device(power) => self.may_record(tab, *power),
+            Use::Screen(url) => self.tabs.contains_key(&tab) && self.shows(tab, url),
+        }
     }
 
     /// Whether the site that the user sees in a tab may use a camera or microphone.
@@ -1170,7 +1211,7 @@ impl Known {
     /// The devices that have to be closed, by [`end`] once nobody has this any more.
     fn may_not_record(&mut self) -> Vec<Arc<LiveSource>> {
         self.recordings.retain(Recording::is_there);
-        let over = self.recordings.iter().filter(|own| !self.may_record(own.tab, own.power));
+        let over = self.recordings.iter().filter(|own| !self.may_use(own.tab, &own.what));
         over.filter_map(|own| own.source.upgrade()).collect()
     }
 
@@ -1243,7 +1284,7 @@ fn end(over: Vec<Arc<LiveSource>>) {
     over.iter().for_each(|source| _ = source.feeder().give(&Live::End));
 }
 
-/// Tells the window which tabs use a camera or microphone, from any thread.
+/// Tells the window which tabs use a camera, microphone or the screen, from any thread.
 #[derive(Clone)]
 struct Lamp {
     number: u64,
@@ -1261,6 +1302,28 @@ impl Lamp {
         let _ = self.events.send(Event::News(self.number, News::Records(tab, records)));
         drop(known);
         (self.wake)();
+    }
+
+    /// The channel for what just opened, unless the tab may not have it any more. It
+    /// closes with its source then.
+    fn hand_over(&self, tab: TabId, source: Arc<LiveSource>) -> Option<Handle> {
+        {
+            // The user may have changed their mind while the system asked as well.
+            let mut known = lock(&self.known);
+            let is_it = |one: &Recording| std::ptr::eq(one.source.as_ptr(), Arc::as_ptr(&source));
+            let at = known.recordings.iter().position(is_it)?;
+            if !known.may_use(tab, &known.recordings[at].what) {
+                return None;
+            }
+            known.recordings[at].is_open = true;
+        }
+        self.look(tab);
+        let later = self.clone();
+        let handle = spook_decode::send_live(source, move || later.look(tab)).ok();
+        if handle.is_none() {
+            self.look(tab);
+        }
+        handle
     }
 }
 
@@ -1489,38 +1552,57 @@ impl Ear {
                 return;
             }
             let source = Arc::downgrade(&source);
-            known.recordings.push(Recording { tab, power, source, is_open: false });
+            known.recordings.push(Recording { tab, what: Use::Device(power), source, is_open: false });
             device
         };
         let lamp = self.lamp();
         let (own, voice) = (source.clone(), self.voice.clone());
-        let answer = move |result: Result<String, String>| {
-            let name = match result {
-                Ok(name) => name,
-                Err(why) => return due.say(ToPages::Opened(id, Err(why))),
-            };
-            {
-                // The user may have changed their mind while the system asked as well.
-                let mut known = lock(&lamp.known);
-                let may = known.may_record(tab, power);
-                let is_it = |one: &&mut Recording| std::ptr::eq(one.source.as_ptr(), Arc::as_ptr(&own));
-                match known.recordings.iter_mut().find(is_it) {
-                    Some(recording) if may => recording.is_open = true,
-                    _ => return,
-                }
-            }
-            lamp.look(tab);
-            let later = lamp.clone();
-            match spook_decode::send_live(own, move || later.look(tab)) {
-                Ok(handle) => {
+        let answer = move |result: Result<String, String>| match result {
+            Ok(name) => {
+                if let Some(handle) = lamp.hand_over(tab, own) {
                     due.answered();
                     voice.say_with(ToPages::Opened(id, Ok(name)), vec![handle]);
                 }
-                // The device closes with its source.
-                Err(_) => lamp.look(tab),
             }
+            Err(why) => due.say(ToPages::Opened(id, Err(why))),
         };
         platform::devices::open(Opening { device, mode, is_clean, source, answer: Box::new(answer) });
+    }
+
+    /// Has the user share something of the screen with a page, if they just did
+    /// something there. That counts once.
+    fn share_screen(&self, tab: TabId, id: u64) {
+        let due = Due(self.voice.clone(), Some(ToPages::Shared(id, Err(Unshared::Refused))));
+        let source = LiveSource::new();
+        {
+            let mut known = lock(&self.known);
+            known.recordings.retain(Recording::is_there);
+            let is_seen = known.panes.values().any(|shown| *shown == tab);
+            let is_recent = known.acted.get(&tab).is_some_and(|acted| acted.elapsed() < RECENT);
+            let Some(url) = known.shown.get(&tab).cloned() else { return };
+            if !is_seen
+                || !is_recent
+                || !known.tabs.contains_key(&tab)
+                || known.recordings.len() >= MAX_RECORDINGS
+            {
+                return;
+            }
+            known.acted.remove(&tab);
+            let source = Arc::downgrade(&source);
+            known.recordings.push(Recording { tab, what: Use::Screen(url), source, is_open: false });
+        }
+        let lamp = self.lamp();
+        let (own, voice) = (source.clone(), self.voice.clone());
+        let answer = move |result: Result<Shared, Unshared>| match result {
+            Ok(shared) => {
+                if let Some(handle) = lamp.hand_over(tab, own) {
+                    due.answered();
+                    voice.say_with(ToPages::Shared(id, Ok(shared)), vec![handle]);
+                }
+            }
+            Err(why) => due.say(ToPages::Shared(id, Err(why))),
+        };
+        platform::devices::share(Sharing { source, answer: Box::new(answer) });
     }
 
     fn hear(&mut self, message: FromPages) -> Result<(), Error> {
@@ -1614,6 +1696,10 @@ impl Ear {
             FromPages::OpensDevice { tab, id, device, mode, is_clean } => {
                 // Only microphones have echo.
                 self.open_device(tab, id, &device, mode, is_clean && mode.is_none());
+                return Ok(());
+            }
+            FromPages::SharesScreen { tab, id } => {
+                self.share_screen(tab, id);
                 return Ok(());
             }
             FromPages::WantsDecoders if !cfg!(target_os = "macos") => {
@@ -1925,6 +2011,7 @@ pub fn tab_of(news: &News) -> Option<TabId> {
         | News::Records(tab, _)
         | News::ListsDevices(tab, _)
         | News::OpensDevice(tab, _)
+        | News::SharesScreen(tab, _)
         | News::Notices(tab, ..)
         | News::Plays(tab, _)
         | News::WantsChoice(tab, _)

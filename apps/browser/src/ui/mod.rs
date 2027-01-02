@@ -44,6 +44,7 @@ pub mod icons {
     pub const COLUMN: &str = "M4.6 3h6.8A1.6 1.6 0 0 1 13 4.6v6.8a1.6 1.6 0 0 1-1.6 1.6H4.6A1.6 1.6 0 0 1 3 11.4V4.6A1.6 1.6 0 0 1 4.6 3zM6.8 3v10";
     pub const PIN: &str = "M6 2.8h4M6.6 2.8v4L4.8 9.2h6.4L9.4 6.8v-4M8 9.2v4";
     pub const CAMERA: &str = "M3.6 4.6h5.6a1 1 0 0 1 1 1v4.8a1 1 0 0 1-1 1H3.6a1 1 0 0 1-1-1V5.6a1 1 0 0 1 1-1zM10.2 7.4l3.2-2v5.2l-3.2-2";
+    pub const SCREEN: &str = "M3.4 3.4h9.2a1 1 0 0 1 1 1v5.4a1 1 0 0 1-1 1H3.4a1 1 0 0 1-1-1V4.4a1 1 0 0 1 1-1zM8 10.8v2.4M5.6 13.2h4.8";
     pub const MICROPHONE: &str = "M8 2.4a1.9 1.9 0 0 1 1.9 1.9v3.2a1.9 1.9 0 0 1-3.8 0V4.3A1.9 1.9 0 0 1 8 2.4zM4 7.4a4 4 0 0 0 8 0M8 11.4v2.2";
     pub const PLUS: &str = "M8 3v10M3 8h10";
     pub const CROSS: &str = "M4 4l8 8M12 4l-8 8";

@@ -1,4 +1,5 @@
-//! Cameras and microphones: <https://w3c.github.io/mediacapture-main/>
+//! Cameras, microphones and what the user shares of the screen:
+//! <https://w3c.github.io/mediacapture-main/>
 //!
 //! Known gaps: pictures are not cut or scaled to sizes that a camera does not
 //! have, tracks cannot be sent to workers, and copies of a track change its
@@ -6,6 +7,7 @@
 
 mod constraints;
 mod devices;
+mod screen;
 pub mod stream;
 pub mod track;
 
@@ -16,7 +18,7 @@ pub use track::{OVERCONSTRAINED, TRACK, TRACK_EVENT, Track, Tracks, permits_chan
 use crate::webidl::Cx;
 use spook_net::policies::Feature;
 
-/// Whether a document may use cameras or microphones at all.
+/// Whether a document may use cameras, microphones or the screen at all.
 pub fn is_allowed(cx: &Cx, feature: Feature) -> bool {
     cx.window().is_secure && cx.policies().permits(feature, None)
 }

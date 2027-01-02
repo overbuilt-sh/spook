@@ -651,28 +651,86 @@ fn only_the_browser_decides_who_films() {
         FromPages::News(News::State(1, state.into()))
     };
     let camera = opens(&mut ear, 1, "0", mode).unwrap();
-    assert_eq!(lamps(), Some([true, false]));
+    assert_eq!(lamps(), Some([true, false, false]));
     ear.hear(state(&site)).unwrap();
     let told = inbox.try_iter().find_map(|event| match event {
         Event::News(_, News::State(1, state)) => Some(state.records),
         _ => None,
     });
-    assert_eq!(told, Some([true, false]));
+    assert_eq!(told, Some([true, false, false]));
     drop(camera);
-    wait([false; 2]);
+    wait([false; 3]);
 
     // The browser closes it if the process does not.
     let _first = opens(&mut ear, 1, "0", mode).unwrap();
     ear.hear(state(&Url::parse("https://example.com/").unwrap())).unwrap();
-    wait([false; 2]);
+    wait([false; 3]);
     ear.hear(state(&site)).unwrap();
     let _second = opens(&mut ear, 1, "0", mode).unwrap();
     allow(&ear, &[]);
     let over = lock(&ear.known).may_not_record();
     assert_eq!(over.len(), 1);
     end(over);
-    wait([false; 2]);
+    wait([false; 3]);
     assert!(opens(&mut ear, 1, "0", mode).is_none());
+}
+
+/// Each time needs the user, whatever the process says.
+#[test]
+fn only_the_user_shares_the_screen() {
+    let (mut ear, said, inbox) = ear();
+    let site = Url::parse("https://example.org/a").unwrap();
+    let state = |url: &Url| {
+        let state = State { url: Some(url.clone()), ..State::default() };
+        FromPages::News(News::State(1, state.into()))
+    };
+    let shares = |ear: &mut Ear, tab| {
+        ear.hear(FromPages::SharesScreen { tab, id: 2 }).unwrap();
+        let mut answers = said.try_iter().filter_map(|(message, handles)| match message {
+            ToPages::Shared(2, result) => Some((result, handles)),
+            _ => None,
+        });
+        let (result, mut handles) = answers.next().unwrap();
+        assert_eq!(result.is_ok(), handles.len() == 1);
+        handles.pop()
+    };
+    let wait = |wanted| {
+        let start = Instant::now();
+        loop {
+            let records = |event| match event {
+                Event::News(_, News::Records(1, records)) => Some(records),
+                _ => None,
+            };
+            if inbox.try_iter().filter_map(records).last() == Some(wanted) {
+                return;
+            }
+            assert!(start.elapsed() < LIMIT);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    };
+    let acts = |ear: &Ear| _ = lock(&ear.known).acted.insert(1, Instant::now());
+    ear.hear(state(&site)).unwrap();
+    assert!(shares(&mut ear, 1).is_none());
+    acts(&ear);
+    assert!(shares(&mut ear, 9).is_none());
+    let screen = shares(&mut ear, 1).unwrap();
+    wait([false, false, true]);
+    // One click is good for one question.
+    assert!(shares(&mut ear, 1).is_none());
+    drop(screen);
+    wait([false; 3]);
+
+    // It ends when the tab shows another site.
+    acts(&ear);
+    let _screen = shares(&mut ear, 1).unwrap();
+    wait([false, false, true]);
+    ear.hear(state(&Url::parse("https://example.com/").unwrap())).unwrap();
+    wait([false; 3]);
+
+    // Nobody would know of it in a tab that is not seen.
+    acts(&ear);
+    lock(&ear.known).panes.clear();
+    assert!(shares(&mut ear, 1).is_none());
 }
 
 #[test]

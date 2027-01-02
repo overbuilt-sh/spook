@@ -31,7 +31,10 @@ pub use codec::{
     system_sounds,
 };
 pub use kinds::{Answer, can_append, can_play, has_no_times};
-pub use live::{Device, DeviceKind, Facing, Feeder, Live, LiveSource, Mode, Opening, Taker};
+pub use live::{
+    Device, DeviceKind, Facing, Feeder, Live, LiveSource, Mode, Opening, Shared, Sharing, Squeezer, Taker,
+    Unshared,
+};
 pub use mixer::{Mixer, Output, Sound, Source};
 pub use picture::{Colors, Picture, Plane};
 pub use player::{Append, Done, Failure, Limits, News, Player, Ready, Screen, Tell};

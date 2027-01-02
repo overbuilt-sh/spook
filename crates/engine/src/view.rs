@@ -76,7 +76,7 @@ use spook_layout::{
     Boxes, FlowPicture, FragmentContent, Input as LayoutInput, Known, LayoutTree, Natural, Pending, Picture,
     Remembered, Scrolls, Sources, layout, layout_again,
 };
-use spook_media::{Opening, Sound};
+use spook_media::{Opening, Sharing, Sound};
 use spook_net::policies::{Cause, Destination, Policies, ReferrerPolicy};
 use spook_net::ports::Ports;
 use spook_net::{
@@ -4465,6 +4465,11 @@ impl Embedder for View {
 
     fn open_device(&self, opening: Opening) {
         self.tabs.asks.openings.borrow_mut().push(opening);
+        self.signal.wake();
+    }
+
+    fn share_screen(&self, sharing: Sharing) {
+        self.tabs.asks.sharings.borrow_mut().push(sharing);
         self.signal.wake();
     }
 

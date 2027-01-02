@@ -125,6 +125,11 @@ impl Feeder {
         Self { pause, ..self }
     }
 
+    /// Another one for the same source.
+    fn again(&self) -> Self {
+        Self { source: self.source.clone(), pause: Duration::ZERO, next: Mutex::default() }
+    }
+
     pub fn is_wanted(&self) -> bool {
         self.source.upgrade().is_some_and(|source| !source.has_ended())
     }
@@ -204,6 +209,90 @@ pub struct Opening {
     pub answer: Box<dyn FnOnce(Result<String, String>) + Send>,
 }
 
+/// A page that waits for the user to choose something of the screen for it.
+pub struct Sharing {
+    pub source: Arc<LiveSource>,
+    /// Says what it became once that is open.
+    pub answer: Box<dyn FnOnce(Result<Shared, Unshared>) + Send>,
+}
+
+/// What the user chose.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Shared {
+    /// A single window, and not all of a screen.
+    pub is_window: bool,
+    /// That of its pictures, which stays.
+    pub size: [u32; 2],
+}
+
+/// Why nothing is shared.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Unshared {
+    /// The user does not want to, or was not asked.
+    Refused,
+    /// This system has nothing for it.
+    Impossible,
+    Failed(String),
+}
+
+/// Makes the pictures of a source smaller and fewer.
+pub struct Squeezer {
+    to: Arc<Mutex<Squeezed>>,
+}
+
+struct Squeezed {
+    size: [u32; 2],
+    feeder: Feeder,
+    last: Option<Arc<Picture>>,
+}
+
+impl Squeezer {
+    /// Also gives the source with what comes out, which keeps the other one.
+    pub fn new(from: Arc<LiveSource>, size: [u32; 2], rate: f64) -> (Self, Arc<LiveSource>) {
+        let source = LiveSource::new();
+        let to = Squeezed { size, feeder: source.feeder().at_most(rate), last: None };
+        let to = Arc::new(Mutex::new(to));
+        let own = to.clone();
+        let taker = from.take(move |live| match live {
+            Live::Picture(picture) => {
+                let mut to = lock(&own);
+                to.last = Some(picture.clone());
+                to.give();
+            }
+            other => {
+                let feeder = lock(&own).feeder.again();
+                feeder.give(other);
+            }
+        });
+        source.keep((taker, from));
+        (Self { to }, source)
+    }
+
+    pub fn set(&self, size: [u32; 2], rate: f64) {
+        let mut to = lock(&self.to);
+        to.size = size;
+        to.feeder = to.feeder.again().at_most(rate);
+        to.give();
+    }
+}
+
+impl Squeezed {
+    fn give(&mut self) {
+        let Some(picture) = &self.last else { return };
+        if self.feeder.is_early(Instant::now()) {
+            return;
+        }
+        let size = self.size.map(|side| side as usize);
+        let picture = match [picture.width, picture.height] == size {
+            true => picture.clone(),
+            false => Arc::new(picture.scaled(size)),
+        };
+        if let Some(source) = self.feeder.source.upgrade() {
+            source.give(&Live::Picture(picture));
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -259,5 +348,36 @@ mod tests {
         let start = Instant::now();
         let shown = (0..60).filter(|at| !feeder.is_early(start + Duration::from_millis(at * 1000 / 30)));
         assert_eq!(shown.count(), 30);
+    }
+
+    #[test]
+    fn pictures_get_as_small_as_wanted() {
+        let source = LiveSource::new();
+        let feeder = source.feeder();
+        let (squeezer, out) = Squeezer::new(source, [40, 30], 1000.0);
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let own = seen.clone();
+        let _taker = out.take(move |live| match live {
+            Live::Picture(picture) => lock(&own).push([picture.width, picture.height]),
+            Live::End => lock(&own).push([0, 0]),
+            _ => {}
+        });
+        let picture = Live::Picture(Arc::new(Picture::black(80, 60)));
+        feeder.give(&picture);
+        // What there is already comes again.
+        squeezer.set([15, 11], 0.001);
+        feeder.give(&picture);
+        squeezer.set([80, 60], 30.0);
+        feeder.give(&Live::End);
+        assert_eq!(*lock(&seen), [[40, 30], [15, 11], [80, 60], [0, 0]]);
+        assert!(!feeder.is_wanted() && out.has_ended());
+
+        // Nobody wants the first if nobody wants the second.
+        let source = LiveSource::new();
+        let feeder = source.feeder();
+        let (_squeezer, out) = Squeezer::new(source, [40, 30], 30.0);
+        assert!(feeder.is_wanted());
+        drop(out);
+        assert!(!feeder.is_wanted());
     }
 }

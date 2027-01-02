@@ -1,6 +1,8 @@
 //! A camera and a microphone that are not there: pictures that change, and a tone.
 
-use spook_engine::media::{Device, DeviceKind, Facing, Feeder, Live, Mode, Opening, Picture, RATE};
+use spook_engine::media::{
+    Device, DeviceKind, Facing, Feeder, Live, Mode, Opening, Picture, RATE, Shared, Sharing,
+};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -36,6 +38,16 @@ pub fn open(opening: Opening) {
     let source = opening.source;
     (opening.answer)(result.map(|_| name.to_owned()).map_err(|error| error.to_string()));
     drop(source);
+}
+
+/// A screen that is not there, as if the user always agreed.
+pub fn share(sharing: Sharing) {
+    let feeder = sharing.source.feeder();
+    let size = [1280, 720];
+    let run = move || film(&feeder, Mode { size, rate: 30.0 });
+    // Without a thread it has no pictures.
+    _ = std::thread::Builder::new().name("screen".into()).spawn(run);
+    (sharing.answer)(Ok(Shared { is_window: false, size }));
 }
 
 /// Gives something again and again until nobody wants more.
