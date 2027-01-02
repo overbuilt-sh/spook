@@ -208,7 +208,8 @@ and `echoCancellation` says `false` otherwise. Linux and Windows have nothing fo
 
 ## Steps
 
-Offer and answer, then ICE with STUN and TURN, DTLS and data channels, then sound, then pictures, then echo. About
-7000 lines of ours with tests. Each step is useful by itself, and the web platform tests in `webrtc/` measure it: 27
-of 2355 before the first, 1049 with data, 1792 of 2430 with sound, and 1867 with pictures. Many of the others want DTMF,
-several qualities at once, candidates for TCP, or sections that do not share a transport.
+Offer and answer, then ICE with STUN and TURN, DTLS and data channels, then sound, then pictures, then echo. About 7000
+lines of ours with tests. Each step is useful by itself, and the web platform tests in `webrtc/` measure it: 27 of 2355
+before the first, 1049 with data, 1792 of 2430 with sound, 1867 with pictures, and 1917 after calls with Chrome and
+Firefox. Many of the others want DTMF, several qualities at once, candidates for TCP, or sections that do not share a
+transport.

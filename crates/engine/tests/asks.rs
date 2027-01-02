@@ -1829,6 +1829,13 @@ fn graphs_hear_the_microphone_and_give_sound_to_calls() {
         panic!("never {source}: {}", page.evaluate(state).unwrap());
     };
     until(&mut page, "Math.abs(look(analyser) - 0.5) < 0.05 && Math.abs(look(again) - 0.25) < 0.05");
+    // One of two copies can stop by itself.
+    let copy = "copy = stream.clone(); third = context.createAnalyser();
+        context.createMediaStreamSource(copy).connect(third)";
+    page.evaluate(copy).unwrap();
+    until(&mut page, "Math.abs(look(third) - 0.5) < 0.05");
+    page.evaluate("copy.getTracks()[0].stop()").unwrap();
+    until(&mut page, "look(third) === 0 && Math.abs(look(analyser) - 0.5) < 0.05");
     page.evaluate("stream.getTracks()[0].enabled = false").unwrap();
     until(&mut page, "look(analyser) === 0 && look(again) < 0.001");
     // A graph does not keep the microphone open.
@@ -1851,6 +1858,7 @@ fn canvases_give_pictures_to_calls() {
         say([track instanceof CanvasCaptureMediaStreamTrack, track.canvas === canvas, track.kind, all.getTracks().length])";
     page.evaluate(start).unwrap();
     says(&mut page, "true,true,video,1");
+    page.evaluate("blank = document.createElement('canvas'); blank.getContext('2d'); films.push(show(blank.captureStream()))").unwrap();
     let until = |page: &mut Page, source: &str| {
         for _ in 0..1000 {
             page.poll();
@@ -1861,12 +1869,12 @@ fn canvases_give_pictures_to_calls() {
         }
         panic!("never {source}: {}", page.evaluate("films.map(look).join()").unwrap());
     };
-    until(&mut page, "films.map(look).join() === '500,500,500'");
+    until(&mut page, "films.map(look).join() === '500,500,500,'");
     // The last one of many comes also to whom only takes some.
     page.evaluate("fill('lime'); setTimeout(() => fill('blue'), 2)").unwrap();
-    until(&mut page, "films.map(look).join() === '005,005,500'");
+    until(&mut page, "films.map(look).join() === '005,005,500,'");
     page.evaluate("track.requestFrame()").unwrap();
-    until(&mut page, "films.map(look).join() === '005,005,005'");
+    until(&mut page, "films.map(look).join() === '005,005,005,'");
     page.evaluate("canvas.width = 32; fill('white')").unwrap();
     until(&mut page, "films[0].videoWidth === 32 && look(films[0]) === '555'");
     let wrong = "try { canvas.captureStream(-1) } catch (e) { e.name }";
