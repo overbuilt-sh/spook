@@ -231,7 +231,7 @@ class Call:
             self.run(side, "peer.addTrack(film, stream)")
             self.run(other, f"await until('the camera is back', () => {comes});"
                             "const { sees } = await numbers(); await until('more pictures', async () =>"
-                            "(await numbers()).sees.framesDecoded > sees.framesDecoded + 5)")
+                            "(await numbers()).sees.framesDecoded > (sees.framesDecoded ?? 0) + 5)")
 
     def restart(self):
         times = []
@@ -272,7 +272,9 @@ class Call:
                     f" {(work - before[side]) / (now - last) * 100:4.0f}% {memory:5.0f} MB  sound waits {waits:4.0f} ms,"
                     f" lost {hears['packetsLost']}, made up {hears['concealedSamples']};"
                     f" sees {(sees['framesDecoded'] - old[2]) / (now - last):4.1f}/s {sees['frameWidth']}x{sees['frameHeight']},"
-                    f" dropped {sees['framesDropped']}, keys {sees['keyFramesDecoded']}; sends {shows['frameWidth']}x{shows['frameHeight']}",
+                    f" dropped {sees['framesDropped']}, keys {sees['keyFramesDecoded']}; sends {shows['frameWidth']}x{shows['frameHeight']}"
+                    f" at {(shows.get('targetBitrate') or 0) / 1000:.0f} of {(found.get('room') or 0) / 1000:.0f} kbit/s,"
+                    f" held back by {shows.get('qualityLimitationReason', 'nobody knows')}",
                     flush=True,
                 )
                 kept[side], before[side] = (delay, count, sees["framesDecoded"]), work
