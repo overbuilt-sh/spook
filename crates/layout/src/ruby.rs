@@ -13,7 +13,7 @@ use crate::boxes::{BoxContent, BoxNode, InlineItem, Item, contents};
 use crate::turn::change;
 use crate::{Fragment, FragmentContent};
 use spook_css::ruby::{Align, Merge, Overhang, Position, Role};
-use spook_css::text::{Justify, TextIndent};
+use spook_css::text::{Justify, TextIndent, WhiteSpace};
 use spook_css::{
     ComputedStyle, Display, Edges, LengthPercentage, Overflow, Size, TextAlign, UnicodeBidi, VerticalAlign,
 };
@@ -37,6 +37,18 @@ pub struct Column {
     /// The first and the last letter of the base, which decide whether lines can
     /// end next to it.
     pub ends: Option<[char; 2]>,
+    /// Whether the base has tabs, whose width depends on where the column is.
+    pub has_tabs: bool,
+}
+
+impl BoxNode {
+    /// The same column with tabs in its base that fit where it is on the line.
+    pub fn with_tabs_from(&self, from: f32) -> Option<Self> {
+        let BoxContent::Ruby(column) = &self.content else { return None };
+        let style = change(&column.base.style, |style| style.text.ruby.tabs_from = from);
+        let column = Column { base: column.base.with_style(style).into(), ..Column::clone(column) };
+        Some(Self::new(self.node, self.style.clone(), BoxContent::Ruby(column.into())))
+    }
 }
 
 #[derive(Clone)]
@@ -56,6 +68,8 @@ struct Base {
 
 struct Level {
     texts: Vec<Part>,
+    /// The spaces between two of them, each with the place of the note after it.
+    spaces: Vec<(usize, InlineItem)>,
     /// Whether this has the notes that are in no container.
     is_open: bool,
     /// Whether one note is for all bases.
@@ -67,7 +81,14 @@ struct Level {
 
 impl Level {
     fn new(position: Position) -> Self {
-        Self { texts: Vec::new(), is_open: false, spans: false, position }
+        Self { texts: Vec::new(), spaces: Vec::new(), is_open: false, spans: false, position }
+    }
+
+    fn add(&mut self, part: Part, space: Option<InlineItem>) {
+        if let Some(space) = space.filter(|_| !self.texts.is_empty()) {
+            self.spaces.push((self.texts.len(), space));
+        }
+        self.texts.push(part);
     }
 }
 
@@ -117,6 +138,8 @@ impl Builder<'_> {
             Item::Ruby(part) => *part,
             item => return self.loose.push(item),
         };
+        // What is between two notes is paired with what is between their bases.
+        let space = self.loose.iter().find(|item| !is_aside(item)).and_then(space);
         self.flush(part.role == Role::Base || part.role == Role::Bases);
         match part.role {
             Role::Text => {
@@ -124,7 +147,8 @@ impl Builder<'_> {
                     let position = self.style.text.ruby.position;
                     self.levels.push(Level { is_open: true, ..Level::new(position) });
                 }
-                self.levels.last_mut().expect("there is one now").texts.push(part);
+                let level = self.levels.last_mut().expect("there is one now");
+                level.add(part, space);
             }
             Role::Texts => {
                 let level = self.container(part);
@@ -190,11 +214,17 @@ impl Builder<'_> {
     fn container(&mut self, part: Part) -> Level {
         let mut level = Level::new(part.style.text.ruby.position);
         let mut loose = Vec::new();
+        let mut space = None;
         for item in part.items {
             match item {
-                Item::Ruby(inner) if inner.role == Role::Text => level.texts.push(*inner),
+                Item::Ruby(inner) if inner.role == Role::Text => level.add(*inner, space.take()),
                 Item::Ruby(inner) => loose.extend(inner.items),
-                item => loose.push(item),
+                item => {
+                    if !is_aside(&item) {
+                        space = self::space(&item);
+                    }
+                    loose.push(item);
+                }
             }
         }
         if loose.iter().all(is_blank) {
@@ -236,12 +266,17 @@ impl Builder<'_> {
         let separate = levels.iter().filter(|level| !level.spans).map(|level| level.texts.len());
         let count = separate.chain([count, 1]).max().unwrap_or(1);
         let mut notes: Vec<Vec<Note>> = (0..count).map(|_| Vec::new()).collect();
+        // What is between a column and the one before it.
+        let mut gaps: Vec<Vec<Note>> = (0..count).map(|_| Vec::new()).collect();
         let mut wide = Vec::new();
         // Those that are empty still have a side, so that the next is on the other.
         let levels = levels.into_iter().enumerate();
         for (index, level) in levels.filter(|(_, level)| !level.texts.is_empty()) {
             let is_under = level.position.is_under(index);
             if !level.spans {
+                for (place, space) in level.spaces {
+                    gaps[place].push(Note { node: self.space(space).into(), is_under });
+                }
                 for (notes, part) in notes.iter_mut().zip(level.texts) {
                     notes.push(Note { node: self.note(part).into(), is_under });
                 }
@@ -252,24 +287,44 @@ impl Builder<'_> {
             }
         }
         let around = (!wide.is_empty()).then(|| std::mem::take(&mut self.out));
-        let mut notes = notes.into_iter();
+        let mut notes = gaps.into_iter().zip(notes);
+        let mut space = None;
         for base in bases {
             if base.is_space {
-                self.plain(base);
+                space = Some(base);
                 continue;
             }
-            match notes.next() {
-                Some(notes) if !notes.is_empty() => self.column(Some(base), notes),
-                _ => self.plain(base),
-            }
+            let (gap, notes) = notes.next().unwrap_or_default();
+            self.columns_of(space.take(), gap);
+            self.columns_of(Some(base), notes);
         }
-        for notes in notes {
+        self.columns_of(space, Vec::new());
+        for (gap, notes) in notes {
+            self.columns_of(None, gap);
             self.column(None, notes);
         }
         if let Some(around) = around {
             let items = std::mem::replace(&mut self.out, around);
             self.column(Some(Base { part: None, items, is_space: false }), wide);
         }
+    }
+
+    /// Adds a base with its notes, if it has any, or what is in between of these.
+    fn columns_of(&mut self, base: Option<Base>, notes: Vec<Note>) {
+        match base {
+            base if !notes.is_empty() => self.column(base, notes),
+            Some(base) => self.plain(base),
+            None => {}
+        }
+    }
+
+    /// Makes the box of the space between two notes.
+    fn space(&self, item: InlineItem) -> BoxNode {
+        let style = match &item {
+            InlineItem::Text { style, .. } => anonymous(style),
+            _ => anonymous(self.style),
+        };
+        self.boxed(None, &style, vec![Item::Inline(item)])
     }
 
     /// Adds a base without notes.
@@ -286,7 +341,7 @@ impl Builder<'_> {
             items.iter_mut().for_each(lift_marks);
         }
         self.lift_floats(&mut items);
-        let ends = ends(&items);
+        let (ends, has_tabs) = (ends(&items), items.iter().any(has_tabs));
         let base = match part {
             Some((node, style)) => self.boxed(Some(node), &style, items),
             None => self.boxed(None, &anonymous(self.style), items),
@@ -294,7 +349,7 @@ impl Builder<'_> {
         let mut style = ComputedStyle::inheriting(self.style);
         style.display = Display::InlineBlock;
         style.text_indent = TextIndent::default();
-        let column = Column { base: base.into(), notes, ends };
+        let column = Column { base: base.into(), notes, ends, has_tabs };
         let node = BoxNode::new(None, style.into(), BoxContent::Ruby(column.into()));
         self.out.push(Item::Inline(InlineItem::Atomic(node.into())));
     }
@@ -344,7 +399,8 @@ impl Builder<'_> {
             style.text.ruby.is_tight = true;
             style.drop_box_effects();
         });
-        let items = items.into_iter().map(tight).collect();
+        let mut items: Vec<Item> = items.into_iter().map(tight).collect();
+        keep_space(&mut items);
         let content = contents(self.document, items, &style);
         BoxNode::new(node, style, content)
     }
@@ -354,6 +410,38 @@ fn anonymous(parent: &ComputedStyle) -> Rc<ComputedStyle> {
     let mut style = ComputedStyle::inheriting(parent);
     style.unicode_bidi = UnicodeBidi::Normal;
     style.into()
+}
+
+/// A space that is all there is in a part of ruby is as wide as others:
+/// <https://drafts.csswg.org/css-ruby/#white-space>
+fn keep_space(items: &mut [Item]) {
+    let is_edge =
+        |item: &Item| matches!(item, Item::Inline(InlineItem::Open { .. } | InlineItem::Close { .. }));
+    if !items.iter().all(|item| is_edge(item) || is_blank(item)) {
+        return;
+    }
+    for item in items {
+        if let Item::Inline(InlineItem::Text { text, style, .. }) = item
+            && style.white_space.collapses_spaces()
+            && !text.is_empty()
+        {
+            " ".clone_into(text);
+            *style = change(style, |style| style.white_space = WhiteSpace::PRE);
+            return;
+        }
+    }
+}
+
+fn has_tabs(item: &Item) -> bool {
+    match item {
+        Item::Inline(InlineItem::Text { text, style, .. }) => {
+            !style.white_space.collapses_spaces() && text.contains('\t')
+        }
+        Item::Inline(InlineItem::Atomic(node)) => {
+            matches!(&node.content, BoxContent::Ruby(column) if column.has_tabs)
+        }
+        _ => false,
+    }
 }
 
 /// Lets a box in a base only be as high as its letters.
@@ -406,6 +494,14 @@ fn place_marks(fragment: &mut Fragment, beyond: [f32; 2]) -> [f32; 2] {
 
 fn is_aside(item: &Item) -> bool {
     matches!(item, Item::Inline(InlineItem::OutOfFlow(_) | InlineItem::Float(_)))
+}
+
+/// Text that is only a space.
+fn space(item: &Item) -> Option<InlineItem> {
+    match item {
+        Item::Inline(text @ InlineItem::Text { .. }) if is_blank(item) => Some(text.clone()),
+        _ => None,
+    }
 }
 
 fn is_blank(item: &Item) -> bool {

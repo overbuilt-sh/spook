@@ -110,7 +110,7 @@ impl Overhang {
 }
 
 /// How notes are laid out, which all elements inherit.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct RubyStyle {
     pub position: Position,
     pub align: Align,
@@ -122,6 +122,9 @@ pub struct RubyStyle {
     /// Whether the marks of `text-emphasis` go beyond the notes of the column
     /// that the text is in, which places them. No page asks for that either.
     pub lifts_marks: bool,
+    /// How far from the start of the line the base of a column is, which tab stops
+    /// count from. Only layout sets this.
+    pub tabs_from: f32,
 }
 
 impl Default for RubyStyle {
@@ -132,6 +135,7 @@ impl Default for RubyStyle {
             merge: Merge::Separate,
             overhang: Overhang::Auto,
             is_tight: false,
+            tabs_from: 0.0,
             lifts_marks: false,
         }
     }

@@ -4034,6 +4034,30 @@ fn empty_containers_of_notes_are_a_level() {
 }
 
 #[test]
+fn spaces_between_notes_go_with_those_between_bases() {
+    let b = |html: &str| boxes("", &format!("<p><ruby>{html}</ruby>"), "b")[0][0];
+    let bases = "<rb>a</rb><rb id=b>b</rb>";
+    assert_eq!(b(&format!("{bases}<rt>x</rt><rt>y</rt>")), 10.0);
+    // Only what is in a container of its own is half as large as the bases.
+    assert_eq!(b(&format!("{bases}<rt>x</rt> <rt>y</rt>")), 20.0);
+    assert_eq!(b(&format!("{bases}<rtc><rt>x</rt>\n  <rt>y</rt></rtc>")), 15.0);
+    for notes in ["<rt>x</rt><rt>y</rt>", "<rt>x</rt> <rt>y</rt>", "<rt>x</rt>"] {
+        assert_eq!(b(&format!("<rb>a</rb> <rb id=b>b</rb> {notes}")), 20.0, "{notes}");
+    }
+    assert_eq!(b("<rb>a</rb><rb> </rb><rb id=b>b</rb><rt>x</rt><rt></rt><rt>y</rt>"), 20.0);
+}
+
+#[test]
+fn tabs_in_ruby_count_from_the_start_of_the_line() {
+    let css = "p{white-space:pre;tab-size:100px} #t{width:max-content}";
+    let last = |html: &str| *texts(css, html).iter().filter(|text| text[3] > 10.0).last().unwrap();
+    assert_eq!(last("<p>a<ruby>\tb<rt>c</rt></ruby>")[0], 100.0);
+    assert_eq!(last("<p>a<ruby>b<ruby>\tc<rt>d</rt></ruby><rt>e</rt></ruby>")[0], 100.0);
+    assert_eq!(last("<p>a<ruby>b<ruby>\tc<rt>d</rt></ruby>\te<rt>f</rt></ruby>")[0], 200.0);
+    assert_eq!(boxes(css, "<p id=t>a<ruby>\tb<rt>c</rt></ruby>", "t")[0][2], 110.0);
+}
+
+#[test]
 fn ruby_does_not_cover_what_its_notes_hang_over() {
     // The notes reach five pixels over the text on each side.
     let html = "<p>aa<ruby id=r>b<rt id=n>xxxx</rt></ruby>cc";

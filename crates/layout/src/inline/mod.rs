@@ -71,7 +71,7 @@ enum Event<'a> {
         end: bool,
     },
     Atomic {
-        node: &'a BoxNode,
+        node: &'a Rc<BoxNode>,
         end: usize,
     },
     OutOfFlow(&'a Rc<BoxNode>),
@@ -150,6 +150,8 @@ struct Atomic {
     level: u8,
     /// Positioned relative to its margin box. Absent when only measuring.
     fragment: Option<Fragment>,
+    /// The ruby column that this is, if it has tabs in its base.
+    tabbed: Option<Rc<BoxNode>>,
 }
 
 #[derive(Default)]
@@ -339,6 +341,7 @@ fn as_atomic(
         align: node.style.vertical_align.clone(),
         level: 0,
         fragment: Some(laid.fragment),
+        tabbed: None,
     }
 }
 
@@ -366,6 +369,7 @@ impl Layout<'_> {
                 let mut own = atomic(node);
                 if let BoxContent::Ruby(column) = &node.content {
                     own.reach = self.ruby_reach(column);
+                    own.tabbed = column.has_tabs.then(|| Rc::clone(node));
                 }
                 atomics.push(own);
             }
@@ -536,6 +540,7 @@ impl Layout<'_> {
                     chunk.width += atomic.width;
                     chunk.trailing = 0.0;
                     chunk.solid = true;
+                    chunk.tabs |= atomic.tabbed.is_some();
                     chunk.pieces.push(Piece::Atomic(atomic.into()));
                     while breaks.next_if(|(at, _)| *at < end).is_some() {}
                     let wraps = joints.next().flatten().unwrap_or(true);
@@ -816,12 +821,16 @@ impl Layout<'_> {
 
     /// Stretches the tabs of a chunk that starts at `x` to the next tab stop:
     /// <https://drafts.csswg.org/css-text/#tab-size-property>
-    fn tabs(&self, chunk: &mut Chunk, start: f32, basis: f32, block: Option<&Style>) {
+    /// That is `from` after the place where the line starts, if this is in ruby.
+    fn tabs(&self, chunk: &mut Chunk, [start, from]: [f32; 2], basis: f32, block: Option<&Style>) {
         if !chunk.tabs {
             return;
         }
         let mut x = start;
         for piece in &mut chunk.pieces {
+            if let Piece::Atomic(atomic) = piece {
+                self.move_tabs(atomic, x + from, basis, block);
+            }
             if let Piece::Text { text, shaped, style, .. } = piece
                 && text == "\t"
             {
@@ -833,6 +842,7 @@ impl Layout<'_> {
                 let least = (self.shaper.shape(&request, "0").width - request.letter_spacing) / 2.0;
                 let mut width = 0.0;
                 if stop > 0.0 {
+                    let x = x + from;
                     width = ((x / stop + 0.001).floor() + 1.0) * stop - x;
                     if width < least {
                         width += stop;
@@ -855,6 +865,29 @@ impl Layout<'_> {
                 _ => break,
             }
         }
+    }
+
+    /// Lays out a ruby column again that has tabs, now that it is known how far from
+    /// the start of the line it is.
+    #[inline(never)]
+    fn move_tabs(&self, atomic: &mut Atomic, from: f32, basis: f32, block: Option<&Style>) {
+        let Some(tabbed) = atomic.tabbed.take() else { return };
+        if let Some(node) = tabbed.with_tabs_from(from) {
+            let new = match (&atomic.fragment, block) {
+                (Some(_), Some(block)) => {
+                    as_atomic(&node, self.inline_block(&node, basis, None), (basis, None), block)
+                }
+                _ => Atomic { width: self.outer_intrinsic(&node, Intrinsic::Max), ..atomic.clone() },
+            };
+            *atomic = Atomic {
+                reach: atomic.reach,
+                hangs: atomic.hangs,
+                space: atomic.space,
+                level: atomic.level,
+                ..new
+            };
+        }
+        atomic.tabbed = Some(tabbed);
     }
 
     /// Cuts a word that is wider than `room`, and returns the part that is left
@@ -1144,6 +1177,7 @@ impl Layout<'_> {
             align: VerticalAlign::default(),
             level: 0,
             fragment: None,
+            tabbed: None,
         };
         let wrapping = match intrinsic {
             Intrinsic::Min if glues => Wrapping::Glued,
@@ -1172,7 +1206,7 @@ impl Layout<'_> {
             if let Some(own) = on_line.as_mut().and_then(Iterator::next) {
                 *chunk = own;
             }
-            self.tabs(chunk, line, 0.0, None);
+            self.tabs(chunk, [line, block.text.ruby.tabs_from], 0.0, None);
             for float in &chunk.floats {
                 if float.is_letter {
                     // The indent is before the letter.
@@ -1356,7 +1390,7 @@ impl Layout<'_> {
                 lines.edges = flow.free(top, tall, width);
             }
             left -= usize::from(chunk.solid && !std::mem::take(&mut is_rest));
-            self.tabs(&mut chunk, used, width, Some(lines.block));
+            self.tabs(&mut chunk, [used, lines.block.text.ruby.tabs_from], width, Some(lines.block));
             let mut needed = chunk.width - chunk.trailing;
             if let Some(hyphen) = chunk.hyphen {
                 // The hyphen needs room too, unless the word goes on.
@@ -1396,7 +1430,7 @@ impl Layout<'_> {
                 used = soft_indent;
                 tall = if flow.is_empty() { line_height } else { line_height.max(self.chunk_height(&chunk)) };
                 solid = false;
-                self.tabs(&mut chunk, used, width, Some(lines.block));
+                self.tabs(&mut chunk, [used, lines.block.text.ruby.tabs_from], width, Some(lines.block));
             }
             if !solid && chunk.solid && !flow.is_empty() {
                 // Without room for even one word, go below the next float.
