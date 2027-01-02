@@ -249,5 +249,6 @@ those for calls, and we write WebM ourselves. Each recording has a thread that e
 Offer and answer, then ICE with STUN and TURN, DTLS and data channels, then sound, then pictures, then echo. About 7000
 lines of ours with tests. Each step is useful by itself, and the web platform tests in `webrtc/` measure it: 27 of 2355
 before the first, 1049 with data, 1792 of 2430 with sound, 1867 with pictures, and 1917 after calls with Chrome and
-Firefox. `screen-capture/` has 114 of 191, where 51 of the others want `CaptureController`. Many of the others want DTMF, several qualities at once, candidates for TCP, or sections that do not share a
+Firefox. `screen-capture/` has 114 of 191, where 51 of the others want `CaptureController`, and
+`mediacapture-record/` has 734 of 757. Many of the others want DTMF, several qualities at once, candidates for TCP, or sections that do not share a
 transport.
