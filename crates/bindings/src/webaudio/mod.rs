@@ -10,6 +10,7 @@ mod nodes;
 mod offline;
 mod param;
 mod route;
+mod tracks;
 mod worklet;
 
 pub use buffer::AUDIO_BUFFER;
@@ -23,6 +24,7 @@ pub use nodes::{AUDIO_NODE, DESTINATION, SCHEDULED_SOURCE};
 pub use offline::OFFLINE_CONTEXT;
 pub use param::AUDIO_PARAM;
 pub use route::Route;
+pub use tracks::{STREAM_DESTINATION, STREAM_SOURCE};
 pub use worklet::{
     AUDIO_WORKLET, GLOBAL as WORKLET_GLOBAL, PARAM_MAP, PROCESSOR, SCOPE as WORKLET_SCOPE, Scope, WORKLET,
     WORKLET_NODE,
@@ -65,6 +67,8 @@ pub struct Context {
     scripts: RefCell<HashMap<NodeId, Value>>,
     /// The elements whose sound goes here instead of the mixer.
     elements: RefCell<Vec<Weak<Media>>>,
+    /// Nodes of streams.
+    ties: RefCell<Vec<tracks::Tie>>,
     worklet: worklet::Stage,
     driver: Driver,
 }
@@ -79,6 +83,7 @@ impl State for Context {
     fn trace(&self, tracer: &mut Tracer) {
         self.sources.borrow().values().for_each(|value| tracer.value(*value));
         self.scripts.borrow().values().for_each(|value| tracer.value(*value));
+        self.ties.borrow().iter().for_each(|tie| tie.trace(tracer));
         self.worklet.trace(tracer);
         match &self.driver {
             Driver::Offline(rendering) => rendering.trace(tracer),
@@ -104,6 +109,7 @@ impl Context {
             sources: RefCell::default(),
             scripts: RefCell::default(),
             elements: RefCell::default(),
+            ties: RefCell::default(),
             worklet: worklet::Stage::default(),
         };
         let object = cx.construct(context)?;
