@@ -6,8 +6,8 @@ use crate::network::{Network, Signal, lock};
 use spook_bindings::{
     ChoiceRequest, ChosenFile, Clip, ClipItem, Dialog, FileRequest, MediaCommand, Notice, Noticed,
     NowPlaying, Permission, Permit, PickerRequest, Problem, Seeker, Tell, TellItem, TellPermit,
-    devices_changed, give_files, give_value, may_object, media_command, noticed, objects, permits_changed,
-    pick_choice,
+    devices_changed, give_files, give_value, has_to_stay, may_object, media_command, noticed, objects,
+    permits_changed, pick_choice,
 };
 use spook_dom::NodeId;
 use spook_media::{Device, Opening};
@@ -203,6 +203,7 @@ impl Page {
     /// Gives the files that the user chose to the control that asked last, or none if
     /// the user chose nothing.
     pub fn give_files(&mut self, files: Vec<ChosenFile>) {
+        self.note_typing();
         let wanted: Option<(u64, NodeId)> = self.wants_files.take();
         // The page may show another document by now.
         if let Some((_, node)) = wanted.filter(|(id, _)| *id == self.shown.id) {
@@ -355,6 +356,7 @@ impl Page {
     /// Gives a value to the control that asked last. More can follow until one is
     /// final.
     pub fn give_value(&mut self, value: &str, is_final: bool) {
+        self.note_typing();
         if let Some((_, node)) = self.wants_value.filter(|(id, _)| *id == self.shown.id) {
             if is_final {
                 self.wants_value = None;
@@ -368,6 +370,26 @@ impl Page {
     /// Whether a script may want to keep the user from leaving. This is quick.
     pub fn may_object(&mut self) -> bool {
         self.shown.scripts.as_mut().is_some_and(|scripts| may_object(&mut scripts.vm, &scripts.world))
+    }
+
+    /// Whether the page can go without anybody losing something, if it is loaded again once
+    /// somebody looks at it.
+    pub fn may_rest(&mut self) -> bool {
+        let is_busy = self.loading.is_some()
+            || self.departure.is_some()
+            || !self.shown.is_complete()
+            || self.shown.view.is_loading()
+            || self.shown.failure.is_some()
+            || self.shown.sign_in.is_some()
+            || self.typed_in == Some(self.shown.id)
+            || self.now_playing().is_some();
+        let has_to_stay = |scripts: &mut super::Scripts| has_to_stay(&mut scripts.vm, &scripts.world);
+        !is_busy && !self.shown.scripts.as_mut().is_some_and(has_to_stay)
+    }
+
+    /// Notes that the user put something into the page.
+    pub(super) fn note_typing(&mut self) {
+        self.typed_in = Some(self.shown.id);
     }
 
     /// Asks the page whether something is lost when it is closed now.

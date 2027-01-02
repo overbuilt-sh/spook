@@ -88,6 +88,8 @@ pub struct Page {
     scale: f32,
     opens_windows: bool,
     tabs: Rc<Tabs>,
+    /// The document that the user last put something into.
+    typed_in: Option<u64>,
     wishes: Vec<Wish>,
     wants_icons: bool,
     /// The control that files are chosen for, and the document that has it.
@@ -390,6 +392,7 @@ impl Page {
         let network = Network::new(&session);
         let setup = Setup {
             tabs: tabs.clone(),
+            typed_in: None,
             fonts: fonts.clone(),
             session: session.clone(),
             storage: Rc::clone(&storage),
@@ -2007,6 +2010,7 @@ impl Page {
     /// The user drops files on the page. Whoever took time to read them has to look
     /// at [`Self::has_files_over`] first, as another page can be there by now.
     pub fn drop_files(&mut self, x: f32, y: f32, modifiers: Modifiers, files: Vec<ChosenFile>) -> Landing {
+        self.note_typing();
         let Scripts { vm, world } = self.shown.scripts();
         let mouse = mouse(x, y, 0, modifiers);
         let landing = measure(Stage::Script, || input::drop_files(vm, world, mouse, files));
@@ -2383,6 +2387,9 @@ impl Page {
     /// Returns whether the host may still use the key, as nothing here did.
     pub fn key_pressed(&mut self, key: &Key) -> bool {
         self.hold_modifiers(key);
+        if self.typed_in != Some(self.shown.id) && self.caret_area().is_some() {
+            self.note_typing();
+        }
         if key.key == "Escape" && self.let_go_of_corner() {
             return false;
         }
@@ -2447,6 +2454,7 @@ impl Page {
 
     /// The same with the picture there, if the page knows what to do with it.
     pub fn paste_item(&mut self, clip: &ClipItem) {
+        self.note_typing();
         if let Some(Scripts { vm, world }) = &mut self.shown.scripts {
             measure(Stage::Script, || input::paste(vm, world, clip));
             self.after_scripts();
@@ -2467,6 +2475,7 @@ impl Page {
     /// Shows text that an input method is still changing where the caret is, and
     /// which bytes of it are selected. The last text is final.
     pub fn compose(&mut self, text: &str, selected: Option<(usize, usize)>, is_final: bool) {
+        self.note_typing();
         if let Some(Scripts { vm, world }) = &mut self.shown.scripts {
             measure(Stage::Script, || input::compose(vm, world, text, selected, is_final));
             self.after_scripts();

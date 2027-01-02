@@ -275,6 +275,10 @@ pub enum Order {
     /// The tab is shown here again. Comes with its history, where in there it is, and how
     /// many entries are still the same.
     Rouse(TabId, Vec<Visit>, usize, usize),
+    /// Lets go of a page that nobody looks at, if nothing is lost by that.
+    Rest(TabId),
+    /// Whether the page of a tab stays there in any case.
+    Keep(TabId, bool),
     /// Says which window opened a tab, if the two know each other, by its tab and the
     /// frames there, and whether a script did. Comes before anything is there.
     Related(TabId, Option<(TabId, Vec<u64>)>, bool),
@@ -461,6 +465,9 @@ pub enum News {
     Leaves(TabId, Departure),
     /// A page that left goes nowhere after all, or one that arrived has nothing to show.
     Stays(TabId),
+    /// The page of a tab is not there any more until somebody looks at it, with what was in
+    /// its `sessionStorage`. Without that, it has to stay.
+    Rested(TabId, Option<Vec<(String, String)>>),
     /// Says the same as [`Order::Related`] of a tab that was just opened here.
     Related(TabId, Option<(TabId, Vec<u64>)>, bool),
     /// A page wants something of a tab that is in another process.
@@ -1452,6 +1459,16 @@ impl Host {
                 });
                 self.send(News::Keeps(tab, session.unwrap_or_default()));
             }
+            Order::Rest(tab) => {
+                let rest = |tab: &mut Tab| tab.page.may_rest().then(|| tab.page.session_data());
+                let session = self.with(tab, rest).flatten();
+                if session.is_some() {
+                    self.forget(tab);
+                }
+                self.send(News::Rested(tab, session));
+            }
+            // Only for who has several processes.
+            Order::Keep(..) => {}
             Order::Related(tab, opener, is_from_script) => {
                 let opener = opener.map(|(opener, frames)| TabFrame::far(self.known(opener), frames));
                 self.with(tab, |tab| tab.page.set_opener(opener, is_from_script));

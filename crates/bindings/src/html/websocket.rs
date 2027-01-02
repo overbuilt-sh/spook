@@ -186,6 +186,10 @@ impl Sockets {
         self.0.borrow_mut().retain(|_, known| is_live(known.object));
     }
 
+    pub fn is_empty(&self) -> bool {
+        self.0.borrow().is_empty()
+    }
+
     /// Lets go of those in windows that `is_over` finds.
     pub fn close(&self, is_over: impl Fn(u32) -> bool) {
         self.0.borrow_mut().retain(|_, known| {

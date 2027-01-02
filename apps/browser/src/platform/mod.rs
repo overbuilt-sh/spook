@@ -11,6 +11,7 @@ mod location;
 mod macos;
 #[cfg(target_os = "macos")]
 mod media_keys;
+pub mod memory;
 #[cfg(target_os = "macos")]
 mod menu_bar;
 #[cfg(target_os = "linux")]

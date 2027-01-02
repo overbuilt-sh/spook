@@ -50,6 +50,7 @@ zbus = { version = "6.12", default-features = false, features = ["default-rt"] }
 # On a Mac too it only compiles with one of the two ways it knows for Windows.
 gilrs = { version = "0.11.2", default-features = false, features = ["wgi"] }
 block2 = { version = "0.6", default-features = false, features = ["alloc"] }
+libc.workspace = true
 dispatch2 = { version = "0.3", default-features = false, features = ["std", "alloc", "objc2"] }
 # For microphones without echo. It comes with cpal.
 coreaudio-rs = "0.14"

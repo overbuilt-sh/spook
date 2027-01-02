@@ -10,6 +10,7 @@
 //! sleeps where it is, so that the way back is short.
 
 use crate::pages::{Area, Asking, News, Order, PaneId, SpaceId, State, TabId, Waker, Whose, next_id};
+use crate::platform::memory::{self, Pressure};
 use crate::powers::Said;
 use crate::process::{self, Event, Group, Outside, Process, Spare, tab_of};
 use crate::spaces::FIRST;
@@ -39,6 +40,17 @@ const SAVING: Duration = Duration::from_secs(8);
 const AHEAD: Duration = Duration::from_millis(300);
 /// How many processes keep pages of a tab for going back.
 const MAX_ASLEEP: usize = 3;
+/// How many processes there are for each GB that the computer has, before those that nobody
+/// needs now go. There can be more if all are needed.
+const FOR_EACH_GB: u64 = 4;
+const FEWEST: u64 = 12;
+/// How long nobody looked at a tab whose page may go.
+const UNSEEN: Duration = Duration::from_secs(30 * 60);
+/// When to ask a page again that had to stay, and how long one may take to answer.
+const AGAIN: Duration = Duration::from_secs(5 * 60);
+const ANSWERING: Duration = Duration::from_secs(20);
+/// How often to look whether memory is short.
+const LOOKING: Duration = Duration::from_secs(5);
 /// How many ports can go from one process to another.
 const MAX_WIRES: usize = 10_000;
 
@@ -70,6 +82,8 @@ fn target(order: &Order) -> For {
         | Order::Mail(tab, _)
         | Order::Remember(tab, _)
         | Order::Cut(tab)
+        | Order::Rest(tab)
+        | Order::Keep(tab, _)
         | Order::Download(tab, _)
         | Order::Print(tab, ..)
         | Order::SignIn(tab, ..)
@@ -157,6 +171,12 @@ struct Held {
     skipped: u64,
     /// Whether the user sent it where it goes, past the page.
     is_led: bool,
+    /// When somebody last saw it, and when its page said that it has to stay.
+    seen_at: Instant,
+    stayed: Option<Instant>,
+    /// Whether it stays in any case, as the user wants that.
+    is_kept: bool,
+    plays: bool,
 }
 
 impl Held {
@@ -177,6 +197,10 @@ impl Held {
             sent: 0,
             skipped: 0,
             is_led: false,
+            seen_at: Instant::now(),
+            stayed: None,
+            is_kept: false,
+            plays: false,
         }
     }
 
@@ -236,6 +260,33 @@ impl Held {
     }
 }
 
+/// How many processes a computer with this much memory has before some go.
+fn most_for(bytes: Option<u64>) -> usize {
+    (bytes.unwrap_or_default().div_ceil(1 << 30) * FOR_EACH_GB).max(FEWEST) as usize
+}
+
+/// Says so for as long as memory is short, and once when it is not any more.
+fn look_at_memory(looks: &Arc<()>, outbox: Sender<Event>, wake: Waker) {
+    let looks = Arc::downgrade(looks);
+    let look = move || {
+        let mut last = Pressure::None;
+        while looks.strong_count() > 0 {
+            std::thread::sleep(LOOKING);
+            let now = memory::pressure();
+            if now.max(last) > Pressure::None {
+                if outbox.send(Event::Short(now)).is_err() {
+                    return;
+                }
+                wake();
+            }
+            last = now;
+        }
+    };
+    if let Err(error) = std::thread::Builder::new().name("memory".into()).spawn(look) {
+        eprintln!("nobody looks at the memory: {error}");
+    }
+}
+
 /// All processes, and what is where.
 pub struct Apart {
     /// Those of the spaces that were opened, and those of private tabs for as long
@@ -249,6 +300,16 @@ pub struct Apart {
     tabs: RefCell<HashMap<TabId, Held>>,
     /// Which tab a pane shows.
     panes: RefCell<HashMap<PaneId, TabId>>,
+    /// Which one it showed last, as its window may only be hidden.
+    last: RefCell<HashMap<PaneId, TabId>>,
+    /// The page that was asked whether it can go, its process, and when that was.
+    resting: RefCell<Option<(TabId, Group, Instant)>>,
+    /// How many processes there may be, and how long nobody looked at what goes.
+    most: Cell<usize>,
+    unseen: Cell<Duration>,
+    pressure: Cell<Pressure>,
+    /// Who looks at the memory stops once this is gone.
+    _looks: Arc<()>,
     /// A process that started ahead, so that the next site does not wait for one.
     spare: RefCell<Option<Spare>>,
     /// The answers that are for other processes than those that asked.
@@ -418,6 +479,8 @@ impl Apart {
         if keeps_data {
             save_cookies(&services)?;
         }
+        let looks = Arc::new(());
+        look_at_memory(&looks, outbox.clone(), wake.clone());
         let pages = Self {
             services: RefCell::new([(Whose::Space(FIRST), services)].into()),
             spare: RefCell::default(),
@@ -426,6 +489,12 @@ impl Apart {
             ending: RefCell::default(),
             tabs: RefCell::default(),
             panes: RefCell::default(),
+            last: RefCell::default(),
+            resting: RefCell::default(),
+            most: Cell::new(most_for(memory::total())),
+            unseen: Cell::new(UNSEEN),
+            pressure: Cell::default(),
+            _looks: looks,
             count: Cell::default(),
             events,
             outbox,
@@ -479,6 +548,11 @@ impl Apart {
         let orders = self.settings.borrow().orders(group);
         orders.into_iter().for_each(|order| process.send(order));
         self.processes.borrow_mut().insert(group.clone(), process);
+        // Whatever starts here is not noted in its tab yet.
+        if self.processes.borrow().len() > self.most.get() {
+            let _ = self.outbox.send(Event::Short(self.pressure.get()));
+            (self.wake)();
+        }
         Ok(())
     }
 
@@ -570,7 +644,13 @@ impl Apart {
                 self.say(News::Objects(tab, false));
             }
             Order::Show(pane, tab) => self.show(pane, tab),
+            Order::Keep(tab, is_kept) => {
+                if let Some(held) = self.tabs.borrow_mut().get_mut(&tab) {
+                    held.is_kept = is_kept;
+                }
+            }
             Order::PaneClosed(pane) => {
+                self.last.borrow_mut().remove(&pane);
                 self.panes.borrow_mut().remove(&pane);
                 self.pass_on(Order::PaneClosed(pane));
             }
@@ -919,9 +999,17 @@ impl Apart {
         let new = seen(tab);
         let left = old.iter().filter(|group| !new.contains(group));
         left.for_each(|group| self.tell(group, Order::Show(pane, None)));
-        match tab {
-            Some(tab) => _ = self.panes.borrow_mut().insert(pane, tab),
-            None => _ = self.panes.borrow_mut().remove(&pane),
+        let before = match tab {
+            Some(tab) => {
+                self.last.borrow_mut().insert(pane, tab);
+                self.panes.borrow_mut().insert(pane, tab)
+            }
+            None => self.panes.borrow_mut().remove(&pane),
+        };
+        if let Some(before) = before
+            && let Some(held) = self.tabs.borrow_mut().get_mut(&before)
+        {
+            held.seen_at = Instant::now();
         }
         if let Some(tab) = tab {
             new.iter().for_each(|group| self.show_in(tab, group));
@@ -1018,6 +1106,13 @@ impl Apart {
     }
 
     #[cfg(test)]
+    /// Has there be fewer processes, and tabs go sooner.
+    #[cfg(test)]
+    pub fn set_limits(&self, most: usize, unseen: Duration) {
+        self.most.set(most);
+        self.unseen.set(unseen);
+    }
+
     pub fn count(&self) -> usize {
         self.processes.borrow().len()
     }
@@ -1069,6 +1164,10 @@ impl Apart {
                 left.retain(|own| (*current, *own) != (id, number));
             }
             Event::Rests => self.end_processes(),
+            Event::Short(pressure) => {
+                self.pressure.set(pressure);
+                self.relieve(pressure > Pressure::None);
+            }
             Event::Spare(spare) => {
                 // One is enough.
                 let old = self.spare.replace(Some(spare));
@@ -1077,6 +1176,9 @@ impl Apart {
             Event::Gone(number) => {
                 self.saving.borrow_mut().1.retain(|own| *own != number);
                 self.forget_lister(number);
+                if let Some(group) = self.group_of(number) {
+                    self.resting.borrow_mut().take_if(|(_, own, _)| *own == group);
+                }
                 let gone = |(port, ends): (&u64, &[u64; 2])| ends.contains(&number).then_some(*port);
                 let ports: Vec<u64> = self.wires.borrow().iter().filter_map(gone).collect();
                 ports.into_iter().for_each(|port| self.carry_to_port(number, port, None));
@@ -1119,6 +1221,7 @@ impl Apart {
             }
             News::Sends(port, Parcel::PortClosed) => return self.carry_to_port(number, port, None),
             News::Sends(tab, parcel) => return self.carry(number, tab, parcel),
+            News::Rested(tab, session) => return self.rested(number, tab, session),
             News::Keeps(tab, session) => {
                 let Some(group) = self.group_of(number) else { return };
                 if let Some(held) = self.tabs.borrow_mut().get_mut(&tab)
@@ -1192,6 +1295,12 @@ impl Apart {
                 };
                 self.cut(tab, had_opener, whose);
             }
+            News::Plays(tab, now) => {
+                if let Some(held) = self.tabs.borrow_mut().get_mut(&tab) {
+                    held.plays = now.is_some();
+                }
+                self.early.borrow_mut().push_back(News::Plays(tab, now));
+            }
             News::Broken(tab) if is_coming => self.stay(tab),
             News::Broken(tab) => self.lose(tab),
             // What the user wanted goes on.
@@ -1202,6 +1311,119 @@ impl Apart {
             News::Stays(tab) => self.stop_coming(tab),
             news => self.early.borrow_mut().push_back(news),
         }
+    }
+
+    /// Ends what nobody needs now if there are too many processes, or if memory `is_short`.
+    /// Pages for going back go first, then those of tabs that nobody looked at for long. If
+    /// that is not enough, there are more.
+    fn relieve(&self, is_short: bool) {
+        while is_short || self.processes.borrow().len() > self.most.get() {
+            if !self.end_sleeping(is_short) {
+                break;
+            }
+        }
+        let is_over = self.processes.borrow().len() > self.most.get();
+        if !is_short && !is_over {
+            return;
+        }
+        let is_waiting = |(_, _, since): &(TabId, Group, Instant)| since.elapsed() < ANSWERING;
+        if self.resting.borrow().as_ref().is_some_and(is_waiting) {
+            return;
+        }
+        let Some((tab, group)) = self.first_to_rest(is_short) else { return };
+        self.tell(&group, Order::Rest(tab));
+        self.resting.replace(Some((tab, group, Instant::now())));
+    }
+
+    /// Ends the pages for going back that were left first. Unless memory is short, that is
+    /// only worth it if their process ends. Returns whether there were any.
+    fn end_sleeping(&self, is_short: bool) -> bool {
+        let found = {
+            let mut tabs = self.tabs.borrow_mut();
+            let is_seen = |group: &Group| tabs.values().any(|held| held.seen().any(|own| own == group));
+            let can_go = |held: &Held, group: &Group| {
+                // Who opened it needs the tab there.
+                held.opened_in.as_ref() != Some(group) && (is_short || !is_seen(group))
+            };
+            let all = tabs.iter().filter_map(|(tab, held)| {
+                let group = held.asleep.iter().map(|(group, _)| group).find(|group| can_go(held, group))?;
+                Some((held.seen_at, *tab, group.clone()))
+            });
+            let first = all.min_by_key(|(seen_at, ..)| *seen_at);
+            if let Some((_, tab, group)) = &first
+                && let Some(held) = tabs.get_mut(tab)
+            {
+                held.asleep.retain(|(own, _)| own != group);
+            }
+            first
+        };
+        let Some((_, tab, group)) = found else { return false };
+        self.tell(&group, Order::Close(tab));
+        self.end_processes();
+        true
+    }
+
+    /// The tab that nobody looked at for longest, if its page may go as far as is known
+    /// here. Unless memory is short, all pages of its process have to be like that.
+    fn first_to_rest(&self, is_short: bool) -> Option<(TabId, Group)> {
+        let (tabs, processes) = (self.tabs.borrow(), self.processes.borrow());
+        let (panes, last) = (self.panes.borrow(), self.last.borrow());
+        let can_go = |tab: &TabId, held: &Held| {
+            let is_related = held.opener.is_some()
+                || tabs.values().any(|other| other.opener.as_ref().is_some_and(|(opener, _)| opener == tab));
+            let is_busy = held.state.is_loading
+                || held.state.records.contains(&true)
+                || held.plays
+                || held.coming.is_some()
+                || held.state.sign_in.is_some();
+            let is_seen = panes.values().chain(last.values()).any(|shown| shown == tab)
+                || held.seen_at.elapsed() < self.unseen.get();
+            let has_stayed = held.stayed.is_some_and(|since| since.elapsed() < AGAIN);
+            let is_saving = || {
+                let process = held.shown.as_ref().and_then(|group| processes.get(group));
+                process.is_none_or(Process::is_saving)
+            };
+            !(held.is_kept || is_related || is_busy || is_seen || has_stayed) && !is_saving()
+        };
+        let ends = |group: &Group| {
+            let inside = tabs.iter().filter(|(_, held)| held.groups().any(|own| own == group));
+            inside.into_iter().all(|(tab, held)| held.shown.as_ref() == Some(group) && can_go(tab, held))
+        };
+        let all = tabs
+            .iter()
+            .filter(|(tab, held)| can_go(tab, held) && (is_short || held.shown.as_ref().is_some_and(ends)));
+        let (tab, held) = all.min_by_key(|(_, held)| held.seen_at)?;
+        Some((*tab, held.shown.clone()?))
+    }
+
+    /// A page said whether it is gone now.
+    fn rested(&self, number: u64, tab: TabId, session: Option<Vec<(String, String)>>) {
+        let Some(group) = self.group_of(number) else { return };
+        self.resting.borrow_mut().take_if(|(own, from, _)| *own == tab && *from == group);
+        let Some(session) = session else {
+            if let Some(held) = self.tabs.borrow_mut().get_mut(&tab) {
+                held.stayed = Some(Instant::now());
+            }
+            return self.relieve(self.pressure.get() > Pressure::None);
+        };
+        // This counts however late it comes, as the page is gone then.
+        let is_coming = {
+            let mut tabs = self.tabs.borrow_mut();
+            let Some(held) = tabs.get_mut(&tab).filter(|held| held.shown.as_ref() == Some(&group)) else {
+                return;
+            };
+            held.shown = None;
+            held.session.insert(group.home.clone(), session);
+            held.coming.is_some()
+        };
+        // Its process has nothing left of it, but what is checked there has to know.
+        self.tell(&group, Order::Close(tab));
+        if !is_coming {
+            self.say(News::Rested(tab, None));
+        }
+        self.end_processes();
+        // While memory is short, one at a time goes until that shows.
+        self.relieve(false);
     }
 
     /// Others do not know the page of a tab any more, which may be gone.

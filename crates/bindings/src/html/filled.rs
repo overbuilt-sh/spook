@@ -121,6 +121,11 @@ pub fn filled(document: &Document, root: NodeId) -> Vec<Filled> {
     all.filter(fits).collect()
 }
 
+/// Whether something in the controls is not as the page made it, whatever that is.
+pub fn is_touched(document: &Document, root: NodeId) -> bool {
+    document.descendants(root).any(|node| changed(document, node).is_some())
+}
+
 /// Fills in what is there already and still as the page made it, and keeps the
 /// rest in the list. Pages do not hear of it, as some go elsewhere when a
 /// control changes.

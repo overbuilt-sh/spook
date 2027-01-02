@@ -586,6 +586,7 @@ impl Browser {
         let Saved { visits, current, is_pinned, screen } = saved;
         let history = Some((visits.clone(), current));
         self.open_page(id, history);
+        self.send(Order::Keep(id, is_pinned));
         let screen = screen.as_deref().and_then(Screen::from_name);
         let screen = screen.or(visits.is_empty().then_some(Screen::Start));
         let is_loaded = visits.is_empty();
@@ -763,6 +764,18 @@ impl Browser {
                     self.close_find();
                 }
                 self.show();
+            }
+            News::Rested(id, _) => {
+                let is_shown = self.tabs.active().id == id;
+                let Some(tab) = self.any_tab_mut(id) else { return Some(News::Rested(id, None)) };
+                tab.rested();
+                self.take_playing(id, None);
+                if is_shown {
+                    // Somebody just came to look at it.
+                    self.tabs.active_mut().is_loaded = true;
+                    self.shared.pages.send(Order::Reload(id));
+                }
+                self.is_stale = true;
             }
             News::SpaceForgets(id, why) if self.whose() == Whose::Space(id) => {
                 self.say(format!("This space will forget what sites store: {why}"));
@@ -986,7 +999,10 @@ impl Browser {
             }
             Command::PartTab(id) => self.effects.push(Effect::PartTab(id.unwrap_or(active))),
             Command::MergeWindows => self.effects.push(Effect::MergeWindows),
-            Command::PinTab(id, is_pinned) => self.tabs.set_pinned(id, is_pinned),
+            Command::PinTab(id, is_pinned) => {
+                self.tabs.set_pinned(id, is_pinned);
+                self.send(Order::Keep(id, is_pinned));
+            }
             Command::SelectPlace(place) => {
                 if let Some(id) = self.tabs.iter().nth(place).map(|tab| tab.id) {
                     self.select(id);

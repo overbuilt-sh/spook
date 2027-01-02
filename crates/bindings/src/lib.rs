@@ -87,8 +87,8 @@ pub use region::Region;
 pub use service_workers::{Home, Reserved, ServiceWorkers};
 pub use webidl::Cx;
 pub use window::{
-    Origin, left, may_object, may_traverse, objects, open, printing, reactivated, reactivated_with_bounds,
-    traversal_refused, traversed,
+    Origin, has_to_stay, left, may_object, may_traverse, objects, open, printing, reactivated,
+    reactivated_with_bounds, traversal_refused, traversed,
 };
 pub use world::{World, resolve_in};
 

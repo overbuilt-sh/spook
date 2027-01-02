@@ -96,6 +96,15 @@ impl Tab {
         self.state.records = [false; 2];
     }
 
+    /// Takes in that the page is not there until somebody looks at it again.
+    pub fn rested(&mut self) {
+        let saved = self.saved();
+        let (visits, current, icon) = (saved.visits, saved.current, self.state.icon.take());
+        let left = self.state.left;
+        self.state = State { visits, current, icon, left, ..State::default() };
+        (self.is_loaded, self.loading_since, self.sent) = (false, None, None);
+    }
+
     /// Takes in what the page wanted to open without being asked.
     pub fn block(&mut self, url: Url) {
         if self.blocked.len() < MAX_BLOCKED && !self.blocked.contains(&url) {

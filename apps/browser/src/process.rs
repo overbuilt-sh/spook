@@ -15,6 +15,7 @@ use crate::pages::{
 };
 use crate::painter::{self, FRAMES, Job};
 use crate::platform;
+use crate::platform::memory::Pressure;
 use crate::powers::{Agreed, Power, Reply};
 use crate::sound::{self, Remote};
 use crate::trace::{self, Asked};
@@ -734,6 +735,8 @@ pub enum Event {
     Saved(u64, u64),
     /// Nothing that a process saves is on its way any more.
     Rests,
+    /// How short memory is, as long as it is.
+    Short(Pressure),
     /// A process for the next site is there.
     Spare(Spare),
 }
@@ -1918,7 +1921,8 @@ impl Ear {
                 }
                 Parcel::Close | Parcel::Focus | Parcel::Port { .. } | Parcel::PortClosed => {}
             },
-            News::Keeps(tab, session) => {
+            News::Rested(tab, None) => return Ok(known.tabs.contains_key(tab).then_some(news)),
+            News::Keeps(tab, session) | News::Rested(tab, Some(session)) => {
                 let mut room = MAX_SESSION;
                 session.retain(|(key, text)| {
                     let fits = self.group.home.has_key(key) && text.len() <= room;
@@ -2090,6 +2094,7 @@ pub fn tab_of(news: &News) -> Option<TabId> {
         | News::Stays(tab)
         | News::Cuts(tab)
         | News::Keeps(tab, _)
+        | News::Rested(tab, _)
         | News::Accessible(tab, _)
         | News::Objects(tab, _) => Some(*tab),
         News::Frame(_, frame) => Some(frame.tab),

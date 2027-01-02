@@ -464,6 +464,46 @@ fn what_a_tab_stored_outlives_its_process() {
     assert_eq!(evaluate(&pages, tab, "String(sessionStorage.basket)"), "full");
 }
 
+/// Only what nobody misses goes, and comes back as it was.
+#[test]
+fn tabs_that_nobody_looks_at_go_beyond_the_limit() {
+    let (web, _requests) = web();
+    let web = web.trim_end_matches('/');
+    let pages = Pages::apart(Arc::new(|| {}), None, None).unwrap();
+    pages.as_apart().set_limits(5, Duration::ZERO);
+    let visit = |site: &str, script: &str| {
+        let tab = open(&pages, site);
+        let url = format!("{}/page", web.replace("127.0.0.1", &format!("{site}.localhost")));
+        go(&pages, tab, &url, 2);
+        arrives(&pages, tab, &url);
+        evaluate(&pages, tab, script);
+        (tab, url)
+    };
+    let (plain, address) = visit("plain", "sessionStorage.kept = 'yes'; 0");
+    let (typed, _) =
+        visit("typed", "document.body.innerHTML = '<input>'; document.querySelector('input').value = 'a'; 0");
+    let (objects, _) = visit("objects", "onbeforeunload = () => 'no'; 0");
+    let (pinned, _) = visit("pinned", "0");
+    pages.send(Order::Keep(pinned, true));
+    let is_there = |tab| pages.as_apart().process_of(tab).is_some();
+    assert!([plain, typed, objects, pinned].into_iter().all(is_there));
+    let (last, _) = visit("last", "onbeforeunload = () => 'no'; 0");
+    assert!(is_there(plain));
+    // One more than there may be, so the only one that can goes.
+    let (more, _) = visit("more", "onbeforeunload = () => 'no'; 0");
+    let end = Instant::now() + LIMIT;
+    while is_there(plain) {
+        assert!(Instant::now() < end, "nothing went");
+        let _ = pages.wait(Duration::from_millis(20));
+    }
+    // Nothing else can, so there are too many.
+    let (another, _) = visit("another", "onbeforeunload = () => 'no'; 0");
+    assert!([typed, objects, pinned, last, more, another].into_iter().all(is_there));
+    pages.send(Order::Reload(plain));
+    arrives(&pages, plain, &address);
+    assert_eq!(evaluate(&pages, plain, "sessionStorage.kept"), "yes");
+}
+
 /// A server that does not answer leaves the page where it is, and the user can stop.
 #[test]
 fn the_last_page_stays_until_the_next_one_is_there() {

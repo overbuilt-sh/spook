@@ -21,13 +21,14 @@ use crate::html::session::{self, Coming};
 use crate::html::speculation::{self, Speculation};
 use crate::html::trusted_types::{self, Types};
 use crate::html::user_activation::User;
-use crate::html::{canvas, event_source};
+use crate::html::{canvas, event_source, filled};
 use crate::html::{
     console, cross_origin, custom_elements, encoding, handlers, idle, location, messaging, navigation,
     storage, tabs, timers,
 };
 use crate::html::{permissions, policy};
 use crate::performance::Timeline;
+use crate::post::Rest;
 use crate::service_workers::{self, Reserved, Services};
 use crate::webidl::Member::{self, Attr, Get, Method, Secure, Unforgeable};
 use crate::webidl::{self, Cx, Held, Interface, Platform, interface, world_of};
@@ -924,6 +925,27 @@ fn ask(cx: &Cx, dialog: &Dialog) -> Option<String> {
 pub fn may_object(vm: &mut Vm, world: &Rc<World>) -> bool {
     let cx = Cx::new(vm, world);
     world.open_windows().iter().any(|window| window.user.has_been_active() && wants_to_know(&cx, window))
+}
+
+/// Whether something would be lost if a page that nobody looks at was loaded again later:
+/// what somebody filled in, connections, or anything that plays or records.
+pub fn has_to_stay(vm: &mut Vm, world: &Rc<World>) -> bool {
+    let plays = world.players.all().iter().any(|(_, media)| !media.is_paused.get());
+    let is_connected = !world.sockets.is_empty()
+        || !world.sources.is_empty()
+        || !world.pending.borrow().is_empty()
+        || world.peers.are_open();
+    // Nobody knows what workers do.
+    let works = !world.workers.borrow().is_empty() || world.audio.rest() != Rest::Forever;
+    if plays || is_connected || works || world.tracks.has_recorded.get() {
+        return true;
+    }
+    let is_touched = {
+        let document = world.document.borrow();
+        world.documents.borrow().keys().any(|root| filled::is_touched(&document, *root))
+    };
+    let cx = Cx::new(vm, world);
+    is_touched || world.open_windows().iter().any(|window| wants_to_know(&cx, window))
 }
 
 fn wants_to_know(cx: &Cx, window: &Window) -> bool {

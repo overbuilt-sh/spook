@@ -141,6 +141,7 @@ impl Browser {
     pub fn have_only(&mut self, mut tab: Tab) {
         let id = tab.id;
         tab.is_pinned = false;
+        self.shared.pages.send(Order::Keep(id, false));
         let empty = std::mem::take(&mut self.tabs);
         self.tabs.add(tab);
         self.select(id);
