@@ -1381,6 +1381,17 @@ impl Builder<'_> {
         if style.display == Display::None || !generates || self.counters.is_too_deep() {
             return;
         }
+        // Nobody sees an element on top of all others if something around it skips
+        // its content, not even scripts that ask for sizes in there:
+        // <https://drafts.csswg.org/css-contain-2/#content-visibility>
+        let skips = |around: NodeId| self.styles.get(&around).is_some_and(|style| style.skips_content());
+        if style.is_on_top
+            && self.boxes.has_skipped
+            && element.is_some()
+            && self.document.flat_ancestors(id).skip(1).any(skips)
+        {
+            return;
+        }
         if element.is_some_and(|element| !element.is_picker_open())
             && let Some(backdrop) = style.parts.as_ref().and_then(|parts| parts.backdrop.as_ref())
             && backdrop.display != Display::None

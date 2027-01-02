@@ -318,3 +318,24 @@ fn what_is_selected_counts_at_once_and_its_size_stays() {
     let size = "getComputedStyle(s15).containIntrinsicHeight + document.caretRangeFromPoint()?.startOffset";
     assert!(page.evaluate(size).unwrap().starts_with("auto 100px"));
 }
+
+#[test]
+fn nothing_on_top_shows_inside_of_what_skips_its_content() {
+    let mut page = Page::new(300.0, 200.0);
+    page.load_html(
+        "<!doctype html><div id=host><template shadowrootmode=open>
+             <slot name=open></slot><div id=lock style='contain:strict;width:200px;height:200px;
+                 content-visibility:hidden'><slot name=locked></slot></div></template>
+             <div id=pop popover=manual slot=open><span id=child>hello</span></div>
+             <p id=plain slot=open>plain</p></div>",
+        None,
+    );
+    page.evaluate("pop.showPopover()").unwrap();
+    let widths = "[pop, child, plain].map(e => e.offsetWidth > 0).join()";
+    assert_eq!(page.evaluate(widths).unwrap(), "true,true,true");
+    page.evaluate("pop.slot = plain.slot = 'locked'").unwrap();
+    // Scripts can measure the rest in there.
+    assert_eq!(page.evaluate(widths).unwrap(), "false,false,true");
+    page.evaluate("pop.slot = 'open'").unwrap();
+    assert_eq!(page.evaluate(widths).unwrap(), "true,true,true");
+}
