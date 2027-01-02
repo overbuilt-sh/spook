@@ -8,13 +8,13 @@ use crate::messages::{
     self, Answer, ArchiveQuestion, Ask, Controlled, FileQuestion, Id, MAX_BODY, PIECE, PortNews, Question,
     SocketNews, StreamNews, Tell,
 };
-use crate::rules::{Home, Rules};
+use crate::rules::Rules;
 use spook_engine::Services;
 use spook_ipc::{Channel, Error as Failure, Handle, Sender, VERSION};
 use spook_net::policies::{Policies, Space};
 use spook_net::{
     Contents, ContentsBuilder, Control, Controller, Error, Event, EventStream, Inside, Lent, Loading,
-    Message, Mode, News, Place, Received, Reply, Request, Response, Rest, Said, Socket, StreamMessage,
+    Message, Mode, News, Received, Reply, Request, Response, Rest, Said, Socket, StreamMessage,
     StreamNews as StreamEvent, Url, Writer, ports,
 };
 use std::collections::{HashMap, VecDeque};

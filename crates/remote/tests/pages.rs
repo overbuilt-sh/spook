@@ -330,7 +330,8 @@ fn who_lies_about_itself_gets_no_further_with_ports() {
     assert_eq!(reaches(&services), (true, false, false));
 
     // A page from this computer may, and with a camera it sees its own address.
-    let rules = Rules { addresses: Addresses::new(|| true), ..local() };
+    let mut rules = local();
+    rules.addresses = Addresses::new(|| true);
     let (services, _end) = remote_with(Services::default(), rules);
     assert_eq!(reaches(&services), (false, false, false));
     let page = server(&[]);
@@ -413,7 +414,9 @@ fn files_of_the_user_are_read_and_sent_from_afar() {
     std::fs::write(base.join("secret"), "secret").unwrap();
     std::os::unix::fs::symlink(base.join("secret"), base.join("folder/link")).unwrap();
     let lent = Lent::default();
-    let (services, end) = remote_with(Services::default(), Rules { lent: lent.clone(), ..local() });
+    let mut rules = local();
+    rules.lent = lent.clone();
+    let (services, end) = remote_with(Services::default(), rules);
     let path = base.join("folder");
     let folder = Contents::file(path.clone(), &std::fs::metadata(&path).unwrap());
     let ticket = lent.lend(folder).unwrap();
@@ -503,7 +506,9 @@ fn a_process_that_lies_gets_nothing_of_another_site() {
     archives.iter().for_each(|archive| drop(archive.open(&key, Some("1")).unwrap()));
 
     let handover = Handover::default();
-    let (liar, _end) = remote_with(services.clone(), Rules { handover: handover.of(1), ..local() });
+    let mut rules = local();
+    rules.handover = handover.of(1);
+    let (liar, _end) = remote_with(services.clone(), rules);
     let inside = Place::top(&own).inside(&bank);
     let places = [there.clone(), inside.clone(), Place::top(&own), Place::default()];
 
@@ -563,7 +568,8 @@ fn a_process_that_lies_gets_nothing_of_another_site() {
     assert_eq!(handover.of(2).url(number), None);
     let take = Request { answer: Some(number), ..visit(own.clone()) };
     ask(&liar, take.clone()).unwrap_err();
-    let rules = Rules { handover: handover.of(2), ..Rules::of(Home::of(&bank).unwrap()) };
+    let mut rules = Rules::of(Home::of(&bank).unwrap());
+    rules.handover = handover.of(2);
     let (honest, _end) = remote_with(services.clone(), rules);
     let page = String::from_utf8(ask(&honest, take.clone()).unwrap()).unwrap();
     assert!(page.starts_with("GET /secret") && page.contains("lax=secret"), "{page}");

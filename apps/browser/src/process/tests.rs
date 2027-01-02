@@ -585,7 +585,6 @@ fn ear() -> (Ear, Said, mpsc::Receiver<Event>) {
     let ear = Ear {
         number: 3,
         group: Group { whose: Whose::Space(FIRST), home: home.clone(), alone: None },
-        services: services(None),
         sound: asks_for_sound(&voice),
         speakers: None,
         voice,

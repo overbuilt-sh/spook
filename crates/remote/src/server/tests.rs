@@ -1,6 +1,7 @@
 //! What a process says that a page has taken over.
 
 use super::*;
+use crate::rules::Home;
 use spook_ipc::{decode, encode};
 use spook_net::policies::Space;
 use spook_net::{

@@ -934,14 +934,9 @@ impl Process {
         let own = known.clone();
         let addresses = Addresses::new(move || lock(&own).may_record_somewhere());
         let lent = Lent::default();
-        let handover = handover.of(number);
-        let rules = Rules {
-            challenges: challenges.clone(),
-            addresses,
-            lent: lent.clone(),
-            handover,
-            ..Rules::of(group.home.clone())
-        };
+        let mut rules = Rules::of(group.home.clone());
+        (rules.challenges, rules.addresses) = (challenges.clone(), addresses);
+        (rules.lent, rules.handover) = (lent.clone(), handover.of(number));
         let own = open_services(services.clone(), rules.clone(), &child)?;
         let has_sound = speakers.is_some();
         let home = group.home.clone();
@@ -956,7 +951,6 @@ impl Process {
         let ear = Ear {
             number,
             group,
-            services: services.clone(),
             voice: voice.clone(),
             child: child.clone(),
             known: known.clone(),
@@ -1492,7 +1486,6 @@ impl Drop for Due {
 struct Ear {
     number: u64,
     group: Group,
-    services: Services,
     voice: Voice,
     child: Arc<Mutex<Child>>,
     known: Arc<Mutex<Known>>,
