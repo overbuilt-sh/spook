@@ -144,7 +144,7 @@ impl Drop for Easel {
 #[cfg(target_os = "macos")]
 pub fn has_h264() -> bool {
     static HAS: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *HAS.get_or_init(|| spook_media::Press::new([320, 180]).is_some())
+    spook_media::has_live_h264() && *HAS.get_or_init(|| spook_media::Press::new([320, 180]).is_some())
 }
 
 #[cfg(not(target_os = "macos"))]

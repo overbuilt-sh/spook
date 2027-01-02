@@ -46,7 +46,10 @@ fn draw(browser: &mut Browser) {
 fn until(browser: &mut Browser, is_done: impl Fn(&Browser) -> bool) {
     let end = Instant::now() + LIMIT;
     while !is_done(browser) {
-        assert!(Instant::now() < end, "this never happened");
+        if Instant::now() >= end {
+            let titles: Vec<_> = browser.tabs.iter().map(|tab| (tab.id, tab.title().to_owned())).collect();
+            panic!("this never happened, and the tabs are {titles:?}");
+        }
         let shared = browser.shared.clone();
         let news = shared.next_news().or_else(|| shared.pages.wait(Duration::from_millis(20)));
         if let Some(news) = news {
@@ -1582,6 +1585,42 @@ fn files_go_to_the_page_they_are_dropped_on() {
     let files = crate::files::read(&wanted.paths).unwrap();
     browser.send(Order::Drop(tab, wanted, files));
     until(&mut browser, |browser| browser.tabs.active().title() == "from a file");
+}
+
+/// Pages look into folders themselves, and large files are never in memory.
+#[test]
+fn folders_and_large_files_go_to_pages() {
+    let mut browser = browser();
+    let html = "<body style='margin:0;height:100vh'><script>
+        document.ondragover = event => event.preventDefault();
+        document.ondrop = async event => {
+            event.preventDefault();
+            const [folder, large] = [...event.dataTransfer.items].map(item => item.webkitGetAsEntry());
+            const list = of => new Promise((done, fail) => of.createReader().readEntries(done, fail));
+            const file = of => new Promise((done, fail) => of.file(done, fail));
+            const [inner] = await list(folder);
+            const [leaf] = await list(inner);
+            const [small, film] = [await file(leaf), await file(large)];
+            document.title = [leaf.fullPath, small.type, await small.text(), film.size,
+                await film.slice(-3).text()].join();
+        };
+        </script>";
+    open_page(&mut browser, "folders.html", html);
+    page("given/inner/leaf.txt", "from a folder");
+    let large = PathBuf::from(page("film.bin", ""));
+    let folder = large.with_file_name("given");
+    let file = std::fs::OpenOptions::new().write(true).open(&large).unwrap();
+    std::os::unix::fs::FileExt::write_all_at(&file, b"end", (600 << 20) - 3).unwrap();
+    let [x, y, ..] = browser.page_rect();
+    browser.files_dropped(vec![folder, large.clone()], (x + 30.0, y + 30.0), Modifiers::default());
+    let is_it = |effect: &Effect| matches!(effect, Effect::ReadDropped(..));
+    until(&mut browser, |browser| browser.effects.iter().any(is_it));
+    let Some(Effect::ReadDropped(tab, wanted)) = browser.effects.pop() else { panic!("it is wanted") };
+    let files = crate::files::read(&wanted.paths).unwrap();
+    browser.send(Order::Drop(tab, wanted, files));
+    let title = "/given/inner/leaf.txt,text/plain,from a folder,629145600,end";
+    until(&mut browser, |browser| browser.tabs.active().title() == title);
+    std::fs::remove_file(large).unwrap();
 }
 
 #[test]
@@ -3549,4 +3588,256 @@ fn suggestions_of_pages_are_chosen_while_typing() {
     browser.key_pressed(&key("Enter"), None);
     assert!(browser.popup.is_none());
     until(&mut browser, |browser| browser.tabs.active().title() == "Lyon");
+}
+
+/// A page that uses each thing that pages get from the browser or from the system.
+fn demanding_server() -> Url {
+    let page = r##"<title>uses</title><body><h1>Uses</h1><iframe src="/frame"></iframe><script>
+const all = {}, late = ms => new Promise((_, no) => setTimeout(() => no(Error('late')), ms));
+const use = async (name, run) => {
+    try { all[name] = String(await Promise.race([run(), late(9000)])); } catch (error) { all[name] = '' + error; }
+};
+const next = (target, kind = 'message') => new Promise(yes => target.addEventListener(kind, yes, { once: true }));
+const red = { r: 255, g: 0, b: 0 };
+(async () => {
+    await use('worker', async () => {
+        const worker = new Worker('/worker.js');
+        const said = next(worker);
+        worker.postMessage(20);
+        return (await said).data;
+    });
+    await use('shared worker', async () => {
+        const worker = new SharedWorker('/shared.js');
+        const said = next(worker.port);
+        worker.port.start();
+        return (await said).data;
+    });
+    await use('service worker', async () => {
+        const controlled = next(navigator.serviceWorker, 'controllerchange');
+        await navigator.serviceWorker.register('/service.js');
+        await controlled;
+        return (await fetch('/made-up')).text();
+    });
+    await use('channel', async () => {
+        const channel = new BroadcastChannel('uses');
+        const said = next(channel);
+        frames[0].postMessage('tell', '*');
+        return (await said).data;
+    });
+    await use('database', async () => {
+        const open = indexedDB.open('uses', 1);
+        open.onupgradeneeded = () => open.result.createObjectStore('all');
+        await next(open, 'success');
+        const store = open.result.transaction('all', 'readwrite').objectStore('all');
+        store.put({ word: 'kept' }, 1);
+        const got = store.get(1);
+        await next(got, 'success');
+        return got.result.word;
+    });
+    await use('caches', async () => {
+        const cache = await caches.open('uses');
+        await cache.put('/stored', new Response('stored'));
+        return (await caches.match('/stored')).text();
+    });
+    await use('own files', async () => {
+        const file = await (await navigator.storage.getDirectory()).getFileHandle('a', { create: true });
+        const stream = await file.createWritable();
+        await stream.write('written');
+        await stream.close();
+        return (await file.getFile()).text();
+    });
+    await use('storage', async () => {
+        [localStorage.a, sessionStorage.a, document.cookie] = ['b', 'c', 'd=e'];
+        return [localStorage.a, sessionStorage.a, document.cookie];
+    });
+    await use('events', async () => {
+        const source = new EventSource('/events');
+        const event = await next(source);
+        source.close();
+        return event.data;
+    });
+    await use('webgl', async () => {
+        const gl = document.createElement('canvas').getContext('webgl'), pixel = new Uint8Array(4);
+        // Programs only have it if they were built with that feature.
+        if (!gl) return 'none';
+        gl.clearColor(1, 0, 0, 1);
+        gl.clear(gl.COLOR_BUFFER_BIT);
+        gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, pixel);
+        return pixel;
+    });
+    await use('pictures', async () => {
+        const canvas = document.createElement('canvas'), context = canvas.getContext('2d');
+        context.fillStyle = 'red';
+        context.fillRect(0, 0, 9, 9);
+        const picture = await createImageBitmap(await new Promise(yes => canvas.toBlob(yes)));
+        context.clearRect(0, 0, 9, 9);
+        context.drawImage(picture, 0, 0);
+        return context.getImageData(4, 4, 1, 1).data;
+    });
+    await use('sound', async () => {
+        const audio = new OfflineAudioContext(1, 480, 48000), tone = new ConstantSourceNode(audio);
+        tone.connect(audio.destination);
+        tone.start();
+        return (await audio.startRendering()).getChannelData(0)[100];
+    });
+    await use('secrets', async () => {
+        const hash = await crypto.subtle.digest('SHA-256', new Uint8Array());
+        return new Uint8Array(hash)[0] + ' ' + crypto.randomUUID().length;
+    });
+    await use('assembly', async () => {
+        const code = new Uint8Array([0, 97, 115, 109, 1, 0, 0, 0, 1, 5, 1, 96, 0, 1, 127, 3, 2, 1, 0, 7, 5, 1, 1, 97, 0, 0,
+            10, 6, 1, 4, 0, 65, 42, 11]);
+        return (await WebAssembly.instantiate(code)).instance.exports.a();
+    });
+    await use('devices', async () => (await navigator.mediaDevices.enumerateDevices()).map(one => one.kind).sort());
+    await use('permissions', async () => (await navigator.permissions.query({ name: 'geolocation' })).state);
+    await use('gamepad', async () => {
+        for (;;) {
+            const pad = navigator.getGamepads().find(pad => pad?.buttons[0].pressed);
+            if (pad) return pad.id;
+            await new Promise(yes => setTimeout(yes, 20));
+        }
+    });
+    await use('region', async () => navigator.languages.length > 0 && !!new Intl.DateTimeFormat().resolvedOptions().timeZone);
+    window.found = Object.entries(all).map(([name, text]) => name + ': ' + text).join('\n');
+    document.title = 'used';
+})();
+onclick = () => {
+    const other = open('/other');
+    onmessage = ({ data }) => {
+        // Windows in other tabs cannot be looked into yet.
+        other.close();
+        document.title = data;
+    };
+    if (!other) document.title = 'nothing opened';
+};
+onerror = text => document.title = text;
+onpageshow = event => { if (event.persisted) document.title = 'kept'; };
+</script>"##;
+    server(move |lines| {
+        let script = |text: &str| answer("200 OK", text).replace("text/html", "text/javascript");
+        let path = lines.first().and_then(|line| line.split(' ').nth(1)).unwrap_or_default();
+        match path {
+            "/" => answer("200 OK", page),
+            "/frame" => answer(
+                "200 OK",
+                "<script>onmessage = () => new BroadcastChannel('uses').postMessage('from a frame')</script>",
+            ),
+            "/other" => answer(
+                "200 OK",
+                "<title>other</title><script>onerror = text => document.title = text;
+                onload = () => opener?.postMessage('hello', '*')</script>",
+            ),
+            "/worker.js" => script("onmessage = event => postMessage(event.data + 1)"),
+            "/shared.js" => script("onconnect = event => event.ports[0].postMessage('shared')"),
+            "/service.js" => script(
+                "oninstall = () => skipWaiting(); onactivate = event => event.waitUntil(clients.claim());
+                onfetch = event => { if (event.request.url.endsWith('/made-up')) event.respondWith(new Response('made up')) }",
+            ),
+            "/events" => answer("200 OK", "data: news\n\n").replace("text/html", "text/event-stream"),
+            _ => answer("404 Not Found", ""),
+        }
+    })
+}
+
+/// The list in `docs/decisions/0015-process-isolation.md` goes by this.
+#[test]
+fn pages_can_use_everything() {
+    let mut browser = browser();
+    let url = demanding_server();
+    browser.navigate(url.clone());
+    let is_titled = |title: &'static str| move |b: &Browser| b.tabs.active().title() == title;
+    // Only pages that ask for them hear of gamepads.
+    until(&mut browser, |b| b.tabs.active().state.gamepads);
+    let tab = browser.tabs.active().id;
+    let pad = spook_engine::Gamepad { buttons: vec![1.0; 17], axes: vec![0.0; 4], standard: true };
+    browser.send(Order::Gamepad(tab, 0, Some(pad)));
+    until(&mut browser, is_titled("used"));
+    let look = |browser: &mut Browser, script: &str| {
+        let id = next_id();
+        browser.send(Order::Inspect(tab, id, Inspection::Evaluate(script.to_owned())));
+        loop {
+            let shared = browser.shared.clone();
+            match shared.next_news().or_else(|| shared.pages.wait(LIMIT)).unwrap() {
+                News::Inspected(_, own, result) if own == id => return result.unwrap(),
+                news => _ = browser.receive(news),
+            }
+        }
+    };
+    let expected = "worker: 21\nshared worker: shared\nservice worker: made up\nchannel: from a frame\n\
+        database: kept\ncaches: stored\nown files: written\nstorage: b,c,d=e\nevents: news\nwebgl: none\n\
+        pictures: 255,0,0,255\nsound: 1\nsecrets: 227 36\nassembly: 42\ndevices: audioinput,videoinput\n\
+        permissions: prompt\ngamepad: Gamepad\nregion: true";
+    assert_eq!(look(&mut browser, "found"), expected);
+
+    // A page that it opens knows it, and can be closed by it.
+    click_page(&mut browser);
+    until(&mut browser, |b| b.tabs.get(tab).unwrap().title() == "hello" && b.tabs.len() == 1);
+    // Going back finds it as it was, if it had no connection to others.
+    let plain = server(|_| {
+        answer(
+            "200 OK",
+            "<title>plain</title><script>onpageshow = e => { if (e.persisted) document.title = 'kept' }</script>",
+        )
+    });
+    go_to(&mut browser, plain.clone(), "plain");
+    go_to(&mut browser, url.join("/other").unwrap(), "other");
+    browser.run(Command::Back);
+    until(&mut browser, is_titled("kept"));
+}
+
+/// The window of a browser whose pages are in processes of their own.
+fn browser_apart() -> Browser {
+    browser_with(Shared::new(Pages::apart(Arc::new(|| {}), None, None).unwrap(), Store::default()))
+}
+
+#[test]
+fn tabs_say_that_their_process_ended_and_can_be_loaded_again() {
+    let mut browser = browser_apart();
+    let url = server(|_| answer("200 OK", "<title>web</title>"));
+    go_to(&mut browser, url.clone(), "web");
+    let first = browser.tabs.active().id;
+    browser.new_tab();
+    go_to(&mut browser, url, "web");
+    browser.shared.pages.as_apart().kill();
+    until(&mut browser, |b| b.tabs.iter().all(|tab| tab.is_broken));
+    draw(&mut browser);
+    assert!(!browser.shows_page() && !browser.tabs.active().is_loading());
+    browser.run(Command::Reload);
+    until(&mut browser, |b| {
+        b.shows_page() && b.tabs.active().title() == "web" && !b.tabs.active().is_loading()
+    });
+    // The other one waits until the user wants it.
+    assert!(browser.tabs.get(first).unwrap().is_broken);
+    browser.select(first);
+    browser.run(Command::Reload);
+    until(&mut browser, |b| b.shows_page() && !b.tabs.active().is_broken && !b.tabs.active().is_loading());
+}
+
+#[test]
+fn screen_readers_hear_of_pages_and_use_them() {
+    let mut browser = browser();
+    browser.send(Order::Listen(true));
+    let html = "<h1>Heading</h1><button onclick='this.textContent = \"Pressed\"'>Press</button>";
+    browser.navigate(Url::parse(&format!("data:text/html,{html}")).unwrap());
+    let hear = |browser: &mut Browser, name: &str| {
+        let end = Instant::now() + LIMIT;
+        loop {
+            assert!(Instant::now() < end, "nobody heard of {name}");
+            let shared = browser.shared.clone();
+            match shared.next_news().or_else(|| shared.pages.wait(Duration::from_millis(20))) {
+                Some(News::Accessible(tab, updates)) => {
+                    let mut nodes = updates.into_iter().flat_map(|update| update.nodes);
+                    if let Some(node) = nodes.find(|node| node.name == name) {
+                        return (tab, node.id);
+                    }
+                }
+                Some(news) => _ = browser.receive(news),
+                None => {}
+            }
+        }
+    };
+    let (tab, button) = hear(&mut browser, "Press");
+    browser.send(Order::Assist(tab, button, crate::accessible::Act::Press));
+    hear(&mut browser, "Pressed");
 }

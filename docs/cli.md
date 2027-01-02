@@ -46,6 +46,10 @@ snapshot where `ps` is available. Do not enable engine tracing concurrently:
 it consumes the same counters. `console` drains messages for this page.
 `resources` reports the page's Resource Timing entries, not raw HTTP traffic.
 
+With `--separate-pages` before the commands, pages are in
+[processes of their own](decisions/0015-process-isolation.md), and RSS is only
+that of the browser's process.
+
 This is a separate in-memory browser window with no network control port.
 It drives the browser's tabs, toolbar, page, input and software compositor.
 It does not attach to desktop windows, play audio, handle OS window actions,

@@ -17,7 +17,8 @@ mod messages;
 mod server;
 
 pub use client::connect;
-pub use server::{Challenges, Rules, serve};
+pub use server::{Addresses, Challenges, Rules, serve};
+pub use spook_net::{Lent, Ticket};
 
 use std::sync::{Mutex, MutexGuard, PoisonError};
 

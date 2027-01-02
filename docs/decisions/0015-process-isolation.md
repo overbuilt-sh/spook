@@ -145,7 +145,8 @@ both ends.
   memory of its own and copies the result, as a slice that others may write to would not be safe. The browser copies it
   out again, so that the window shows the same kind of frame in both ways. These two copies are only made here.
 - **The names of the user's files stay in the browser.** Pages get what is in them, and for files that are dragged over
-  a page a name that says no more than the kind. It reads them into memory, and does not give folders to pages yet.
+  a page a name that says no more than the kind. The process gets a
+  number for each and asks for the parts that a page reads. What it sends from them is put together in the browser.
 - **What is in the clipboard** is only told if the user just pressed the keys to paste.
 - **Whoever breaks the rules is ended.** That goes for messages that make no sense, numbers of others, sizes that do
   not fit, or files that come too fast. Tabs then say that their page broke. A new process only starts when the user
@@ -226,15 +227,59 @@ channel.
 
 ## Before it can be the default
 
-- Frames without the two copies, and a comparison of the speed both ways.
-- Folders that the user gives to a page.
-- Calls between pages. Only the browser may open ports, and `Loads::open_ports` does not cross the border yet, so such
-  pages find no address of their own. [Calls](0025-calls.md) says how it should.
-  H.264 in calls needs the encoder of the system as well, and its decoder in the process above.
+Everything that differs with `--separate-pages`, by what was read in the code and run. Tests without a file are in
+`apps/browser/src/browser/tests.rs` and run both ways with the same expectations.
+
+| | State | Tested by |
+|---|---|---|
+| Calls | Work, but see H.264 below | `packets_go_from_one_process_to_another` and others in `crates/remote/tests/pages.rs` |
+| Cameras and microphones | Work with made-up ones. Real ones were not tried yet, nor one without echo | `tabs_show_who_films_until_the_user_has_enough` |
+| Films and sound, H.264 and AAC too | Work | `apps/browser/src/process/tests.rs`, and the check on a Mac |
+| Downloads | Work | `files_are_downloaded_*`, `downloads_are_there_after_a_restart` |
+| Printing | Works | `pages_are_printed_and_saved`, `pages_ask_to_be_printed_once` |
+| Clipboard | Works | `clipboard_shortcuts_finish_before_later_keys`, `sites_read_the_clipboard_only_if_the_user_agrees` |
+| Files that are chosen or dropped, folders | Work. The browser keeps them, and pages ask for parts | `files_go_to_the_page_they_are_dropped_on`, `folders_and_large_files_go_to_pages` |
+| Dragging out of a page | Exists neither way | |
+| Names and passwords for servers | Work | `servers_get_a_name_and_a_password` |
+| Keeping passwords, filling in forms | Exist neither way | |
+| Permissions and notifications | Work | `sites_ask_one_thing_after_the_other` |
+| Workers of all three kinds, stored data, WebAssembly, gamepads | Work | `pages_can_use_everything` |
+| WebGL | In no normal build yet. It draws in software in the process of the page, so nothing about it has to cross | |
+| Windows that pages open, `opener` | Messages and closing work. Neither way can a page look into a window in another tab, even of its own site, see above | `pop_ups_wait_to_be_allowed`, `pages_can_use_everything` |
+| Going back to a page as it was | Works, but not between the web and files | `pages_can_use_everything` |
+| End of a process | Each of its tabs says so, and loads again when the user wants | `tabs_say_that_their_process_ended_and_can_be_loaded_again` |
+| Many tabs | Work, all of a space in one process | `tabs_say_that_their_process_ended_and_can_be_loaded_again` has two, and 30 were open to measure them |
+| Zoom | Works | `zoom_belongs_to_sites` |
+| Finding words | Works | `words_are_found_in_pages` |
+| Screen readers | The tree and what they do cross. VoiceOver itself was not tried | `screen_readers_hear_of_pages_and_use_them` |
+| Menus of the system | The same entries. There are none of services or for sharing either way | `edit_menu_replays_page_edits_without_sending_keys` |
+| Standards | Of 6987 Web Platform Tests, one is lost and 11 more pass | `SPOOK_APART=1 sh tests/wpt/run.sh` |
+
+Open:
+
+- **H.264 in calls.** It needs the encoder of the system as well, and its decoder in the process above. Until then,
+  pages in a process of their own offer only VP8, which all browsers have to know.
+- Frames without the two copies.
 - The application signed for the hardened runtime, see above. `bundle.sh` signs it as before for now.
-- Everything that pages ask the system for has to go through the browser, as with sound.
+- A process for each site. Until then, the end of a process ends all pages of a space.
 
 ## What it costs
+
+Measured on January 2, 2027 on Linux with 4 processors, with the same program both ways, built without optimizing across
+crates. All sites were from one server, and all tabs of one space:
+
+| | Without | With `--separate-pages` |
+|---|---:|---:|
+| Memory with 1 tab | 79 MB | 102 MB |
+| Memory with 10 tabs | 444 MB | 471 MB |
+| Memory with 30 tabs | 1195 MB | 1221 MB |
+| From the start of the program to a picture, median of 6 | 168 ms | 179 ms |
+| From opening a page to its picture, median of 120 | 133 ms | 135 ms |
+| Speedometer 3.1, 3 pairs of 10 rounds | 5.46, 5.32, 5.02 | 5.37, 5.33, 4.92 |
+
+The picture counts once the page has painted it, before it is copied to the window. A process for each site will cost more.
+
+What to expect of that:
 
 - **Memory.** Every process has a runtime, caches and fonts. Fonts and the interface's data should be shared,
   read-only. With many tabs, those of the same site share a process, but different sites never do, however little

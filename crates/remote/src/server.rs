@@ -4,14 +4,16 @@
 use crate::flow::{Flow, Piece, Taken};
 use crate::lock;
 use crate::messages::{
-    Answer, ArchiveQuestion, Ask, Controlled, Id, MAX_BODY, PIECE, Question, SocketNews, StreamNews, Tell,
+    self, Answer, ArchiveQuestion, Ask, Controlled, FileQuestion, Id, MAX_BODY, PIECE, PortNews, Question,
+    SocketNews, StreamNews, Tell,
 };
 use spook_engine::{Services, realm};
 use spook_ipc::{Channel, Error as Failure, Handle, Sender, VERSION};
-use spook_net::policies::Policies;
+use spook_net::policies::{Policies, Space};
 use spook_net::{
-    Control, Controller, Error, Event, EventStream, Loading, Message, Mode, News, Place, Received, Reply,
-    Request, Response, Rest, Said, Socket, StreamMessage, StreamNews as StreamEvent, Url, Writer,
+    Contents, ContentsBuilder, Control, Controller, Error, Event, EventStream, Inside, Lent, Loading,
+    Message, Mode, News, Place, Received, Reply, Request, Response, Rest, Said, Socket, StreamMessage,
+    StreamNews as StreamEvent, Url, Writer, ports,
 };
 use std::collections::{HashMap, VecDeque};
 use std::fmt;
@@ -30,6 +32,12 @@ const MAX_FILES: usize = 200;
 const MAX_AREA: usize = 64 << 20;
 /// How much may be unread in a socket at most.
 const MAX_UNREAD: usize = 16 << 20;
+/// How many calls can go on, each of which has ports of the system.
+const MAX_CALLS: usize = 1024;
+/// No packet can be longer.
+const MAX_PACKET: usize = 1 << 16;
+/// How long all names in a directory can be together, as they go in one message.
+const MAX_NAMES: usize = 16 << 20;
 
 type Shared<T> = Arc<Mutex<T>>;
 
@@ -41,6 +49,31 @@ pub struct Rules {
     pub files: bool,
     /// Which servers asked who the user is.
     pub challenges: Challenges,
+    /// Whether they may know addresses in the network of the user.
+    pub addresses: Addresses,
+    /// The files and directories that the user gave to them.
+    pub lent: Lent,
+}
+
+/// Says whether some page of a process may use a camera or microphone. Whoever wants to
+/// be seen may know where the user is in the network. Nobody may by default.
+#[derive(Clone, Default)]
+pub struct Addresses(Option<Arc<dyn Fn() -> bool + Send + Sync>>);
+
+impl Addresses {
+    pub fn new(may_know: impl Fn() -> bool + Send + Sync + 'static) -> Self {
+        Self(Some(Arc::new(may_know)))
+    }
+
+    fn may_know(&self) -> bool {
+        self.0.as_ref().is_some_and(|may_know| may_know())
+    }
+}
+
+impl fmt::Debug for Addresses {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("Addresses")
+    }
 }
 
 impl Rules {
@@ -156,8 +189,13 @@ struct Server {
     out: Outbox,
     /// What has to do with the disk is done one after the other elsewhere.
     disk: mpsc::Sender<DiskJob>,
+    /// The same for files of the user, which may be far away. Nothing until there are some.
+    lent: Option<mpsc::Sender<(Id, u64, FileQuestion)>>,
     /// The parts of the next message.
     body: Vec<u8>,
+    /// What comes before that, if it is partly in files, and of how many
+    /// parts it is, and how much is in memory.
+    contents: (ContentsBuilder, usize, usize),
     is_watching: bool,
     loads: Shared<HashMap<Id, Load>>,
     files: Shared<HashMap<Id, Arc<Flow>>>,
@@ -167,6 +205,17 @@ struct Server {
     received: Shared<HashMap<Id, Received>>,
     streams: HashMap<Id, EventStream>,
     unread: Shared<HashMap<Id, VecDeque<StreamMessage>>>,
+    ports: HashMap<Id, OpenPorts>,
+    /// The nearest place that a page came from. Others cannot say that they are nearer.
+    nearest: Shared<Space>,
+}
+
+/// Ports of a call, and the packets that the page has not read.
+struct OpenPorts {
+    ports: ports::Ports,
+    unread: Shared<VecDeque<ports::Arrived>>,
+    /// How much the page has read of the first of them.
+    read: usize,
 }
 
 #[derive(Default)]
@@ -222,7 +271,9 @@ impl Server {
             rules,
             out,
             disk,
+            lent: None,
             body: Vec::new(),
+            contents: Default::default(),
             is_watching: false,
             loads: Arc::default(),
             files: Arc::default(),
@@ -232,6 +283,8 @@ impl Server {
             received: Arc::default(),
             streams: HashMap::new(),
             unread: Arc::default(),
+            ports: HashMap::new(),
+            nearest: Arc::new(Mutex::new(Space::Public)),
         })
     }
 
@@ -253,18 +306,38 @@ impl Server {
     fn follow(&mut self, ask: Ask) -> Result<(), Failure> {
         let has_use_for_body = matches!(
             ask,
-            Ask::Part(_) | Ask::Load { has_body: true, .. } | Ask::SendToSocket { .. } | Ask::WriteArea(_)
+            Ask::Part(_)
+                | Ask::PartOfFile { .. }
+                | Ask::Load { has_body: true, .. }
+                | Ask::SendToSocket { .. }
+                | Ask::WriteArea(_)
         );
-        if !has_use_for_body && !self.body.is_empty() {
+        let can_be_files =
+            matches!(ask, Ask::Part(_) | Ask::PartOfFile { .. } | Ask::Load { has_body: true, .. });
+        if !has_use_for_body && !self.body.is_empty() || !can_be_files && self.contents.1 > 0 {
             return Err(Failure::Broken("nothing belongs to a body"));
         }
         match ask {
             Ask::Part(part) => {
-                if part.len() > PIECE || self.body.len() + part.len() > MAX_BODY {
+                if part.len() > PIECE || self.contents.2 + self.body.len() + part.len() > MAX_BODY {
                     return Err(Failure::Broken("a body is too long"));
                 }
                 self.body.extend(part);
             }
+            Ask::PartOfFile { number, start, size } => {
+                if self.contents.1 >= MAX_OPEN {
+                    return Err(Failure::Broken("a body has too many parts"));
+                }
+                let Some(part) = self.rules.lent.part(number, start, size) else {
+                    return Err(Failure::Broken("the user did not give this to a page"));
+                };
+                let (contents, count, size) = &mut self.contents;
+                *size += self.body.len();
+                contents.bytes().append(&mut self.body);
+                contents.add(&part);
+                *count += 1;
+            }
+            Ask::EndFile(number) => self.rules.lent.end(number),
             Ask::Load { id, request, has_body, controller } => {
                 return self.load(id, *request, has_body, controller);
             }
@@ -360,6 +433,33 @@ impl Server {
                 let unread = lock(&self.unread).remove(&id);
                 drop(unread);
             }
+            Ask::OpenPorts(id, settings) => self.open_ports(id, *settings)?,
+            Ask::FindAddress { id, number, host, port } => {
+                if let Some(open) = self.ports.get(&id) {
+                    open.ports.follow(ports::Order::Find { number, host, port });
+                }
+            }
+            Ask::SendPacket { id, from, to, bytes } => {
+                if bytes.len() > MAX_PACKET {
+                    return Err(Failure::Broken("a packet is too long"));
+                }
+                if let Some(open) = self.ports.get(&id) {
+                    open.ports.follow(ports::Order::Send { from, to, bytes });
+                }
+            }
+            Ask::TookPackets(id, length) => {
+                if let Some(open) = self.ports.get_mut(&id) {
+                    let mut unread = lock(&open.unread);
+                    open.read = open.read.saturating_add(length);
+                    while let Some(packet) = unread.pop_front_if(|packet| packet.bytes.len() <= open.read) {
+                        open.read -= packet.bytes.len();
+                    }
+                    if unread.is_empty() {
+                        open.read = 0;
+                    }
+                }
+            }
+            Ask::ClosePorts(id) => _ = self.ports.remove(&id),
             Ask::WatchCookies => {
                 if !std::mem::replace(&mut self.is_watching, true) {
                     let out = self.out.clone();
@@ -374,6 +474,7 @@ impl Server {
                 self.on_disk(DiskJob::Write(key, text(body)?))?;
             }
             Ask::ForgetArea(key) => self.on_disk(DiskJob::Forget(key))?,
+            Ask::Question(id, Question::File(number, question)) => self.ask_for_file(id, number, question)?,
             Ask::Question(id, question) => return self.answer(id, question),
         }
         Ok(())
@@ -382,6 +483,28 @@ impl Server {
     fn on_disk(&self, job: DiskJob) -> Result<(), Failure> {
         // It only ends before this if it broke.
         self.disk.send(job).map_err(|_| Failure::System(io::Error::other("storage does not work")))
+    }
+
+    fn ask_for_file(&mut self, id: Id, number: u64, question: FileQuestion) -> Result<(), Failure> {
+        if matches!(question, FileQuestion::Read { size, .. } if size > PIECE as u64) {
+            return Err(Failure::Broken("this is too much of a file at once"));
+        }
+        let jobs = match &self.lent {
+            Some(jobs) => jobs,
+            None => {
+                let (jobs, inbox) = channel();
+                let (lent, out) = (self.rules.lent.clone(), self.out.clone());
+                let work = move || {
+                    for (id, number, question) in inbox {
+                        let (bytes, answer) = read_lent(&lent, number, question);
+                        out.say_with(bytes, Tell::Answer(id, answer));
+                    }
+                };
+                std::thread::Builder::new().name("files for pages".into()).spawn(work)?;
+                self.lent.insert(jobs)
+            }
+        };
+        jobs.send((id, number, question)).map_err(|_| io::Error::other("files cannot be read").into())
     }
 
     fn answer(&self, id: Id, question: Question) -> Result<(), Failure> {
@@ -408,11 +531,48 @@ impl Server {
                 question @ (Question::Area(_)
                 | Question::AreaSizes
                 | Question::Finish
+                | Question::File(..)
                 | Question::Archive(..)) => {
                     return self.on_disk(DiskJob::Question(id, question));
                 }
             },
         );
+        Ok(())
+    }
+
+    /// Opens ports. All rules about what goes through them are there, and go by what is
+    /// true and not by what the page says.
+    fn open_ports(&mut self, id: Id, settings: ports::Settings) -> Result<(), Failure> {
+        is_full(&self.ports, id)?;
+        if self.ports.len() >= MAX_CALLS {
+            self.out.say(Tell::Ports(id, PortNews::Gathered));
+            return Ok(());
+        }
+        let nearest = if self.rules.files { Space::Loopback } else { *lock(&self.nearest) };
+        let settings = ports::Settings {
+            space: settings.space.min(nearest),
+            shows_addresses: settings.shows_addresses && self.rules.addresses.may_know(),
+            ..settings
+        };
+        let (out, unread) = (self.out.clone(), Shared::<VecDeque<ports::Arrived>>::default());
+        let kept = unread.clone();
+        let tell = move |news| {
+            let news = match news {
+                ports::News::Own(own) => PortNews::Own(own),
+                ports::News::Problem { url, code, text } => PortNews::Problem { url, code, text },
+                ports::News::Gathered => PortNews::Gathered,
+                ports::News::Found { number, address } => PortNews::Found { number, address },
+                ports::News::Packet(packet) => {
+                    let (from, to, bytes) = (packet.from, packet.to, packet.bytes.clone());
+                    // It counts as unread until the page says that it has read it.
+                    lock(&kept).push_back(packet);
+                    PortNews::Packet { from, to, bytes }
+                }
+            };
+            out.say(Tell::Ports(id, news));
+        };
+        let ports = self.services.network.open_ports(settings, Box::new(tell));
+        self.ports.insert(id, OpenPorts { ports, unread, read: 0 });
         Ok(())
     }
 
@@ -428,6 +588,12 @@ impl Server {
         request
     }
 
+    fn take_contents(&mut self) -> Contents {
+        let (mut contents, ..) = std::mem::take(&mut self.contents);
+        contents.bytes().append(&mut self.body);
+        contents.finish()
+    }
+
     fn load(
         &mut self,
         id: Id,
@@ -437,7 +603,7 @@ impl Server {
     ) -> Result<(), Failure> {
         is_full(&lock(&self.loads), id)?;
         let mut request = self.placed(request);
-        request.body = has_body.then(|| std::mem::take(&mut self.body).into());
+        request.body = has_body.then(|| self.take_contents());
         if !self.may_load(&request) {
             self.out.say(Tell::End(id, Err(Error::LocalFileBlocked), None));
             return Ok(());
@@ -457,6 +623,7 @@ impl Server {
         let (files, noted) = (self.files.clone(), Noted::of(&request));
         let is_page = request.mode == Mode::Navigate && request.place.is_none();
         let challenges = self.rules.challenges.clone();
+        let nearest = self.nearest.clone();
         let mut arrived = None;
         let tell = move |event| {
             // Nobody has to wait for what is found out while loading.
@@ -466,6 +633,8 @@ impl Server {
                     // Only servers can ask that, and service workers say what they like.
                     if is_page && !lock(&loads).get(&id).is_some_and(|load| load.is_made) {
                         challenges.note(&response);
+                        let mut nearest = lock(&nearest);
+                        *nearest = response.space.max(*nearest);
                     }
                     let rest = response.rest.take();
                     arrived = response.times.arrived.clone();
@@ -674,8 +843,46 @@ impl Controller for Elsewhere {
         });
         lock(&self.turns).insert(turn, Turn::Waiting(self.id, reply));
         // If nobody hears this, whoever serves drops the reply, which is a no.
-        self.out.say(Tell::AskController(self.id, turn, Box::new(request.clone())));
+        let has_body = request.body.is_some();
+        let request = Request { body: None, ..request.clone() };
+        self.out.say(Tell::AskController(self.id, turn, Box::new(request), has_body));
     }
+}
+
+/// Reads what the user gave to a page.
+fn read_lent(lent: &Lent, number: u64, question: FileQuestion) -> (Vec<u8>, Answer) {
+    let answer = || -> io::Result<(Vec<u8>, Answer)> {
+        let missing = || io::Error::from(io::ErrorKind::NotFound);
+        let answer = match question {
+            FileQuestion::Read { start, size } => {
+                let part = lent.part(number, start, size).ok_or_else(missing)?;
+                return Ok((part.read()?, Answer::Bytes));
+            }
+            FileQuestion::Look(names) => {
+                let inside = lent.get(number).and_then(|folder| folder.look(&names));
+                Answer::Inside(match inside {
+                    None => None,
+                    Some(Inside::Directory) => Some(messages::Inside::Directory),
+                    Some(Inside::File(file, modified)) => {
+                        lent.lend(file).map(|ticket| messages::Inside::File(ticket, modified))
+                    }
+                })
+            }
+            FileQuestion::List(names) => {
+                let mut all = lent.get(number).ok_or_else(missing)?.list(&names)?;
+                let mut left = MAX_NAMES;
+                let fits = |(name, _): &&(String, bool)| {
+                    left = left.saturating_sub(name.len() + 8);
+                    left > 0
+                };
+                let count = all.iter().take_while(fits).count();
+                all.truncate(count);
+                Answer::Listed(all)
+            }
+        };
+        Ok((Vec::new(), answer))
+    };
+    answer().unwrap_or_else(|error| (Vec::new(), Answer::Failed(error)))
 }
 
 fn follow_on_disk(job: DiskJob, services: &Services, rules: &Rules, out: &Outbox) {

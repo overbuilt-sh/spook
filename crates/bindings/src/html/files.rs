@@ -9,13 +9,12 @@ use crate::webidl::{Cx, Interface, State, interface, world_of};
 use crate::world::World;
 use spook_dom::{Document, NodeId};
 use spook_js::{Flags, HostClass, JsResult, ObjectId, PropertyKey, Tracer, Value, Vm};
-use spook_net::Contents;
+use spook_net::{Contents, in_milliseconds};
 use std::cell::RefCell;
 use std::collections::HashSet;
 use std::io;
 use std::path::Path;
 use std::rc::Rc;
-use std::time::UNIX_EPOCH;
 
 /// A control wants files, which the host answers with [`give`].
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -62,8 +61,7 @@ impl ChosenFile {
         let about = std::fs::metadata(path)?;
         let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
         let kind = if about.is_dir() { "" } else { spook_net::kind_of_file(&name) }.to_owned();
-        let modified = about.modified().ok().and_then(|time| time.duration_since(UNIX_EPOCH).ok());
-        let modified = modified.map_or(0.0, |time| time.as_millis() as f64);
+        let modified = in_milliseconds(about.modified().ok());
         Ok(Self { name, kind, bytes: Contents::file(path.to_owned(), &about), modified })
     }
 }

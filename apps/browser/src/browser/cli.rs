@@ -273,7 +273,11 @@ impl Session {
 }
 
 pub(crate) fn run() -> Result<(), Box<dyn std::error::Error>> {
-    let args = std::env::args().skip(2).collect::<Vec<_>>();
+    let mut args = std::env::args().skip(2).collect::<Vec<_>>();
+    // The pages look for it themselves.
+    if args.first().is_some_and(|first| first == crate::process::SEPARATE) {
+        args.remove(0);
+    }
     if matches!(args.first().map(String::as_str), Some("--help" | "help")) {
         println!("{HELP}");
         return Ok(());
