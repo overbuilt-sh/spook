@@ -3,7 +3,7 @@
 use super::{Link, News};
 use crate::codecs::{self, parameter, repeated};
 use crate::picture::{self, Frame};
-use crate::sdp::{Codec, Extension, Media};
+use crate::sdp::{Codec, Extension};
 use crate::sound::Spoken;
 use std::time::Instant;
 use str0m::bwe::Bitrate;
