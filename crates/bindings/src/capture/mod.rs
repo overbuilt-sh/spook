@@ -6,8 +6,8 @@
 
 mod constraints;
 mod devices;
-mod stream;
-mod track;
+pub mod stream;
+pub mod track;
 
 pub use devices::{DEVICE_INFO, INPUT_INFO, MEDIA_DEVICES, OF_NAVIGATOR, devices_changed};
 pub use stream::{STREAM, Stream};

@@ -414,6 +414,10 @@ impl Policies {
         self.decide(Some(cause), Policy::check_wasm)
     }
 
+    pub fn allows_webrtc(&self, cause: &Cause) -> bool {
+        self.decide(Some(cause), Policy::check_webrtc)
+    }
+
     pub fn allows_object(&self, document: &Url, cause: &Cause) -> bool {
         self.decide(Some(cause), |policy| policy.check_object(document))
     }

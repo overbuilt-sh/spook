@@ -13,6 +13,13 @@ fn be_pages() {
     main().unwrap();
 }
 
+/// The same for the process that decodes.
+#[test]
+#[ignore = "this is no test"]
+fn be_decoders() {
+    decode().unwrap();
+}
+
 fn wait_for<T>(pages: &Pages, find: impl Fn(News) -> Option<T>) -> T {
     let end = Instant::now() + LIMIT;
     while Instant::now() < end {
@@ -326,11 +333,21 @@ fn processes_write_everything_before_they_end() {
 /// Processes have no sound card, and films go by what the browser plays.
 #[test]
 fn films_are_heard() {
-    let film = include_bytes!("../../../../crates/media/tests/flash-vp9-opus.webm");
-    let path = std::env::temp_dir().join(format!("spook-heard-{}", std::process::id()));
+    are_heard("webm", include_bytes!("../../../../crates/media/tests/flash-vp9-opus.webm"));
+}
+
+/// Only another process can decode these, and the browser has to start it.
+#[cfg(target_os = "macos")]
+#[test]
+fn films_that_the_system_decodes_are_heard() {
+    are_heard("mp4", include_bytes!("../../../../crates/media/tests/flash-h264-aac.mp4"));
+}
+
+fn are_heard(kind: &str, film: &[u8]) {
+    let path = std::env::temp_dir().join(format!("spook-heard-{kind}-{}", std::process::id()));
     std::fs::create_dir_all(&path).unwrap();
-    std::fs::write(path.join("film.webm"), film).unwrap();
-    let html = "<title>film</title><body><video src=film.webm></video><script>
+    std::fs::write(path.join("film"), film).unwrap();
+    let html = "<title>film</title><body><video src=film></video><script>
         const film = document.querySelector('video');
         onclick = () => film.play().catch(error => document.title = error);
         film.onended = () => document.title = 'ended';</script>";
@@ -410,6 +427,7 @@ fn ear() -> (Ear, Said, mpsc::Receiver<Event>) {
         events,
         wake: Arc::new(|| {}),
         files: HashMap::new(),
+        decoders: Decoders::default(),
         challenges: Challenges::default(),
     };
     (ear, said, inbox)
@@ -548,15 +566,6 @@ fn only_the_user_gives_permissions() {
     let all = Power::ALL.map(|power| (power.name().to_owned(), true));
     let agreed = [(site.origin().ascii_serialization(), all.into())].into();
     lock(&ear.known).agreed.note(Whose::Space(FIRST), agreed);
-    // Cameras and microphones are not for processes of pages, whatever the user said.
-    for (id, power) in [(6, Power::Camera), (7, Power::Microphone)] {
-        ear.hear(FromPages::Wants { tab: 1, power, url: site.clone(), id, is_item: false }).unwrap();
-        assert!(matches!(said.try_recv(), Ok((ToPages::Permit(no, Permit::Denied), _)) if no == id));
-    }
-    let state = State { records: [true; 2], ..State::default() };
-    ear.hear(FromPages::News(News::State(1, state.into()))).unwrap();
-    let Ok(Event::News(_, News::State(1, state))) = inbox.try_recv() else { panic!() };
-    assert_eq!(state.records, [false; 2]);
     // That is only so while the user sees that site.
     lock(&ear.known).shown.insert(1, url("https://example.com/"));
     ear.hear(seeks(3)).unwrap();
@@ -584,6 +593,88 @@ fn only_the_user_gives_permissions() {
 }
 
 /// What the user said in one space says nothing about others.
+#[test]
+fn only_the_browser_decides_who_films() {
+    let (mut ear, said, inbox) = ear();
+    let site = Url::parse("https://example.org/a").unwrap();
+    let allow = |ear: &Ear, powers: &[Power]| {
+        let all = powers.iter().map(|power| (power.name().to_owned(), true)).collect();
+        let agreed = [(site.origin().ascii_serialization(), all)].into();
+        lock(&ear.known).agreed.note(Whose::Space(FIRST), agreed);
+    };
+    lock(&ear.known).agreed = Agreed::new(vec![Permission::Camera, Permission::Microphone]);
+    let list = |ear: &mut Ear| {
+        ear.hear(FromPages::ListsDevices { tab: 1, id: 1 }).unwrap();
+        let Ok((ToPages::Devices(1, all), _)) = said.try_recv() else { panic!() };
+        all.into_iter().map(|device| (device.id, device.name)).collect::<Vec<_>>()
+    };
+    let own = |id: &str, name: &str| (id.to_owned(), name.to_owned());
+    // The process never hears what the system calls them, nor their names before it may.
+    assert_eq!(list(&mut ear), [own("0", ""), own("1", "")]);
+    allow(&ear, &[Power::Camera]);
+    assert_eq!(list(&mut ear), [own("0", "Made-up camera"), own("1", "")]);
+
+    let mode = Some(Mode { size: [64, 48], rate: 30.0 });
+    let opens = |ear: &mut Ear, tab, device: &str, mode| {
+        ear.hear(FromPages::OpensDevice { tab, id: 2, device: device.to_owned(), mode, is_clean: false })
+            .unwrap();
+        let Ok((ToPages::Opened(2, result), mut handles)) = said.try_recv() else { panic!() };
+        assert_eq!((result.is_ok(), handles.len()), (!handles.is_empty(), usize::from(result.is_ok())));
+        handles.pop()
+    };
+    let lamps = || {
+        let records =
+            |event| if let Event::News(_, News::Records(1, records)) = event { Some(records) } else { None };
+        inbox.try_iter().filter_map(records).last()
+    };
+    // The microphone, a tab that nobody sees or that is not there, and no device.
+    assert!(opens(&mut ear, 1, "1", None).is_none());
+    // One cannot pass for the other.
+    assert!(opens(&mut ear, 1, "1", mode).is_none() && opens(&mut ear, 1, "0", None).is_none());
+    assert!(opens(&mut ear, 2, "0", mode).is_none() && opens(&mut ear, 9, "0", mode).is_none());
+    assert!(opens(&mut ear, 1, "camera", mode).is_none() && opens(&mut ear, 1, "7", mode).is_none());
+    lock(&ear.known).panes.clear();
+    assert!(opens(&mut ear, 1, "0", mode).is_none());
+    lock(&ear.known).panes.insert(7, 1);
+    assert_eq!(lamps(), None);
+
+    let wait = |wanted| {
+        let start = Instant::now();
+        while lamps() != Some(wanted) {
+            assert!(start.elapsed() < LIMIT);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    };
+    // It shows for as long as the process has the channel, whatever that says.
+    let state = |url: &Url| {
+        let state = State { url: Some(url.clone()), ..State::default() };
+        FromPages::News(News::State(1, state.into()))
+    };
+    let camera = opens(&mut ear, 1, "0", mode).unwrap();
+    assert_eq!(lamps(), Some([true, false]));
+    ear.hear(state(&site)).unwrap();
+    let told = inbox.try_iter().find_map(|event| match event {
+        Event::News(_, News::State(1, state)) => Some(state.records),
+        _ => None,
+    });
+    assert_eq!(told, Some([true, false]));
+    drop(camera);
+    wait([false; 2]);
+
+    // The browser closes it if the process does not.
+    let _first = opens(&mut ear, 1, "0", mode).unwrap();
+    ear.hear(state(&Url::parse("https://example.com/").unwrap())).unwrap();
+    wait([false; 2]);
+    ear.hear(state(&site)).unwrap();
+    let _second = opens(&mut ear, 1, "0", mode).unwrap();
+    allow(&ear, &[]);
+    let over = lock(&ear.known).may_not_record();
+    assert_eq!(over.len(), 1);
+    end(over);
+    wait([false; 2]);
+    assert!(opens(&mut ear, 1, "0", mode).is_none());
+}
+
 #[test]
 fn permissions_go_by_where_a_tab_is_from() {
     let (mut ear, said, inbox) = ear();

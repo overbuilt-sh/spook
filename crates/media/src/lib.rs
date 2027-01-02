@@ -26,6 +26,10 @@ mod whole;
 
 pub use buffer::Buffer;
 pub use clock::RATE;
+pub use codec::{
+    Elsewhere, LivePictures, MAX_CHANNELS, MAX_PIXELS, Pictures, Sounds, decode_elsewhere, system_pictures,
+    system_sounds,
+};
 pub use kinds::{Answer, can_append, can_play, has_no_times};
 pub use live::{Device, DeviceKind, Facing, Feeder, Live, LiveSource, Mode, Opening, Taker};
 pub use mixer::{Mixer, Output, Sound, Source};
@@ -35,7 +39,7 @@ pub use reader::Reader;
 pub use resample::{Moment, Resampler};
 /// What cameras and microphones of macOS give.
 #[cfg(target_os = "macos")]
-pub use system::{picture_in, sound_in};
+pub use system::{picture_in, press::Press, sound_in};
 pub use webm::{Event, Start};
 pub use whole::decode_whole;
 

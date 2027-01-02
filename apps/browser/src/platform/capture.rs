@@ -2,6 +2,7 @@
 //! well when the first of each kind opens.
 
 use super::Request;
+use super::voice::{self, Voice};
 use block2::RcBlock;
 use dispatch2::{DispatchQueue, DispatchQueueAttr};
 use objc2::rc::Retained;
@@ -224,38 +225,51 @@ fn microphone(device: &AVCaptureDevice) -> DeviceKind {
         })
     };
     // Whatever it has comes to us in this rate.
-    DeviceKind::Microphone { rate: RATE, channels: channels.unwrap_or(1) }
+    DeviceKind::Microphone { rate: RATE, channels: channels.unwrap_or(1), can_clean: voice::is_on() }
 }
 
 /// Opens one for as long as somebody has its source. The page may do that, but
 /// the system can still say no.
 pub fn open(opening: Opening) {
-    let Opening { device, mode, source, answer } = opening;
+    let Opening { device, mode, is_clean, source, answer } = opening;
     let run = move || {
         let may = allow(mode.is_some());
         // The page may be gone by the time the user answered.
         if Arc::strong_count(&source) < 2 {
             return;
         }
-        let running = may.and_then(|()| Running::start(&device, mode, &source));
-        let running = match running {
+        let running = may.and_then(|()| match is_clean {
+            true => Voice::start(&device, &source).map(On::Voice),
+            false => Running::start(&device, mode, &source).map(On::Plain),
+        });
+        let mut running = match running {
             Ok(running) => running,
             Err(why) => return answer(Err(why)),
         };
         let (stop, stopped) = channel::<()>();
         let feeder = source.feeder();
         source.keep(stop);
-        answer(Ok(()));
+        answer(Ok(name_of(&device)));
         drop(source);
         // This ends at once when the other side is dropped with the source.
         while stopped.recv_timeout(CHECK) == Err(RecvTimeoutError::Timeout) {
-            if !running.is_there() {
+            if !running.keep_up() {
                 feeder.give(&Live::End);
             }
         }
     };
     // Without a thread, the source is dropped, and nothing opens.
     _ = std::thread::Builder::new().name("device".into()).spawn(run);
+}
+
+/// What the user knows a device as.
+#[allow(unsafe_code)]
+fn name_of(id: &str) -> String {
+    // SAFETY: This only reads what the device is.
+    let name = unsafe {
+        AVCaptureDevice::deviceWithUniqueID(&NSString::from_str(id)).map(|device| device.localizedName())
+    };
+    name.map(|name| name.to_string()).unwrap_or_default()
 }
 
 /// Waits until the user told macOS whether this program may use these.
@@ -278,6 +292,22 @@ fn allow(is_camera: bool) -> Result<(), String> {
         _ => false,
     };
     if may { Ok(()) } else { Err(format!("macOS does not let Spook use the {name}")) }
+}
+
+/// A device that is on, in one of the two ways.
+enum On {
+    Plain(Running),
+    Voice(Voice),
+}
+
+impl On {
+    /// Returns whether it is still there.
+    fn keep_up(&mut self) -> bool {
+        match self {
+            Self::Plain(running) => running.is_there(),
+            Self::Voice(voice) => voice.keep_up(),
+        }
+    }
 }
 
 /// A device that is on until this is dropped.

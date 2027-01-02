@@ -157,11 +157,15 @@ def run(app, is_apart, say):
                     say(left.pop(name), text)
             for what in left.values():
                 say(what, "nothing was heard of it")
-            pages = [child for child, (parent, command) in processes().items() if parent == pid and command.endswith("--pages")]
+            started = {child: command for child, (parent, command) in processes().items() if parent == pid}
+            pages = [child for child, command in started.items() if command.endswith(("--pages", "--decoders"))]
             if is_apart:
                 say("pages are in a process of their own", "ok" if pages else "there is none")
                 if pages:
                     say("the system holds it in a sandbox", "ok" if all(map(is_held, pages)) else "it does not")
+                if IS_MAC:
+                    has_decoders = any(command.endswith("--decoders") for command in started.values())
+                    say("H.264 and AAC are decoded in another one", "ok" if has_decoders else "there is none")
             else:
                 say("pages are in the browser's process", "ok" if not pages else "there is another one")
         finally:

@@ -1,10 +1,12 @@
 //! The decoders of macOS for H.264 and AAC: VideoToolbox and AudioToolbox.
 //!
-//! Both have only a C interface, so this is the one place of the crate with
-//! `unsafe`, see `docs/decisions/0017-video-and-audio.md`. It decides nothing: what
+//! Both have only a C interface, so this is, with [`press`], the one place of the crate
+//! with `unsafe`, see `docs/decisions/0017-video-and-audio.md`. It decides nothing: what
 //! comes here was checked in [`crate::mpeg`], and each call takes one frame and is
 //! over when that is decoded, so that nothing of ours has to outlive it.
 #![allow(unsafe_code)]
+
+pub mod press;
 
 use crate::codec::MAX_PIXELS;
 use crate::mpeg::{Aac, Kind, Parameters};

@@ -50,7 +50,7 @@ mod tests {
         };
         tell(vec![
             device("camera", DeviceKind::Camera { modes, facing: None }),
-            device("microphone", DeviceKind::Microphone { rate: RATE, channels: 1 }),
+            device("microphone", DeviceKind::Microphone { rate: RATE, channels: 1, can_clean: false }),
         ]);
     }
 
@@ -59,6 +59,6 @@ mod tests {
             let picture = Picture::black(width as usize, height as usize);
             opening.source.feeder().give(&Live::Picture(Arc::new(picture)));
         }
-        (opening.answer)(Ok(()));
+        (opening.answer)(Ok(format!("Made-up {}", opening.device)));
     }
 }

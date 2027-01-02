@@ -43,20 +43,41 @@ pub fn command(paths: &[PathBuf]) -> std::io::Result<Command> {
     command_of(&std::env::current_exe()?, paths)
 }
 
+/// Starts this program again to decode films and sound with what the system has. It
+/// can read no files of the user, and has to call [`enter`] too.
+pub fn decoders() -> std::io::Result<Command> {
+    decoders_of(&std::env::current_exe()?)
+}
+
 /// The same with another program, for tests.
+#[doc(hidden)]
+pub fn decoders_of(program: &Path) -> std::io::Result<Command> {
+    #[cfg(target_os = "macos")]
+    return macos::decoders(program).map(alone);
+    // No other system has any that we use.
+    #[cfg(not(target_os = "macos"))]
+    command_of(program, &[])
+}
+
+/// The same as [`command`] with another program, for tests.
 #[doc(hidden)]
 pub fn command_of(program: &Path, paths: &[PathBuf]) -> std::io::Result<Command> {
     #[cfg(target_os = "macos")]
-    let mut command = macos::command(program, paths)?;
+    let command = macos::command(program, paths)?;
     #[cfg(not(target_os = "macos"))]
-    let mut command = {
+    let command = {
         // The process sees to it itself.
         let _ = paths;
         Command::new(program)
     };
+    Ok(alone(command))
+}
+
+/// Keeps nearly all of the environment from it.
+fn alone(mut command: Command) -> Command {
     let kept = KEPT.iter().filter_map(|name| Some((name, std::env::var_os(name)?)));
     command.env_clear().envs(kept);
-    Ok(command)
+    command
 }
 
 /// Whether the process has no other threads yet, as far as that matters.

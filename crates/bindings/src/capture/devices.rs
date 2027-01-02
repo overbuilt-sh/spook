@@ -125,7 +125,7 @@ impl Seen {
                         ("resizeMode", text("none")),
                     ]);
                     settings.extend(facing.map(|facing| ("facingMode", text(facing_word(facing)))));
-                    Way { device: self.clone(), mode: Some(Mode { size, rate }), settings }
+                    Way { device: self.clone(), mode: Some(Mode { size, rate }), is_clean: false, settings }
                 };
                 let modes = modes.iter().filter(|mode| mode.size.iter().all(|side| *side > 0));
                 let ways = modes.flat_map(|mode| {
@@ -134,19 +134,25 @@ impl Seen {
                 });
                 ways.collect()
             }
-            DeviceKind::Microphone { channels, .. } => {
-                let mut settings = names();
-                settings.extend([
-                    ("sampleRate", Word::Number(f64::from(RATE))),
-                    ("sampleSize", Word::Number(16.0)),
-                    ("channelCount", Word::Number(f64::from((*channels).clamp(1, 2)))),
-                    // About what devices give at once.
-                    ("latency", Word::Number(0.01)),
-                    ("echoCancellation", Word::Flag(false)),
-                    ("autoGainControl", Word::Flag(false)),
-                    ("noiseSuppression", Word::Flag(false)),
-                ]);
-                vec![Way { device: self.clone(), mode: None, settings }]
+            DeviceKind::Microphone { channels, can_clean, .. } => {
+                let way = |is_clean: bool| {
+                    let channels = if is_clean { 1 } else { (*channels).clamp(1, 2) };
+                    let mut settings = names();
+                    settings.extend([
+                        ("sampleRate", Word::Number(f64::from(RATE))),
+                        ("sampleSize", Word::Number(16.0)),
+                        ("channelCount", Word::Number(f64::from(channels))),
+                        // About what devices give at once.
+                        ("latency", Word::Number(0.01)),
+                        // The system does all of these or none.
+                        ("echoCancellation", Word::Flag(is_clean)),
+                        ("autoGainControl", Word::Flag(is_clean)),
+                        ("noiseSuppression", Word::Flag(is_clean)),
+                    ]);
+                    Way { device: self.clone(), mode: None, is_clean, settings }
+                };
+                // Pages that do not care get the first one.
+                [true, false].into_iter().filter(|is_clean| *can_clean || !is_clean).map(way).collect()
             }
             DeviceKind::Speaker => Vec::new(),
         }
@@ -176,8 +182,14 @@ impl Seen {
                 }
                 Word::Text(_) if matches!(*name, "deviceId" | "groupId") => word.value(cx),
                 Word::Text(_) | Word::Flag(_) => {
-                    let word = word.value(cx);
-                    cx.vm.new_array(vec![word]).into()
+                    let mut words: Vec<&Word> = Vec::new();
+                    for word in ways.iter().filter_map(|way| constraints::get(&way.settings, name)) {
+                        if !words.contains(&word) {
+                            words.push(word);
+                        }
+                    }
+                    let words = words.into_iter().map(|word| word.value(cx)).collect();
+                    cx.vm.new_array(words).into()
                 }
             };
             cx.put(object, name, value);
@@ -197,6 +209,7 @@ fn facing_word(facing: Facing) -> &'static str {
 struct Way {
     device: Seen,
     mode: Option<Mode>,
+    is_clean: bool,
     settings: Settings,
 }
 
@@ -221,7 +234,8 @@ fn choose(devices: &[Seen], is_camera: bool, wanted: &Constraints) -> Result<Opt
 pub struct Input {
     device: Seen,
     pub name: String,
-    mode: Cell<Option<Mode>>,
+    /// How it is open: with which pictures, and whether without echo.
+    how: Cell<(Option<Mode>, bool)>,
     pub settings: RefCell<Settings>,
 }
 
@@ -248,25 +262,26 @@ impl Input {
             }
         };
         let own = self.clone();
-        let mode = way.mode;
-        let done = move |cx: &mut Cx, values: &[Value], result: Result<(), String>| {
+        let how = (way.mode, way.is_clean);
+        let done = move |cx: &mut Cx, values: &[Value], result: Result<String, String>| {
             if let Err(why) = result {
                 let error = cx.new_exception("OperationError", &why);
                 return reject(cx, values[0], error);
             }
-            own.mode.set(mode);
+            own.how.set(how);
             own.settings.replace(way.settings);
             if let Some(track) = cx.state_of::<Track>(values[1]) {
                 track.constraints.replace(wanted);
             }
             resolve(cx, values[0], Value::Undefined);
         };
-        if mode == self.mode.get() {
-            return cx.queue(vec![promise, track], move |cx, values| done(cx, values, Ok(())));
+        if how == self.how.get() {
+            return cx.queue(vec![promise, track], move |cx, values| done(cx, values, Ok(String::new())));
         }
         let answer = Box::new(jobs::expect(cx, vec![promise, track], done));
         let device = self.device.device.id.clone();
-        cx.world.embedder.open_device(Opening { device, mode, source, answer });
+        let (mode, is_clean) = how;
+        cx.world.embedder.open_device(Opening { device, mode, is_clean, source, answer });
     }
 }
 
@@ -358,14 +373,19 @@ fn ask(cx: &mut Cx, values: &[Value], ways: Vec<(Way, Constraints)>) {
 fn open(cx: &mut Cx, values: &[Value], ways: Vec<(Way, Constraints)>) {
     cx.world.tracks.has_recorded.set(true);
     let sources: Vec<_> = ways.iter().map(|_| LiveSource::new()).collect();
-    let openings: Vec<_> = ways.iter().map(|(way, _)| (way.device.device.id.clone(), way.mode)).collect();
+    let openings: Vec<_> =
+        ways.iter().map(|(way, _)| (way.device.device.id.clone(), way.mode, way.is_clean)).collect();
     // What is left to do once the last one answered.
+    let names = Rc::new(RefCell::new(vec![String::new(); ways.len()]));
     let rest = Rc::new(Cell::new(Some((ways, sources.clone()))));
     let left = Rc::new(Cell::new(sources.len()));
-    for ((device, mode), source) in openings.into_iter().zip(sources) {
-        let (rest, left) = (rest.clone(), left.clone());
-        let answer = jobs::expect(cx, values.to_vec(), move |cx, values, result: Result<(), String>| {
+    for (at, ((device, mode, is_clean), source)) in openings.into_iter().zip(sources).enumerate() {
+        let (rest, left, names) = (rest.clone(), left.clone(), names.clone());
+        let answer = jobs::expect(cx, values.to_vec(), move |cx, values, result: Result<String, String>| {
             left.set(left.get() - 1);
+            if let Ok(name) = &result {
+                names.borrow_mut()[at].clone_from(name);
+            }
             if let Err(why) = result {
                 // This also closes what was opened already.
                 if rest.take().is_some() {
@@ -380,11 +400,12 @@ fn open(cx: &mut Cx, values: &[Value], ways: Vec<(Way, Constraints)>) {
                 if !ways.iter().all(|(way, _)| may(way)) {
                     return refuse(cx, values);
                 }
-                let result = hand_over(cx, values[1], ways, sources);
+                let result = hand_over(cx, values[1], ways, sources, names.take());
                 crate::fetch::body::settle(cx, values[0], result);
             }
         });
-        cx.world.embedder.open_device(Opening { device, mode, source, answer: Box::new(answer) });
+        let answer = Box::new(answer);
+        cx.world.embedder.open_device(Opening { device, mode, is_clean, source, answer });
     }
 }
 
@@ -394,18 +415,19 @@ fn hand_over(
     own: Value,
     ways: Vec<(Way, Constraints)>,
     sources: Vec<Arc<LiveSource>>,
+    names: Vec<String>,
 ) -> JsResult {
     let own = cx.state_of::<Devices>(own);
     let mut tracks = Vec::new();
-    for ((way, wanted), source) in ways.into_iter().zip(sources) {
+    for (((way, wanted), source), name) in ways.into_iter().zip(sources).zip(names) {
         let is_camera = way.device.is_camera();
         if let Some(own) = &own {
             own.has_used[usize::from(!is_camera)].set(true);
         }
         let input = Input {
-            name: way.device.device.name.clone(),
+            name,
             device: way.device,
-            mode: Cell::new(way.mode),
+            how: Cell::new((way.mode, way.is_clean)),
             settings: RefCell::new(way.settings),
         };
         let track = track::make(cx, is_camera, source, Some(Rc::new(input)), wanted)?;

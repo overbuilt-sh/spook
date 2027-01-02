@@ -85,8 +85,8 @@ fn main() -> Result<(), Box<dyn Error>> {
     if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--cli")) {
         return browser::cli::run();
     }
-    if std::env::args().any(|argument| process::ARGUMENTS == [argument.as_str()]) {
-        return process::main();
+    if let Some(ended) = process::run() {
+        return ended;
     }
     #[cfg(feature = "replay")]
     if let Some(path) = std::env::var_os("SPOOK_TRUST_ONLY") {

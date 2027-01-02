@@ -88,7 +88,7 @@ These decoders are written in C and C++, get data from strangers, and had faults
   (Zlib, Apache-2.0 or MIT), which the window uses as well.
 - **Pages must not reach them.** They are behind the same traits as the other decoders. Once pages have processes of their
   own ([0015](0015-process-isolation.md)), the sandbox of those allows neither framework, and frames go to a process that
-  only decodes. Until then, they run in the process of the browser, like all decoders.
+  only decodes. That is so with `--separate-pages`. Without it, they run in the process of the browser, like all decoders.
 
 ## No protected films
 

@@ -57,7 +57,8 @@ impl Track {
         self.source.borrow().is_some()
     }
 
-    fn end(&self) {
+    /// Ends it without telling.
+    pub fn end(&self) {
         self.taker.take();
         self.source.take();
     }
@@ -147,6 +148,33 @@ pub fn make(
             input,
         },
     )
+}
+
+/// One that comes from another browser. Nothing comes yet.
+pub fn make_remote(cx: &mut Cx, is_video: bool, source: Arc<LiveSource>, id: Option<String>) -> JsResult {
+    make_with(
+        cx,
+        Track {
+            number: Cell::default(),
+            is_video,
+            id: id.or_else(random_uuid).unwrap_or_default(),
+            label: format!("remote {}", if is_video { "video" } else { "audio" }),
+            is_enabled: Arc::new(AtomicBool::new(true)),
+            is_muted: Cell::new(true),
+            source: RefCell::new(Some(source)),
+            taker: RefCell::default(),
+            constraints: RefCell::default(),
+            input: None,
+        },
+    )
+}
+
+/// Says at once whether something comes from another browser.
+pub fn mute(cx: &mut Cx, object: Value, is_quiet: bool) {
+    let Some(track) = cx.state_of::<Track>(object).filter(|track| track.is_live()) else { return };
+    if track.is_muted.replace(is_quiet) != is_quiet {
+        events::fire(cx, object, if is_quiet { "mute" } else { "unmute" }, false, false);
+    }
 }
 
 fn make_with(cx: &mut Cx, track: Track) -> JsResult {
