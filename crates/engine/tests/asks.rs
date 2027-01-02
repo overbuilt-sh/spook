@@ -1869,7 +1869,7 @@ fn graphs_hear_the_microphone_and_give_sound_to_calls() {
     next(&mut page, Page::device_lists)(devices());
     let opening = next(&mut page, Page::openings);
     let feeder = opening.source.feeder();
-    (opening.answer)(Ok(()));
+    (opening.answer)(Ok("Front".to_owned()));
     drop(opening.source);
     says(&mut page, "true,0,audio,live");
     let until = |page: &mut Page, source: &str| {

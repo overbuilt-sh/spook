@@ -925,7 +925,7 @@ fn construct(cx: &mut Cx) -> JsResult {
             getrandom::fill(&mut bytes).expect("a system without random numbers has no encryption either");
             u32::from_ne_bytes(bytes)
         },
-        abilities: Abilities::new(cfg!(target_os = "macos")),
+        abilities: Abilities::new(super::sight::has_h264()),
         max_message: u64::from(MAX_MESSAGE),
     });
     let object = cx.construct(Peer {
