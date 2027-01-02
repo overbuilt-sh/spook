@@ -47,9 +47,19 @@ pub type Carrier = Arc<dyn Fn(u64, Parcel) + Send + Sync>;
 #[derive(Debug, serde::Serialize, serde::Deserialize)]
 pub enum Parcel {
     Message(Mail),
-    Navigate { request: Box<Request>, replace: bool, directives: Option<String> },
+    Navigate {
+        request: Box<Request>,
+        replace: bool,
+        directives: Option<String>,
+    },
     Close,
     Focus,
+    /// A message for a port, which the number is of then.
+    Port {
+        data: Vec<u8>,
+        ports: Vec<u64>,
+    },
+    PortClosed,
 }
 
 /// A message between windows.
@@ -57,6 +67,8 @@ pub enum Parcel {
 pub struct Mail {
     /// Empty if it cannot go to other processes. The page there hears of an error then.
     data: Vec<u8>,
+    /// The numbers of the ports that move along.
+    pub ports: Vec<u64>,
     /// The origin of who sent it.
     pub from: String,
     /// The tab of that window, and the frames there as in [`TabFrame`].
@@ -277,19 +289,24 @@ pub fn navigable(vm: &mut Vm, world: &World, spot: &TabFrame) -> Rc<Navigable> {
 pub fn post(cx: &Cx, spot: &TabFrame, from: &Window, message: Message, target: Option<url::Origin>) {
     let source = TabFrame::of(&cx.world, &from.navigable);
     let (spot, origin) = (spot.clone(), from.origin.clone());
-    let is_far = lock(&spot.tab.inside).carrier.is_some();
-    if is_far && !spot.is_gone() {
+    let (carrier, to) = {
+        let inside = lock(&spot.tab.inside);
+        (inside.carrier.clone(), inside.number)
+    };
+    if let Some(carrier) = carrier.filter(|_| !spot.is_gone()) {
         let Some(source) = source else { return };
         let number = lock(&source.tab.inside).number;
-        let mail = Mail {
-            data: message.to_bytes(),
-            from: origin.ascii_serialization(),
-            source: number,
-            source_frames: source.frames.to_vec(),
-            to: spot.frames.to_vec(),
-            target: target.map(|target| target.ascii_serialization()),
-        };
-        spot.tab.carry(|| Parcel::Message(mail));
+        message.carry(to, &carrier, |data, ports| {
+            Parcel::Message(Mail {
+                data,
+                ports,
+                from: origin.ascii_serialization(),
+                source: number,
+                source_frames: source.frames.to_vec(),
+                to: spot.frames.to_vec(),
+                target: target.map(|target| target.ascii_serialization()),
+            })
+        });
         return;
     }
     let Some(post) = lock(&spot.tab.inside).post.clone() else { return };
@@ -298,11 +315,12 @@ pub fn post(cx: &Cx, spot: &TabFrame, from: &Window, message: Message, target: O
 
 /// Gives a message from another process to the page of a tab. `source` is the tab that it
 /// is from.
-pub fn take_in(tab: &Arc<Tab>, mail: Mail, source: Arc<Tab>) {
+pub fn take_in(tab: &Arc<Tab>, mail: Mail, source: Arc<Tab>, carrier: &Carrier) {
+    let message = Message::arrived(&mail.data, mail.ports, carrier);
     let Some(post) = lock(&tab.inside).post.clone() else { return };
     let read =
         |origin: &str| url::Url::parse(origin).map_or_else(|_| url::Origin::new_opaque(), |url| url.origin());
-    let Mail { data, from, source_frames, to, target, .. } = mail;
+    let Mail { from, source_frames, to, target, .. } = mail;
     let spot = TabFrame { tab: tab.clone(), frames: to.into() };
     let source = TabFrame::far(source, source_frames);
     hand_over(
@@ -324,6 +342,7 @@ fn hand_over(
     target: Option<url::Origin>,
 ) {
     post.send(move |world, _| {
+        message.note(&world.commons);
         let window = spot.window(world);
         let Some(window) = window.filter(|w| target.is_none_or(|target| target == w.origin)) else { return };
         let world = world.clone();

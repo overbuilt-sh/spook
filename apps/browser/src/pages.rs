@@ -27,7 +27,7 @@ use spook_engine::{
     SignIn, SiteData, TellDevices, TellPermit, Url, Visit, Wish, wire,
 };
 use spook_engine::{Assist, BlockKey};
-use spook_engine::{Carrier, Mail, Parcel, Tab as Known, TabFrame};
+use spook_engine::{Carrier, Mail, Parcel, Tab as Known, TabFrame, take_in_port};
 use std::cell::{Cell, Ref, RefCell};
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -280,6 +280,10 @@ pub enum Order {
     Related(TabId, Option<(TabId, Vec<u64>)>, bool),
     /// A page in another process sent a message to this one.
     Mail(TabId, Mail),
+    /// Something came for a port with this number, or nothing will any more.
+    Port(u64, Option<(Vec<u8>, Vec<u64>)>),
+    /// What the `sessionStorage` of the tab had when another process had it.
+    Remember(TabId, Vec<(String, String)>),
     /// The page of this tab does not want to be known to others any more, or is gone.
     Cut(TabId),
     /// What the user chose for the control that asked last, such as a date. More
@@ -460,7 +464,9 @@ pub enum News {
     /// Says the same as [`Order::Related`] of a tab that was just opened here.
     Related(TabId, Option<(TabId, Vec<u64>)>, bool),
     /// A page wants something of a tab that is in another process.
-    Sends(TabId, Parcel),
+    Sends(u64, Parcel),
+    /// What is in the `sessionStorage` of a tab that another process shows now.
+    Keeps(TabId, Vec<(String, String)>),
     /// The page does not want to be known to the tabs that knew the one before.
     Cuts(TabId),
     // These are said in another way between processes, see [`crate::process`]. They
@@ -1440,7 +1446,11 @@ impl Host {
                 });
                 // What others want of it is for the process that shows it.
                 let carrier = self.carrier();
-                self.with(tab, |tab| tab.page.set_carrier(Some(carrier)));
+                let session = self.with(tab, |tab| {
+                    tab.page.set_carrier(Some(carrier));
+                    tab.page.session_data()
+                });
+                self.send(News::Keeps(tab, session.unwrap_or_default()));
             }
             Order::Related(tab, opener, is_from_script) => {
                 let opener = opener.map(|(opener, frames)| TabFrame::far(self.known(opener), frames));
@@ -1448,8 +1458,11 @@ impl Host {
             }
             Order::Mail(tab, mail) => {
                 let source = self.known(mail.source);
-                self.with(tab, |tab| tab.page.take_in(mail, source));
+                let carrier = self.carrier();
+                self.with(tab, |tab| tab.page.take_in(mail, source, &carrier));
             }
+            Order::Port(number, mail) => take_in_port(number, mail, &self.carrier()),
+            Order::Remember(tab, session) => _ = self.with(tab, |tab| tab.page.remember(session)),
             Order::Cut(tab) => {
                 if let Some(stranger) = self.strangers.remove(&tab) {
                     stranger.set_closed();

@@ -231,8 +231,18 @@ impl Page {
     }
 
     /// Gives a message of a page in another process to this one.
-    pub fn take_in(&mut self, mail: Mail, source: Arc<Tab>) {
-        take_in(&self.tabs.own.borrow(), mail, source);
+    pub fn take_in(&mut self, mail: Mail, source: Arc<Tab>, carrier: &Carrier) {
+        take_in(&self.tabs.own.borrow(), mail, source, carrier);
+    }
+
+    /// The `sessionStorage` of the tab, by key.
+    pub fn session_data(&self) -> Vec<(String, String)> {
+        self.storage.saved()
+    }
+
+    /// Gives back what the tab had of that in another process.
+    pub fn remember(&mut self, session: Vec<(String, String)>) {
+        self.storage.fill(session);
     }
 
     /// Whether the page does not want to be known to who knew the one before, since the

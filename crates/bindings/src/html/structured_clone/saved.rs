@@ -232,7 +232,12 @@ impl Writer {
                 file.path.iter().for_each(|name| self.bytes(name.as_bytes()));
             }
             // These cannot be stored.
-            Object::Shared(..) | Object::Module(..) | Object::Moved(_) | Object::Open => self.0.push(u8::MAX),
+            Object::Shared(..) | Object::Module(..) | Object::Open => self.0.push(u8::MAX),
+            // Only in messages.
+            Object::Moved(index) => {
+                self.0.push(20);
+                self.count(*index);
+            }
         }
     }
 }
@@ -387,6 +392,7 @@ impl<'a> Reader<'a> {
                 Object::Buffer(bytes.to_vec(), Some(max_length).filter(|most| *most >= bytes.len()))
             }
             19 => Object::Files(self.list(Self::blob)?),
+            20 => Object::Moved(self.count()?),
             _ => return None,
         })
     }

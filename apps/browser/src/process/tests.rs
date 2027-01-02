@@ -365,8 +365,9 @@ fn windows_of_different_sites_talk() {
     arrives(&pages, tab, &format!("{web}/opener"));
     shows(&pages, pane, [0, 255, 0]);
     evaluate(&pages, tab, &format!(
-        "window.heard = []; onmessage = e => heard.push([JSON.stringify(e.data), e.origin, e.source === popup].join(' '));
-         onmessageerror = e => heard.push('error');
+        "window.heard = []; window.ported = []; onmessage = e => {{ heard.push([JSON.stringify(e.data), e.origin, e.source === popup].join(' '));
+             if (e.ports[0]) {{ window.port = e.ports[0]; port.onmessage = e => ported.push(e.data) }} }}
+         onmessageerror = e => heard.push('error ' + e.ports.length);
          onclick = () => window.popup = window.open('{other}/popup', 'named'); 0"
     ));
     click(&pages, pane, Modifiers::default());
@@ -392,14 +393,19 @@ fn windows_of_different_sites_talk() {
     evaluate(&pages, popup, &format!(
         "window.heard = []; onmessage = e => {{ heard.push(e.data + ' ' + e.origin); e.source.postMessage('back', e.origin) }};
          opener.postMessage('wrong', '{other}'); opener.postMessage(new MessageChannel().port1 && 'plain', '{web}');
-         const channel = new MessageChannel(); opener.postMessage('port', '*', [channel.port1]);
+         const channel = new MessageChannel(); channel.port2.postMessage('early'); 
+         channel.port2.onmessage = e => {{ heard.push(e.data); e.ports[0]?.postMessage('reply') }};
+         opener.postMessage('port', '*', [channel.port1]); opener.postMessage(new WebAssembly.Module(new Uint8Array([0,97,115,109,1,0,0,0])), '*');
          opener.postMessage({{a: [1, new Date(5)]}}, '*'); 0"
     ));
     until(
         tab,
         "heard.join('|')",
-        &format!("\"plain\" {other} true|error|{{\"a\":[1,\"1970-01-01T00:00:00.005Z\"]}} {other} true"),
+        &format!(
+            "\"plain\" {other} true|\"port\" {other} true|error 0|{{\"a\":[1,\"1970-01-01T00:00:00.005Z\"]}} {other} true"
+        ),
     );
+    until(tab, "ported.join()", "early");
     evaluate(
         &pages,
         tab,
@@ -407,6 +413,15 @@ fn windows_of_different_sites_talk() {
     );
     until(popup, "heard.join()", &format!("yes {web}"));
     until(tab, "heard.join()", &format!("\"back\" {other} true"));
+    // A port goes on wherever its pages are, and can take others along.
+    evaluate(
+        &pages,
+        tab,
+        "heard = []; const more = new MessageChannel(); more.port1.onmessage = e => ported.push(e.data);
+         port.postMessage('over port', [more.port2]); 0",
+    );
+    until(popup, "heard[1]", "over port");
+    until(tab, "ported.join()", "early,reply");
     // It is still the same window once it is somewhere else.
     evaluate(&pages, tab, &format!("heard = []; popup.location = '{web}/back'; 0"));
     arrives(&pages, popup, &format!("{web}/back"));
@@ -423,6 +438,30 @@ fn windows_of_different_sites_talk() {
     assert_eq!(evaluate(&pages, tab, "String(popup.closed)"), "false");
     pages.send(Order::Close(popup));
     until(tab, "String(popup.closed)", "true");
+}
+
+/// As a shop needs it, whose user pays elsewhere and comes back.
+#[test]
+fn what_a_tab_stored_outlives_its_process() {
+    let (web, _requests) = web();
+    let web = web.trim_end_matches('/');
+    let pages = Pages::apart(Arc::new(|| {}), None, None).unwrap();
+    let tab = open(&pages, "first");
+    let visit = |site: &str, order| {
+        let url = format!("{}/page{order}", web.replace("127.0.0.1", site));
+        go(&pages, tab, &url, order);
+        arrives(&pages, tab, &url);
+    };
+    visit("shop.localhost", 2);
+    evaluate(&pages, tab, "sessionStorage.basket = 'full'; 0");
+    let first = pages.as_apart().process_of(tab);
+    for (site, order) in ["a", "b", "c", "d", "e"].into_iter().zip(3..) {
+        visit(&format!("{site}.localhost"), order);
+        assert_eq!(evaluate(&pages, tab, "String(sessionStorage.basket)"), "undefined");
+    }
+    visit("shop.localhost", 8);
+    assert_ne!(pages.as_apart().process_of(tab), first);
+    assert_eq!(evaluate(&pages, tab, "String(sessionStorage.basket)"), "full");
 }
 
 /// A server that does not answer leaves the page where it is, and the user can stop.

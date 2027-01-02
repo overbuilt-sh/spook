@@ -39,6 +39,8 @@ const SAVING: Duration = Duration::from_secs(8);
 const AHEAD: Duration = Duration::from_millis(300);
 /// How many processes keep pages of a tab for going back.
 const MAX_ASLEEP: usize = 3;
+/// How many ports can go from one process to another.
+const MAX_WIRES: usize = 10_000;
 
 /// Whom an order is for.
 enum For {
@@ -66,6 +68,7 @@ fn target(order: &Order) -> For {
         | Order::Rouse(tab, ..)
         | Order::Related(tab, ..)
         | Order::Mail(tab, _)
+        | Order::Remember(tab, _)
         | Order::Cut(tab)
         | Order::Download(tab, _)
         | Order::Print(tab, ..)
@@ -105,6 +108,7 @@ fn target(order: &Order) -> For {
         | Order::SiteData(pane, _)
         | Order::Taken(pane) => For::Pane(*pane),
         Order::Zooms(..)
+        | Order::Port(..)
         | Order::Permits(..)
         | Order::Grant(..)
         | Order::DevicesChanged
@@ -137,6 +141,8 @@ struct Held {
     /// know each other. That is in the process that the tab began in, so it stays there.
     opener: Option<(TabId, Vec<u64>)>,
     opened_in: Option<Group>,
+    /// The `sessionStorage` of each site that is not there any more.
+    session: HashMap<Home, Vec<(String, String)>>,
     /// Whether a script opened it, and so may close it.
     is_from_script: bool,
     /// The history, with a number for each entry. Processes only know the addresses
@@ -163,6 +169,7 @@ impl Held {
             asleep: Vec::new(),
             opener: None,
             opened_in: None,
+            session: HashMap::new(),
             is_from_script: false,
             visits: Vec::new(),
             current: 0,
@@ -254,6 +261,8 @@ pub struct Apart {
     early: RefCell<VecDeque<News>>,
     /// What the window wants to know of stored data.
     listing: RefCell<Option<Listing>>,
+    /// The processes at both ends of each port that goes from one to another.
+    wires: RefCell<HashMap<u64, [u64; 2]>>,
     /// How many times each process was asked for that without an answer.
     asked: RefCell<HashMap<u64, usize>>,
     settings: RefCell<Settings>,
@@ -422,6 +431,7 @@ impl Apart {
             outbox,
             early: RefCell::default(),
             listing: RefCell::default(),
+            wires: RefCell::default(),
             asked: RefCell::default(),
             settings: RefCell::default(),
             speakers,
@@ -747,13 +757,16 @@ impl Apart {
 
     /// Tells a process that it has a tab, and its history.
     fn enter(&self, tab: TabId, group: &Group) {
-        let (order, relation) = {
+        let (order, relation, session) = {
             let tabs = self.tabs.borrow();
             let Some(held) = tabs.get(&tab) else { return };
             let relation = Order::Related(tab, held.opener.clone(), held.is_from_script);
             let visits = held.history_for(group);
+            let mut session = held.session.get(&group.home).cloned();
             let order = match held.asleep.iter().find(|(own, _)| own == group) {
                 Some((_, numbers)) => {
+                    // It still has that, and maybe more.
+                    session = None;
                     let pairs = numbers.iter().zip(&held.visits);
                     let same = pairs.take_while(|(number, (_, now))| *number == now).count();
                     Order::Rouse(tab, visits, held.current, same)
@@ -764,10 +777,13 @@ impl Apart {
                     Order::Open { tab, space: held.space, is_private, history }
                 }
             };
-            (order, relation)
+            (order, relation, session)
         };
         self.tell(group, order);
         self.tell(group, relation);
+        if let Some(session) = session {
+            self.tell(group, Order::Remember(tab, session));
+        }
     }
 
     /// The panes that show a tab.
@@ -922,6 +938,15 @@ impl Apart {
             let sites = site.as_ref().map_or_else(|| services.sites(), |site| [site.clone()].into());
             sites.iter().for_each(|site| services.forget_site(site, has_owner));
         }
+        let is_kept = |key: &str| {
+            site.as_ref().is_some_and(|site| {
+                let is_it = |origin| Url::parse(origin).ok().and_then(|url| Home::of(&url));
+                !key.split(' ').filter_map(is_it).any(|home| home.has_host(site))
+            })
+        };
+        for held in self.tabs.borrow_mut().values_mut().filter(|held| held.whose == whose) {
+            held.session.values_mut().for_each(|session| session.retain(|(key, _)| is_kept(key)));
+        }
         self.pass_on(Order::ForgetSite(whose, site));
     }
 
@@ -1052,6 +1077,9 @@ impl Apart {
             Event::Gone(number) => {
                 self.saving.borrow_mut().1.retain(|own| *own != number);
                 self.forget_lister(number);
+                let gone = |(port, ends): (&u64, &[u64; 2])| ends.contains(&number).then_some(*port);
+                let ports: Vec<u64> = self.wires.borrow().iter().filter_map(gone).collect();
+                ports.into_iter().for_each(|port| self.carry_to_port(number, port, None));
                 let Some(group) = self.group_of(number) else { return };
                 self.processes.borrow_mut().remove(&group);
                 let (mut broken, mut stays) = (Vec::new(), Vec::new());
@@ -1086,7 +1114,20 @@ impl Apart {
     fn take_news(&self, number: u64, news: News) {
         let news = match news {
             News::SiteData(_, all) => return self.take_list(number, all),
+            News::Sends(port, Parcel::Port { data, ports }) => {
+                return self.carry_to_port(number, port, Some((data, ports)));
+            }
+            News::Sends(port, Parcel::PortClosed) => return self.carry_to_port(number, port, None),
             News::Sends(tab, parcel) => return self.carry(number, tab, parcel),
+            News::Keeps(tab, session) => {
+                let Some(group) = self.group_of(number) else { return };
+                if let Some(held) = self.tabs.borrow_mut().get_mut(&tab)
+                    && held.groups().any(|own| *own == group)
+                {
+                    held.session.insert(group.home, session);
+                }
+                return;
+            }
             News::Related(tab, opener, is_from_script) => {
                 let Some(group) = self.group_of(number) else { return };
                 if let Some(held) = self.tabs.borrow_mut().get_mut(&tab)
@@ -1185,6 +1226,34 @@ impl Apart {
         }
     }
 
+    /// Notes ports that go from one process to another. Returns false if the first one made
+    /// something up.
+    fn wire(&self, from: u64, to: u64, ports: &[u64]) -> bool {
+        let mut wires = self.wires.borrow_mut();
+        let is_new = |port: &u64| process::is_of(*port, from) && !wires.contains_key(port);
+        if !ports.iter().all(is_new) || wires.len() + ports.len() > MAX_WIRES {
+            return false;
+        }
+        wires.extend(ports.iter().map(|port| (*port, [from, to])));
+        true
+    }
+
+    /// Takes something to the other end of a port, or says that this one closed.
+    fn carry_to_port(&self, from: u64, port: u64, mail: Option<(Vec<u8>, Vec<u64>)>) {
+        let ends = self.wires.borrow().get(&port).copied();
+        let Some(ends) = ends.filter(|ends| ends.contains(&from)) else { return };
+        let to = if ends[0] == from { ends[1] } else { ends[0] };
+        if mail.is_none() {
+            self.wires.borrow_mut().remove(&port);
+        }
+        if mail.as_ref().is_some_and(|(_, ports)| !self.wire(from, to, ports)) {
+            return;
+        }
+        if let Some(process) = self.processes.borrow().values().find(|process| process.number == to) {
+            process.send(Order::Port(port, mail));
+        }
+    }
+
     /// Does what a page wants of a tab in another process, if they know each other.
     fn carry(&self, number: u64, to: TabId, parcel: Parcel) {
         let Some(from) = self.group_of(number) else { return };
@@ -1207,10 +1276,17 @@ impl Apart {
         match parcel {
             Parcel::Message(mail) => {
                 let processes = self.processes.borrow();
-                if let Some(process) = group.and_then(|group| processes.get(&group))
-                    && process.may_read(mail.target.as_deref())
-                {
-                    process.send(Order::Mail(to, mail));
+                let process = group.and_then(|group| processes.get(&group));
+                match process.filter(|process| process.may_read(mail.target.as_deref())) {
+                    Some(process) if self.wire(number, process.number, &mail.ports) => {
+                        process.send(Order::Mail(to, mail));
+                    }
+                    // Nobody will ever have the other end.
+                    _ => {
+                        let own = processes.get(&from);
+                        let close = |port: &u64| own.map(|own| own.send(Order::Port(*port, None)));
+                        mail.ports.iter().for_each(|port| _ = close(port));
+                    }
                 }
             }
             Parcel::Navigate { request, replace, directives } => {
@@ -1221,8 +1297,8 @@ impl Apart {
                 }
             }
             Parcel::Close if is_child => self.say(News::Closes(to)),
-            // Nobody closes who opened them.
-            Parcel::Close => {}
+            // Nobody closes who opened them, and ports were taken before.
+            Parcel::Close | Parcel::Port { .. } | Parcel::PortClosed => {}
             Parcel::Focus => self.say(News::Focuses(to)),
         }
     }

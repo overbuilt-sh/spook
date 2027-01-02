@@ -2,6 +2,7 @@
 
 use super::canvas::{Backing, Bitmap, Holder, Offscreen, bitmap_object, open_canvas};
 use super::structured_clone::{self, Stored};
+use super::tabs::{Carrier, Parcel};
 use crate::dom::events;
 use crate::post::{Commons, Post, lock};
 use crate::streams::crossing;
@@ -10,9 +11,10 @@ use crate::webidl::{Cx, Interface, State, interface};
 use crate::world::World;
 use spook_js::{JsResult, ObjectId, Shape, Tracer, Value};
 use std::cell::{Cell, RefCell};
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::rc::Rc;
-use std::sync::{Arc, Mutex, MutexGuard, Weak};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, LazyLock, Mutex, MutexGuard, Weak};
 
 /// A copied value, and what moves with it.
 pub struct Message {
@@ -21,17 +23,67 @@ pub struct Message {
 }
 
 impl Message {
-    /// For another process, or nothing if it cannot go there. What moves with it stays
-    /// behind, and so do files on the disk.
-    pub fn to_bytes(mut self) -> Vec<u8> {
-        let can_go = self.moved.is_empty() && self.stored.files().next().is_none();
-        if can_go { self.stored.to_bytes() } else { Vec::new() }
+    /// Gives this to another process in what `pack` makes of it, which are the value and the
+    /// numbers of the ports that move along. What else can move stays behind, and so do files
+    /// on the disk, so the page there hears of an error.
+    pub fn carry(self, to: u64, carrier: &Carrier, pack: impl FnOnce(Vec<u8>, Vec<u64>) -> Parcel) {
+        let (data, ends, _rest) = self.split();
+        carrier(to, pack(data, ends.iter().map(|(number, _)| *number).collect()));
+        // The process there has to know of them before anything comes.
+        leave(ends, carrier);
+    }
+
+    /// What goes to another process, the ports with their numbers there, and what stays.
+    fn split(mut self) -> (Vec<u8>, Vec<(u64, End)>, Vec<Moved>) {
+        let is_port = |moved: &Moved| matches!(moved, Moved::Port(_));
+        if !self.moved.iter().all(is_port) || self.stored.files().next().is_some() {
+            return (Vec::new(), Vec::new(), self.moved);
+        }
+        let ends = self.moved.into_iter().filter_map(|moved| match moved {
+            Moved::Port(end) => Some((NEXT_PORT.fetch_add(1, Ordering::Relaxed), end)),
+            _ => None,
+        });
+        (self.stored.to_bytes(), ends.collect(), Vec::new())
     }
 
     /// Reads that. What cannot be read throws once somebody wants to have it.
-    pub fn from_bytes(bytes: &[u8]) -> Self {
-        Self { stored: Stored::from_bytes(bytes).unwrap_or_else(Stored::unreadable), moved: Vec::new() }
+    pub fn arrived(bytes: &[u8], ports: Vec<u64>, carrier: &Carrier) -> Self {
+        let moved = ports.into_iter().map(|number| Moved::Port(End::arrived(number, carrier))).collect();
+        Self { stored: Stored::from_bytes(bytes).unwrap_or_else(Stored::unreadable), moved }
     }
+
+    /// Lets a page know of the ports in here, see [`Pipes`].
+    pub fn note(&self, commons: &Commons) {
+        for moved in &self.moved {
+            if let Moved::Port(end) = moved {
+                commons.pipes.add(&end.pipe);
+            }
+        }
+    }
+}
+
+/// Ports with their other end in another process, by the number that both know.
+static WIRES: LazyLock<Mutex<HashMap<u64, End>>> = LazyLock::new(Mutex::default);
+static NEXT_PORT: AtomicU64 = AtomicU64::new(1);
+
+/// Numbers of ports begin here, so that they are not those of other processes.
+pub fn count_ports_from(first: u64) {
+    NEXT_PORT.store(first, Ordering::Relaxed);
+}
+
+/// Something came for a port from another process, or nothing will any more.
+pub fn take_in_port(number: u64, mail: Option<(Vec<u8>, Vec<u64>)>, carrier: &Carrier) {
+    let Some((data, ports)) = mail else {
+        let end = lock(&WIRES).remove(&number);
+        return drop(end);
+    };
+    // This may be for one that was just closed. Ports in it are closed then as well.
+    let message = Message::arrived(&data, ports, carrier);
+    let (pipe, side) = match lock(&WIRES).get(&number) {
+        Some(end) => (end.pipe.clone(), 1 - end.side),
+        None => return,
+    };
+    push(&pipe[side], message, None);
 }
 
 /// <https://html.spec.whatwg.org/multipage/structured-data.html#transferable-objects>
@@ -102,6 +154,8 @@ struct Side {
     /// Which thread it is on, and the number of the port there. Nothing while it
     /// moves.
     home: Option<(Arc<Post>, u64)>,
+    /// The number that it has in another process, and who takes messages there.
+    far: Option<(u64, Carrier)>,
     is_closed: bool,
 }
 
@@ -168,20 +222,83 @@ impl End {
     fn send(&self, world: &Rc<World>, message: Message) {
         let is_own = |moved: &Moved| matches!(moved, Moved::Port(end) if Arc::ptr_eq(&end.pipe, &self.pipe));
         let is_lost = message.moved.iter().any(is_own);
-        let mut other = self.other();
-        if is_lost || other.is_closed {
-            drop(other);
+        if is_lost {
             return drop_all([message]);
         }
-        other.waiting.push_back(message);
-        let home = other.home.clone();
-        drop(other);
-        let Some((post, id)) = home else { return };
-        if Arc::ptr_eq(&post, &world.post) {
-            world.message_came(id);
-        } else {
-            post.send(move |world, _| world.message_came(id));
+        push(&self.pipe[1 - self.side], message, Some(world));
+    }
+
+    /// The end for a port that came from another process.
+    fn arrived(number: u64, carrier: &Carrier) -> Self {
+        // It may have gone to a page of this process after all.
+        let known = lock(&WIRES).remove(&number);
+        if let Some(end) = known {
+            end.own().far = None;
+            return end;
         }
+        let pipe: Arc<Pipe> = Arc::new([Mutex::default(), Mutex::default()]);
+        lock(&pipe[1]).far = Some((number, carrier.clone()));
+        lock(&WIRES).insert(number, Self { pipe: pipe.clone(), side: 1 });
+        Self { pipe, side: 0 }
+    }
+}
+
+/// Has messages for these ports go to another process from now on. Those that wait can have
+/// ports with messages in turn, so this does not leave that to recursion, and only ever
+/// holds one side.
+fn leave(ends: Vec<(u64, End)>, carrier: &Carrier) {
+    let mut work = VecDeque::from(ends);
+    while let Some((number, end)) = work.pop_front() {
+        let (pipe, side) = (end.pipe.clone(), end.side);
+        lock(&WIRES).insert(number, end);
+        let mut stays = Vec::new();
+        {
+            let mut own = lock(&pipe[side]);
+            own.far = Some((number, carrier.clone()));
+            // Nothing overtakes these, as others wait for this side.
+            for message in std::mem::take(&mut own.waiting) {
+                let (data, ends, rest) = message.split();
+                let ports = ends.iter().map(|(number, _)| *number).collect();
+                carrier(number, Parcel::Port { data, ports });
+                work.extend(ends);
+                stays.extend(rest);
+            }
+        }
+        drop(stays);
+        let is_over = lock(&pipe[1 - side]).is_closed;
+        if is_over {
+            unplug(number, carrier);
+        }
+    }
+}
+
+/// Says in the other process that nothing comes for a port any more.
+fn unplug(number: u64, carrier: &Carrier) {
+    let end = lock(&WIRES).remove(&number);
+    if end.is_some() {
+        carrier(number, Parcel::PortClosed);
+    }
+    drop(end);
+}
+
+/// Leaves a message at one side of a pipe. `world` is that of who sent it, if that is here.
+fn push(side: &Mutex<Side>, message: Message, world: Option<&Rc<World>>) {
+    let mut side = lock(side);
+    if side.is_closed {
+        drop(side);
+        return drop_all([message]);
+    }
+    if let Some((number, carrier)) = side.far.clone() {
+        drop(side);
+        return message.carry(number, &carrier, |data, ports| Parcel::Port { data, ports });
+    }
+    side.waiting.push_back(message);
+    let home = side.home.clone();
+    drop(side);
+    let Some((post, id)) = home else { return };
+    match world {
+        Some(world) if Arc::ptr_eq(&post, &world.post) => world.message_came(id),
+        _ => post.send(move |world, _| world.message_came(id)),
     }
 }
 
@@ -194,7 +311,13 @@ impl Drop for End {
             std::mem::take(&mut own.waiting)
         };
         drop_all(messages);
-        let home = self.other().home.clone();
+        let (home, far) = {
+            let other = self.other();
+            (other.home.clone(), other.far.clone())
+        };
+        if let Some((number, carrier)) = far {
+            unplug(number, &carrier);
+        }
         if let Some((post, id)) = home {
             post.send(move |world, _| world.port_ended(id));
         }

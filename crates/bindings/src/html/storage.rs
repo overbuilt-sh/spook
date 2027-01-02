@@ -59,6 +59,19 @@ impl SessionAreas {
         new
     }
 
+    /// What is in there, by key, as [`StorageArea::to_text`] writes it.
+    pub fn saved(&self) -> Vec<(String, String)> {
+        let areas = self.areas.borrow();
+        let used = areas.iter().filter(|(_, area)| area.size.get() > 0);
+        used.map(|(key, area)| (key.clone(), area.to_text())).collect()
+    }
+
+    /// Takes in what another process had of the same tab.
+    pub fn fill(&self, saved: Vec<(String, String)>) {
+        let read = |(key, text): (String, String)| (key, Rc::new(StorageArea::from_text(&text)));
+        self.areas.borrow_mut().extend(saved.into_iter().map(read));
+    }
+
     /// Empties the areas whose key is asked for.
     pub fn clear(&self, is_unwanted: &dyn Fn(&str) -> bool) {
         for (key, area) in self.areas.borrow().iter() {

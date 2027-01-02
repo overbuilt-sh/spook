@@ -89,6 +89,8 @@ pub fn has_sandbox() -> bool {
 const MAX_TO_PAGES: usize = u32::MAX as usize;
 /// Pages on paper can be long.
 const MAX_FROM_PAGES: usize = 512 << 20;
+/// How much the browser keeps of the `sessionStorage` of a tab for each site.
+const MAX_SESSION: usize = 32 << 20;
 /// Tabs that pages open have the number of the process in front of theirs.
 const NUMBERS: u32 = 40;
 /// Pages that share a process. Those with other cookies and stored data never do,
@@ -383,6 +385,7 @@ fn host(own: Channel) -> Result<(), Error> {
     };
     wire::set_clock(clock);
     pages::count_from(first_tab);
+    spook_engine::count_ports_from(first_tab);
     let services = services(handles)?;
     let network = services.network.clone();
     let mouth = Mouth(Arc::new(Mutex::new(sender)));
@@ -1913,8 +1916,17 @@ impl Ear {
                         return Ok(None);
                     }
                 }
-                Parcel::Close | Parcel::Focus => {}
+                Parcel::Close | Parcel::Focus | Parcel::Port { .. } | Parcel::PortClosed => {}
             },
+            News::Keeps(tab, session) => {
+                let mut room = MAX_SESSION;
+                session.retain(|(key, text)| {
+                    let fits = self.group.home.has_key(key) && text.len() <= room;
+                    room -= if fits { text.len() } else { 0 };
+                    fits
+                });
+                return Ok(known.tabs.contains_key(tab).then_some(news));
+            }
             News::State(tab, state) if known.tabs.contains_key(tab) => {
                 let visits = state.visits.iter().map(|visit| &visit.url);
                 let mut urls = visits.filter(|url| number_elsewhere(url).is_none()).chain(&state.url);
@@ -2032,6 +2044,11 @@ impl Ear {
     }
 }
 
+/// Whether a process with this number counted so far.
+pub fn is_of(number: u64, process: u64) -> bool {
+    number >> NUMBERS == process
+}
+
 /// Nobody reads more than this outside of the window.
 fn shorten(text: &mut String) {
     let end = (0..=MAX_NOTICE).rev().find(|at| text.is_char_boundary(*at));
@@ -2072,6 +2089,7 @@ pub fn tab_of(news: &News) -> Option<TabId> {
         | News::Leaves(tab, _)
         | News::Stays(tab)
         | News::Cuts(tab)
+        | News::Keeps(tab, _)
         | News::Accessible(tab, _)
         | News::Objects(tab, _) => Some(*tab),
         News::Frame(_, frame) => Some(frame.tab),

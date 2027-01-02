@@ -68,6 +68,7 @@ pub use html::location::{FragmentTarget, fragment_target};
 pub use html::markup::{Decoding, Markup, encoding_so_far, escape, read as read_markup};
 pub use html::media::controls as media_controls;
 pub use html::media::session::{Can, MediaCommand, NowPlaying, command as media_command};
+pub use html::messaging::{count_ports_from, take_in_port};
 pub use html::notifications::{Notice, Noticed, noticed};
 pub use html::permission_status::{Permission, Permit, TellPermit, permits_changed};
 pub use html::pickers::{Offer, Picker, PickerKind, PickerRequest, give as give_value};
