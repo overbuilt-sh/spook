@@ -138,6 +138,8 @@ enum Piece {
 struct Atomic {
     /// How far the notes of ruby hang over the text next to it.
     reach: Reach,
+    /// How far it is over what is before it on the same line.
+    hangs: f32,
     /// Extra space after it, unless the line ends there.
     space: f32,
     /// Size of the margin box, and where its baseline is from the top.
@@ -325,6 +327,7 @@ fn as_atomic(
     Atomic {
         reach: Reach::default(),
         space: 0.0,
+        hangs: 0.0,
         width: margin.left + laid.fragment.rect.width + margin.right,
         height: outer,
         baseline: match baseline {
@@ -512,12 +515,14 @@ impl Layout<'_> {
                     }
                     if atomic.reach.by > 0.0 {
                         let reach = atomic.reach;
+                        let hangs = Cell::new(0.0);
                         // What is left if the notes before it hang over it too. In
                         // another element it would lose a part of its background.
                         let by = |piece: &Piece, is_closed: bool| match piece {
                             Piece::Text { shaped, style, level, .. } if !is_closed && *level % 2 == 0 => {
                                 let size = style.font_size;
-                                reach.next_to(style).min((shaped.width - size / 4.0).max(0.0))
+                                hangs.set(reach.next_to(style).min((shaped.width - size / 4.0).max(0.0)));
+                                hangs.get()
                             }
                             _ => 0.0,
                         };
@@ -526,6 +531,7 @@ impl Layout<'_> {
                         {
                             before.overlap(basis, by);
                         }
+                        atomic.hangs = hangs.get();
                     }
                     chunk.width += atomic.width;
                     chunk.trailing = 0.0;
@@ -1131,6 +1137,7 @@ impl Layout<'_> {
         let measure = |node: &BoxNode| Atomic {
             reach: Reach::default(),
             space: 0.0,
+            hangs: 0.0,
             width: self.outer_intrinsic(node, intrinsic),
             height: 0.0,
             baseline: 0.0,
@@ -2062,6 +2069,8 @@ impl<'a> Lines<'a> {
         }
         let start = if rtl { right - indent - content - offset - hung } else { left + indent };
         let mut x = if rtl { start } else { start + offset };
+        // Whether there is no text and no box yet.
+        let mut is_first = true;
         // Where the line ends in its own direction.
         let mark_at = x;
         x += if rtl { mark_width } else { 0.0 };
@@ -2164,9 +2173,20 @@ impl<'a> Lines<'a> {
                         children: Fragments::default(),
                     });
                     x += width + gap;
+                    is_first = false;
                 }
                 Piece::Atomic(atomic) => {
                     let level = levels.next();
+                    if atomic.hangs > 0.0 && !is_first {
+                        // Only the notes are over what is before. The background of
+                        // the element that they are in does not hide it.
+                        let is_new = |open: &&mut OpenBox| open.start == x && open.children.is_empty();
+                        for open in open.iter_mut().rev().take_while(is_new) {
+                            open.start += atomic.hangs;
+                        }
+                    }
+                    is_first = false;
+                    let siblings = open.last_mut().map_or(&mut fragments, |open| &mut open.children);
                     if let (Some(mut fragment), Some(level)) = (atomic.fragment, level) {
                         let baseline = top + groups[level.group].baseline + level.shift;
                         fragment.shift([x, baseline - atomic.baseline]);

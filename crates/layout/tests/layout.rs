@@ -4034,6 +4034,15 @@ fn empty_containers_of_notes_are_a_level() {
 }
 
 #[test]
+fn ruby_does_not_cover_what_its_notes_hang_over() {
+    // The notes reach five pixels over the text on each side.
+    let html = "<p>aa<ruby id=r>b<rt id=n>xxxx</rt></ruby>cc";
+    assert_eq!(boxes("", html, "n"), [[15.0, 0.0, 20.0, 10.0]]);
+    assert_eq!(boxes("", html, "r")[0][0], 20.0);
+    assert_eq!(boxes("", "<p><ruby id=r>b<rt>xxxx</rt></ruby>cc", "r")[0][0], 0.0);
+}
+
+#[test]
 fn notes_among_bases_are_over_nothing() {
     let html = "<p><ruby><rbc>ab<rt id=r>xx</rt>cd</rbc></ruby>";
     assert_eq!(boxes("p{ruby-overhang:none}", html, "r"), [[20.0, 0.0, 10.0, 10.0]]);
