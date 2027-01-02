@@ -168,8 +168,10 @@ cuts the network:
 - Each packet crosses twice. At 2 Mbit/s that is about 200 small messages a second, in groups. If that is too slow,
   shared memory as for frames is the way out.
 
-Until this is built, there is only the trait, and the same process answers. Pages in a process of their own find no
-addresses, so their calls never connect.
+The page also says by itself where it is from and whether it may see local addresses. The browser takes the nearest place
+that it loaded a page from for that process, and asks whether a site that one of its tabs shows may use a camera or
+microphone. With more than one site in a process, one of them can still get what only another may. What a page has not
+read counts as unread in the browser, so that packets do not pile up there either.
 
 ## Echo
 
