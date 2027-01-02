@@ -393,7 +393,7 @@ fn windows_of_different_sites_talk() {
     evaluate(&pages, popup, &format!(
         "window.heard = []; onmessage = e => {{ heard.push(e.data + ' ' + e.origin); e.source.postMessage('back', e.origin) }};
          opener.postMessage('wrong', '{other}'); opener.postMessage(new MessageChannel().port1 && 'plain', '{web}');
-         const channel = new MessageChannel(); channel.port2.postMessage('early'); 
+         const channel = new MessageChannel(); channel.port2.postMessage('early');
          channel.port2.onmessage = e => {{ heard.push(e.data); e.ports[0]?.postMessage('reply') }};
          opener.postMessage('port', '*', [channel.port1]); opener.postMessage(new WebAssembly.Module(new Uint8Array([0,97,115,109,1,0,0,0])), '*');
          opener.postMessage({{a: [1, new Date(5)]}}, '*'); 0"
