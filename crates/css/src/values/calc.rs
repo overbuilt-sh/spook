@@ -494,7 +494,10 @@ fn function(name: &str, mut body: Cursor, depth: usize) -> Option<Term> {
             let known = arguments.iter().map(constant).collect::<Option<Vec<_>>>()?;
             let [(value, kind), (start, first), (end, second)] = known[..] else { return None };
             let is_same = kind == first && kind == second;
-            is_same.then(|| Term::Scalar(progress([value, start, end].map(f64::from), is_clamped) as f32, 0))
+            // No unit is a square or a part of one.
+            let is_plain = matches!(kind.0, [0, 0, 0] | [1, 0, 0] | [0, 1, 0] | [0, 0, 1]);
+            (is_same && is_plain)
+                .then(|| Term::Scalar(progress([value, start, end].map(f64::from), is_clamped) as f32, 0))
         }
         "atan2" => {
             let known = arguments.iter().map(constant).collect::<Option<Vec<_>>>()?;

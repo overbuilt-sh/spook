@@ -1432,6 +1432,9 @@ fn math_functions() {
     assert_eq!(width("round(up, 7px, -5px)"), Some(10.0));
     assert_eq!(width("calc(8px * progress(3px, 1px, 5px))"), Some(4.0));
     assert_eq!(width("calc(8px * progress(no-clamp 9px, 1px, 5px))"), Some(16.0));
+    for kind in ["5px * 1px", "5 / 1px"] {
+        assert_eq!(width(&format!("calc(8px * progress({kind}, {kind}, {kind}))")), None, "{kind}");
+    }
     assert_eq!(width("calc(8px * sin(atan2(1px, 0px)))"), Some(8.0));
     assert_eq!(width("clamp(10px, 50vw, 30px)"), Some(30.0));
     assert_eq!(width("clamp(50px, 1px, 30px)"), Some(50.0));
