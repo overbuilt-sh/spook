@@ -1024,3 +1024,99 @@ fn errors_in_functions_end_the_loops_around() {
         assert!(common::run(source).starts_with("throws SyntaxError"), "{source}");
     }
 }
+
+/// Reads at one place, twice each, so that the second one can use what the
+/// first one found out. `Reflect.get` knows nothing of that.
+const READS: &str = "const read = (o, k) => o[k];
+    const see = (o, k) => {
+        const all = [read(o, k), read(o, k), Reflect.get(o, k)];
+        if (!Object.is(all[0], all[2]) || !Object.is(all[1], all[2])) throw Error(`${String(k)}: ${all.map(String)}`);
+        return all[0];
+    };";
+
+#[test]
+fn computed_reads_see_what_changed_since_the_last_one() {
+    // Each kind of object, all with the same changes between reads at the same place.
+    let changes = "const log = [];
+        for (const make of [() => ({}), () => [1, 2], () => function () {}, () => () => 1, () => new Date(0),
+            () => /a/, () => new Map(), () => new Uint8Array(2), () => new String('ab'), () => Error('e'),
+            () => new Proxy({}, {}), () => new (class { #p = 1 })(), () => Promise.resolve(),
+            () => (function () { return arguments })(1)]) {
+            const above = Object.create(Object.getPrototypeOf(make())), out = [];
+            const [o, other] = [make(), make()].map(o => Object.setPrototypeOf(o, above));
+            const look = k => out.push(see(o, k), see(other, k));
+            look('x');
+            o.x = 1; look('x');
+            o.x = 2; look('x');
+            delete o.x; look('x');
+            above.x = 3; look('x');
+            o.x = undefined; look('x');
+            delete o.x; look('x');
+            Object.defineProperty(o, 'x', { get() { return this === o ? 4 : 5 }, configurable: true }); look('x');
+            Object.defineProperty(o, 'x', { value: 6 }); look('x');
+            delete o.x; look('x');
+            Object.defineProperty(above, 'x', { get() { return this === o ? 7 : 8 }, configurable: true }); look('x');
+            Object.defineProperty(above, 'x', { set(v) {}, get: undefined }); look('x');
+            delete above.x; look('x');
+            const top = Object.getPrototypeOf(above);
+            top.x = 9; look('x');
+            above.x = 10; look('x');
+            delete above.x; look('x');
+            delete top.x; look('x');
+            Object.setPrototypeOf(above, { x: 11 }); look('x');
+            Object.setPrototypeOf(o, new Proxy({}, { get: (t, k, r) => r === o ? 12 : 13 })); look('x');
+            Object.setPrototypeOf(o, null); look('x');
+            log.push(out.join());
+        }
+        new Set(log).size + ' ' + log[0]";
+    let expected = "1 ,,1,,2,,,,3,3,,3,3,3,4,3,6,3,3,3,7,8,,,,,9,9,10,10,9,9,,,11,11,12,11,,11";
+    assert_eq!(common::run(&format!("{READS} {changes}")), expected);
+}
+
+#[test]
+fn computed_reads_of_special_names_are_those_of_now() {
+    let check = |cases: &[(&str, &str)]| {
+        for (source, expected) in cases {
+            assert_eq!(common::run(&format!("{READS} {source}")), *expected, "{source}");
+        }
+    };
+    check(&[
+        (
+            "const a = [1, 2], out = [see(a, 'length')]; a.push(3); out.push(see(a, 'length')); a.length = 1; out.push(see(a, 'length'), see([], 'length'), see('abc'.split(''), 'length'), see(x => x, 'length'), see(Object.create([1, 2]), 'length'), see({ length: 7 }, 'length'), see({}, 'length')); out.join()",
+            "2,3,1,0,3,1,2,7,",
+        ),
+        (
+            "const t = new Uint8Array([5, 6]), out = []; for (const k of ['length', '0', '1', '2', '-0', '1.5', 'NaN', 'x', 0, 2]) out.push(see(t, k)); t.x = 1; Object.defineProperty(t, 'length', { value: 9, configurable: true }); out.push(see(t, 'x'), see(t, 'length')); delete t.length; Uint8Array.prototype['-0'] = 1; Uint8Array.prototype['2'] = 1; out.push(see(t, 'length'), see(t, '-0'), see(t, '2')); out.join()",
+            "2,5,6,,,,,,5,,1,9,2,,",
+        ),
+        (
+            "const b = new ArrayBuffer(4, { maxByteLength: 8 }), t = new Uint8Array(b), out = [see(t, 'length')]; b.resize(8); out.push(see(t, 'length')); b.transfer(); out.push(see(t, 'length'), see(t, 'byteLength')); out.join()",
+            "4,8,0,0",
+        ),
+        (
+            "let n = 0; const p = new Proxy({ x: 1 }, { get: (t, k) => k === 'y' ? ++n : t[k] }), out = [read(p, 'x'), read(p, 'y'), read(p, 'y')]; p.x = 2; out.push(read(p, 'x')); const below = Object.create(p); out.push(read(below, 'y'), read(below, 'y')); below.y = 0; out.push(read(below, 'y')); delete below.y; out.push(read(below, 'y')); const { proxy, revoke } = Proxy.revocable({ x: 3 }, {}); out.push(read(proxy, 'x')); revoke(); try { read(proxy, 'x') } catch (e) { out.push(e.name) } out.join()",
+            "1,1,2,2,3,4,0,5,3,TypeError",
+        ),
+        (
+            "let n = 0; const o = { get x() { return ++n } }, below = Object.create(o); [read(o, 'x'), read(below, 'x'), read(below, 'x'), read(o, 'x')].join()",
+            "1,2,3,4",
+        ),
+        // A shape can lose its name to another object that had the same one.
+        (
+            "const s = Symbol(), make = () => ({ a: 1, [s]: 2, b: 3 }), one = make(), two = make(), out = [see(one, s), see(two, 'b')]; delete one[s]; out.push(see(one, s), see(two, s), see(one, 'b'), see(two, 'b')); two.b = 4; out.push(see(one, 'b'), see(two, 'b')); out.join()",
+            "2,3,,2,3,3,3,4",
+        ),
+        (
+            "const f = function () {}, out = [see(f, 'prototype') === f.prototype, see(f, 'name')]; f.prototype = 1; out.push(see(f, 'prototype')); delete f.name; out.push(see(f, 'name')); class C { static name = 'own' } out.push(see(C, 'name'), see(C, 'length')); out.join()",
+            "true,f,1,,own,0",
+        ),
+        (
+            "const out = []; for (const o of ['ab', 1, true, Symbol.iterator, 1n]) { out.push(see(Object(o), 'x')); Object.getPrototypeOf(o).x = typeof o; out.push(read(o, 'x'), see(Object(o), 'x')); delete Object.getPrototypeOf(o).x; out.push(read(o, 'x')) } out.join()",
+            ",string,string,,,number,number,,,boolean,boolean,,,symbol,symbol,,,bigint,bigint,",
+        ),
+        (
+            "function f(x) { const o = arguments, out = [see(o, 'length'), see(o, 'callee') === f]; o.length = 5; delete o.callee; out.push(see(o, 'length'), see(o, 'callee')); return out.join() } f(1, 2)",
+            "2,true,5,",
+        ),
+    ]);
+}
