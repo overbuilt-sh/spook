@@ -245,7 +245,7 @@ Everything that differs with `--separate-pages`, by what was read in the code an
 | Permissions and notifications | Work | `sites_ask_one_thing_after_the_other` |
 | Workers of all three kinds, stored data, WebAssembly, gamepads | Work | `pages_can_use_everything` |
 | WebGL | In no normal build yet. It draws in software in the process of the page, so nothing about it has to cross | |
-| Windows that pages open, `opener` | Work | `pop_ups_wait_to_be_allowed`, `pages_can_use_everything` |
+| Windows that pages open, `opener` | Messages and closing work. Neither way can a page look into a window in another tab, even of its own site, see above | `pop_ups_wait_to_be_allowed`, `pages_can_use_everything` |
 | Going back to a page as it was | Works, but not between the web and files | `pages_can_use_everything` |
 | End of a process | Each of its tabs says so, and loads again when the user wants | `tabs_say_that_their_process_ended_and_can_be_loaded_again` |
 | Many tabs | Work, all of a space in one process | `tabs_say_that_their_process_ended_and_can_be_loaded_again` has two, and 30 were open to measure them |
