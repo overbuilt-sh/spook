@@ -3705,12 +3705,14 @@ const red = { r: 255, g: 0, b: 0 };
 onclick = () => {
     const other = open('/other');
     onmessage = ({ data }) => {
+        document.title = 'heard';
         const both = [data, other.document.title, other.opener === window].join();
         other.close();
         document.title = both;
     };
     if (!other) document.title = 'nothing opened';
 };
+onerror = text => document.title = text;
 onpageshow = event => { if (event.persisted) document.title = 'kept'; };
 </script>"##;
     server(move |lines| {
@@ -3724,7 +3726,8 @@ onpageshow = event => { if (event.persisted) document.title = 'kept'; };
             ),
             "/other" => answer(
                 "200 OK",
-                "<title>other</title><script>onload = () => opener.postMessage('hello', '*')</script>",
+                "<title>other</title><script>onerror = text => document.title = text;
+                onload = () => opener.postMessage('hello', '*')</script>",
             ),
             "/worker.js" => script("onmessage = event => postMessage(event.data + 1)"),
             "/shared.js" => script("onconnect = event => event.ports[0].postMessage('shared')"),
