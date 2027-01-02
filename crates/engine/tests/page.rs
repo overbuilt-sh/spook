@@ -5211,6 +5211,21 @@ fn feed_anchoring_skips_excluded_ancestors_without_boxes() {
 }
 
 #[test]
+fn inline_elements_keep_the_page_from_staying_with_what_is_in_them() {
+    let mut page = Page::new(800.0, 600.0);
+    page.load_html(
+        "<!doctype html><style>#a { margin-bottom: 50px } #b { overflow-anchor: none }
+         #c { margin-bottom: 300vh }</style>
+         <span>out of view</span><div id=a></div>
+         <span id=b>excluded subtree <span>[nested inline]</span></span>
+         <div id=c></div>",
+        None,
+    );
+    let script = "scrollTo(0, 50); a.style = 'margin-bottom: 100px'; scrollY";
+    assert_eq!(page.evaluate(script).unwrap(), "50");
+}
+
+#[test]
 fn boxes_without_a_height_are_nothing_to_stay_with() {
     for (rule, expected) in [("overflow-anchor: none", "50"), ("color: red", "100")] {
         let mut page = Page::new(400.0, 300.0);

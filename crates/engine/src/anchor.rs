@@ -71,8 +71,9 @@ pub fn moved(
         path.push((scroller.node?, style.clone()));
     }
     let holds_absolute = node.is_none() || style.contains_absolute();
-    // display:contents removes a box, but not the element's exclusion of
-    // its subtree. Check only the missing links using already computed styles.
+    // Neither display:contents nor an inline element has a box here, but both
+    // exclude what is in them. Check only the missing links using already
+    // computed styles.
     let excluded_parent = |child: NodeId, outer: Option<NodeId>| {
         let mut parent = document.flat_parent(child);
         while let Some(id) = parent {
@@ -80,7 +81,7 @@ pub fn moved(
                 break;
             }
             let Some(style) = style_of(id) else { break };
-            if style.display != Display::Contents {
+            if !matches!(style.display, Display::Contents | Display::Inline) {
                 break;
             }
             if excluded(&style) {
@@ -219,7 +220,8 @@ fn find(
         let Some(node) = child.node.filter(|_| can_anchor) else {
             // Lines and inline boxes are only as good as what is in them.
             return match &child.content {
-                FragmentContent::Text { origin, .. } => origin.filter(|_| is_shown).map(Some),
+                // The space at the end of a line has no width.
+                FragmentContent::Text { origin, .. } => origin.filter(|_| is_something).map(Some),
                 _ => descend(path),
             };
         };
