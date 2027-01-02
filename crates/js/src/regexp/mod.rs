@@ -58,6 +58,75 @@ mod tests {
     }
 
     #[test]
+    fn matches_start_where_trying_each_place_finds_one() {
+        let patterns = [
+            r"<script|<style|<link",
+            r"<(?!li)l",
+            r"ab|abc|b",
+            r"(?:ab){2}c",
+            r"(a|bb)c",
+            r"a?b",
+            r"a{0}b",
+            r"a{2,3}b",
+            r"(?:a|)b",
+            r"^b|c$",
+            r"\bli",
+            r"(?<=<)l[a-z]",
+            r"(a)\1",
+            r"[^a]b",
+            r"[]",
+            r"[^]",
+            r"",
+            r"\u{61}b",
+            r"(?:a|bc)(?:d|ef)",
+            r"(?:(?:ab|cd)e)+f",
+        ];
+        let texts = [
+            "",
+            "a",
+            "b",
+            "<li><link><l",
+            "<LINK <Style",
+            "aab abab ababc",
+            "bbc ac",
+            "xaaab",
+            "\nb\nc",
+            "cb",
+            "aa a",
+            "bcef ad",
+            "abecdef",
+            "é ab ÿb",
+            "K ſ k s",
+            "<<<script",
+        ];
+        for (pattern, flags) in patterns.iter().flat_map(|p| ["", "i", "m", "u", "iu"].map(|f| (*p, f))) {
+            let Ok(program) = Program::new(pattern, flags) else { continue };
+            for text in texts {
+                let text = JsString::from(text);
+                for start in 0..=text.len() {
+                    let find = |at, sticky| program.find(&text, at, sticky, &mut || false).expect("finishes");
+                    let expected = (start..=text.len()).find_map(|at| find(at, true));
+                    assert_eq!(find(start, false), expected, "/{pattern}/{flags} in {text:?} from {start}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn only_likely_places_are_tried() {
+        let count = |pattern: &str, flags: &str, text: &str| {
+            let program = Program::new(pattern, flags).expect("valid");
+            let before = matcher::RUNS.get();
+            let found = program.find(&text.into(), 0, false, &mut || false).expect("finishes");
+            (found.is_some(), matcher::RUNS.get() - before)
+        };
+        let list = "<ul><li class=\"done\"><label>links</label></li></ul>".repeat(50);
+        assert_eq!(count("<script|<style|<link", "i", &list), (false, 0));
+        assert_eq!(count("<script|<style|<link", "i", &(list.clone() + "<LINK>")), (true, 1));
+        assert_eq!(count("<\\w+;", "", "<li <li; <"), (true, 2));
+    }
+
+    #[test]
     fn noncapturing_loops_keep_their_counters() {
         assert_eq!(find("(?:ab)+ab", "", "xxababab"), Some(vec![Some((2, 8))]));
     }

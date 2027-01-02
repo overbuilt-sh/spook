@@ -4,7 +4,7 @@
 use super::property::Slot;
 use super::*;
 use crate::compiler::{Cache, Dynamic, FINALLY_THROW, Site};
-use crate::heap::{Atom, DisposableStack, ForIn, PropertyKey, RegExp, Resource};
+use crate::heap::{Atom, AtomKind, DisposableStack, ForIn, PropertyKey, RegExp, Resource, ShapeId};
 use crate::regexp::Program;
 
 /// Marks a cache as holding the index of a lexical variable.
@@ -190,20 +190,45 @@ impl Vm {
         let is_alone = object.is_some_and(|object| !self.inherits_enumerable(object));
         let shape = object.map(|object| self.heap[object].shape);
         let shape = shape.filter(|shape| is_alone && self.heap.shapes[*shape].is_shared);
-        let mut keys = object.map_or(Ok(Vec::new()), |o| self.own_keys(o))?;
-        if let Some(shape) = shape {
-            // What a shared shape says stays true.
-            let shape = &self.heap.shapes[shape];
-            keys.retain(|key| match key {
-                PropertyKey::Atom(name) => {
-                    shape.find(*name).is_some_and(|(_, flags)| flags.enumerable())
-                        && !self.heap.is_symbol(*key)
+        let keys = match (object, shape) {
+            (Some(object), Some(shape)) => match self.listed_keys(object, shape) {
+                Some(keys) => keys,
+                None => {
+                    let mut keys = self.own_keys(object)?;
+                    // What a shared shape says stays true.
+                    let shape = &self.heap.shapes[shape];
+                    keys.retain(|key| match key {
+                        PropertyKey::Atom(name) => {
+                            shape.find(*name).is_some_and(|(_, flags)| flags.enumerable())
+                                && !self.heap.is_symbol(*key)
+                        }
+                        PropertyKey::Index(_) => true,
+                    });
+                    keys
                 }
-                PropertyKey::Index(_) => true,
-            });
-        }
+            },
+            (Some(object), None) => self.own_keys(object)?,
+            (None, _) => Vec::new(),
+        };
         let state = ForIn { object, keys, position: 0, is_alone, shape, visited: Default::default() };
         Ok(self.heap.new_object(None, Kind::ForIn(Box::new(state))).into())
+    }
+
+    /// The properties that a loop over a plain object goes through, which its
+    /// elements and its shape say in the right order. `None` for other objects.
+    fn listed_keys(&self, object: ObjectId, shape: ShapeId) -> Option<Vec<PropertyKey>> {
+        let data = &self.heap[object];
+        if !matches!(data.kind, Kind::Ordinary | Kind::Array { .. }) {
+            return None;
+        }
+        let shape = &self.heap.shapes[shape];
+        let indices = data.elements.indices();
+        let mut keys = Vec::with_capacity(indices.len() + shape.entries.len());
+        keys.extend(indices.into_iter().map(PropertyKey::Index));
+        let names = shape.keys().filter(|(_, _, flags)| flags.enumerable());
+        let names = names.filter(|(name, ..)| matches!(self.heap[*name].kind, AtomKind::String));
+        keys.extend(names.map(|(name, ..)| PropertyKey::Atom(name)));
+        Some(keys)
     }
 
     /// Whether a loop over the properties of an object has to look for more
@@ -418,5 +443,35 @@ impl Vm {
                         && property.flags.enumerable())
             }
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{Limits, NoHooks};
+
+    #[test]
+    fn loops_over_plain_objects_list_names_once() {
+        let mut vm = Vm::new(Box::new(NoHooks), Limits::default());
+        let source = "Object.assign([7, 8], { a: 1, [Symbol()]: 1, b: 2 })";
+        let Ok(value) = vm.run_script(source, "test.js") else { panic!("no object") };
+        let Ok(Value::Object(list)) = vm.new_for_in(value) else { panic!("no loop") };
+        let Kind::ForIn(state) = &vm.heap[list].kind else { panic!("no loop") };
+        assert_eq!(state.keys.len(), 4);
+        // Room for the symbol too, and none that came from growing.
+        assert_eq!(state.keys.capacity(), 5);
+    }
+
+    #[test]
+    fn computed_names_are_looked_up_once() {
+        let mut vm = Vm::new(Box::new(NoHooks), Limits::default());
+        for source in ["({ a: 1 })", "[1]", "(() => 1)", "new Date(0)"] {
+            let Ok(Value::Object(object)) = vm.run_script(source, "test.js") else { panic!("no object") };
+            let key = vm.new_js_string("missing".into());
+            assert_eq!(vm.get_index(object.into(), key).ok(), Some(Value::Undefined));
+            let Ok(PropertyKey::Atom(name)) = vm.to_property_key(key) else { panic!("no name") };
+            assert!(vm.loads.find(vm.heap[object].shape, name).is_some(), "{source}");
+        }
     }
 }
