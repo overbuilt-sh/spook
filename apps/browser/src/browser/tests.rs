@@ -2539,18 +2539,37 @@ fn tabs_show_who_films_until_the_user_has_enough() {
     click_page(&mut browser);
     for power in [Power::Microphone, Power::Camera] {
         until(&mut browser, |b| b.tabs.active().wants.front().is_some_and(|want| want.power == power));
-        assert_eq!(browser.tabs.active().state.records, [false; 2]);
+        assert_eq!(browser.tabs.active().state.records, [false; 3]);
         std::thread::sleep(Duration::from_millis(600));
         choose(&mut browser, &Command::Answer(true));
     }
-    until(&mut browser, |b| b.tabs.active().title() == "films" && b.tabs.active().state.records == [true; 2]);
+    until(&mut browser, |b| {
+        b.tabs.active().title() == "films" && b.tabs.active().state.records == [true, true, false]
+    });
     // It still shows while the user looks at something else.
     let filming = browser.tabs.active().id;
     browser.new_tab();
-    assert_eq!(browser.tabs.get(filming).unwrap().state.records, [true; 2]);
+    assert_eq!(browser.tabs.get(filming).unwrap().state.records, [true, true, false]);
     browser.run(Command::ForgetPermissions(url.origin().ascii_serialization()));
-    until(&mut browser, |b| b.tabs.get(filming).is_some_and(|tab| tab.state.records == [false; 2]));
+    until(&mut browser, |b| b.tabs.get(filming).is_some_and(|tab| tab.state.records == [false; 3]));
     until(&mut browser, |b| b.tabs.get(filming).is_some_and(|tab| tab.title() == "over"));
+}
+
+#[test]
+fn tabs_show_that_the_screen_is_shared() {
+    let mut browser = browser();
+    let script = "onmousedown = () => navigator.mediaDevices.getDisplayMedia().then(
+        s => { track = s.getTracks()[0]; document.title = track.label; onmousedown = () => track.stop() },
+        e => document.title = e.name)";
+    let html = format!("<title>calls</title><script>{script}</script>");
+    let url = server(move |_| answer("200 OK", &html));
+    go_to(&mut browser, url, "calls");
+    click_page(&mut browser);
+    until(&mut browser, |b| {
+        b.tabs.active().title() == "Window" && b.tabs.active().state.records == [false, false, true]
+    });
+    click_page(&mut browser);
+    until(&mut browser, |b| b.tabs.active().state.records == [false; 3]);
 }
 
 #[test]

@@ -258,6 +258,8 @@ const MAIN: &[&Interface] = &[
     &html::canvas::CANVAS_TRACK,
     &capture::TRACK_EVENT,
     &capture::OVERCONSTRAINED,
+    &capture::RECORDER,
+    &capture::BLOB_EVENT,
     &peer::CONNECTION,
     &peer::CERTIFICATE,
     &peer::SESSION_DESCRIPTION,

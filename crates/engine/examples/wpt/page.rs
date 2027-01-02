@@ -123,6 +123,7 @@ impl Surroundings {
         self.seekers.extend(page.seekers());
         page.device_lists().into_iter().for_each(|tell| tell(devices::all()));
         page.openings().into_iter().for_each(devices::open);
+        page.sharings().into_iter().for_each(devices::share);
         let (place, since) = self.place.unwrap_or((Err(NoPlace::Unavailable), f64::NEG_INFINITY));
         // Who knows the place already only wants the next one.
         let is_new = |seeker: &mut Seeker| seeker.after == f64::NEG_INFINITY || since > seeker.after;

@@ -153,7 +153,7 @@ impl Level {
 }
 
 /// The size that a picture is sent in.
-fn fit(size: [u32; 2], scale: f64, area: f64) -> [u32; 2] {
+pub fn fit(size: [u32; 2], scale: f64, area: f64) -> [u32; 2] {
     let [width, height] = size.map(|it| f64::from(it) / scale.max(1.0));
     let by = (area / (width * height)).sqrt().min(1.0);
     // Encoders are at their best with even sides.

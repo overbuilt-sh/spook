@@ -21,6 +21,8 @@
   <string>Sites that you allow to can see where you are.</string>
   <key>NSCameraUsageDescription</key>
   <string>Sites that you allow to can film you.</string>
+  <key>NSScreenCaptureUsageDescription</key>
+  <string>Sites get what you choose of the screen, and only then.</string>
   <key>NSMicrophoneUsageDescription</key>
   <string>Sites that you allow to can hear you.</string>
   <key>NSLocationUsageDescription</key>

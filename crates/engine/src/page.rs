@@ -1644,10 +1644,9 @@ impl Page {
             old.view.navigations();
         }
         // Dropping it closes its cameras, microphones and calls.
-        let has_recorded = old
-            .scripts
-            .as_ref()
-            .is_some_and(|scripts| scripts.world.tracks.has_recorded.get() || scripts.world.peers.are_open());
+        let has_recorded = old.scripts.as_ref().map(|scripts| &scripts.world).is_some_and(|it| {
+            it.tracks.has_recorded.get() || it.peers.are_open() || it.recorders.are_running()
+        });
         if !has_recorded
             && self.history.iter().any(|entry| entry.place.document == old.id)
             && let Some(due) = self.kept.put(old)

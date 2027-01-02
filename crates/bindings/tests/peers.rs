@@ -96,8 +96,10 @@ fn a_connection_finds_new_ways() {
     let log = run("
         const own = a.createDataChannel('x');
         const other = new Promise(done => b.ondatachannel = event => done(event.channel));
+        const opened = new Promise(done => own.onopen = done);
         await agree(a, b);
         const channel = await other;
+        await opened;
         const name = () => a.localDescription.sdp.match(/ice-ufrag:(\\S+)/)[1];
         const before = name();
         a.onnegotiationneeded = async () => {

@@ -537,4 +537,5 @@ pub const MEDIA_DEVICES: Interface = interface("MediaDevices").extends("EventTar
         Ok(object.into())
     }),
     Async("getUserMedia", 0, get_user_media),
+    Async("getDisplayMedia", 0, super::screen::get_display_media),
 ]);

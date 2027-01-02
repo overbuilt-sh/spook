@@ -187,6 +187,43 @@ ways to open, with all three or with none, and pages that do not say what they w
 Nobody tried this on a real Mac yet, as that turns on a microphone. Until then it is only there with `SPOOK_VOICE=1`,
 and `echoCancellation` says `false` otherwise. Linux and Windows have nothing for it yet.
 
+## Sharing the screen
+
+`getDisplayMedia()` shows the picker of macOS (`SCContentSharingPicker` of ScreenCaptureKit), so people choose a
+screen or a window outside of anything that a page or we draw. It is there from **macOS 14**. Before
+that, and on other systems, pages get `NotSupportedError`.
+
+- **What the system asks for.** The picker hands over only what was chosen, and that choice is the permission. Without
+  it, a program needs the permission to record the screen, and we never ask for that list of all windows. Chromium uses
+  the picker from macOS 15 and skips the permission there. Whether macOS 14 still asks for it once is not tried yet. No
+  entitlement is needed.
+- **Nothing is remembered.** Each time needs a click of its own in a tab that is seen and has the keys, and the picker
+  asks each time. The policy `display-capture` counts for frames.
+- **The browser checks that itself**, as for cameras: the click, that the tab is seen, and which site it shows. The
+  tab has a sign for as long as anything is shared. It ends with the page, when the tab shows another site, with
+  the menu of macOS, or when the page stops it.
+- **Loaded when needed.** Spook starts on macOS 11, which has no ScreenCaptureKit. So nothing links to it: it is loaded
+  before the first use and called by name, and there is no crate for it.
+- **Still pictures are repeated.** macOS only gives a picture when something changes. Four times a second the last one
+  comes again, as calls get sharper over time and somebody who joins later needs one too.
+- Pictures have at most 2560 × 1600 pixels. Smaller ones that a page wants are made in its own process.
+- There is no sound with it, as the picker does not say that sound would be shared. The page hears nothing about what
+  was chosen but whether it is a screen or a window, and its size.
+
+## Recording
+
+`MediaRecorder` keeps what a camera, microphone, screen, canvas or call gives. It needed no new crate: the encoders are
+those for calls, and we write WebM ourselves. Each recording has a thread that encodes, and ends with the page.
+
+- **Only WebM with VP8 and Opus**, as that is what we encode everywhere. Pages that ask for VP9, H.264 or MP4 first
+  hear that there is none, and most then take this. Chrome writes it too, Safari prefers MP4.
+- **At most 1280 × 720 and 30 pictures a second.** That takes most of a core. If the computer is slower, pictures are
+  left out, and sound stays whole.
+- All sound is mixed into one track. A second track with pictures is refused, and so is a change of the tracks.
+- Parts that nobody asked for stay in memory. At 512 MB, half an hour with what is usual, the page gets an error and
+  what there is.
+- Files do not say how long they are, as they are passed on while they are written. Chrome's do not either.
+
 ## Known gaps
 
 - Names of local addresses are only known inside this browser at first. Two computers in one network then meet through
@@ -201,8 +238,9 @@ and `echoCancellation` says `false` otherwise. Linux and Windows have nothing fo
   then offers pictures with other numbers, as Firefox does, those are left out. It then sends smaller pictures than it
   could.
 - New STUN and TURN servers do not count for a connection that has looked for candidates once.
-- Canvases can give their pictures to a call, and audio graphs their sound, but `<video>` and `<audio>` cannot. There
-  is no sharing of screens and no `MediaRecorder`.
+- Canvases can give their pictures to a call, and audio graphs their sound, but `<video>` and `<audio>` cannot.
+- What is shared cannot be changed while it is, and `CaptureController` is not there. What a page would rather have, a
+  window or a screen, is not passed on to the picker.
 - Simulcast and DTMF come after plain calls.
 - Empty messages are not sent. `sctp-proto` counts them without sending them, and all that follow would be stuck.
 - Messages to others are 64 KB at most, even if they take more: the direct interface of `str0m` cannot be told so.
@@ -213,5 +251,6 @@ and `echoCancellation` says `false` otherwise. Linux and Windows have nothing fo
 Offer and answer, then ICE with STUN and TURN, DTLS and data channels, then sound, then pictures, then echo. About 7000
 lines of ours with tests. Each step is useful by itself, and the web platform tests in `webrtc/` measure it: 27 of 2355
 before the first, 1049 with data, 1792 of 2430 with sound, 1867 with pictures, and 1917 after calls with Chrome and
-Firefox. Many of the others want DTMF, several qualities at once, candidates for TCP, or sections that do not share a
+Firefox. `screen-capture/` has 114 of 191, where 51 of the others want `CaptureController`, and
+`mediacapture-record/` has 734 of 757. Many of the others want DTMF, several qualities at once, candidates for TCP, or sections that do not share a
 transport.

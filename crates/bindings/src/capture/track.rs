@@ -3,6 +3,7 @@
 
 use super::constraints::{Constraints, Settings, Word};
 use super::devices::Input;
+use super::screen::Display;
 use super::stream;
 use crate::crypto::random_uuid;
 use crate::dom::events::{self, event};
@@ -38,6 +39,8 @@ pub struct Track {
     taker: RefCell<Option<Taker>>,
     pub constraints: RefCell<Constraints>,
     input: Option<Rc<Input>>,
+    /// What of the screen it shows.
+    display: Option<Rc<Display>>,
     /// Set to ask a canvas for a picture.
     pub asks: Option<Arc<AtomicBool>>,
 }
@@ -98,22 +101,28 @@ impl Tracks {
         over.iter().filter_map(|known| known.track.upgrade()).for_each(|track| track.end());
     }
 
-    /// Those of cameras and microphones, with their windows.
-    fn inputs(&self) -> Vec<(u32, Rc<Track>)> {
+    /// Those that have not ended, with their windows.
+    fn live(&self) -> Vec<(u32, Rc<Track>)> {
         let all = self.all.borrow();
         let tracks = all.iter().filter_map(|known| Some((known.realm, known.track.upgrade()?)));
-        tracks.filter(|(_, track)| track.input.is_some() && track.is_live()).collect()
+        tracks.filter(|(_, track)| track.is_live()).collect()
     }
 
-    /// Whether a camera is in use, and a microphone. One that is turned off for a
-    /// while still is.
-    pub fn recording(&self) -> [bool; 2] {
-        let inputs = self.inputs();
-        [true, false].map(|is_video| inputs.iter().any(|(_, track)| track.is_video == is_video))
+    /// Those of cameras and microphones.
+    fn inputs(&self) -> Vec<(u32, Rc<Track>)> {
+        self.live().into_iter().filter(|(_, track)| track.input.is_some()).collect()
+    }
+
+    /// Whether a camera is in use, a microphone, and the screen. One that is turned off
+    /// for a while still is.
+    pub fn recording(&self) -> [bool; 3] {
+        let (inputs, all) = (self.inputs(), self.live());
+        let has = |is_video: bool| inputs.iter().any(|(_, track)| track.is_video == is_video);
+        [has(true), has(false), all.iter().any(|(_, track)| track.display.is_some())]
     }
 
     pub fn is_recording(&self) -> bool {
-        self.recording() != [false; 2]
+        self.recording() != [false; 3]
     }
 }
 
@@ -152,6 +161,7 @@ pub fn make(
             taker: RefCell::default(),
             constraints: RefCell::new(constraints),
             input,
+            display: None,
             asks: None,
         },
     )
@@ -173,9 +183,35 @@ pub fn make_remote(cx: &mut Cx, is_video: bool, source: Arc<LiveSource>, id: Opt
             taker: RefCell::default(),
             constraints: RefCell::default(),
             input: None,
+            display: None,
             asks: None,
         },
     )
+}
+
+/// One with what the user shares.
+pub fn make_of_display(
+    cx: &mut Cx,
+    source: Arc<LiveSource>,
+    display: Rc<Display>,
+    constraints: Constraints,
+) -> JsResult {
+    let track = Track {
+        number: Cell::default(),
+        is_video: true,
+        id: random_uuid().unwrap_or_default(),
+        label: display.label().to_owned(),
+        is_enabled: Arc::new(AtomicBool::new(true)),
+        is_muted: Cell::new(false),
+        source: RefCell::new(Some(source)),
+        has_ended: Arc::default(),
+        taker: RefCell::default(),
+        constraints: RefCell::new(constraints),
+        input: None,
+        display: Some(display),
+        asks: None,
+    };
+    make_with(cx, track)
 }
 
 /// One with pictures of a canvas. Setting `asks` asks for one.
@@ -192,6 +228,7 @@ pub fn make_of_canvas(cx: &mut Cx, source: Arc<LiveSource>, asks: Arc<AtomicBool
         taker: RefCell::default(),
         constraints: RefCell::default(),
         input: None,
+        display: None,
         asks: Some(asks),
     };
     make_as(cx, "CanvasCaptureMediaStreamTrack", track)
@@ -277,6 +314,7 @@ pub fn copy(cx: &mut Cx, track: &Track) -> JsResult {
             taker: RefCell::default(),
             constraints: track.constraints.clone(),
             input: track.input.clone(),
+            display: track.display.clone(),
             asks: None,
         },
     )
@@ -299,6 +337,9 @@ fn apply(cx: &mut Cx) -> JsResult {
     let promise = new_promise(cx);
     match (track.source(), &track.input) {
         (Some(source), Some(input)) => input.apply(cx, promise, cx.this, source, constraints),
+        (Some(_), None) if let Some(display) = &track.display => {
+            display.apply(cx, promise, &track, constraints);
+        }
         _ => resolve(cx, promise, Value::Undefined),
     }
     Ok(promise)
@@ -349,9 +390,10 @@ pub const TRACK: Interface = interface("MediaStreamTrack").extends("EventTarget"
     }),
     Method("getCapabilities", 0, |cx| {
         let track = cx.state::<Track>()?;
-        Ok(match &track.input {
-            Some(input) => input.capabilities(cx),
-            None => cx.vm.new_object().into(),
+        Ok(match (&track.input, &track.display) {
+            (Some(input), _) => input.capabilities(cx),
+            (None, Some(display)) => display.capabilities(cx),
+            (None, None) => cx.vm.new_object().into(),
         })
     }),
     Method("getConstraints", 0, |cx| {
@@ -360,8 +402,11 @@ pub const TRACK: Interface = interface("MediaStreamTrack").extends("EventTarget"
     }),
     Method("getSettings", 0, |cx| {
         let track = cx.state::<Track>()?;
-        let mut settings =
-            track.input.as_ref().map(|input| input.settings.borrow().clone()).unwrap_or_default();
+        let mut settings = match (&track.input, &track.display) {
+            (Some(input), _) => input.settings.borrow().clone(),
+            (None, Some(display)) => display.settings.borrow().clone(),
+            (None, None) => Settings::default(),
+        };
         if !track.is_live() {
             // Only what the device is stays.
             settings.retain(|(name, _)| matches!(*name, "deviceId" | "facingMode" | "groupId"));

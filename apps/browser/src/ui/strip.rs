@@ -181,16 +181,26 @@ pub fn write_tab(html: &mut String, look: &Look, tab: &Tab, [x, y, width]: [f32;
         html,
         "<div class='{class}' id=tab-{id} role=tab aria-label='{}' aria-selected={is_active} \
          style='left:{x}px;top:{y}px;width:{width}px'>",
-        escape(&match tab.state.records {
-            [false, false] => tab.title().to_owned(),
-            [true, false] => format!("{}, uses the camera", tab.title()),
-            [false, true] => format!("{}, uses the microphone", tab.title()),
-            [true, true] => format!("{}, uses the camera and the microphone", tab.title()),
+        escape(&{
+            let names = ["the camera", "the microphone", "what you share of the screen"];
+            let used: Vec<&str> = names
+                .into_iter()
+                .zip(tab.state.records)
+                .filter_map(|(name, is)| is.then_some(name))
+                .collect();
+            match used[..] {
+                [] => tab.title().to_owned(),
+                _ => format!("{}, uses {}", tab.title(), used.join(" and ")),
+            }
         })
     );
     // This takes the place of the picture, so that even the smallest tab has it.
-    if tab.state.records != [false; 2] {
-        let drawing = if tab.state.records[0] { icons::CAMERA } else { icons::MICROPHONE };
+    if tab.state.records != [false; 3] {
+        let drawing = match tab.state.records {
+            [_, _, true] => icons::SCREEN,
+            [true, ..] => icons::CAMERA,
+            _ => icons::MICROPHONE,
+        };
         let _ = write!(html, "<div class=records aria-hidden=true>{}</div>", icon(drawing));
     } else if tab.is_loading() {
         let turned = format!("<svg style='transform:rotate({}deg)' ", look.turn);

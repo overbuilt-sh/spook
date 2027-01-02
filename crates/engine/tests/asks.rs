@@ -1,6 +1,6 @@
 //! What pages want from the user: dialogs, files, and names with passwords.
 
-use spook_engine::media::{Device, DeviceKind, Feeder, Live, Mode, Picture};
+use spook_engine::media::{Device, DeviceKind, Feeder, Live, Mode, Picture, Shared, Unshared};
 use spook_engine::{
     Choice, ChosenFile, ClipItem, Contents, Dialog, FileRequest, Key, Landing, Modifiers, NoPlace, NodeId,
     NoticeOrder, Noticed, Page, Permission, Permit, Place, Url, parse_address,
@@ -1513,7 +1513,7 @@ fn scripts_only_film_and_know_devices_after_the_user_agreed() {
     tell(Permit::Denied);
     says(&mut page, "NotAllowedError");
     assert!(page.openings().is_empty());
-    assert_eq!(page.recording(), [false; 2]);
+    assert_eq!(page.recording(), [false; 3]);
 
     // What a camera cannot do would tell which one it is.
     let sharp = FILM.replace("true", "{width: {min: 9000}}");
@@ -1526,7 +1526,7 @@ fn scripts_only_film_and_know_devices_after_the_user_agreed() {
     next(&mut page, Page::device_lists)(devices());
     says(&mut page, "OverconstrainedErrorwidth");
     let feeder = film(&mut page);
-    assert_eq!(page.recording(), [true, false]);
+    assert_eq!(page.recording(), [true, false, false]);
     assert!(feeder.is_wanted());
     // It only knows more about what it used.
     page.evaluate(LIST).unwrap();
@@ -1538,7 +1538,7 @@ fn scripts_only_film_and_know_devices_after_the_user_agreed() {
     assert!(feeder.is_wanted());
     page.evaluate("copy.stop()").unwrap();
     assert!(!feeder.is_wanted());
-    assert_eq!(page.recording(), [false; 2]);
+    assert_eq!(page.recording(), [false; 3]);
 }
 
 #[test]
@@ -1549,7 +1549,7 @@ fn cameras_close_when_the_user_changes_their_mind() {
     page.permits_changed();
     assert!(!feeder.is_wanted());
     says(&mut page, "Front ended");
-    assert_eq!(page.recording(), [false; 2]);
+    assert_eq!(page.recording(), [false; 3]);
 
     // The same while one opens.
     permit.set(Permit::Granted);
@@ -1573,7 +1573,7 @@ fn cameras_close_with_their_page() {
     page.load_html("other", parse_address("http://localhost/"));
     page.wait();
     assert!(!feeder.is_wanted());
-    assert_eq!(page.recording(), [false; 2]);
+    assert_eq!(page.recording(), [false; 3]);
 
     page.evaluate("said = ''; say = text => said += text + ' '").unwrap();
     page.evaluate(FILM).unwrap();
@@ -1583,6 +1583,62 @@ fn cameras_close_with_their_page() {
     drop(page);
     (opening.answer)(Ok("Front".to_owned()));
     drop(opening.source);
+    assert!(!feeder.is_wanted());
+}
+
+#[test]
+fn what_is_shared_needs_a_click_and_a_choice_each_time() {
+    let (mut page, _) = asking_page(Permit::Granted);
+    let setup = "document.body.style.height = '100px';
+        share = options => navigator.mediaDevices.getDisplayMedia(options).then(s => {
+            stream = s; track = s.getTracks()[0]; track.onended = () => say('ended');
+            const {width, height, displaySurface} = track.getSettings();
+            say([track.label, width, height, displaySurface].join()) }, e => say(e.name));
+        wanted = {}; document.onclick = () => { said = ''; share(wanted) }; share()";
+    page.evaluate(setup).unwrap();
+    says(&mut page, "InvalidStateError");
+    assert!(page.sharings().is_empty());
+
+    page.click(50.0, 50.0);
+    let sharing = next(&mut page, Page::sharings);
+    page.evaluate("said = ''; share()").unwrap();
+    says(&mut page, "InvalidStateError");
+    page.evaluate("said = ''").unwrap();
+    (sharing.answer)(Err(Unshared::Refused));
+    says(&mut page, "NotAllowedError");
+    assert_eq!(page.recording(), [false; 3]);
+
+    page.evaluate("said = ''; wanted = {video: {width: {min: 9}}}").unwrap();
+    page.click(50.0, 50.0);
+    says(&mut page, "TypeError");
+
+    page.evaluate("wanted = {video: {width: 200}}").unwrap();
+    page.click(50.0, 50.0);
+    let sharing = next(&mut page, Page::sharings);
+    let feeder = sharing.source.feeder();
+    (sharing.answer)(Ok(Shared { is_window: true, size: [400, 300] }));
+    drop(sharing.source);
+    says(&mut page, "Window,200,150,window");
+    assert_eq!(page.recording(), [false, false, true]);
+    assert!(feeder.give(&Live::Picture(Arc::new(Picture::black(400, 300)))));
+    let change =
+        "said = ''; track.applyConstraints({height: {max: 30}}).then(() => say(track.getSettings().width))";
+    page.evaluate(change).unwrap();
+    says(&mut page, "40");
+    // What the user takes back is over for the page.
+    page.evaluate("said = ''").unwrap();
+    feeder.give(&Live::End);
+    says(&mut page, "ended");
+    assert_eq!(page.recording(), [false; 3]);
+
+    page.click(50.0, 50.0);
+    let sharing = next(&mut page, Page::sharings);
+    let feeder = sharing.source.feeder();
+    (sharing.answer)(Ok(Shared { is_window: false, size: [400, 300] }));
+    drop(sharing.source);
+    says(&mut page, "Screen,200,150,monitor");
+    page.load_html("other", parse_address("http://localhost/"));
+    page.wait();
     assert!(!feeder.is_wanted());
 }
 
@@ -1841,6 +1897,47 @@ fn graphs_hear_the_microphone_and_give_sound_to_calls() {
     // A graph does not keep the microphone open.
     page.evaluate("stream.getTracks()[0].stop()").unwrap();
     assert!(!feeder.is_wanted());
+}
+
+#[test]
+fn what_tracks_give_can_be_recorded_and_played() {
+    let (mut page, _) = asking_page(Permit::Granted);
+    let setup = "parts = []; order = []; canvas = document.createElement('canvas'); [canvas.width, canvas.height] = [64, 48];
+        c = canvas.getContext('2d'); c.fillStyle = 'red'; c.fillRect(0, 0, 64, 48);
+        sound = new AudioContext().createMediaStreamDestination().stream.getTracks()[0];
+        stream = new MediaStream([canvas.captureStream().getTracks()[0], sound]);
+        recorder = new MediaRecorder(stream, {mimeType: 'video/webm;codecs=vp8'});
+        for (const kind of ['start', 'pause', 'resume', 'dataavailable', 'stop', 'error'])
+            recorder.addEventListener(kind, e => { order.push(kind); if (e.data) parts.push(e.data) });
+        recorder.onstart = () => { said = ''; say(recorder.mimeType) }; recorder.start(); recorder.pause(); recorder.resume()";
+    page.evaluate(setup).unwrap();
+    says(&mut page, "video/webm;codecs=vp8,opus");
+    let stop =
+        "said = ''; recorder.onstart = null; recorder.onstop = () => say([recorder.state, order.join(' ')]);
+        setTimeout(() => recorder.requestData(), 100); setTimeout(() => recorder.stop(), 250)";
+    page.evaluate(stop).unwrap();
+    says(&mut page, "inactive,start pause resume dataavailable dataavailable stop");
+    let play = "said = ''; film = document.createElement('video'); film.muted = true;
+        film.onerror = () => say('broken'); film.onended = () => {
+            c.clearRect(0, 0, 64, 48); c.drawImage(film, 0, 0); const [r, g] = c.getImageData(20, 20, 1, 1).data;
+            say([film.videoWidth, film.videoHeight, r > 200 && g < 50, film.currentTime > 0.15 && film.currentTime < 2]) };
+        film.src = URL.createObjectURL(new Blob(parts, {type: parts[0].type})); film.play()";
+    page.evaluate(play).unwrap();
+    says(&mut page, "64,48,true,true");
+
+    // Other tracks end it, and so does the end of all that it has.
+    let change =
+        "said = ''; order.length = 0; recorder.onstop = () => say([recorder.state, order.join(' ')]);
+        recorder.start(); stream.removeTrack(sound)";
+    page.evaluate(change).unwrap();
+    says(&mut page, "inactive,start error dataavailable stop");
+    page.evaluate("said = ''; order.length = 0; recorder.start(); stream.getTracks()[0].stop()").unwrap();
+    says(&mut page, "inactive,start dataavailable stop");
+    let wrong = "try { recorder.start() } catch (e) { e.name }";
+    assert_eq!(page.evaluate(wrong).unwrap(), "NotSupportedError");
+    let kinds = "['', 'video/webm', 'audio/webm; codecs=\"opus\"', 'audio/webm;codecs=vp8', 'video/webm;codecs=vp9', 'video/mp4']
+        .map(it => +MediaRecorder.isTypeSupported(it)).join('')";
+    assert_eq!(page.evaluate(kinds).unwrap(), "111000");
 }
 
 #[test]

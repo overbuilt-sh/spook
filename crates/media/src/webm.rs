@@ -46,6 +46,12 @@ const MAX_TIME: Nanos = 1 << 60;
 pub mod id {
     pub const FILE: u32 = 0x1A45_DFA3;
     pub const DOC_TYPE: u32 = 0x4282;
+    pub const VERSION: u32 = 0x4286;
+    pub const READ_VERSION: u32 = 0x42F7;
+    pub const MAX_ID: u32 = 0x42F2;
+    pub const MAX_SIZE: u32 = 0x42F3;
+    pub const DOC_VERSION: u32 = 0x4287;
+    pub const DOC_READ_VERSION: u32 = 0x4285;
     pub const VOID: u32 = 0xEC;
     pub const CHECKSUM: u32 = 0xBF;
 
@@ -61,9 +67,12 @@ pub mod id {
 
     pub const SCALE: u32 = 0x2A_D7B1;
     pub const DURATION: u32 = 0x4489;
+    pub const MUXER: u32 = 0x4D80;
+    pub const WRITER: u32 = 0x5741;
 
     pub const TRACK: u32 = 0xAE;
     pub const NUMBER: u32 = 0xD7;
+    pub const UNIQUE: u32 = 0x73C5;
     pub const TYPE: u32 = 0x83;
     pub const CODEC: u32 = 0x86;
     pub const PRIVATE: u32 = 0x63A2;

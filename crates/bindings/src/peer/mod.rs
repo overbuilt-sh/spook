@@ -1,8 +1,7 @@
 //! Calls between pages: <https://w3c.github.io/webrtc-pc/>
 //!
-//! Known gaps: only data and sound go over connections so far, statistics
-//! have nothing that only the other side knows, channels stay in the window that made them, and certificates are
-//! always ECDSA and cannot be stored.
+//! Known gaps: statistics have nothing that only the other side knows, channels stay
+//! in the window that made them, and certificates are always ECDSA and cannot be stored.
 
 mod certificate;
 mod channel;

@@ -240,6 +240,7 @@ pub struct World {
     pub players: crate::html::media::Players,
     pub audio: crate::webaudio::Contexts,
     pub tracks: crate::capture::Tracks,
+    pub recorders: crate::capture::Recorders,
     /// How many tasks there were, to tell whether this still is the same one.
     pub tasks_begun: Cell<u64>,
     pub jobs: crate::jobs::Jobs,
@@ -461,6 +462,7 @@ impl World {
             players: crate::html::media::Players::default(),
             audio: crate::webaudio::Contexts::default(),
             tracks: crate::capture::Tracks::default(),
+            recorders: crate::capture::Recorders::default(),
             tasks_begun: Cell::default(),
             jobs: crate::jobs::Jobs::default(),
             locks: crate::html::locks::Locks::default(),
@@ -503,6 +505,7 @@ impl World {
         self.players.close(|_| true);
         self.audio.close(None);
         self.tracks.close(|_| true);
+        self.recorders.close(|_| true);
         self.jobs.close(None);
         self.locks.close(None);
         self.ports.take();
@@ -701,6 +704,7 @@ impl World {
         self.players.close(|realm| realm == window.realm);
         self.players.discard_callbacks(|callback| vm.realm_of(callback) == Some(window.realm));
         self.tracks.close(|realm| realm == window.realm);
+        self.recorders.close(|realm| realm == window.realm);
         vm.release_realm(window.realm);
     }
 
@@ -966,6 +970,7 @@ impl World {
         self.databases.trace(tracer);
         self.sockets.trace(tracer);
         self.peers.trace(tracer);
+        self.recorders.trace(tracer);
         self.sources.trace(tracer);
         self.players.trace(tracer);
         self.audio.trace(tracer);
@@ -1698,7 +1703,7 @@ impl World {
         }
         // Without workers there is only one post box, which tells by itself.
         (!has_workers || post::sent() == sent).then(|| {
-            let sound = self.players.rest().min(self.audio.rest());
+            let sound = self.players.rest().min(self.audio.rest()).min(self.recorders.rest());
             rest.min(self.sockets.rest()).min(self.peers.rest()).min(self.sources.rest()).min(sound)
         })
     }

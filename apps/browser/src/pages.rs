@@ -19,7 +19,7 @@ use crate::spaces::FIRST;
 use crate::trace::{Asked, Round};
 use serde::{Deserialize, Serialize};
 use spook_engine::accessibility::{Id, Spot, Update};
-use spook_engine::media::{Mixer, Opening};
+use spook_engine::media::{Mixer, Opening, Sharing, Unshared};
 use spook_engine::{
     Arrivals, ChoiceRequest, ChosenFile, Clip, ClipItem, Context, Departure, Dialog, Download, Failure,
     FileRequest, Finding, Key, Landing, MediaCommand, Modifiers, MouseCursor, Needs, NodeId, NoticeOrder,
@@ -460,9 +460,13 @@ pub enum News {
     ListsDevices(TabId, TellDevices),
     #[serde(skip)]
     OpensDevice(TabId, Opening),
-    /// Whether a camera and a microphone are open for a page of another process.
+    /// The same for what the user shares of the screen.
     #[serde(skip)]
-    Records(TabId, [bool; 2]),
+    SharesScreen(TabId, Sharing),
+    /// Whether a camera, a microphone and the screen are open for a page of another
+    /// process.
+    #[serde(skip)]
+    Records(TabId, [bool; 3]),
     /// A file to save, or why there is none.
     #[serde(skip)]
     Download(TabId, Result<Download, String>),
@@ -509,7 +513,7 @@ pub struct State {
     pub pointer_lock: bool,
     pub gamepads: bool,
     /// Whether the page uses a camera, and a microphone.
-    pub records: [bool; 2],
+    pub records: [bool; 3],
 }
 
 impl State {
@@ -1638,6 +1642,15 @@ impl Host {
                         asks.push(News::OpensDevice(opener, opening));
                     } else {
                         platform::devices::open(opening);
+                    }
+                }
+                for sharing in tab.page.sharings() {
+                    if !is_shown {
+                        (sharing.answer)(Err(Unshared::Refused));
+                    } else if is_apart {
+                        asks.push(News::SharesScreen(opener, sharing));
+                    } else {
+                        platform::devices::share(sharing);
                     }
                 }
                 let (wanted, blocked): (Vec<_>, Vec<_>) =

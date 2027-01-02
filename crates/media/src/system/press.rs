@@ -301,6 +301,7 @@ mod tests {
     use crate::{Codec, LivePictures};
 
     #[test]
+    #[expect(clippy::assertions_on_constants, reason = "it differs between kinds of computers")]
     fn what_is_encoded_can_be_decoded() {
         let (light, color) = (vec![200; 340 * 180], vec![128; 170 * 90]);
         let Some(mut press) = Press::new([320, 180]) else {

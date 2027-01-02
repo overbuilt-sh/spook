@@ -748,6 +748,12 @@ pub trait Embedder {
         (opening.answer)(Err("There are no devices".to_owned()));
     }
 
+    /// Lets the user choose something of the screen for the page, which is shared for as
+    /// long as somebody has the source.
+    fn share_screen(&self, sharing: spook_media::Sharing) {
+        (sharing.answer)(Err(spook_media::Unshared::Impossible));
+    }
+
     /// Has the system show something. The page may do that.
     fn notify(&self, _: Notice) {}
 

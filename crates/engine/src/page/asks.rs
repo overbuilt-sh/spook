@@ -10,7 +10,7 @@ use spook_bindings::{
     pick_choice,
 };
 use spook_dom::NodeId;
-use spook_media::{Device, Opening};
+use spook_media::{Device, Opening, Sharing};
 use spook_net::{Files, Request, Response, Url};
 use std::cell::{Cell, RefCell};
 use std::io::Read;
@@ -64,6 +64,7 @@ pub struct Asks {
     /// Who wants to know which cameras and microphones there are.
     pub device_lists: RefCell<Vec<TellDevices>>,
     pub openings: RefCell<Vec<Opening>>,
+    pub sharings: RefCell<Vec<Sharing>>,
     /// Text for the clipboard.
     pub copied: RefCell<Option<Clip>>,
     /// Something with a picture instead of it.
@@ -295,9 +296,15 @@ impl Page {
         self.tabs.asks.openings.take()
     }
 
-    /// Whether the page uses a camera, and a microphone.
-    pub fn recording(&self) -> [bool; 2] {
-        self.shown.scripts.as_ref().map_or([false; 2], |scripts| scripts.world.tracks.recording())
+    /// What scripts want the user to share of the screen since the last call. Nobody
+    /// asked the user about it yet, which has to happen each time.
+    pub fn sharings(&mut self) -> Vec<Sharing> {
+        self.tabs.asks.sharings.take()
+    }
+
+    /// Whether the page uses a camera, a microphone, and the screen.
+    pub fn recording(&self) -> [bool; 3] {
+        self.shown.scripts.as_ref().map_or([false; 3], |scripts| scripts.world.tracks.recording())
     }
 
     /// Says that a camera or microphone was plugged in or taken out.

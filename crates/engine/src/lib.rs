@@ -102,7 +102,7 @@ pub use thread::spawn_for_pages;
 pub mod media {
     pub use spook_media::{
         Device, DeviceKind, Facing, Feeder, Live, LiveSource, Mixer, Mode, Moment, Opening, Output, Picture,
-        RATE, Sound, Source,
+        RATE, Shared, Sharing, Sound, Source, Unshared,
     };
     #[cfg(target_os = "macos")]
     pub use spook_media::{picture_in, sound_in};

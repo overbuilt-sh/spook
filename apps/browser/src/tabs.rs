@@ -93,7 +93,7 @@ impl Tab {
         (self.state.target, self.sent) = (None, None);
         // The page that takes its place knows of no orders.
         (self.state.fullscreen, self.left) = (false, 0);
-        self.state.records = [false; 2];
+        self.state.records = [false; 3];
     }
 
     /// Takes in what the page wanted to open without being asked.
