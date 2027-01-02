@@ -95,7 +95,7 @@ impl AppliedDecoration {
         }
         let is_right = match self.side {
             Some(side) => side == UnderlineSide::Right,
-            None => matches!(self.font.language.name(), "ja" | "ko"),
+            None => matches!(self.font.language.name(), "ja" | "ko" | "mn"),
         };
         (UnderlinePosition::Under, is_right)
     }

@@ -2230,6 +2230,7 @@ fn underlines_of_vertical_text_go_to_the_side_they_ask_for() {
         // Japanese has them on the right.
         let over = draw(mode, "ja", "overline", "text-underline-position:left");
         assert!(draw(mode, "ja", "underline", "") == over, "{mode}");
+        assert!(draw(mode, "mn", "underline", "") == over, "{mode}");
     }
     // Neither text that is only turned as a whole nor horizontal text has such sides.
     for (mode, more) in
