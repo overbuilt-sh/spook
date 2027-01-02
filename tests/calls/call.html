@@ -127,7 +127,8 @@ async function numbers() {
             "keyFramesDecoded", "frameWidth", "frameHeight", "pliCount") },
         says: { codec: codec(says), ...pick(says, "packetsSent") },
         shows: { codec: codec(shows), ...pick(shows, "framesEncoded", "keyFramesEncoded", "frameWidth", "frameHeight",
-            "targetBitrate", "pliCount") },
+            "targetBitrate", "pliCount", "framesPerSecond", "qualityLimitationReason") },
+        room: all.find((it) => it.type === "candidate-pair" && it.nominated && it.availableOutgoingBitrate)?.availableOutgoingBitrate,
         light: light(),
     };
 }
