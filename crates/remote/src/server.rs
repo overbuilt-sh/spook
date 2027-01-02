@@ -871,7 +871,7 @@ fn read_lent(lent: &Lent, number: u64, question: FileQuestion) -> (Vec<u8>, Answ
             FileQuestion::List(names) => {
                 let mut all = lent.get(number).ok_or_else(missing)?.list(&names)?;
                 let mut left = MAX_NAMES;
-                let fits = |(name, _): &(String, bool)| {
+                let fits = |(name, _): &&(String, bool)| {
                     left = left.saturating_sub(name.len() + 8);
                     left > 0
                 };

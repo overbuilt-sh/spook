@@ -564,6 +564,7 @@ impl Loads for Network {
         // told about these by the number of the socket.
         let (policies, around) = (request.policies.clone(), request.around.clone());
         let noted = LoadSide {
+            body: None,
             arrived: OnceLock::new(),
             tell: Mutex::new(Box::new(|_| ())),
             controller: None,
@@ -630,6 +631,7 @@ impl Loads for Network {
         request.controller = Control::Nobody;
         let (policies, around) = (request.policies.clone(), request.around.clone());
         let noted = LoadSide {
+            body: None,
             arrived: OnceLock::new(),
             tell: Mutex::new(Box::new(|_| ())),
             controller: None,
