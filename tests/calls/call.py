@@ -230,17 +230,24 @@ class Call:
                             "(await numbers()).sees.framesDecoded > sees.framesDecoded + 5)")
 
     def restart(self):
+        times = []
         for side in SIDES:
             name = "return peer.localDescription.sdp.match(/a=ice-ufrag:(.*)/)[1].trim()"
             before = self.both(name)
+            start = time.monotonic()
+            took = lambda: times.append(round(time.monotonic() - start, 1))
             self.run(side, "peer.restartIce()")
-            time.sleep(2)
+            time.sleep(1)
             self.both("await until('connected', () => peer.connectionState === 'connected' && peer.signalingState === 'stable')")
             if any(old == new for old, new in zip(before, self.both(name))):
                 raise RuntimeError("the names for ICE are still the same")
-            self.data()
+            took()
             if self.has_media:
                 self.sound()
+                took()
+            self.data()
+            took()
+        return times
 
     def long(self, minutes: float):
         """Stays in the call, and prints what it costs."""

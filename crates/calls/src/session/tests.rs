@@ -229,3 +229,18 @@ fn an_offer_fits_again_after_that_of_the_other_side_is_taken_back() {
     one.set_local(Kind::Offer, &own).unwrap();
     other.set_remote(Kind::Offer, &own).unwrap();
 }
+
+#[test]
+fn who_begins_stays_the_same() {
+    let (mut one, mut other) = (side(), side());
+    add_track(&mut one, Media::Audio, "stream");
+    let setup = |it: &Session| it.current_local.as_ref().unwrap().description.sections[0].setup;
+    exchange(&mut one, &mut other);
+    assert_eq!(setup(&other), Some(Setup::Active));
+    for _ in 0..2 {
+        exchange(&mut other, &mut one);
+        assert_eq!(setup(&one), Some(Setup::Passive));
+    }
+    exchange(&mut one, &mut other);
+    assert_eq!(setup(&other), Some(Setup::Active));
+}
