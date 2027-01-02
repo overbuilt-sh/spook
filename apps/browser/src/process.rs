@@ -29,7 +29,7 @@ use spook_ipc::{Channel, Error, Handle, Memory, Receiver, Sender, VERSION};
 use spook_remote::flow::{Flow, Inlet, Piece, Taken, arriving};
 use spook_remote::{Addresses, Challenges, Handover, Home, Rules, connect, serve};
 use spook_remote::{Lent, Ticket};
-use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::io;
 use std::os::fd::AsFd;
 use std::path::PathBuf;

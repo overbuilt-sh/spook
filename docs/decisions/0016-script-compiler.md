@@ -93,6 +93,11 @@ process: all of its memory, and with one process for all sites, everything of ev
 processes of pages, which other browsers cannot. A compiler gives that up, so it has to come after the sandbox and
 after sites have their own processes, and there should be a setting to do without, like the Lockdown Mode of Safari.
 
+A page with a frame of another site stays without compiled code. Such a frame is in the process of the page, so a mistake
+in the compiler would give it everything of the site around it, and the other way round. The browser lets a frame in, so
+it knows when a process gets its first one. From then on that process only interprets, also in its other tabs, until it
+ends. This is so until frames of other sites have processes of their own.
+
 ## Parsing on other threads
 
 We tried to parse scripts on other threads from when they have arrived until they run, and in eight visits each on

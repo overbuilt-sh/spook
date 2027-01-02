@@ -24,6 +24,7 @@ use std::io;
 use std::path::Path;
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, Sender, channel};
+use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 /// How long what serves pages may take to notice that they are gone.
@@ -225,6 +226,9 @@ pub struct Apart {
     services: RefCell<HashMap<Whose, Services>>,
     /// Those that broke are not here, until there is a new tab.
     processes: RefCell<HashMap<Group, Process>>,
+    /// Those that still write what their pages stored. The next one of the site has to
+    /// wait for that, as it would not find it, and two would write at once.
+    ending: RefCell<HashMap<Group, JoinHandle<()>>>,
     tabs: RefCell<HashMap<TabId, Held>>,
     /// Which tab a pane shows.
     panes: RefCell<HashMap<PaneId, TabId>>,
@@ -378,6 +382,7 @@ impl Apart {
             spare: RefCell::default(),
             handover: Handover::default(),
             processes: RefCell::default(),
+            ending: RefCell::default(),
             tabs: RefCell::default(),
             panes: RefCell::default(),
             count: Cell::default(),
@@ -407,6 +412,10 @@ impl Apart {
     fn start_process(&self, group: &Group) -> Result<(), spook_ipc::Error> {
         if self.processes.borrow().contains_key(group) {
             return Ok(());
+        }
+        if let Some(last) = self.ending.borrow_mut().remove(group) {
+            // Whatever went wrong there is over as well.
+            let _ = last.join();
         }
         let mut ahead = self.spare.take();
         let ahead = ahead.take_if(Spare::is_alive);
@@ -449,20 +458,18 @@ impl Apart {
     fn end_processes(&self) {
         let tabs = self.tabs.borrow();
         let is_used = |group: &Group| tabs.values().any(|held| held.groups().any(|own| own == group));
-        let unused: Vec<Process> = self
-            .processes
-            .borrow_mut()
-            .extract_if(|group, process| !is_used(group) && !process.is_saving())
-            .map(|(_, old)| old)
-            .collect();
+        let mut ending = self.ending.borrow_mut();
+        ending.retain(|_, last| !last.is_finished());
+        let mut processes = self.processes.borrow_mut();
+        for (group, old) in processes.extract_if(|group, old| !is_used(group) && !old.is_saving()) {
+            match std::thread::Builder::new().name("ends".into()).spawn(move || drop(old)) {
+                Ok(end) => _ = ending.insert(group, end),
+                // It was dropped here then.
+                Err(error) => eprintln!("a process had to be waited for: {error}"),
+            }
+        }
         if !tabs.values().any(|held| held.whose == Whose::Private) {
             self.services.borrow_mut().remove(&Whose::Private);
-        }
-        if !unused.is_empty()
-            && let Err(error) = std::thread::Builder::new().name("ends".into()).spawn(move || drop(unused))
-        {
-            // They were dropped here then.
-            eprintln!("a process had to be waited for: {error}");
         }
     }
 

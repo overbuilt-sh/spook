@@ -211,14 +211,13 @@ counts for nothing:
 
 A process never serves two logins, and never both files of the user and the web:
 
-- Every [space](0019-spaces.md) has a process of its own, and private windows have another, each with their own cookies
-  and stored data. Windows that a page opens stay with it. What the user allowed counts by the space that a tab was
+- Every site has a process of its own in each [space](0019-spaces.md), and others for private windows, each only with
+  the cookies and stored data of that site. Windows that a page opens stay with it. What the user allowed counts by the space that a tab was
   opened in, also for private tabs, and a process only hears of the spaces that its tabs are from.
 - The files of a space are only deleted once its processes have ended.
 - **Files are only given to the process that shows files.** When a tab goes from a file to the web or back, the browser
-  takes it to the other process, along with its history and what a form sends. A process of the web that says it shows
-  a file is ended, unless that file was in the history that the browser gave it. Links from the web to files lead
-  nowhere.
+  takes it to the other process, as it does between sites. Of what else is in the history, a process only knows that
+  there is something. One that says it shows a file or another site is ended. Links from the web to files lead nowhere.
 - What a file shows of the web in frames and scripts is in the process for files, so a page that somebody saved and
   opens can get to other files if it breaks the engine. Stored data of such frames is apart from that of the web.
 
@@ -337,9 +336,9 @@ Everything that differs with `--separate-pages`, by what was read in the code an
 | Workers of all three kinds, stored data, WebAssembly, gamepads | Work | `pages_can_use_everything` |
 | WebGL | In no normal build yet. It draws in software in the process of the page, so nothing about it has to cross | |
 | Windows that pages open, `opener` | Messages and closing work. Neither way can a page look into a window in another tab, even of its own site, see above | `pop_ups_wait_to_be_allowed`, `pages_can_use_everything` |
-| Going back to a page as it was | Works, but not between the web and files | `pages_can_use_everything` |
+| Going back to a page as it was | Works, also between sites | `sites_never_share_a_process` |
 | End of a process | Each of its tabs says so, and loads again when the user wants | `tabs_say_that_their_process_ended_and_can_be_loaded_again` |
-| Many tabs | Work, all of a space in one process | `tabs_say_that_their_process_ended_and_can_be_loaded_again` has two, and 30 were open to measure them |
+| Many tabs | Work, all of a site in one process | `tabs_say_that_their_process_ended_and_can_be_loaded_again` has two, and 30 were open to measure them |
 | Zoom | Works | `zoom_belongs_to_sites` |
 | Finding words | Works | `words_are_found_in_pages` |
 | Screen readers | The tree and what they do cross. VoiceOver itself was not tried | `screen_readers_hear_of_pages_and_use_them` |
@@ -352,7 +351,8 @@ Open:
   pages in a process of their own offer only VP8, which all browsers have to know.
 - Frames without the two copies.
 - The application signed for the hardened runtime, see above. `bundle.sh` signs it as before for now.
-- A process for each site. Until then, the end of a process ends all pages of a space.
+- Messages between tabs of different sites.
+- A limit to how many processes there are.
 
 ## What it costs
 
