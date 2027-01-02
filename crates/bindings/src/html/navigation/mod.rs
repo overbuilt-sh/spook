@@ -493,11 +493,17 @@ impl Going {
     }
 }
 
-/// Asks the listeners of the current window about saving something as a file.
+/// Asks the listeners of the current window about saving something as a file. The
+/// page stays, so for them it ends as if it was given up:
+/// <https://html.spec.whatwg.org/multipage/links.html#downloading-hyperlinks>
 pub fn may_download(cx: &mut Cx, url: &Url, name: Option<&str>, cause: Cause) -> bool {
     let window = cx.window();
     let download = Some(name.unwrap_or_default().to_owned());
-    may_go(cx, &window, Going { cause, download, ..Going::to(url.clone(), Kind::New, false) })
+    let goes_on = may_go(cx, &window, Going { cause, download, ..Going::to(url.clone(), Kind::New, false) });
+    if goes_on {
+        ongoing::abort_all(cx, &window);
+    }
+    goes_on
 }
 
 /// Asks the listeners of a window about going to one of its entries.

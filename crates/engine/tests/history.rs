@@ -4631,3 +4631,15 @@ fn text_directives_without_an_anchor_still_change_the_fragment() {
     expect(&mut page, "log.join()", "#");
     assert_eq!(page.evaluate("location.hash").unwrap(), "");
 }
+
+#[test]
+fn saving_a_file_ends_as_a_navigation_that_was_given_up() {
+    let mut page = load("/start");
+    page.set_saves_files(true);
+    page.evaluate(
+        "navigation.onnavigate = navigation.onnavigateerror = navigation.onnavigatesuccess = e => log.push(e.type);
+         const link = document.createElement('a'); link.href = '/file'; link.download = ''; link.click(); 0",
+    )
+    .unwrap();
+    expect(&mut page, "log.join()", "navigate,navigateerror");
+}
