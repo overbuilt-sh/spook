@@ -128,6 +128,8 @@ pub enum Question {
     /// Whether everything that was said before is done.
     Finish,
     NoteChallenge(Url),
+    /// The parts before are a body for the process that will show this address.
+    LeaveBody(Url),
     Area(String),
     AreaSizes,
     /// One of [`spook_storage::DIRECTORIES`], by its index.
@@ -284,6 +286,7 @@ pub enum Answer {
     /// The parts before are the text.
     LongText,
     Flag(bool),
+    Number(u64),
     Cookies(Vec<ScriptCookie>),
     /// And what was seen until now.
     Changes(Vec<Changed>, u64),

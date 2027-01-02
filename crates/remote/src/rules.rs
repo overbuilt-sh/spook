@@ -4,13 +4,15 @@
 use crate::handover::Handover;
 use crate::lock;
 use spook_engine::realm;
-use spook_net::{Lent, Origin, Place, Response, Url, allows_around, site, site_of};
+use spook_net::{
+    Lent, Mode, Origin, Place, Request, Response, Url, allows_around, registrable, site, site_of,
+};
 use std::collections::{HashSet, VecDeque};
 use std::fmt;
 use std::sync::{Arc, Mutex};
 
 /// Whose pages a process has.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub enum Home {
     /// Files of the user. They may load others, and what they have of the web is
     /// always inside of a file.
@@ -39,6 +41,25 @@ impl Home {
             Self::Files => Some(FILES),
             Self::Site(site) => Some(site),
             Self::Nobody => None,
+        }
+    }
+
+    /// Whether what is stored with this key is for these pages.
+    pub fn has_key(&self, key: &str) -> bool {
+        let Some(top) = self.top() else { return false };
+        match key.split_once(' ') {
+            Some((_, around)) => around == top,
+            None => Url::parse(key).is_ok_and(|origin| site(&origin).as_deref() == Some(top)),
+        }
+    }
+
+    /// Whether a page here can have this host. Without one, it is the scheme.
+    pub fn has_host(&self, host: &str) -> bool {
+        match self {
+            Self::Files => host == "file",
+            Self::Nobody => host == "data",
+            Self::Site(own) => Url::parse(own)
+                .is_ok_and(|own| own.host_str().is_some_and(|own| registrable(own) == registrable(host))),
         }
     }
 
@@ -100,11 +121,7 @@ impl Rules {
 
     /// Whether what is stored with this key is for these pages.
     pub(crate) fn has_key(&self, key: &str) -> bool {
-        let Some(top) = self.home.top() else { return false };
-        match key.split_once(' ') {
-            Some((_, around)) => around == top,
-            None => Url::parse(key).is_ok_and(|origin| site(&origin).as_deref() == Some(top)),
-        }
+        self.home.has_key(key)
     }
 
     /// Whether a document of this address can be here, at the top or inside.
@@ -135,6 +152,18 @@ impl Rules {
                 _ => nobody(),
             },
         }
+    }
+
+    /// The request of a page that goes to another process, as far as it can be true. Who
+    /// sent the user there is this site or nobody.
+    pub fn check_departing(&self, request: &mut Request) {
+        let is_own = |url: &Url| !matches!(Home::of(url), None | Some(Home::Nobody)) && self.home.has(url);
+        if request.client.as_ref().is_some_and(|client| !is_own(client)) {
+            request.client = Url::parse("data:,").ok();
+        }
+        request.referrer.take_if(|url| !is_own(url));
+        request.headers.retain(|(name, _)| name.eq_ignore_ascii_case("content-type"));
+        (request.mode, request.place) = (Mode::Navigate, None);
     }
 
     /// A page is there.

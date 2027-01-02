@@ -229,11 +229,17 @@ impl Server {
             Ask::Part(_)
                 | Ask::PartOfFile { .. }
                 | Ask::Load { has_body: true, .. }
+                | Ask::Question(_, Question::LeaveBody(_))
                 | Ask::SendToSocket { .. }
                 | Ask::WriteArea(_)
         );
-        let can_be_files =
-            matches!(ask, Ask::Part(_) | Ask::PartOfFile { .. } | Ask::Load { has_body: true, .. });
+        let can_be_files = matches!(
+            ask,
+            Ask::Part(_)
+                | Ask::PartOfFile { .. }
+                | Ask::Load { has_body: true, .. }
+                | Ask::Question(_, Question::LeaveBody(_))
+        );
         if !has_use_for_body && !self.body.is_empty() || !can_be_files && self.contents.1 > 0 {
             return Err(Failure::Broken("nothing belongs to a body"));
         }
@@ -401,6 +407,11 @@ impl Server {
             }
             Ask::ForgetArea(key) => self.on_disk(DiskJob::Forget(key))?,
             Ask::Question(id, Question::File(number, question)) => self.ask_for_file(id, number, question)?,
+            Ask::Question(id, Question::LeaveBody(to)) => {
+                let body = self.take_contents();
+                let number = self.rules.handover.keep_body(to, body);
+                self.out.answer(id, Answer::Number(number));
+            }
             Ask::Question(id, question) => return self.answer(id, question),
         }
         Ok(())
@@ -467,6 +478,7 @@ impl Server {
                 | Question::AreaSizes
                 | Question::Finish
                 | Question::File(..)
+                | Question::LeaveBody(_)
                 | Question::Archive(..)) => {
                     return self.on_disk(DiskJob::Question(id, question));
                 }
@@ -552,7 +564,8 @@ impl Server {
             self.look_inside(&request.url);
         }
         let mut request = self.placed(request);
-        request.body = has_body.then(|| self.take_contents());
+        let left = request.left_body.take().and_then(|left| self.rules.handover.body(left, &self.rules.home));
+        request.body = has_body.then(|| self.take_contents()).or(left);
         if !self.may_load(&request) {
             self.out.say(Tell::End(id, Err(Error::LocalFileBlocked), None));
             return Ok(());

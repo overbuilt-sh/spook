@@ -22,19 +22,19 @@ use serde::{Deserialize, Serialize};
 use spook_engine::media::{Device, DeviceKind, Live, LiveSource, Mixer, Mode, Moment, Opening, Sound};
 use spook_engine::{
     Borders, ChosenFile, ClipItem, Dialog, Download, NoPlace, NoticeOrder, Noticed, Page, Permission, Permit,
-    Place, Region, Seeker, Services, SignIn, SiteData, Tell, TellDevices, TellItem, TellPermit, Url, is_file,
-    is_web, wire,
+    Place, Region, Seeker, Services, SignIn, Tell, TellDevices, TellItem, TellPermit, Url, about, is_file,
+    is_web, number_elsewhere, wire,
 };
 use spook_ipc::{Channel, Error, Handle, Memory, Receiver, Sender, VERSION};
 use spook_remote::flow::{Flow, Inlet, Piece, Taken, arriving};
-use spook_remote::{Addresses, Challenges, Rules, connect, serve};
+use spook_remote::{Addresses, Challenges, Handover, Home, Rules, connect, serve};
 use spook_remote::{Lent, Ticket};
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::io;
 use std::os::fd::AsFd;
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError, channel};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use std::thread::JoinHandle;
@@ -92,11 +92,13 @@ const MAX_FROM_PAGES: usize = 512 << 20;
 /// Tabs that pages open have the number of the process in front of theirs.
 const NUMBERS: u32 = 40;
 /// Pages that share a process. Those with other cookies and stored data never do,
-/// and neither do files of the user and the web.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+/// and neither do those of different sites.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Group {
     pub whose: Whose,
-    pub is_files: bool,
+    pub home: Home,
+    /// The tab of a page that belongs to nobody, which is there with what it opens.
+    pub alone: Option<TabId>,
 }
 
 /// How often the process that decodes can start in some time.
@@ -130,8 +132,8 @@ enum ToPages {
         clock: i64,
         region: Region,
         first_tab: TabId,
-        /// Whether it shows files of the user, or the web.
-        is_files: bool,
+        /// Whose pages it shows.
+        home: Home,
         /// What sites can ask for on this system.
         can: Vec<Permission>,
         /// Whether anybody can hear pages.
@@ -375,8 +377,7 @@ fn host(own: Channel) -> Result<(), Error> {
     let Channel { mut sender, mut receiver } = own;
     receiver.allow(MAX_TO_PAGES);
     sender.send(&FromPages::Hello(VERSION), &[])?;
-    let (ToPages::Start { clock, region, first_tab, is_files, can, has_sound }, handles) =
-        receiver.receive()?
+    let (ToPages::Start { clock, region, first_tab, home, can, has_sound }, handles) = receiver.receive()?
     else {
         return Err(Error::Broken("the first message is something else"));
     };
@@ -398,7 +399,11 @@ fn host(own: Channel) -> Result<(), Error> {
     let own = orders.clone();
     let is_awaited = Arc::<AtomicBool>::default();
     let awaited = is_awaited.clone();
-    let borders = if is_files { Borders::Files } else { Borders::Web };
+    let borders = match home {
+        Home::Files => Borders::Files,
+        Home::Site(site) => Borders::Site(site),
+        Home::Nobody => Borders::Nobody,
+    };
     let run = move || {
         let _end = EndsProcess;
         let mut first = Page::with_services(800.0, 600.0, services);
@@ -724,6 +729,10 @@ pub enum Event {
     SpaceClosed(SpaceId),
     /// The process with this number wrote everything that was asked for so.
     Saved(u64, u64),
+    /// Nothing that a process saves is on its way any more.
+    Rests,
+    /// A process for the next site is there.
+    Spare(Spare),
 }
 
 /// Says something to the process, without ever waiting for it.
@@ -758,8 +767,6 @@ struct Slots {
 
 /// What the browser knows of a tab in the process.
 struct Tab {
-    /// The files that were in its history when it came here.
-    files: HashSet<Url>,
     whose: Whose,
 }
 
@@ -819,20 +826,25 @@ pub struct Process {
     child: Arc<Mutex<Child>>,
     known: Arc<Mutex<Known>>,
     ear: Option<JoinHandle<()>>,
-    /// Hears once the process is in its sandbox.
-    begun: mpsc::Receiver<()>,
+    /// How many files it saves that are not complete.
+    saves: Arc<AtomicUsize>,
+    whose: Whose,
 }
 
-impl Process {
-    pub fn start(
-        number: u64,
-        group: Group,
-        services: Services,
-        speakers: Option<Arc<Mixer>>,
-        events: mpsc::Sender<Event>,
-        wake: Waker,
-    ) -> Result<Self, Error> {
-        let (Channel { sender, receiver }, handle) = Channel::pair()?;
+/// A process that is in its sandbox, or soon will be, and has no pages yet. It does not
+/// know whose it will get.
+pub struct Spare {
+    /// Nothing once it has some.
+    child: Option<Child>,
+    sender: Option<Sender>,
+    /// Hears of it once that is so.
+    hello: mpsc::Receiver<Result<Receiver, Error>>,
+    receiver: Option<Result<Receiver, Error>>,
+}
+
+impl Spare {
+    pub fn start() -> Result<Self, Error> {
+        let (Channel { sender, mut receiver }, handle) = Channel::pair()?;
         let mut command = if has_sandbox() {
             let paths = if cfg!(target_os = "macos") { spook_engine::font_paths() } else { Vec::new() };
             spook_sandbox::command(&paths)?
@@ -848,31 +860,99 @@ impl Process {
         if cfg!(test) {
             command.stdout(Stdio::null());
         }
-        let child = Arc::new(Mutex::new(command.spawn()?));
+        let child = command.spawn()?;
+        let (tell, hello) = channel();
+        let hear = move || {
+            receiver.allow(MAX_FROM_PAGES);
+            let greeting = match receiver.receive() {
+                Ok((FromPages::Hello(VERSION), _)) => Ok(receiver),
+                // The program may have been replaced since the browser started.
+                Ok(_) => Err(Error::Broken("it is of another version")),
+                Err(error) => Err(error),
+            };
+            // Nobody may need it any more.
+            let _ = tell.send(greeting);
+        };
+        let spare = Self { child: Some(child), sender: Some(sender), hello, receiver: None };
+        std::thread::Builder::new().name("hello".into()).spawn(hear)?;
+        Ok(spare)
+    }
+
+    /// Waits until the process is there and gave up everything that it must not
+    /// have. Returns whether it did.
+    pub fn has_begun(&mut self, limit: Duration) -> bool {
+        if self.receiver.is_none() {
+            self.receiver = self.hello.recv_timeout(limit).ok();
+        }
+        matches!(self.receiver, Some(Ok(_)))
+    }
+}
+
+impl Spare {
+    /// Whether it is still there.
+    pub fn is_alive(&mut self) -> bool {
+        self.child.as_mut().is_some_and(|child| matches!(child.try_wait(), Ok(None)))
+    }
+}
+
+impl Drop for Spare {
+    fn drop(&mut self) {
+        if let Some(mut child) = self.child.take() {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+    }
+}
+
+/// What a process gets from the browser.
+pub struct Outside {
+    pub services: Services,
+    pub speakers: Option<Arc<Mixer>>,
+    /// The answers that are for other processes.
+    pub handover: Handover,
+    pub events: mpsc::Sender<Event>,
+    pub wake: Waker,
+}
+
+impl Process {
+    /// Gives a process its pages.
+    pub fn start(mut spare: Spare, number: u64, group: Group, outside: Outside) -> Result<Self, Error> {
+        let Outside { services, speakers, handover, events, wake } = outside;
+        let (Some(child), Some(sender)) = (spare.child.take(), spare.sender.take()) else {
+            return Err(Error::Closed);
+        };
+        let (known_by_now, later) = (spare.receiver.take(), std::mem::replace(&mut spare.hello, channel().1));
+        let hello = move || known_by_now.unwrap_or_else(|| later.recv().unwrap_or(Err(Error::Closed)));
+        let child = Arc::new(Mutex::new(child));
         let can = platform::permissions();
         let agreed = Agreed::new(can.clone());
         let known = Arc::new(Mutex::new(Known { agreed, ..Known::default() }));
         let (say, sayings) = channel();
         let voice = Voice(Arc::new(Mutex::new(Some(say))));
-        let (hello, has_begun) = channel();
+        let (begin, has_begun) = channel();
         let challenges = Challenges::default();
         let own = known.clone();
         let addresses = Addresses::new(move || lock(&own).may_record_somewhere());
         let lent = Lent::default();
-        let rules =
-            Rules { files: group.is_files, challenges: challenges.clone(), addresses, lent: lent.clone() };
-        let own = open_services(services.clone(), rules, &child)?;
+        let handover = handover.of(number);
+        let rules = Rules {
+            challenges: challenges.clone(),
+            addresses,
+            lent: lent.clone(),
+            handover,
+            ..Rules::of(group.home.clone())
+        };
+        let own = open_services(services.clone(), rules.clone(), &child)?;
         let has_sound = speakers.is_some();
-        let (begin, begun) = channel();
+        let home = group.home.clone();
         let write = move || {
             if has_begun.recv().is_ok() {
-                // Not everybody waits for it.
-                let _ = begin.send(());
                 // Nobody has to know here if this fails.
-                let _ = write(sender, (number, group, can, has_sound), own, &lent, &sayings);
+                let _ = write(sender, (number, home, can, has_sound), own, &lent, &sayings);
             }
         };
         std::thread::Builder::new().name("to pages".into()).spawn(write)?;
+        let (saves, whose) = (Arc::<AtomicUsize>::default(), group.whose);
         let ear = Ear {
             number,
             group,
@@ -887,16 +967,17 @@ impl Process {
             files: HashMap::new(),
             decoders: Decoders::default(),
             challenges,
+            rules,
+            saves: saves.clone(),
         };
         let ear =
-            std::thread::Builder::new().name("from pages".into()).spawn(move || ear.run(receiver, &hello))?;
-        Ok(Self { number, services, voice, child, known, ear: Some(ear), begun })
+            std::thread::Builder::new().name("from pages".into()).spawn(move || ear.run(hello, &begin))?;
+        Ok(Self { number, services, voice, child, known, ear: Some(ear), saves, whose })
     }
 
-    /// Waits until the process is there and gave up everything that it must not
-    /// have. Returns whether it did.
-    pub fn has_begun(&self, limit: Duration) -> bool {
-        self.begun.recv_timeout(limit).is_ok()
+    /// Whether files from it are still on their way.
+    pub fn is_saving(&self) -> bool {
+        self.saves.load(Ordering::Relaxed) > 0
     }
 
     #[cfg(test)]
@@ -947,10 +1028,8 @@ impl Process {
                 Order::PointerLock(tab, false)
             }
             Order::Open { tab, space, is_private, history } => {
-                let visits = history.iter().flat_map(|(visits, _)| visits);
-                let files = visits.map(|visit| &visit.url).filter(|url| is_file(url)).cloned();
                 let whose = if is_private { Whose::Private } else { Whose::Space(space) };
-                known.tabs.insert(tab, Tab { files: files.collect(), whose });
+                known.tabs.insert(tab, Tab { whose });
                 Order::Open { tab, space, is_private, history }
             }
             Order::Show(pane, Some(tab)) => {
@@ -1013,6 +1092,12 @@ impl Process {
             Order::SiteData(pane, whose) => {
                 known.lists.push_back(pane);
                 Order::SiteData(pane, whose)
+            }
+            // Its devices close, and nothing of it is seen.
+            Order::Sleep(tab) => {
+                known.forget(tab);
+                known.tabs.insert(tab, Tab { whose: self.whose });
+                Order::Sleep(tab)
             }
             Order::SignIn(tab, asked, name, password) => {
                 // Another server may ask by now. No page gets to know the rest.
@@ -1353,7 +1438,7 @@ fn open_services(services: Services, rules: Rules, child: &Arc<Mutex<Child>>) ->
 
 fn write(
     mut sender: Sender,
-    (number, group, can, has_sound): (u64, Group, Vec<Permission>, bool),
+    (number, home, can, has_sound): (u64, Home, Vec<Permission>, bool),
     services: Handle,
     lent: &Lent,
     sayings: &mpsc::Receiver<(ToPages, Vec<Handle>)>,
@@ -1362,7 +1447,7 @@ fn write(
         clock: wire::clock(),
         region: system_region(),
         first_tab: (number << NUMBERS) + 1,
-        is_files: group.is_files,
+        home,
         can,
         has_sound,
     };
@@ -1420,11 +1505,14 @@ struct Ear {
     files: HashMap<u64, Inlet>,
     decoders: Decoders,
     challenges: Challenges,
+    rules: Rules,
+    /// How many of the files are not complete.
+    saves: Arc<AtomicUsize>,
 }
 
 impl Ear {
-    fn run(mut self, mut receiver: Receiver, hello: &mpsc::Sender<()>) {
-        let error = self.hear_all(&mut receiver, hello).unwrap_err();
+    fn run(mut self, hello: impl FnOnce() -> Result<Receiver, Error>, begin: &mpsc::Sender<()>) {
+        let error = self.hear_all(hello, begin).unwrap_err();
         for file in std::mem::take(&mut self.files).into_values() {
             file.fail("the page is gone".to_owned());
         }
@@ -1453,15 +1541,12 @@ impl Ear {
 
     fn hear_all(
         &mut self,
-        receiver: &mut Receiver,
-        hello: &mpsc::Sender<()>,
+        hello: impl FnOnce() -> Result<Receiver, Error>,
+        begin: &mpsc::Sender<()>,
     ) -> Result<std::convert::Infallible, Error> {
-        receiver.allow(MAX_FROM_PAGES);
-        match receiver.receive()?.0 {
-            FromPages::Hello(VERSION) => _ = hello.send(()),
-            // The program may have been replaced since the browser started.
-            _ => return Err(Error::Broken("it is of another version")),
-        }
+        let mut receiver = hello()?;
+        // Nobody has to hear it if the browser does not need the process any more.
+        let _ = begin.send(());
         loop {
             let (message, handles) = receiver.receive()?;
             if !handles.is_empty() {
@@ -1471,16 +1556,14 @@ impl Ear {
         }
     }
 
-    /// Whether a tab can have an address here.
-    fn may_show(&self, known: &Known, tab: TabId, url: &Url) -> bool {
-        self.group.is_files
-            || !is_file(url)
-            || known.tabs.get(&tab).is_some_and(|tab| tab.files.contains(url))
+    /// Whether a page can have an address here.
+    fn may_show(&self, url: &Url) -> bool {
+        self.group.home.has(&about(url))
     }
 
     /// Whether the user can be asked about something for a page.
     fn can_ask(&self, known: &Known, tab: TabId, url: &Url) -> bool {
-        known.tabs.contains_key(&tab) && self.may_show(known, tab, url) && known.shows(tab, url)
+        known.tabs.contains_key(&tab) && self.may_show(url) && known.shows(tab, url)
     }
 
     fn is_known(&self, tab: TabId) -> bool {
@@ -1754,6 +1837,7 @@ impl Ear {
                             });
                         });
                         self.files.insert(id, inlet);
+                        self.saves.fetch_add(1, Ordering::Relaxed);
                         Ok(Download::arriving(url, &name, size, body))
                     }
                 };
@@ -1772,8 +1856,13 @@ impl Ear {
                 return Ok(());
             }
             FromPages::EndFile(id, result) => {
-                if let (Some(file), Err(error)) = (self.files.remove(&id), result) {
-                    file.fail(error);
+                if let Some(file) = self.files.remove(&id) {
+                    if let Err(error) = result {
+                        file.fail(error);
+                    }
+                    if self.saves.fetch_sub(1, Ordering::Relaxed) == 1 {
+                        self.tell(Event::Rests);
+                    }
                 }
                 return Ok(());
             }
@@ -1797,19 +1886,21 @@ impl Ear {
                 if *tab >> NUMBERS != self.number || known.tabs.contains_key(tab) {
                     return Err(Error::Broken("a tab has the number of another one"));
                 }
-                let Some(Tab { whose, .. }) = known.tabs.get(opener) else {
+                let Some(Tab { whose }) = known.tabs.get(opener) else {
                     self.voice.say(ToPages::Order(Order::Close(*tab)));
                     return Ok(None);
                 };
-                let new = Tab { files: HashSet::new(), whose: *whose };
+                let new = Tab { whose: *whose };
                 known.tabs.insert(*tab, new);
             }
             News::State(tab, state) if known.tabs.contains_key(tab) => {
                 let visits = state.visits.iter().map(|visit| &visit.url);
-                let mut urls = visits.chain(&state.url).chain(&state.target);
-                if !urls.all(|url| self.may_show(&known, *tab, url)) {
-                    return Err(Error::Broken("a page of the web says that it shows a file"));
+                let mut urls = visits.filter(|url| number_elsewhere(url).is_none()).chain(&state.url);
+                if !urls.all(|url| self.may_show(url)) {
+                    return Err(Error::Broken("a page says that it is of another site"));
                 }
+                // It may go to other sites, but not to files.
+                state.target.take_if(|url| !self.may_show(url) && !is_web(url));
                 match &state.url {
                     Some(url) => known.shown.insert(*tab, url.clone()),
                     None => known.shown.remove(tab),
@@ -1836,16 +1927,20 @@ impl Ear {
                 };
             }
             News::Leaves(tab, departure) if known.tabs.contains_key(tab) => {
-                let url = departure.url();
-                let is_fine = if self.group.is_files {
-                    is_web(url)
-                } else {
-                    // Only back or forward, to what was there before.
-                    departure.entry().is_some() && is_file(url) && self.may_show(&known, *tab, url)
-                };
-                if !is_fine {
+                if let Some(answer) = departure.request.answer {
+                    // It may have waited too long.
+                    let Some(url) = self.rules.handover.url(answer) else {
+                        self.voice.say(ToPages::Order(Order::Stop(*tab)));
+                        return Ok(None);
+                    };
+                    departure.lead_to(url);
+                }
+                // Back and forward, it only knows that there is something.
+                let leads_back = departure.entry().is_some() && number_elsewhere(departure.url()).is_some();
+                if !is_web(departure.url()) && !leads_back {
                     return Err(Error::Broken("a page leaves for where it may not go"));
                 }
+                self.rules.check_departing(&mut departure.request);
             }
             // The browser goes by the names that it knows.
             News::WantsDropped(tab, dropped) => {
@@ -1864,18 +1959,11 @@ impl Ear {
                     return Ok(None);
                 }
             }
-            News::SiteData(pane, all) => {
+            // The browser knows the rest.
+            News::SiteData(pane, _) => {
                 if known.lists.pop_front() != Some(*pane) {
                     return Ok(None);
                 }
-                // Pages do not know of cookies.
-                let mut sites: BTreeMap<String, SiteData> =
-                    all.drain(..).map(|data| (data.site.clone(), SiteData { cookies: 0, ..data })).collect();
-                for (site, cookies) in self.services.browser.count_cookies() {
-                    let none = || SiteData { site: site.clone(), cookies: 0, bytes: 0 };
-                    sites.entry(site.clone()).or_insert_with(none).cookies = cookies;
-                }
-                all.extend(sites.into_values());
             }
             _ => {
                 if tab_of(&news).is_some_and(|tab| !known.tabs.contains_key(&tab))
@@ -1884,7 +1972,7 @@ impl Ear {
                     return Ok(None);
                 }
                 // The user cannot be led to files by the web.
-                let is_led = |url: &Url| !self.group.is_files && is_file(url);
+                let is_led = |url: &Url| self.group.home != Home::Files && is_file(url);
                 match &mut news {
                     News::Blocked(_, url) if is_led(url) => return Ok(None),
                     News::Notices(tab, url, NoticeOrder::Show(notice)) => {
@@ -1958,6 +2046,7 @@ pub fn tab_of(news: &News) -> Option<TabId> {
         | News::Printed(tab, ..)
         | News::Found(tab, _)
         | News::Leaves(tab, _)
+        | News::Stays(tab)
         | News::Accessible(tab, _)
         | News::Objects(tab, _) => Some(*tab),
         News::Frame(_, frame) => Some(frame.tab),

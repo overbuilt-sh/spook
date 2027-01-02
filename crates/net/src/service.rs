@@ -63,6 +63,12 @@ pub trait Loads: Send + Sync {
         Contents::default()
     }
 
+    /// Leaves a body with the browser for the process that will show this address, as
+    /// files only go there by way of that. Nothing if this is the browser.
+    fn leave_body(&self, _: Contents, _: &Url) -> Option<u64> {
+        None
+    }
+
     /// The storage keys that servers asked to clear, each once, of those that are
     /// wanted. Those of an answer are there before the answer.
     fn storage_to_clear(&self, is_wanted: &dyn Fn(&str) -> bool) -> Vec<String>;

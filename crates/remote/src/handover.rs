@@ -4,14 +4,16 @@
 
 use crate::lock;
 use crate::rules::Home;
-use spook_net::{Event, Loading, Tell, Url};
-use std::collections::HashMap;
+use spook_net::{Contents, Event, Loading, Tell, Url};
+use std::collections::{HashMap, VecDeque};
 use std::fmt;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 /// How long an answer waits for a process.
 const PATIENCE: Duration = Duration::from_secs(60);
+/// How many bodies of forms wait, which are mostly files that stay where they are.
+const MAX_BODIES: usize = 10;
 /// How many can wait. More only come from who is up to something.
 const MAX: usize = 100;
 
@@ -27,6 +29,8 @@ pub struct Handover {
 struct All {
     last: u64,
     waiting: HashMap<u64, Waiting>,
+    /// What forms send, for the process that will ask with it.
+    bodies: VecDeque<(u64, Url, Contents)>,
 }
 
 struct Waiting {
@@ -66,6 +70,26 @@ impl Handover {
         // This stops them.
         drop(over);
         number
+    }
+
+    pub(crate) fn keep_body(&self, to: Url, body: Contents) -> u64 {
+        let mut all = lock(&self.all);
+        all.last += 1;
+        let number = all.last;
+        if all.bodies.len() == MAX_BODIES {
+            all.bodies.pop_front();
+        }
+        all.bodies.push_back((number, to, body));
+        number
+    }
+
+    /// A body, for whoever it is for.
+    pub(crate) fn body(&self, number: u64, home: &Home) -> Option<Contents> {
+        let bodies = &mut lock(&self.all).bodies;
+        let is_it =
+            |(own, to, _): &(u64, Url, Contents)| *own == number && Home::of(to).as_ref() == Some(home);
+        let at = bodies.iter().position(is_it)?;
+        bodies.remove(at).map(|(.., body)| body)
     }
 
     /// Where an answer is from that this process asked for.

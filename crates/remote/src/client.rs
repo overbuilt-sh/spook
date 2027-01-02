@@ -593,6 +593,22 @@ impl Loads for Network {
         })
     }
 
+    fn leave_body(&self, body: Contents, to: &Url) -> Option<u64> {
+        let (id, (sender, answer)) = (self.0.id(), channel());
+        lock(&self.0.questions).as_mut()?.insert(id, sender);
+        let ask = Ask::Question(id, Question::LeaveBody(to.clone()));
+        if self.0.say_with_contents(&body, &ask).is_err() {
+            if let Some(questions) = lock(&self.0.questions).as_mut() {
+                questions.remove(&id);
+            }
+            return None;
+        }
+        match answer.recv() {
+            Ok((Answer::Number(number), ..)) => Some(number),
+            _ => None,
+        }
+    }
+
     fn borrow(&self, ticket: Ticket) -> Contents {
         Contents::borrowed(ticket, Arc::new(Files(self.0.clone())))
     }

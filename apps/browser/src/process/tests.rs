@@ -2,7 +2,7 @@ use super::*;
 use crate::apart::services;
 use crate::pages::{Pages, State};
 use crate::spaces::FIRST;
-use spook_engine::{Can, Context, Modifiers, Notice, NowPlaying, Visit};
+use spook_engine::{Can, Context, Departure, Modifiers, Notice, NowPlaying, Visit, elsewhere};
 
 const LIMIT: Duration = Duration::from_secs(20);
 
@@ -78,7 +78,7 @@ fn detached_link_streams_a_blob_from_the_page_process() {
 fn tabs_come_back_after_their_process_broke() {
     let pages = Pages::apart(Arc::new(|| {}), None, None).unwrap();
     let tabs = [open(&pages, "one"), open(&pages, "two")];
-    let first = pages.as_apart().process_of(tabs[0]).unwrap();
+    let last = pages.as_apart().process_of(tabs[1]).unwrap();
     pages.as_apart().kill();
     let mut broken: Vec<TabId> = tabs
         .iter()
@@ -91,7 +91,7 @@ fn tabs_come_back_after_their_process_broke() {
     assert!(pages.wait(Duration::from_millis(50)).is_none());
     assert_eq!(pages.as_apart().count(), 0);
     let tab = open(&pages, "three");
-    assert_eq!(pages.as_apart().process_of(tab), Some(first + 1));
+    assert_eq!(pages.as_apart().process_of(tab), Some(last + 1));
 }
 
 /// Waits until the first pixel of a pane has a color.
@@ -142,6 +142,42 @@ fn web() -> (String, mpsc::Receiver<String>) {
     (web, requests)
 }
 
+/// The same server by another name, which makes it another site.
+fn elsewhere_of(web: &str) -> String {
+    web.replace("127.0.0.1", "localhost")
+}
+
+fn go(pages: &Pages, tab: TabId, url: &str, order: u64) {
+    pages.send(Order::Navigate(tab, Url::parse(url).unwrap(), order));
+}
+
+/// The next state of a tab that is at an address, and is done.
+fn arrives(pages: &Pages, tab: TabId, url: &str) -> State {
+    let url = Url::parse(url).unwrap();
+    wait_for(pages, |news| match news {
+        News::State(id, state) if id == tab && state.url.as_ref() == Some(&url) && !state.is_loading => {
+            Some(*state)
+        }
+        News::Broken(_) => panic!("it broke"),
+        _ => None,
+    })
+}
+
+fn evaluate(pages: &Pages, tab: TabId, script: &str) -> String {
+    let id = pages::next_id();
+    pages.send(Order::Inspect(tab, id, pages::Inspection::Evaluate(script.into())));
+    wait_for(pages, |news| match news {
+        News::Inspected(_, own, result) if own == id => Some(result.unwrap()),
+        News::Broken(_) => panic!("it broke"),
+        _ => None,
+    })
+}
+
+fn click(pages: &Pages, pane: PaneId, modifiers: Modifiers) {
+    pages.send(Order::Pressed(pane, 5.0, 35.0, 0, modifiers, Instant::now()));
+    pages.send(Order::Released(pane, 5.0, 35.0, 0, modifiers, Instant::now()));
+}
+
 #[test]
 fn files_and_the_web_are_in_different_processes() {
     let (web, requests) = web();
@@ -155,60 +191,191 @@ fn files_and_the_web_are_in_different_processes() {
     let file = Url::from_file_path(&path).unwrap();
 
     let pages = Pages::apart(Arc::new(|| {}), None, None).unwrap();
-    let beside = open(&pages, "beside");
     let (tab, pane) = (open(&pages, "first"), pages::next_id());
     pages.send(Order::Area(pane, Area { width: 40.0, height: 40.0, scale: 1.0 }));
     pages.send(Order::Show(pane, Some(tab)));
-    let usual = pages.as_apart().process_of(tab).unwrap();
+    let first = pages.as_apart().process_of(tab).unwrap();
     pages.send(Order::Navigate(tab, file, 2));
-    // What played there is gone with the page.
-    assert!(
-        std::iter::from_fn(|| pages.next()).any(|news| matches!(news, News::Plays(of, None) if of == tab))
-    );
+    // What played there is gone with the page, and what comes next is told after that.
+    let gone = wait_for(&pages, |news| match news {
+        News::Plays(of, None) if of == tab => Some(true),
+        News::State(of, state) if of == tab && state.title == "file" => Some(false),
+        _ => None,
+    });
+    assert!(gone);
     shows(&pages, pane, [255, 0, 0]);
-    assert!(pages.as_apart().process_of(tab).unwrap() > usual);
-    assert_eq!((pages.as_apart().process_of(beside), pages.as_apart().count()), (Some(usual), 2));
+    let files = pages.as_apart().process_of(tab).unwrap();
+    assert_ne!(files, first);
 
     // A form goes to the web with all that it has, and as what it is: sent by a
     // page of somewhere else, not by the user.
-    let click = |modifiers| {
-        pages.send(Order::Pressed(pane, 5.0, 35.0, 0, modifiers, Instant::now()));
-        pages.send(Order::Released(pane, 5.0, 35.0, 0, modifiers, Instant::now()));
-    };
-    click(Modifiers::default());
+    click(&pages, pane, Modifiers::default());
     titled(&pages, tab, "web");
     let head = requests.recv_timeout(LIMIT).unwrap();
     assert!(head.starts_with("POST /form") && head.ends_with("a=b"), "{head}");
     assert!(head.to_lowercase().contains("sec-fetch-site: cross-site"), "{head}");
     shows(&pages, pane, [0, 255, 0]);
-    assert_eq!((pages.as_apart().process_of(tab), pages.as_apart().count()), (Some(usual), 1));
+    let usual = pages.as_apart().process_of(tab);
+    assert!(usual != Some(files) && usual != Some(first));
 
     // The history leads back, and forward.
     pages.send(Order::Go(tab, -1));
     shows(&pages, pane, [255, 0, 0]);
-    assert_eq!(pages.as_apart().count(), 2);
+    assert_eq!(pages.as_apart().process_of(tab), Some(files));
     pages.send(Order::Go(tab, 1));
-    titled(&pages, tab, "web");
-    assert_eq!(pages.as_apart().process_of(tab), Some(usual));
+    shows(&pages, pane, [0, 255, 0]);
+    assert_eq!(pages.as_apart().process_of(tab), usual);
+    assert!(requests.try_recv().is_err(), "the page was still there");
 
     // A file to save leaves the page where it was.
     pages.send(Order::Go(tab, -1));
     shows(&pages, pane, [255, 0, 0]);
-    click(Modifiers { shift: true, ..Modifiers::default() });
+    click(&pages, pane, Modifiers { shift: true, ..Modifiers::default() });
     wait_for(&pages, |news| matches!(news, News::Download(id, Ok(_)) if id == tab).then_some(()));
-    shows(&pages, pane, [255, 0, 0]);
-    assert_ne!(pages.as_apart().process_of(tab), Some(usual));
+    wait_for(&pages, |news| {
+        matches!(news, News::State(id, state) if id == tab && !state.is_loading).then_some(())
+    });
+    assert_eq!(pages.as_apart().process_of(tab), Some(files));
+    assert_eq!(evaluate(&pages, tab, "document.title"), "file");
     pages.send(Order::Close(tab));
-    assert_eq!(pages.as_apart().count(), 1);
     std::fs::remove_file(path).unwrap();
+}
+
+/// Whether the user, a link or a server leads there, and however they come back.
+#[test]
+fn sites_never_share_a_process() {
+    let (web, requests) = web();
+    let other = elsewhere_of(&web);
+    let pages = Pages::apart(Arc::new(|| {}), None, None).unwrap();
+    let [tab, beside] = [(); 2].map(|()| {
+        let tab = pages::next_id();
+        pages.send(Order::Open { tab, space: FIRST, is_private: false, history: None });
+        tab
+    });
+    assert_eq!(pages.as_apart().count(), 0, "an empty tab needs none");
+    go(&pages, tab, &format!("{web}one"), 1);
+    arrives(&pages, tab, &format!("{web}one"));
+    go(&pages, beside, &format!("{web}beside"), 1);
+    arrives(&pages, beside, &format!("{web}beside"));
+    let first = pages.as_apart().process_of(tab).unwrap();
+    assert_eq!(pages.as_apart().process_of(beside), Some(first));
+
+    go(&pages, tab, &format!("{other}two"), 2);
+    let state = arrives(&pages, tab, &format!("{other}two"));
+    assert!(state.followed >= 2);
+    let second = pages.as_apart().process_of(tab).unwrap();
+    assert_ne!(first, second);
+    // The window knows all of the history, and the page only what is its own.
+    let urls: Vec<&str> = state.visits.iter().map(|visit| visit.url.as_str()).collect();
+    assert_eq!((urls, state.current), (vec![&*format!("{web}one"), &*format!("{other}two")], 1));
+    assert_eq!(
+        evaluate(&pages, tab, "[history.length, navigation.entries().length, document.referrer].join()"),
+        "2,1,"
+    );
+
+    // A page leads to the other one, and back from there.
+    evaluate(&pages, tab, &format!("window.mark = 1; location = '{web}three'; 0"));
+    let state = arrives(&pages, tab, &format!("{web}three"));
+    assert_eq!((state.visits.len(), state.current), (3, 2));
+    assert_eq!(pages.as_apart().process_of(tab), Some(first));
+    assert_eq!(evaluate(&pages, tab, "document.referrer"), other);
+    requests.try_iter().for_each(drop);
+    evaluate(&pages, tab, "history.back(); 0");
+    let state = arrives(&pages, tab, &format!("{other}two"));
+    assert_eq!((state.visits.len(), state.current), (3, 1));
+    assert_eq!(evaluate(&pages, tab, "String(window.mark)"), "1", "it is the same page as before");
+    pages.send(Order::Go(tab, -1));
+    arrives(&pages, tab, &format!("{web}one"));
+    // What comes now takes the place of all that was after it.
+    go(&pages, tab, &format!("{other}four"), 3);
+    let state = arrives(&pages, tab, &format!("{other}four"));
+    assert_eq!((state.visits.len(), state.current, state.can_go(1)), (2, 1, false));
+    assert_eq!(pages.as_apart().process_of(tab), Some(second));
+
+    // Nothing stays once the tab is gone.
+    pages.send(Order::Close(tab));
+    assert_eq!((pages.as_apart().count(), pages.as_apart().process_of(beside)), (1, Some(first)));
+}
+
+/// Nobody is asked twice, and the site in between never gets the answer.
+#[test]
+fn redirects_lead_to_the_process_of_the_site() {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let (asked, requests) = channel();
+    std::thread::spawn(move || {
+        for mut stream in listener.incoming().flatten() {
+            let mut head = [0; 4096];
+            let length = io::Read::read(&mut stream, &mut head).unwrap_or(0);
+            let head = String::from_utf8_lossy(&head[..length]).into_owned();
+            let path = head.split(' ').nth(1).unwrap_or_default().to_owned();
+            let start = match path.as_str() {
+                "/there" => format!("302 Found\r\nLocation: http://localhost:{port}/back"),
+                "/back" => format!("302 Found\r\nLocation: http://127.0.0.1:{port}/end"),
+                "/away" => format!("302 Found\r\nLocation: http://localhost:{port}/end"),
+                _ => "200 OK\r\nContent-Type: text/html".to_owned(),
+            };
+            let body = format!("<title>{path}</title>");
+            let text = format!(
+                "HTTP/1.1 {start}\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}",
+                body.len()
+            );
+            let _ = io::Write::write_all(&mut stream, text.as_bytes());
+            let _ = asked.send(path);
+        }
+    });
+    let pages = Pages::apart(Arc::new(|| {}), None, None).unwrap();
+    let tab = pages::next_id();
+    pages.send(Order::Open { tab, space: FIRST, is_private: false, history: None });
+    let own = format!("http://127.0.0.1:{port}");
+    go(&pages, tab, &format!("{own}/there"), 1);
+    arrives(&pages, tab, &format!("{own}/end"));
+    let first = pages.as_apart().process_of(tab);
+    go(&pages, tab, &format!("{own}/away"), 2);
+    let state = arrives(&pages, tab, &format!("http://localhost:{port}/end"));
+    assert_ne!(pages.as_apart().process_of(tab), first);
+    assert_eq!((state.visits.len(), state.current), (2, 1));
+    let asked: Vec<String> = requests.try_iter().filter(|path| path != "/favicon.ico").collect();
+    assert_eq!(asked, ["/there", "/back", "/end", "/away", "/end"]);
+}
+
+/// A server that does not answer leaves the page where it is, and the user can stop.
+#[test]
+fn the_last_page_stays_until_the_next_one_is_there() {
+    let silent = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let nowhere = format!("http://localhost:{}/", silent.local_addr().unwrap().port());
+    let (web, _requests) = web();
+    let pages = Pages::apart(Arc::new(|| {}), None, None).unwrap();
+    let (tab, pane) = (open(&pages, "first"), pages::next_id());
+    pages.send(Order::Area(pane, Area { width: 40.0, height: 40.0, scale: 1.0 }));
+    pages.send(Order::Show(pane, Some(tab)));
+    go(&pages, tab, &web, 2);
+    shows(&pages, pane, [0, 255, 0]);
+    let process = pages.as_apart().process_of(tab);
+    go(&pages, tab, &nowhere, 3);
+    let loads = |is_loading| {
+        wait_for(&pages, |news| match news {
+            News::State(id, state) if id == tab && state.is_loading == is_loading && state.followed >= 3 => {
+                Some(*state)
+            }
+            _ => None,
+        })
+    };
+    let state = loads(true);
+    assert_eq!((state.target, state.url), (Url::parse(&nowhere).ok(), Url::parse(&web).ok()));
+    assert_eq!(pages.as_apart().process_of(tab), process);
+    evaluate(&pages, tab, "document.body.style.background = 'blue'; 0");
+    shows(&pages, pane, [0, 0, 255]);
+    pages.send(Order::Stop(tab));
+    assert_eq!(loads(false).visits.len(), 2);
+    assert_eq!((pages.as_apart().process_of(tab), evaluate(&pages, tab, "location.href")), (process, web));
 }
 
 #[test]
 fn private_tabs_have_their_own_process() {
     let pages = Pages::apart(Arc::new(|| {}), None, None).unwrap();
     let usual = open(&pages, "usual");
-    let private = pages::next_id();
-    pages.send(Order::Open { tab: private, space: FIRST, is_private: true, history: None });
+    let private = open_in(&pages, "private", FIRST, true);
     assert_ne!(pages.as_apart().process_of(private).unwrap(), pages.as_apart().process_of(usual).unwrap());
     pages.send(Order::Close(private));
     assert_eq!(pages.as_apart().count(), 1);
@@ -233,8 +400,7 @@ fn spaces_never_share_a_process() {
         pages.send(Order::Show(pane, Some(tab)));
         pages.send(Order::Navigate(tab, url, 2));
         titled(&pages, tab, "opens");
-        pages.send(Order::Pressed(pane, 5.0, 35.0, 0, Modifiers::default(), Instant::now()));
-        pages.send(Order::Released(pane, 5.0, 35.0, 0, Modifiers::default(), Instant::now()));
+        click(&pages, pane, Modifiers::default());
         let opened =
             |news| if let News::Opened { opener, tab, .. } = news { Some((opener, tab)) } else { None };
         let (opener, new) = wait_for(&pages, opened);
@@ -249,14 +415,15 @@ fn spaces_never_share_a_process() {
         titled(&pages, back, "file");
         pages.send(Order::Navigate(back, Url::parse(&web).unwrap(), 3));
         titled(&pages, back, "web");
-        tabs.extend([(whose, false, tab), (whose, false, new), (whose, true, other), (whose, false, back)]);
+        tabs.extend([(whose, 0, tab), (whose, 0, new), (whose, 1, other), (whose, 2, back)]);
     }
     // All of them are still where they were.
-    let mut served: HashMap<u64, HashSet<(Whose, bool)>> = HashMap::new();
-    for (whose, is_files, tab) in tabs {
-        served.entry(pages.as_apart().process_of(tab).unwrap()).or_default().insert((whose, is_files));
+    let mut served: HashMap<u64, HashSet<(Whose, u8)>> = HashMap::new();
+    for (whose, home, tab) in tabs {
+        served.entry(pages.as_apart().process_of(tab).unwrap()).or_default().insert((whose, home));
     }
-    assert_eq!((served.len(), pages.as_apart().count()), (8, 8));
+    // All private tabs count as one.
+    assert_eq!(served.len(), 4 * 2 + 5);
     assert!(served.values().all(|whose| whose.len() == 1), "{served:?}");
     std::fs::remove_file(path).unwrap();
 }
@@ -409,15 +576,14 @@ fn pages_have_all_fonts() {
 fn ear() -> (Ear, Said, mpsc::Receiver<Event>) {
     let ((say, said), (events, inbox)) = (channel(), channel());
     let child = Command::new("true").spawn().unwrap();
-    let file = Url::parse("file:///home/seen.html").unwrap();
-    let tab = |files| Tab { files, whose: Whose::Space(FIRST) };
-    let tabs = [(1, tab(HashSet::new())), (2, tab([file].into()))].into();
+    let tabs = [1, 2].map(|tab| (tab, Tab { whose: Whose::Space(FIRST) })).into();
     let shown = [(1, Url::parse("https://example.org/a").unwrap())].into();
     let known = Known { tabs, shown, panes: [(7, 1)].into(), ..Known::default() };
     let voice = Voice(Arc::new(Mutex::new(Some(say))));
+    let home = Home::Site("https://example.org".to_owned());
     let ear = Ear {
         number: 3,
-        group: Group { whose: Whose::Space(FIRST), is_files: false },
+        group: Group { whose: Whose::Space(FIRST), home: home.clone(), alone: None },
         services: services(None),
         sound: asks_for_sound(&voice),
         speakers: None,
@@ -429,6 +595,8 @@ fn ear() -> (Ear, Said, mpsc::Receiver<Event>) {
         files: HashMap::new(),
         decoders: Decoders::default(),
         challenges: Challenges::default(),
+        rules: Rules::of(home),
+        saves: Arc::default(),
     };
     (ear, said, inbox)
 }
@@ -517,15 +685,26 @@ fn the_web_does_not_get_to_files() {
         let visits = vec![Visit { url, title: String::new(), scroll: 0.0 }];
         FromPages::News(News::State(tab, State { visits, ..State::default() }.into()))
     };
-    let lie = "a page of the web says that it shows a file";
+    let lie = "a page says that it is of another site";
     assert_eq!(broken([state(1, url("file:///home/other.html"))]), lie);
     assert_eq!(broken([state(1, url("view-source:file:///home/other.html"))]), lie);
-    assert_eq!(broken([state(1, url("file:///home/seen.html"))]), lie);
-    assert_eq!(broken([state(2, url("file:///home/other.html"))]), lie);
+    assert_eq!(broken([state(1, url("https://example.com/"))]), lie);
+    assert_eq!(broken([state(1, url("data:text/html,a"))]), lie);
+    let leaves = |url| FromPages::News(News::Leaves(1, Departure::to(url)));
+    let lie = "a page leaves for where it may not go";
+    assert_eq!(broken([leaves(url("file:///home/other.html"))]), lie);
+    assert_eq!(broken([leaves(elsewhere(4))]), lie);
     let (mut ear, _said, inbox) = ear();
-    // This was in the history before.
-    ear.hear(state(2, url("file:///home/seen.html"))).unwrap();
+    // Of the others in the history, it only knows that they are there.
+    ear.hear(state(2, elsewhere(4))).unwrap();
     assert!(matches!(inbox.try_recv(), Ok(Event::News(3, News::State(2, _)))));
+    // Who sends the user somewhere is who it is.
+    let mut departure = Departure::to(url("https://example.com/"));
+    departure.request.client = Some(url("https://example.net/"));
+    departure.request.referrer = departure.request.client.clone();
+    ear.hear(FromPages::News(News::Leaves(1, departure))).unwrap();
+    let Ok(Event::News(3, News::Leaves(1, departure))) = inbox.try_recv() else { panic!() };
+    assert_eq!((departure.request.client, departure.request.referrer), (Url::parse("data:,").ok(), None));
     ear.hear(FromPages::News(News::Blocked(1, url("file:///home/other.html")))).unwrap();
     assert!(inbox.try_recv().is_err());
     let context = Context { link: Some(url("file:///home/other.html")), ..Context::default() };
@@ -687,7 +866,7 @@ fn permissions_go_by_where_a_tab_is_from() {
     known.agreed = Agreed::new(vec![Permission::Location]);
     known.agreed.note(Whose::Space(5), says(true));
     for (tab, whose) in [(11, Whose::Space(5)), (12, Whose::Private), (13, Whose::Space(6))] {
-        known.tabs.insert(tab, Tab { files: HashSet::new(), whose });
+        known.tabs.insert(tab, Tab { whose });
         known.shown.insert(tab, site.clone());
     }
     drop(known);

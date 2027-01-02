@@ -77,9 +77,9 @@ pub use ahead::Ahead;
 pub use counts::Counts;
 pub use downloads::Download;
 pub use page::{
-    Arrivals, Asker, BlockKey, Borders, Context, Departure, ELSEWHERE, Failure, FailureKind, Finding,
-    NoticeOrder, Page, Permits, Picture, SignIn, TellDevices, Visit, Waker, Wish, about, is_file, is_web,
-    realm,
+    Arrivals, Asker, BlockKey, Borders, Context, Departure, Failure, FailureKind, Finding, NoticeOrder, Page,
+    Permits, Picture, SignIn, TellDevices, Visit, Waker, Wish, about, elsewhere, is_file, is_web,
+    number_elsewhere, realm,
 };
 pub use profile::FILES as PROFILE_FILES;
 pub use services::{Areas, Browser, Services};

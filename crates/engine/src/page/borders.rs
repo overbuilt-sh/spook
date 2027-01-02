@@ -2,6 +2,7 @@
 //! goes where another one is, and the host takes the tab there.
 
 use super::{Coming, Entry, NavigationKind, Page, Place, Shown, Visit};
+use crate::loader::take_directives;
 use crate::network::Network;
 use crate::page::kept::Remains;
 use crate::source::page_of;
@@ -24,9 +25,18 @@ pub enum Borders {
     Nobody,
 }
 
-/// What a page has in its history in place of an address that only the host knows, as
-/// it is not for this process.
-pub const ELSEWHERE: &str = "about:elsewhere";
+/// What a page has in its history in place of an address that only the host knows by
+/// this number, as it is not for this process.
+pub fn elsewhere(number: u64) -> Url {
+    Url::parse(&format!("{ELSEWHERE}{number}")).expect("this is an address")
+}
+
+/// The number of what is not for this process.
+pub fn number_elsewhere(url: &Url) -> Option<u64> {
+    url.as_str().strip_prefix(ELSEWHERE)?.parse().ok()
+}
+
+const ELSEWHERE: &str = "about:elsewhere?";
 
 impl Borders {
     pub(super) fn at(&self, request: &Request, kind: &NavigationKind) -> Way {
@@ -36,7 +46,7 @@ impl Borders {
             return Way::Inside;
         }
         let leads_back = matches!(kind, NavigationKind::Traverse(_));
-        if url.as_str() == ELSEWHERE {
+        if number_elsewhere(url).is_some() {
             return if leads_back { Way::Out } else { Way::Closed };
         }
         let page = page_of(url);
@@ -109,6 +119,19 @@ impl Departure {
         };
         let TextRequest { directives, is_by_user, asker } = text;
         Self { request: Box::new(request), kind, directives, is_by_user, has_asker: asker.is_some() }
+    }
+
+    /// For where the user goes.
+    pub fn to(mut url: Url) -> Self {
+        let directives = take_directives(&mut url);
+        let text = TextRequest { directives, is_by_user: true, asker: None };
+        Self::new(super::navigation_to(url), NavigationKind::New(None), text)
+    }
+
+    /// Says what the entry of the history is that it goes to, and where that is.
+    pub fn return_to(&mut self, url: Url, index: usize) {
+        self.request.url = url;
+        self.kind = Crossing::Traverse(index);
     }
 
     /// Where it goes as far as the page knows. If there is an answer already, that

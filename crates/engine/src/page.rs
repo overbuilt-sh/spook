@@ -12,7 +12,7 @@ mod tabs;
 pub use accessible::ReadFrom;
 pub use asks::{Arrivals, Asker, NoticeOrder, Permits, SignIn, TellDevices, realm};
 use borders::Way;
-pub use borders::{Borders, Departure, ELSEWHERE, about, is_file, is_web};
+pub use borders::{Borders, Departure, about, elsewhere, is_file, is_web, number_elsewhere};
 pub use find::Finding;
 pub use host::{Context, Failure, FailureKind, Picture, Visit};
 use kept::{Remains, Shelf};
@@ -793,6 +793,9 @@ impl Page {
         if way == Way::Out {
             // Nobody waits for where it went before.
             self.loading = None;
+            if let Some(body) = request.body.take_if(|body| body.memory().is_none()) {
+                request.left_body = self.session.services.network.leave_body(body, &request.url);
+            }
             self.departure = Some(Departure::new(request, kind, text));
             self.signal.wake();
             return true;

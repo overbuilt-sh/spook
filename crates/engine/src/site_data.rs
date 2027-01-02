@@ -32,13 +32,46 @@ impl Services {
         let sites = keys.filter_map(|key| key.split(' ').next().and_then(site));
         self.browser.count_cookies().into_keys().chain(sites).collect()
     }
+
+    /// What sites stored, as far as it is written.
+    pub fn site_data(&self) -> Vec<SiteData> {
+        let archives = self.archives.iter().flatten().flat_map(|archive| archive.sizes());
+        let areas = self.areas.sizes();
+        listed(self, areas.into_iter().chain(archives))
+    }
+
+    /// Removes what a site stored, and what others stored inside of it. Pages may have
+    /// some of that open, which `has_owner` says. Those have to do it themselves.
+    pub fn forget_site(&self, name: &str, has_owner: impl Fn(&str) -> bool) {
+        self.browser.forget_site(name);
+        let is_unwanted =
+            |key: &String| key.split(' ').any(|origin| is_of_site(origin, name)) && !has_owner(key);
+        for key in self.areas.sizes().keys().filter(|key| is_unwanted(key)) {
+            self.areas.forget(key);
+        }
+        for archive in self.archives.iter().flatten() {
+            for key in archive.sizes().keys().filter(|key| is_unwanted(key)) {
+                if let Err(error) = archive.remove(key, None) {
+                    eprintln!("what a site stored could not be removed: {error}");
+                }
+            }
+        }
+    }
+}
+
+fn listed(services: &Services, stored: impl Iterator<Item = (String, u64)>) -> Vec<SiteData> {
+    let cookies = services.browser.count_cookies().into_iter();
+    let mut sites: BTreeMap<String, (usize, u64)> = cookies.map(|(site, count)| (site, (count, 0))).collect();
+    for (key, bytes) in stored.filter(|(_, bytes)| *bytes > 0) {
+        if let Some(site) = key.split(' ').next().and_then(site) {
+            sites.entry(site).or_default().1 += bytes;
+        }
+    }
+    sites.into_iter().map(|(site, (cookies, bytes))| SiteData { site, cookies, bytes }).collect()
 }
 
 impl Session {
     pub fn site_data(&self) -> Vec<SiteData> {
-        let cookies = self.services.browser.count_cookies().into_iter();
-        let mut sites: BTreeMap<String, (usize, u64)> =
-            cookies.map(|(site, count)| (site, (count, 0))).collect();
         let mut areas = self.services.areas.sizes();
         for (key, area) in self.storage.borrow().iter() {
             areas.insert(key.clone(), area.bytes() as u64);
@@ -46,13 +79,7 @@ impl Session {
         for (key, bytes) in self.stores.sizes().into_iter().chain(self.workers.sizes()) {
             *areas.entry(key).or_default() += bytes;
         }
-        for (key, bytes) in areas.into_iter().filter(|(_, bytes)| *bytes > 0) {
-            if let Some(site) = key.split(' ').next().and_then(site) {
-                sites.entry(site).or_default().1 += bytes;
-            }
-        }
-        let list = sites.into_iter();
-        list.map(|(site, (cookies, bytes))| SiteData { site, cookies, bytes }).collect()
+        listed(&self.services, areas.into_iter())
     }
 
     /// Removes what a site stored, and what others stored inside of it.
@@ -64,7 +91,7 @@ impl Session {
 
     /// Does what sites asked for with `Clear-Site-Data`.
     pub fn clear_as_asked(&self) {
-        let keys = self.services.network.storage_to_clear();
+        let keys = self.services.network.storage_to_clear(&|_| true);
         if !keys.is_empty() {
             self.clear_storage(&|key| keys.iter().any(|unwanted| unwanted == key));
         }

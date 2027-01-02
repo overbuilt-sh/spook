@@ -266,8 +266,14 @@ pub enum Order {
     Drop(TabId, Dropped, Vec<ChosenFile>),
     /// The option that the user chose for what the page asked last.
     Pick(TabId, NodeId),
-    /// Goes on with what a page of another process began.
-    Arrive(TabId, Departure),
+    /// Goes on with what a page of another process began. Comes with the number of the
+    /// last order to go somewhere.
+    Arrive(TabId, Departure, u64),
+    /// Another process shows the tab from now on. What is there stays for going back.
+    Sleep(TabId),
+    /// The tab is shown here again. Comes with its history, where in there it is, and how
+    /// many entries are still the same.
+    Rouse(TabId, Vec<Visit>, usize, usize),
     /// What the user chose for the control that asked last, such as a date. More
     /// can follow unless this is final.
     Give(TabId, String, bool),
@@ -438,8 +444,11 @@ pub enum News {
     /// What screen readers have to know about a page that is shown, or what
     /// changed about it.
     Accessible(TabId, Vec<Update>),
-    /// The page goes where only another process does.
+    /// The page goes where only another process does. It is there until that has
+    /// something to show.
     Leaves(TabId, Departure),
+    /// A page that left goes nowhere after all, or one that arrived has nothing to show.
+    Stays(TabId),
     // These are said in another way between processes, see [`crate::process`]. They
     // have to come last, as the others would be counted wrong.
     #[serde(skip)]
@@ -782,6 +791,8 @@ struct Tab {
     page: Page,
     /// Whether another process sent it here, and it shows nothing yet.
     has_arrived: bool,
+    /// Where it goes in another process, if it does.
+    leaves_for: Option<Url>,
     whose: Whose,
     zoom: f32,
     told: Option<State>,
@@ -885,6 +896,7 @@ impl Tab {
         Self {
             page,
             has_arrived: false,
+            leaves_for: None,
             whose,
             zoom: 1.0,
             told: None,
@@ -1134,7 +1146,12 @@ impl Host {
                     tab.page.reload();
                 });
             }
-            Order::Stop(tab) => _ = self.with(tab, |tab| tab.page.stop()),
+            Order::Stop(tab) => {
+                self.with(tab, |tab| {
+                    tab.leaves_for = None;
+                    tab.page.stop();
+                });
+            }
             Order::ExitFullscreen(tab, order) => {
                 self.with(tab, |tab| {
                     tab.left = order;
@@ -1149,9 +1166,7 @@ impl Host {
             Order::Go(tab, by) => {
                 self.with(tab, |tab| {
                     tab.asked.take();
-                    for _ in 0..by.unsigned_abs() {
-                        if by < 0 { tab.page.go_back() } else { tab.page.go_forward() }
-                    }
+                    tab.page.go(by);
                 });
             }
             Order::Show(pane, tab) => {
@@ -1393,10 +1408,24 @@ impl Host {
                 self.with(tab, |tab| tab.page.give_value(&value, is_final));
             }
             Order::Pick(tab, option) => _ = self.with(tab, |tab| tab.page.pick(option)),
-            Order::Arrive(tab, departure) => {
+            Order::Arrive(tab, departure, order) => {
                 self.with(tab, |tab| {
-                    tab.has_arrived = true;
+                    (tab.has_arrived, tab.leaves_for) = (true, None);
+                    tab.followed = tab.followed.max(order);
                     tab.page.arrive(departure);
+                });
+            }
+            Order::Sleep(tab) => {
+                self.with(tab, |tab| {
+                    tab.asked.take();
+                    (tab.has_arrived, tab.leaves_for, tab.told) = (false, None, None);
+                    tab.page.sleep();
+                });
+            }
+            Order::Rouse(tab, visits, current, same) => {
+                self.with(tab, |tab| {
+                    tab.told = None;
+                    tab.page.rouse(visits, current, same);
                 });
             }
             Order::Download(tab, url) => {
@@ -1694,14 +1723,23 @@ impl Host {
                 let mut wishes = tab.page.wishes();
                 // Nobody can use a page that asks again and again.
                 wishes.retain(|wish| *wish != Wish::Print || !std::mem::replace(&mut tab.has_printed, true));
+                let departure = tab.page.departure();
                 // What was a file to save leaves the tab where it was before.
-                if tab.has_arrived && !tab.page.is_loading() {
+                if departure.is_none() && tab.has_arrived && (!tab.page.is_blank() || tab.page.is_stranded())
+                {
                     tab.has_arrived = false;
-                    if tab.page.is_stranded() {
-                        tab.page.reload();
+                    if tab.page.is_blank() {
+                        wants.push(News::Stays(opener));
                     }
                 }
-                let wants = (copied, wants, tab.page.departure());
+                // It changed its mind.
+                if tab.page.is_loading() && tab.leaves_for.take().is_some() {
+                    wants.push(News::Stays(opener));
+                }
+                if let Some(departure) = &departure {
+                    tab.leaves_for = Some(departure.url().clone());
+                }
+                let wants = (copied, wants, departure);
                 (opened, blocked, wishes, request, choices, wants, files)
             });
             let Some((opened, blocked, wishes, request, choices, wants, files)) = found else {
@@ -1726,7 +1764,6 @@ impl Host {
                 Wish::Focus => News::Focuses(opener),
                 Wish::Print => News::Prints(opener),
             }));
-            // The tab is gone from here after this.
             news.extend(departure.map(|departure| News::Leaves(opener, departure)));
         }
         news
@@ -1863,7 +1900,8 @@ impl Host {
         for id in touched {
             let state = self.with(id, |tab| {
                 (tab.is_touched, tab.is_news) = (false, true);
-                state(&mut tab.page, (tab.followed, tab.left), tab.told.as_ref())
+                let numbers = (tab.followed, tab.left);
+                state(&mut tab.page, numbers, tab.leaves_for.as_ref(), tab.told.as_ref())
             });
             if let (Some(Some(state)), Some(tab)) = (state, self.tabs.get_mut(&id)) {
                 tab.told = Some(state.clone());
@@ -1922,6 +1960,10 @@ impl Host {
             let Some(pane) = self.panes.get_mut(&id) else { continue };
             let Some(tab) = pane.tab else { continue };
             pane.due = None;
+            // Something else is still shown in its place.
+            if self.tabs.get(&tab).is_some_and(|tab| tab.has_arrived && tab.page.is_blank()) {
+                continue;
+            }
             let Some((needs_drawing, is_busy)) =
                 self.tabs.get(&tab).map(|tab| (tab.page.needs_drawing(), tab.is_waiting && !is_answer))
             else {
@@ -2077,20 +2119,26 @@ fn replaces(next: &Order, order: &Order) -> bool {
 }
 
 /// What to tell about a page, or nothing if that did not change.
-fn state(page: &mut Page, (followed, left): (u64, u64), told: Option<&State>) -> Option<State> {
+fn state(
+    page: &mut Page,
+    (followed, left): (u64, u64),
+    leaves_for: Option<&Url>,
+    told: Option<&State>,
+) -> Option<State> {
     let may_object = page.may_object();
     let fullscreen = page.fullscreen_element().is_some();
     let pointer_lock = page.wants_pointer_lock();
     let gamepads = page.wants_gamepads();
     let records = page.recording();
     let page = &*page;
-    let target = page.loading().map(|(url, _)| url);
+    let target = page.loading().map(|(url, _)| url).or(leaves_for);
+    let is_loading = page.is_loading() || leaves_for.is_some();
     // The history only changes along with one of these.
     if let Some(told) = told
         && (told.followed, told.left) == (followed, left)
         && told.url.as_ref() == page.url()
         && told.title == page.title()
-        && told.is_loading == page.is_loading()
+        && told.is_loading == is_loading
         && told.target.as_ref() == target
         && told.icon.as_ref() == page.icon()
         && told.failure.as_ref() == page.failure()
@@ -2108,7 +2156,7 @@ fn state(page: &mut Page, (followed, left): (u64, u64), told: Option<&State>) ->
     Some(State {
         url: page.url().cloned(),
         title: page.title().to_owned(),
-        is_loading: page.is_loading(),
+        is_loading,
         target: target.cloned(),
         followed,
         icon: page.icon().cloned(),

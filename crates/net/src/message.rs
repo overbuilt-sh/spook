@@ -188,6 +188,9 @@ pub struct Request {
     /// The number of an answer that is there already, as another process asked for
     /// it, see [`Error::Elsewhere`](crate::Error::Elsewhere).
     pub answer: Option<u64>,
+    /// The number of a body that the browser has already, see
+    /// [`Loads::leave_body`](crate::Loads::leave_body).
+    pub left_body: Option<u64>,
 }
 
 impl Request {
@@ -232,6 +235,7 @@ impl Request {
             version: None,
             files: Files::Never,
             answer: None,
+            left_body: None,
             client,
         }
     }
