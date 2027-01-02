@@ -1724,28 +1724,25 @@ impl Host {
                 // Nobody can use a page that asks again and again.
                 wishes.retain(|wish| *wish != Wish::Print || !std::mem::replace(&mut tab.has_printed, true));
                 let departure = tab.page.departure();
+                let mut stays = false;
                 // What was a file to save leaves the tab where it was before.
                 if departure.is_none() && tab.has_arrived && (!tab.page.is_blank() || tab.page.is_stranded())
                 {
                     tab.has_arrived = false;
-                    if tab.page.is_blank() {
-                        wants.push(News::Stays(opener));
-                    }
+                    stays = tab.page.is_blank();
                 }
                 // It changed its mind.
-                if tab.page.is_loading() && tab.leaves_for.take().is_some() {
-                    wants.push(News::Stays(opener));
-                }
+                stays |= tab.page.is_loading() && tab.leaves_for.take().is_some();
                 if let Some(departure) = &departure {
                     tab.leaves_for = Some(departure.url().clone());
                 }
-                let wants = (copied, wants, departure);
+                let wants = (copied, wants, departure, stays);
                 (opened, blocked, wishes, request, choices, wants, files)
             });
             let Some((opened, blocked, wishes, request, choices, wants, files)) = found else {
                 continue;
             };
-            let (copied, wants, departure) = wants;
+            let (copied, wants, departure, stays) = wants;
             news.extend(copied);
             news.extend(wants);
             news.extend(choices.map(|request| News::WantsChoice(opener, request)));
@@ -1764,6 +1761,8 @@ impl Host {
                 Wish::Focus => News::Focuses(opener),
                 Wish::Print => News::Prints(opener),
             }));
+            // Nobody hears of anything here after this, such as of a file.
+            news.extend(stays.then_some(News::Stays(opener)));
             news.extend(departure.map(|departure| News::Leaves(opener, departure)));
         }
         news
