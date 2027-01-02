@@ -323,14 +323,7 @@ pub fn take_in(tab: &Arc<Tab>, mail: Mail, source: Arc<Tab>, carrier: &Carrier) 
     let Mail { from, source_frames, to, target, .. } = mail;
     let spot = TabFrame { tab: tab.clone(), frames: to.into() };
     let source = TabFrame::far(source, source_frames);
-    hand_over(
-        &post,
-        spot,
-        Message::from_bytes(&data),
-        read(&from),
-        Some(source),
-        target.as_deref().map(read),
-    );
+    hand_over(&post, spot, message, read(&from), Some(source), target.as_deref().map(read));
 }
 
 fn hand_over(
