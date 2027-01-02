@@ -52,7 +52,7 @@ const DECODERS: &[&str] = &["--decoders"];
 const DECODERS: &[&str] = &["process::tests::be_decoders", "--exact", "--ignored", "--nocapture"];
 
 /// What has the browser start such processes. Without it, all pages are in its own.
-const SEPARATE: &str = "--separate-pages";
+pub const SEPARATE: &str = "--separate-pages";
 
 /// Whether the user wants pages in processes of their own.
 pub fn is_wanted() -> bool {
