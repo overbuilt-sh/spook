@@ -32,6 +32,8 @@ pub struct Track {
     is_muted: Cell<bool>,
     /// `None` once it has ended. The device closes with the last track of it.
     source: RefCell<Option<Arc<LiveSource>>>,
+    /// Read on other threads, as the source goes on for copies of this.
+    pub has_ended: Arc<AtomicBool>,
     /// Hears of its end.
     taker: RefCell<Option<Taker>>,
     pub constraints: RefCell<Constraints>,
@@ -61,6 +63,7 @@ impl Track {
 
     /// Ends it without telling.
     pub fn end(&self) {
+        self.has_ended.store(true, Ordering::Relaxed);
         self.taker.take();
         self.source.take();
     }
@@ -145,6 +148,7 @@ pub fn make(
             is_enabled: Arc::new(AtomicBool::new(true)),
             is_muted: Cell::new(false),
             source: RefCell::new(Some(source)),
+            has_ended: Arc::default(),
             taker: RefCell::default(),
             constraints: RefCell::new(constraints),
             input,
@@ -165,6 +169,7 @@ pub fn make_remote(cx: &mut Cx, is_video: bool, source: Arc<LiveSource>, id: Opt
             is_enabled: Arc::new(AtomicBool::new(true)),
             is_muted: Cell::new(true),
             source: RefCell::new(Some(source)),
+            has_ended: Arc::default(),
             taker: RefCell::default(),
             constraints: RefCell::default(),
             input: None,
@@ -183,6 +188,7 @@ pub fn make_of_canvas(cx: &mut Cx, source: Arc<LiveSource>, asks: Arc<AtomicBool
         is_enabled: Arc::new(AtomicBool::new(true)),
         is_muted: Cell::new(false),
         source: RefCell::new(Some(source)),
+        has_ended: Arc::default(),
         taker: RefCell::default(),
         constraints: RefCell::default(),
         input: None,
@@ -267,6 +273,7 @@ pub fn copy(cx: &mut Cx, track: &Track) -> JsResult {
             is_enabled: Arc::new(AtomicBool::new(track.is_enabled.load(Ordering::Relaxed))),
             is_muted: track.is_muted.clone(),
             source: track.source.clone(),
+            has_ended: Arc::new(AtomicBool::new(!track.is_live())),
             taker: RefCell::default(),
             constraints: track.constraints.clone(),
             input: track.input.clone(),

@@ -21,10 +21,15 @@ use std::time::Instant;
 const START: usize = RATE as usize / 50;
 const MOST: usize = RATE as usize / 5;
 
+fn is_live(source: &Weak<LiveSource>, has_ended: &AtomicBool) -> bool {
+    !has_ended.load(Ordering::Relaxed) && source.upgrade().is_some_and(|source| !source.has_ended())
+}
+
 /// A node that goes on as long as its track, even without the object that scripts
 /// have for it.
 pub struct Tie {
     source: Weak<LiveSource>,
+    has_ended: Arc<AtomicBool>,
     /// The track that is heard.
     track: Value,
     _node: Rc<Handle>,
@@ -32,7 +37,7 @@ pub struct Tie {
 
 impl Tie {
     fn is_live(&self) -> bool {
-        self.source.upgrade().is_some_and(|source| !source.has_ended())
+        is_live(&self.source, &self.has_ended)
     }
 
     pub fn trace(&self, tracer: &mut Tracer) {
@@ -42,10 +47,10 @@ impl Tie {
     }
 }
 
-fn tie(context: &Context, source: &Arc<LiveSource>, track: Value, node: &Node) {
+fn tie(context: &Context, source: &Arc<LiveSource>, has_ended: Arc<AtomicBool>, track: Value, node: &Node) {
     let mut ties = context.ties.borrow_mut();
     ties.retain(Tie::is_live);
-    ties.push(Tie { source: Arc::downgrade(source), track, _node: node.handle.clone() });
+    ties.push(Tie { source: Arc::downgrade(source), has_ended, track, _node: node.handle.clone() });
 }
 
 type Queue = Arc<Mutex<VecDeque<Moment>>>;
@@ -58,6 +63,7 @@ fn lock(queue: &Queue) -> MutexGuard<'_, VecDeque<Moment>> {
 struct Ear {
     source: Weak<LiveSource>,
     is_enabled: Arc<AtomicBool>,
+    has_ended: Arc<AtomicBool>,
     _taker: Taker,
     queue: Queue,
     /// Whether enough waited once.
@@ -71,7 +77,12 @@ struct Ear {
 }
 
 impl Ear {
-    fn new(source: &Arc<LiveSource>, is_enabled: Arc<AtomicBool>, rate: f64) -> Self {
+    fn new(
+        source: &Arc<LiveSource>,
+        is_enabled: Arc<AtomicBool>,
+        has_ended: Arc<AtomicBool>,
+        rate: f64,
+    ) -> Self {
         let queue = Queue::default();
         let filled = queue.clone();
         let taker = source.take(move |live| {
@@ -89,6 +100,7 @@ impl Ear {
         Self {
             source: Arc::downgrade(source),
             is_enabled,
+            has_ended,
             _taker: taker,
             queue,
             is_going: false,
@@ -103,7 +115,7 @@ impl Ear {
 
 impl Feed for Ear {
     fn is_on(&self) -> bool {
-        self.source.upgrade().is_some_and(|source| !source.has_ended())
+        is_live(&self.source, &self.has_ended)
     }
 
     fn fill(&mut self, left: &mut [f32], right: &mut [f32], _: Instant) -> usize {
@@ -164,11 +176,11 @@ fn hear(cx: &mut Cx, context: &Rc<Context>, origin: Origin, name: &str, track: V
         source.feeder().give(&Live::End);
         source
     });
-    let ear = Ear::new(&source, state.is_enabled.clone(), f64::from(context.rate));
+    let ear = Ear::new(&source, state.is_enabled.clone(), state.has_ended.clone(), f64::from(context.rate));
     let processor = Processor::Feed(Box::new(ear));
     let object = finish(cx, context, origin, name, processor, &[], Layout::default())?;
     if let Some(node) = cx.state_of::<Node>(object) {
-        tie(context, &source, track, &node);
+        tie(context, &source, state.has_ended.clone(), track, &node);
         context.wake();
     }
     Ok(object)
@@ -220,7 +232,7 @@ pub fn stream_destination(cx: &mut Cx, context: &Rc<Context>, origin: Origin) ->
     cx.set_cached_in(object, "stream", stream);
     if let Some(node) = cx.state_of::<Node>(object) {
         // Nothing of the page is kept by this, only the node by the track.
-        tie(context, &source, Value::Null, &node);
+        tie(context, &source, Arc::default(), Value::Null, &node);
     }
     Ok(object)
 }
@@ -244,7 +256,8 @@ mod tests {
         for rate in [48_000.0, 44_100.0, 16_000.0] {
             let source = LiveSource::new();
             let is_enabled = Arc::new(AtomicBool::new(true));
-            let mut ear = Ear::new(&source, is_enabled.clone(), rate);
+            let has_ended = Arc::<AtomicBool>::default();
+            let mut ear = Ear::new(&source, is_enabled.clone(), has_ended.clone(), rate);
             let feeder = source.feeder();
             let (mut left, mut right) = ([1.0; 128], [1.0; 128]);
             // Nothing yet, and then too little to begin.
@@ -269,6 +282,11 @@ mod tests {
             is_enabled.store(false, Ordering::Relaxed);
             ear.fill(&mut left, &mut right, Instant::now());
             assert_eq!((left, right), ([0.0; 128], [0.0; 128]));
+            // Copies of the track may go on.
+            assert!(ear.is_on());
+            has_ended.store(true, Ordering::Relaxed);
+            assert!(!ear.is_on() && feeder.is_wanted());
+            has_ended.store(false, Ordering::Relaxed);
             feeder.give(&Live::End);
             assert!(!ear.is_on());
         }

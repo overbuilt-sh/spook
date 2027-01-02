@@ -452,3 +452,35 @@ fn a_restart_finds_the_other_side_at_a_new_address() {
         assert!(!call.news.iter().any(|it| it.contains(&News::Ways(Ways::Disconnected))));
     }
 }
+
+/// Others send as little as they can as long as nobody says what arrived.
+#[test]
+fn pictures_that_come_after_data_are_answered() {
+    let mut call = Call::new(|_| {});
+    call.open(&ChannelKind::default());
+    for side in [0, 1_u32] {
+        let flow = Flow {
+            mid: "v".to_owned(),
+            source: 600 + side * 10,
+            sends: Some(96),
+            receives: true,
+            is_stereo: false,
+            sources: Vec::new(),
+            repeats: Some(Repeats { own: 601 + side * 10, others: Vec::new(), kind: None }),
+        };
+        call.sides[side as usize].set_flows(&[flow]);
+        call.sides[side as usize].set_wish(2_000_000);
+    }
+    for at in 0..150_u64 {
+        call.sides[0].show("v", &vp8(at == 0, 1500, at * 3000), call.now);
+        let end = call.now + Duration::from_millis(33);
+        while call.now < end {
+            call.step();
+        }
+    }
+    let rooms: Vec<_> = call.news[0]
+        .iter()
+        .filter_map(|it| if let News::Room(rate) = it { Some(*rate) } else { None })
+        .collect();
+    assert!(rooms.iter().any(|it| *it > flow::FIRST_RATE), "{rooms:?}");
+}

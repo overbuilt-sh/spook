@@ -303,7 +303,11 @@ mod tests {
     #[test]
     fn what_is_encoded_can_be_decoded() {
         let (light, color) = (vec![200; 340 * 180], vec![128; 170 * 90]);
-        let mut press = Press::new([320, 180]).unwrap();
+        let Some(mut press) = Press::new([320, 180]) else {
+            // The Intel Macs of the CI are virtual and have none. Calls do without it then.
+            assert!(cfg!(target_arch = "x86_64"), "every Mac with Apple silicon has an encoder");
+            return;
+        };
         let mut decoder = LivePictures::new(Codec::H264).unwrap();
         for (at, is_key) in [(0, false), (1, false), (2, true)] {
             let coded = press.press([&light, &color, &color], [340, 170], is_key, [300_000, 30]);

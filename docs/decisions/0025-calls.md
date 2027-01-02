@@ -197,6 +197,9 @@ and `echoCancellation` says `false` otherwise. Linux and Windows have nothing fo
 - No identity providers, no connections without `BUNDLE`, no AV1, VP9 or H.265 to send.
 - Sound and pictures of one call are each played when they come, and not held back for each other.
 - `getStats()` does not say what the other side reports, nor how long packets take to come back.
+- What numbers of header extensions mean is fixed with the first answer. If that only has data, and the other side
+  then offers pictures with other numbers, as Firefox does, those are left out. It then sends smaller pictures than it
+  could.
 - New STUN and TURN servers do not count for a connection that has looked for candidates once.
 - Canvases can give their pictures to a call, and audio graphs their sound, but `<video>` and `<audio>` cannot. There
   is no sharing of screens and no `MediaRecorder`.
@@ -207,7 +210,8 @@ and `echoCancellation` says `false` otherwise. Linux and Windows have nothing fo
 
 ## Steps
 
-Offer and answer, then ICE with STUN and TURN, DTLS and data channels, then sound, then pictures, then echo. About
-7000 lines of ours with tests. Each step is useful by itself, and the web platform tests in `webrtc/` measure it: 27
-of 2355 before the first, 1049 with data, 1792 of 2430 with sound, and 1867 with pictures. Many of the others want DTMF,
-several qualities at once, candidates for TCP, or sections that do not share a transport.
+Offer and answer, then ICE with STUN and TURN, DTLS and data channels, then sound, then pictures, then echo. About 7000
+lines of ours with tests. Each step is useful by itself, and the web platform tests in `webrtc/` measure it: 27 of 2355
+before the first, 1049 with data, 1792 of 2430 with sound, 1867 with pictures, and 1917 after calls with Chrome and
+Firefox. Many of the others want DTMF, several qualities at once, candidates for TCP, or sections that do not share a
+transport.

@@ -35,6 +35,7 @@ impl Eye {
 #[derive(Default)]
 pub struct Watch {
     eyes: Mutex<Vec<Eye>>,
+    was_drawn: AtomicBool,
     /// Whether a task for it is queued.
     is_queued: AtomicBool,
 }
@@ -46,6 +47,7 @@ impl Watch {
 
     /// Something was drawn. What a script draws at once is one picture.
     pub fn changed(&self, cx: &Cx, backing: &Backing) {
+        self.was_drawn.store(true, Ordering::Relaxed);
         let mut eyes = self.lock();
         if !eyes.is_empty() {
             eyes.iter_mut().for_each(|eye| eye.is_behind = true);
@@ -156,7 +158,9 @@ pub fn capture_stream(cx: &mut Cx) -> JsResult {
         is_asked: is_asked.clone(),
         is_timed: false,
     });
-    if let Some(backing) = &backing {
+    if let Some(backing) = &backing
+        && watch.was_drawn.load(Ordering::Relaxed)
+    {
         watch.queue(cx, backing);
     }
     let track = track::make_of_canvas(cx, source, is_asked)?;

@@ -159,6 +159,8 @@ impl Session {
                 used.push(it.id);
                 is_new
             });
+        } else {
+            self.renumber(&mut extensions);
         }
         codecs.dedup_by_key(|it| it.payload);
         let section =
@@ -178,7 +180,10 @@ impl Session {
             return rejected(theirs);
         }
         let known = extensions(transceiver.media);
-        let offered = theirs.extensions.iter().filter(|it| known.iter().any(|known| known.uri == it.uri));
+        let offered = theirs
+            .extensions
+            .iter()
+            .filter(|it| known.iter().any(|known| known.uri == it.uri) && self.is_usable(it));
         let extensions = offered.cloned().map(|mut it| {
             it.direction = it.direction.map(Direction::reversed);
             it

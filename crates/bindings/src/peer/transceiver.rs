@@ -5,7 +5,7 @@
 
 use super::connection::{Peer, chain_on};
 use super::line::Order;
-use super::sight::{Easel, WRITES};
+use super::sight::{Easel, has_h264, writes};
 use super::stats;
 use super::voice::{Tally, Wanted, lock};
 use super::{frozen, word};
@@ -304,7 +304,7 @@ impl Peer {
         let line = self.line.borrow();
         let Some(line) = &*line else { return };
         let mut all = Vec::new();
-        for (key, mut flow) in self.session.borrow().flows(WRITES) {
+        for (key, mut flow) in self.session.borrow().flows(writes()) {
             let Some(pair) = self.pair(key) else { continue };
             let track = cx.state_of::<Track>(pair.track.get());
             let source = track.as_ref().and_then(|it| it.source());
@@ -815,7 +815,7 @@ fn replace_track(cx: &mut Cx) -> JsResult {
 // Capabilities.
 
 fn abilities() -> Abilities {
-    Abilities::new(spook_media::has_live_h264())
+    Abilities::new(has_h264())
 }
 
 fn is_repeats(codec: &Codec) -> bool {
